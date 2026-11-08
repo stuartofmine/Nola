@@ -1,0 +1,86 @@
+# OS & Editor
+.DS_Store
+**/.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Rust & Cargo
+/target/
+**/target/
+*.profraw
+*.profdata
+
+# Apple / Xcode / Swift
+/.build/
+/Packages/
+xcuserdata/
+DerivedData/
+*.xcresult
+*.dSYM
+.swiftpm/configuration/registries.json
+.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+apps/ios/Frameworks/
+
+# Web / Node / Frontend / Playwright
+node_modules/
+apps/web/frontend/node_modules/
+apps/web/playwright_runtime/node_modules/
+apps/web/app/static/ui/
+apps/web/app/static/ui-tests/
+apps/web/app/static/agent_artifacts/
+/.vite/
+/dist/
+*.tsbuildinfo
+
+# Android / Gradle / NDK
+apps/android/.gradle/
+apps/android/.kotlin/
+apps/android/.idea/
+apps/android/app/.cxx/
+**/local.properties
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+**/.pytest_cache/
+
+# Tailcat & local build outputs
+/build/
+/transport/tailcat/build/
+.artifacts/
+*.installed.sha256
+
+# Local runtime state, databases, logs & secrets
+.nola/
+.nola-host-secrets/
+.env
+.env.local
+.env.*.local
+!.env.example
+.netrc
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.log
+logs/
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+apps/web/native_browser/extension.pem
+
+# Backups & temporary files
+*.bak
+*.tmp
