@@ -746,11 +746,11 @@ private struct NolaSettingsCard<Content: View>: View {
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(tint?.opacity(0.28) ?? DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(tint?.opacity(0.28) ?? DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
         }
     }
 }

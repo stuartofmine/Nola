@@ -869,15 +869,11 @@ fun ModelRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag(MODEL_ROW_TEST_TAG_PREFIX + model.id)
-                .heightIn(min = 62.dp)
-                .clip(RoundedCornerShape(NolaRadius.md))
+                .heightIn(min = 58.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(rowBackground)
-                .then(
-                    if (isSelected) Modifier.border(0.75.dp, NolaColors.success.copy(alpha = 0.28f), RoundedCornerShape(NolaRadius.md))
-                    else Modifier
-                )
                 .clickable(enabled = !isAnyActivating) { onClick() }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 0.dp)
         ) {
             Row(

@@ -353,6 +353,7 @@ struct IOSInformationNavigationRequest: Identifiable, Equatable {
 struct IOSInformationView: View {
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
     @State private var directory: [IOSConversationDirectoryEntry] = []
     @State private var directoryLoadedAt: Date?
     @State private var directoryError: String?
@@ -360,80 +361,156 @@ struct IOSInformationView: View {
     @Binding var path: [IOSWorkspaceDestination]
     @Binding var pendingRequests: [IOSInformationNavigationRequest]
     @State private var activeRequest: IOSInformationNavigationRequest?
+    private let categories: [IOSWorkspaceDestination] = [.knowledge, .memory, .sources]
+
     var body: some View {
         NavigationStack(path: $path) {
-            List {
-                if horizontalSizeClass != .compact {
-                    IOSWorkspacePageHeading(title: String(localized: "navigation.library"), titleRowHeight: 64)
-                        .accessibilityIdentifier("information.heading")
-                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 0, trailing: 0))
-                        .listRowSeparator(.hidden).listRowBackground(Color.clear)
-                }
-                Section {
-                ForEach([IOSWorkspaceDestination.knowledge, .memory, .sources]) { item in
-                    Button {
-                        activeRequest = nil
-                        path.append(item)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(item.iconAsset).resizable().renderingMode(.template).scaledToFit()
-                                .frame(width: 22, height: 22).foregroundStyle(DesignTokens.actionColor).accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(item.informationTitle).font(.body.weight(.medium))
-                                Text(item.informationDetail).font(.subheadline).foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 8)
-                            Image("nola-chevron").resizable().renderingMode(.template).scaledToFit().frame(width: 16, height: 16).foregroundStyle(.secondary)
-                        }.foregroundStyle(.primary).frame(minHeight: 44).contentShape(Rectangle())
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if horizontalSizeClass != .compact {
+                        IOSWorkspacePageHeading(title: String(localized: "navigation.library"), titleRowHeight: 56)
+                            .accessibilityIdentifier("information.heading")
                     }
-                    .buttonStyle(.plain)
-                    .listRowSeparator(.visible)
-                    .listRowInsets(EdgeInsets(top: 14, leading: pageInset, bottom: 14, trailing: pageInset))
-                    .listRowBackground(DesignTokens.surfaceColor)
-                    .accessibilityIdentifier("information.\(item.rawValue)")
-                }
-                }
-                .listSectionSeparator(.hidden)
-                if let directoryError {
-                    Section {
-                        Text(directoryError).font(.footnote).foregroundStyle(.secondary)
-                        Button("common.retry") { Task { await loadDirectory(force: true) } }.frame(minHeight: 44)
-                    }
-                }
-                if !directory.isEmpty {
-                    Section {
-                        ForEach(Array(recentKnowledge.prefix(3))) { item in
-                            Button { NotificationCenter.default.post(name: .nolaOpenChatTab, object: item.canonicalID) } label: {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(IOSConversationTitlePresentationPolicy.displayTitle(item.title,
-                                        conversationID: item.id.uuidString, fallback: L10n.chatConversationDefaultTitle))
-                                        .font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
-                                    if !item.knowledgePoints.isEmpty {
-                                        Text(item.knowledgePoints).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
+
+                    VStack(spacing: 0) {
+                        ForEach(categories) { item in
+                            Button {
+                                activeRequest = nil
+                                path.append(item)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(item.iconAsset)
+                                        .resizable()
+                                        .renderingMode(.template)
+                                        .scaledToFit()
+                                        .frame(width: 18, height: 18)
+                                        .foregroundStyle(DesignTokens.actionColor)
+                                        .frame(width: 34, height: 34)
+                                        .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.informationTitle)
+                                            .font(.body.weight(.medium))
+                                            .foregroundStyle(DesignTokens.contentColor)
+                                        Text(item.informationDetail)
+                                            .font(.footnote)
+                                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
-                                    Text(item.lastActiveAt, format: .dateTime.month().day()).font(.caption).foregroundStyle(.secondary)
-                                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                                .listRowInsets(EdgeInsets(top: 14, leading: pageInset, bottom: 14, trailing: pageInset))
-                                .listRowBackground(DesignTokens.surfaceColor)
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(NolaPressableButtonStyle())
+                            .accessibilityIdentifier("information.\(item.rawValue)")
+
+                            if item != categories.last {
+                                Rectangle()
+                                    .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 60)
+                                    .accessibilityHidden(true)
+                            }
                         }
-                    } header: {
-                        Text(recentKnowledge.contains(where: { !$0.knowledgePoints.isEmpty })
-                            ? String(localized: "information.recentKnowledge") : String(localized: "information.recentConversations"))
+                    }
+                    .background(
+                        NolaSurfaceBackground(
+                            fill: DesignTokens.surfaceColor,
+                            border: DesignTokens.hairlineBorderColor(for: colorScheme),
+                            cornerRadius: 14
+                        )
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                    if let directoryError {
+                        NolaCard {
+                            Text(directoryError).font(.footnote).foregroundStyle(.secondary)
+                            Button("common.retry") { Task { await loadDirectory(force: true) } }
+                                .buttonStyle(.bordered)
+                                .frame(minHeight: 44)
+                        }
+                    }
+
+                    if !directory.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(recentKnowledge.contains(where: { !$0.knowledgePoints.isEmpty })
+                                ? String(localized: "information.recentKnowledge") : String(localized: "information.recentConversations"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                                .textCase(.uppercase)
+                                .tracking(0.5)
+                                .padding(.horizontal, 4)
+
+                            let items = Array(recentKnowledge.prefix(3))
+                            VStack(spacing: 0) {
+                                ForEach(items) { item in
+                                    Button { NotificationCenter.default.post(name: .nolaOpenChatTab, object: item.canonicalID) } label: {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                                Text(IOSConversationTitlePresentationPolicy.displayTitle(item.title,
+                                                    conversationID: item.id.uuidString, fallback: L10n.chatConversationDefaultTitle))
+                                                    .font(.body.weight(.medium))
+                                                    .foregroundStyle(DesignTokens.contentColor)
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 6)
+                                                Text(item.lastActiveAt, format: .dateTime.month().day())
+                                                    .font(.caption)
+                                                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                                                    .monospacedDigit()
+                                            }
+                                            if !item.knowledgePoints.isEmpty {
+                                                Text(item.knowledgePoints)
+                                                    .font(.footnote)
+                                                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                                                    .lineLimit(2)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 10)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(NolaPressableButtonStyle())
+
+                                    if item.id != items.last?.id {
+                                        Rectangle()
+                                            .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
+                                            .frame(height: 0.5)
+                                            .padding(.leading, 14)
+                                            .accessibilityHidden(true)
+                                    }
+                                }
+                            }
+                            .background(
+                                NolaSurfaceBackground(
+                                    fill: DesignTokens.surfaceColor,
+                                    border: DesignTokens.hairlineBorderColor(for: colorScheme),
+                                    cornerRadius: 14
+                                )
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
                     }
                 }
+                .padding(.horizontal, pageInset)
+                .padding(.top, 8)
+                .padding(.bottom, DesignTokens.pageBottomInset)
+                .frame(maxWidth: DesignTokens.pageMaxWidth)
+                .frame(maxWidth: .infinity)
             }
-            .listStyle(.insetGrouped)
             .modifier(IOSWorkspaceTopEdge())
-            .contentMargins(.top, 0, for: .scrollContent)
-            .contentMargins(.horizontal, pageInset, for: .scrollContent)
-            .listSectionSpacing(12)
             .scrollContentBackground(.hidden)
             .background(DesignTokens.backgroundColor.ignoresSafeArea())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbarBackground(DesignTokens.backgroundColor, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 if horizontalSizeClass == .compact {
                     IOSWorkspaceToolbarHeading(title: String(localized: "navigation.library"), identifier: "information.heading")
@@ -637,7 +714,7 @@ struct IOSWorkspaceToolbarHeading: ToolbarContent {
 
     private var heading: some View {
         Text(title)
-            .font(.system(.largeTitle, design: .serif, weight: .semibold))
+            .font(.system(size: 24, weight: .semibold))
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(DesignTokens.contentColor)
             .accessibilityAddTraits(.isHeader)
@@ -658,11 +735,13 @@ struct IOSWorkspacePageHeading: View {
     let title: String
     var subtitle: String? = nil
     var titleRowHeight: CGFloat? = nil
-    @ScaledMetric(relativeTo: .title) private var titleLineSpacing: CGFloat = 3
+    @ScaledMetric(relativeTo: .title) private var titleLineSpacing: CGFloat = 2
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(.largeTitle, design: .serif, weight: .semibold))
-                .lineSpacing(titleLineSpacing).foregroundStyle(DesignTokens.contentColor)
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(.system(size: 26, weight: .semibold))
+                .lineSpacing(titleLineSpacing)
+                .foregroundStyle(DesignTokens.contentColor)
                 .frame(minHeight: titleRowHeight, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
             if let subtitle {
@@ -677,6 +756,7 @@ struct IOSWorkspacePageHeading: View {
 struct IOSConversationActivityView: View {
     var isRootTab = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
     private var pageInset: CGFloat { horizontalSizeClass == .regular ? 24 : 20 }
     @EnvironmentObject private var container: ServiceContainer
     @State private var nextPlan: AppleTodayQueuedInstance?
@@ -686,20 +766,24 @@ struct IOSConversationActivityView: View {
         let runtime = container.applicationRuntime
         VStack(spacing: 0) {
         if isRootTab && horizontalSizeClass != .compact {
-            IOSWorkspacePageHeading(title: String(localized: "information.activity"), titleRowHeight: 64)
+            IOSWorkspacePageHeading(title: String(localized: "information.activity"), titleRowHeight: 56)
                 .padding(.horizontal, pageInset)
                 .padding(.top, 4)
                 .padding(.bottom, 4)
         }
         NavigationLink { ScheduledActionsView(embedded: true) } label: {
             HStack(spacing: 12) {
-                Image(systemName: "calendar").font(.title3).foregroundStyle(DesignTokens.actionColor)
+                Image(systemName: "calendar")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(DesignTokens.actionColor)
+                    .frame(width: 34, height: 34)
+                    .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("workspace.plans").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    Text("workspace.plans").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
                     if let nextPlan {
-                        Text(nextPlan.title ?? String(localized: "workspace.plans")).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                        Text(nextPlan.title ?? String(localized: "workspace.plans")).font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(1)
                         Text(Date(timeIntervalSince1970: Double(nextPlan.scheduled_for_ms) / 1000),
-                            format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
+                            format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(DesignTokens.secondaryContentColor)
                     } else {
                         Text(NSLocalizedString("workspace.plans.empty_subtitle", value: "No upcoming scheduled plans", comment: "Empty subtitle when no scheduled plans are queued"))
                             .font(.caption)
@@ -708,13 +792,19 @@ struct IOSConversationActivityView: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Image("nola-chevron").resizable().renderingMode(.template).scaledToFit()
-                    .frame(width: 14, height: 14).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 10)
-                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(DesignTokens.borderColor, lineWidth: 0.75))
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }.frame(maxWidth: .infinity, minHeight: 56, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 10)
+                .background(
+                    NolaSurfaceBackground(
+                        fill: DesignTokens.surfaceColor,
+                        border: DesignTokens.hairlineBorderColor(for: colorScheme),
+                        cornerRadius: 14
+                    )
+                )
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).padding(.horizontal, pageInset).padding(.top, 8)
+        }.buttonStyle(NolaPressableButtonStyle()).padding(.horizontal, pageInset).padding(.top, 8)
             .accessibilityIdentifier("activity.plans")
         if let plansError {
             HStack(spacing: 10) {

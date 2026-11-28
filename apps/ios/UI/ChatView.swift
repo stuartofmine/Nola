@@ -1351,23 +1351,34 @@ struct ChatView: View {
     }
 
     private var compactConversationHeader: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 4) {
             Button { dismiss() } label: {
                 Image("nola-back").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 23, height: 23)
+                    .frame(width: 20, height: 20)
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .frame(width: 36, height: 36)
                     .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel(Text(L10n.chatTitle))
             .accessibilityIdentifier("chat.navigation.back")
             Button(action: openWorkTools) {
-                VStack(alignment: .center, spacing: 2) {
+                VStack(alignment: .center, spacing: 1) {
                     HStack(spacing: 4) {
-                        Text(verbatim: currentConversationSubtitle).font(.headline).lineLimit(1)
+                        Text(verbatim: currentConversationSubtitle)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(DesignTokens.contentColor)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                         Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 10, height: 10).foregroundStyle(.secondary)
+                            .frame(width: 9, height: 9).foregroundStyle(.secondary)
                             .accessibilityHidden(true)
                     }
-                    Text(verbatim: "Nola").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(verbatim: currentModelConnectionLabel)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(selectedModel == nil ? DesignTokens.warningColor : DesignTokens.secondaryContentColor)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -1375,14 +1386,18 @@ struct ChatView: View {
             }.accessibilityIdentifier("chat.conversation.details")
             Button { showIMSearch = true } label: {
                 Image("nola-search").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 23, height: 23).frame(width: 44, height: 44)
+                    .frame(width: 19, height: 19)
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                    .frame(width: 36, height: 36)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }.accessibilityLabel(Text("chat.search.loaded.title"))
 
         }
-        .buttonStyle(.plain).padding(.horizontal, 4).padding(.vertical, 6)
-        .background(DesignTokens.backgroundColor.ignoresSafeArea(edges: .top))
+        .buttonStyle(.plain).padding(.horizontal, 6).padding(.vertical, 4)
+        .background(DesignTokens.chromeColor.ignoresSafeArea(edges: .top))
         .overlay(alignment: .bottom) {
-            Rectangle().fill(DesignTokens.borderColor).frame(height: 0.5)
+            Rectangle().fill(DesignTokens.borderColor).frame(height: 0.75)
         }
     }
 

@@ -135,8 +135,8 @@ struct ChatTopBar: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
-        .background(DesignTokens.backgroundColor.ignoresSafeArea(edges: .top))
-        .overlay(Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5), alignment: .bottom)
+        .background(DesignTokens.chromeColor.ignoresSafeArea(edges: .top))
+        .overlay(Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.75), alignment: .bottom)
     }
 
     // The same model picker is used in the phone navigation bar and wider layouts.
@@ -169,8 +169,8 @@ struct ChatTopBar: View {
                     }
                 }
             } label: {
-                HStack(spacing: 6) {
-                    VStack(spacing: 1) {
+                HStack(spacing: 5) {
+                    VStack(alignment: .leading, spacing: 1) {
                         if showsConversationTitle {
                             HStack(spacing: 4) {
                                 Text(conversationSubtitle)
@@ -186,8 +186,8 @@ struct ChatTopBar: View {
                         }
                         HStack(spacing: 5) {
                             Text(currentModelShortLabel)
-                                .font(presentation == .composer ? .caption.weight(.medium) : .footnote.weight(.semibold))
-                                .foregroundStyle(presentation == .composer ? Color.secondary : modelTint)
+                                .font(presentation == .composer ? .system(size: 12.5, weight: .medium) : .footnote.weight(.semibold))
+                                .foregroundStyle(presentation == .composer ? DesignTokens.contentColor : modelTint)
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                 .truncationMode(.tail)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -195,11 +195,22 @@ struct ChatTopBar: View {
                         .accessibilityElement(children: .combine)
                     }
                     Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 10, height: 10).rotationEffect(.degrees(90))
+                        .frame(width: 9, height: 9).rotationEffect(.degrees(90))
                         .foregroundStyle(.secondary)
                 }
+                .padding(.horizontal, presentation == .composer ? 10 : 6)
+                .padding(.vertical, presentation == .composer ? 6 : 0)
+                .background {
+                    if presentation == .composer {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.06) : DesignTokens.rowFillColor)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                            }
+                    }
+                }
                 .frame(maxWidth: presentation == .composer ? nil : .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 6)
                 .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
             }
             .menuStyle(.button)

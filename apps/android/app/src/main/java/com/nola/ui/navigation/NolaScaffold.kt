@@ -211,13 +211,14 @@ internal fun NolaBottomNavigation(
     val haptics = rememberNolaHaptics()
     val reduceMotion = rememberReduceMotionEnabled()
     val largeLabels = LocalDensity.current.fontScale > 1.3f
+    val isDark = NolaColors.isDark
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
+            .background(NolaColors.chrome)
     ) {
         HorizontalDivider(
-            thickness = 0.5.dp,
+            thickness = 0.75.dp,
             color = NolaColors.hairlineBorder
         )
         if (largeLabels) {
@@ -233,7 +234,7 @@ internal fun NolaBottomNavigation(
         }
         Row(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding()
-                .padding(horizontal = if (LocalConfiguration.current.screenWidthDp < 360) 8.dp else 12.dp, vertical = 5.dp)
+                .padding(horizontal = if (LocalConfiguration.current.screenWidthDp < 360) 8.dp else 10.dp, vertical = 6.dp)
                 .testTag("navigation.bottom"),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -246,27 +247,36 @@ internal fun NolaBottomNavigation(
                     animationSpec = nolaTween(NolaMotion.fast, reduceMotion),
                     label = "bottom-nav-container",
                 )
+                val borderColor by animateColorAsState(
+                    targetValue = if (selected) {
+                        if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.outlineVariant
+                    } else Color.Transparent,
+                    animationSpec = nolaTween(NolaMotion.fast, reduceMotion),
+                    label = "bottom-nav-border",
+                )
                 val tint by animateColorAsState(
                     targetValue = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     animationSpec = nolaTween(NolaMotion.fast, reduceMotion),
                     label = "bottom-nav-tint",
                 )
+                val tabShape = RoundedCornerShape(10.dp)
                 Column(
-                    modifier = Modifier.weight(1f).heightIn(min = 52.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(containerColor)
+                    modifier = Modifier.weight(1f).heightIn(min = 50.dp)
+                        .clip(tabShape)
+                        .background(containerColor, tabShape)
+                        .border(0.75.dp, borderColor, tabShape)
                         .selectable(selected = selected, role = Role.Tab, onClick = {
                             if (!selected) haptics.selection()
                             onSelect(tab)
                         }).semantics { contentDescription = tabLabel }
-                        .padding(horizontal = 2.dp, vertical = 5.dp),
+                        .padding(horizontal = 2.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
                 ) {
                     NolaTabIcon(tab, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
                     if (!largeLabels) Text(compactLabel, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp), color = tint,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp), color = tint,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
                 }
             }
         }

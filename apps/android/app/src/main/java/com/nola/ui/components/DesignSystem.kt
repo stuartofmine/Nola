@@ -102,6 +102,7 @@ object NolaColors {
 
     val bgLight = Color(0xFFFAFAFA)
     val bgDark = Color(0xFF0b0b0c)
+    val chrome: Color @Composable get() = if (isDark) Color(0xFF131315) else Color(0xFFF2F2F4)
     val surfaceElevated: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainerHigh
     val rowFill: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
     val mutedFill: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainer
@@ -110,14 +111,14 @@ object NolaColors {
     val borderStrong: Color @Composable get() = MaterialTheme.colorScheme.outline
 
     val isDark: Boolean @Composable get() = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val hairlineBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.outlineVariant
-    val composerBorderUnfocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.outlineVariant
-    val composerBorderFocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.34f) else MaterialTheme.colorScheme.outline
-    val composerDisabledFill: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
-    val segmentTrack: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.045f) else MaterialTheme.colorScheme.surfaceContainer
-    val segmentSelected: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.13f) else MaterialTheme.colorScheme.surfaceContainerHigh
-    val navSelectionPill: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.13f) else MaterialTheme.colorScheme.surfaceContainer
-    val sideNavSelectionPill: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.13f) else MaterialTheme.colorScheme.primaryContainer
+    val hairlineBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.outlineVariant
+    val composerBorderUnfocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.outlineVariant
+    val composerBorderFocused: Color @Composable get() = info.copy(alpha = if (isDark) 0.62f else 0.55f)
+    val composerDisabledFill: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    val segmentTrack: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.055f) else MaterialTheme.colorScheme.surfaceContainer
+    val segmentSelected: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.surface
+    val navSelectionPill: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.09f) else MaterialTheme.colorScheme.surface
+    val sideNavSelectionPill: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.primaryContainer
 }
 
 @JvmInline
@@ -306,9 +307,9 @@ internal fun NolaRootPageTitle(
     modifier: Modifier = Modifier,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    Row(modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f).semantics { heading() },
-            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 28.sp, lineHeight = 36.sp),
+            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onBackground)
         actions()
     }
@@ -416,7 +417,7 @@ fun NolaCard(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                Modifier.nolaSurface(radius = NolaRadius.xl, raised = !plain)
+                Modifier.nolaSurface(radius = NolaRadius.panel, raised = !plain)
                     .padding(NolaSpacing.lg)
             )
     ) {

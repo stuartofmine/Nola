@@ -404,18 +404,22 @@ struct ChatConversationsList: View {
                         } else { loadError = String(localized: "chat.history.create_failed") }
                     } label: {
                         Image("nola-edit").renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 20, height: 20)
-                            .foregroundStyle(DesignTokens.actionColor)
+                            .frame(width: 18, height: 18)
+                            .foregroundStyle(DesignTokens.contentColor)
                             .frame(width: 38, height: 38)
-                            .background(DesignTokens.accentSubtleColor, in: Circle())
+                            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                            }
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }.accessibilityLabel(Text(String(localized: "chat.history.empty.action")))
                         .accessibilityIdentifier("chat.conversations.new")
                 }
-            }.frame(minHeight: 64)
-            HStack(spacing: 10) {
+            }.frame(minHeight: 56)
+            HStack(spacing: 9) {
                 Image("nola-search").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 19, height: 19).foregroundStyle(.secondary)
+                    .frame(width: 17, height: 17).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 TextField("", text: $search, prompt: Text(String(localized: "chat.history.search")).foregroundColor(.secondary))
                     .font(.subheadline).focused($searchFocused)
@@ -434,22 +438,41 @@ struct ChatConversationsList: View {
                     .accessibilityIdentifier("chat.conversations.search.clear")
                 }
             }
-            .padding(.leading, 13).padding(.trailing, search.isEmpty ? 13 : 0)
-            .frame(minHeight: 46)
-            .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: 12))
+            .padding(.leading, 12).padding(.trailing, search.isEmpty ? 12 : 0)
+            .frame(minHeight: 44)
+            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        searchFocused ? DesignTokens.actionColor : DesignTokens.hairlineBorderColor(for: colorScheme),
+                        lineWidth: searchFocused ? 1.25 : 0.75
+                    )
+            }
             .contentShape(Rectangle())
             .onTapGesture { searchFocused = true }
-            HStack(spacing: 2) {
+            HStack(spacing: 3) {
                 filterButton("activity.all", waitingOnly: false)
                 filterButton("workspace.today.needsResponse", waitingOnly: true)
-                Spacer(minLength: 0)
             }
+            .padding(3)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(DesignTokens.rowFillColor)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                    }
+            )
             .backgroundPreferenceValue(ConversationFilterBounds.self) { anchors in
                 GeometryReader { proxy in
                     if let anchor = anchors[needsResponseOnly] {
                         let target = proxy[anchor]
-                        Capsule()
-                            .fill(DesignTokens.accentSubtleColor)
+                        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.11) : DesignTokens.surfaceColor)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                    .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : DesignTokens.borderColor, lineWidth: 0.5)
+                            }
                             .frame(width: target.width, height: target.height)
                             .position(x: target.midX, y: target.midY)
                             .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: needsResponseOnly)
@@ -458,10 +481,11 @@ struct ChatConversationsList: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, pageInset)
-        .padding(.top, 4).padding(.bottom, 16)
+        .padding(.top, 4).padding(.bottom, 14)
         .background(DesignTokens.backgroundColor)
     }
 
@@ -476,11 +500,12 @@ struct ChatConversationsList: View {
     private func filterButton(_ key: String, waitingOnly: Bool) -> some View {
         let selected = needsResponseOnly == waitingOnly
         return Button { needsResponseOnly = waitingOnly } label: {
-            Text(LocalizedStringKey(key)).font(.subheadline.weight(selected ? .semibold : .regular))
-                .foregroundStyle(selected ? DesignTokens.actionColor : .secondary)
-                .padding(.horizontal, 14).padding(.vertical, 6)
+            Text(LocalizedStringKey(key))
+                .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .frame(minHeight: 38)
                 .anchorPreference(key: ConversationFilterBounds.self, value: .bounds) { [waitingOnly: $0] }
-                .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
