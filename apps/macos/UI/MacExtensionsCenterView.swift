@@ -253,7 +253,7 @@ struct MacExtensionsCenterView: View {
                             ZStack(alignment: .topTrailing) {
                                 Image(systemName: "globe")
                                 Circle()
-                                    .fill(chromeSnapshot.isExtensionConnected ? Color.green : Color.orange)
+                                    .fill(chromeSnapshot.isExtensionConnected ? MacDesignColor.success : MacDesignColor.warning)
                                     .frame(width: 7, height: 7)
                                     .offset(x: 4, y: -3)
                             }
@@ -932,7 +932,7 @@ private struct MacExtensionGalleryCard: View {
                     if let summary = item.mcpSummary {
                         Text(macMCPSummaryText(summary))
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(summary.state == .connected ? Color.green : Color.secondary)
+                            .foregroundStyle(summary.state == .connected ? MacDesignColor.success : Color.secondary)
                             .lineLimit(2)
                     }
 
@@ -946,7 +946,7 @@ private struct MacExtensionGalleryCard: View {
                                 title: item.isEnabled
                                     ? macExtensionsText("mac.extensions.status.enabled", "Enabled")
                                     : macExtensionsText("mac.extensions.status.disabled", "Disabled"),
-                                tint: item.isEnabled ? Color.green : Color.secondary,
+                                tint: item.isEnabled ? MacDesignColor.success : Color.secondary,
                                 symbol: item.isEnabled ? "checkmark" : "power"
                             )
                         } else {
@@ -1088,10 +1088,10 @@ private struct MacChromeExtensionManagerView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     HStack(spacing: 14) {
                         ZStack {
-                            Circle().fill(Color.blue.opacity(0.12))
+                            Circle().fill(MacDesignColor.info.opacity(0.12))
                             Image(systemName: "safari")
                                 .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(Color.blue)
+                                .foregroundStyle(MacDesignColor.info)
                         }
                         .frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 4) {
@@ -1112,10 +1112,14 @@ private struct MacChromeExtensionManagerView: View {
                             systemImage: playwright.isAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
                         )
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(playwright.isAvailable ? Color.green : Color.orange)
+                        .foregroundStyle(playwright.isAvailable ? MacDesignColor.success : MacDesignColor.warning)
                     }
                     .padding(17)
-                    .background(Color.blue.opacity(0.045), in: RoundedRectangle(cornerRadius: 14))
+                    .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 0.75)
+                    )
 
                     HStack(alignment: .firstTextBaseline, spacing: 9) {
                         Image(systemName: "arrow.triangle.branch")
@@ -1211,7 +1215,7 @@ private struct MacChromeExtensionManagerView: View {
                                             .font(.system(size: 9.5, weight: .medium))
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 5)
-                                            .background(Color.green.opacity(0.08), in: Capsule())
+                                            .background(MacDesignColor.success.opacity(0.08), in: Capsule())
                                     }
                                 }
                             }
@@ -1258,7 +1262,7 @@ private struct MacChromeExtensionManagerView: View {
                     if let checkMessage {
                         Label(checkMessage, systemImage: snapshot.isExtensionConnected ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(snapshot.isExtensionConnected ? Color.green : Color.orange)
+                            .foregroundStyle(snapshot.isExtensionConnected ? MacDesignColor.success : MacDesignColor.warning)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
 
@@ -1339,7 +1343,7 @@ private struct MacChromeExtensionManagerView: View {
     private func connectionStage(title: String, isComplete: Bool) -> some View {
         VStack(spacing: 6) {
             Image(systemName: isComplete ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(isComplete ? Color.green : Color.secondary.opacity(0.55))
+                .foregroundStyle(isComplete ? MacDesignColor.success : Color.secondary.opacity(0.55))
             Text(title)
                 .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(isComplete ? .primary : .secondary)
@@ -1349,7 +1353,7 @@ private struct MacChromeExtensionManagerView: View {
 
     private func stageConnector(isComplete: Bool) -> some View {
         Rectangle()
-            .fill(isComplete ? Color.green.opacity(0.5) : Color.secondary.opacity(0.18))
+            .fill(isComplete ? MacDesignColor.success.opacity(0.5) : Color.secondary.opacity(0.18))
             .frame(height: 1)
             .frame(maxWidth: .infinity)
             .offset(y: -9)
@@ -1422,7 +1426,7 @@ private struct MacExtensionRow: View {
     var body: some View {
         HStack(spacing: 9) {
             Image(systemName: item.kind.symbol)
-                .foregroundStyle(item.source == .connectedHost ? Color.orange : Color.accentColor)
+                .foregroundStyle(item.source == .connectedHost ? MacDesignColor.warning : Color.accentColor)
                 .frame(width: 17)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
@@ -1435,7 +1439,7 @@ private struct MacExtensionRow: View {
             }
             Spacer(minLength: 5)
             Circle()
-                .fill(item.isEnabled ? Color.green : Color.secondary.opacity(0.35))
+                .fill(item.isEnabled ? MacDesignColor.success : Color.secondary.opacity(0.35))
                 .frame(width: 6, height: 6)
         }
         .padding(.vertical, 2)
@@ -1755,7 +1759,7 @@ private struct MacExtensionDetail: View {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: summary.state == .connected ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                         .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(summary.state == .connected ? Color.green : Color.orange)
+                        .foregroundStyle(summary.state == .connected ? MacDesignColor.success : MacDesignColor.warning)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(macExtensionsText("mac.extensions.mcp.catalog", "Capability Catalog"))
                             .font(.system(size: 14, weight: .semibold))

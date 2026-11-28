@@ -301,10 +301,10 @@ struct StepView: View {
                 if isGranted {
                     Label(L10n.permissionGranted, systemImage: "checkmark.circle.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(DesignTokens.successColor)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .background(Color.green.opacity(0.10), in: Capsule())
+                        .background(DesignTokens.successColor.opacity(0.11), in: Capsule())
                 }
 
                 VStack(alignment: .leading, spacing: 14) {
@@ -361,11 +361,12 @@ struct CompletionView: View {
             VStack(spacing: 24) {
                 ZStack {
                     Circle()
-                        .fill(LinearGradient(colors: [Color.green.opacity(0.22), Color.blue.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 88, height: 88)
+                        .fill(DesignTokens.successColor.opacity(0.12))
+                        .frame(width: 84, height: 84)
+                        .overlay(Circle().strokeBorder(DesignTokens.successColor.opacity(0.24), lineWidth: 1))
                     Image(systemName: "checkmark")
-                        .font(.system(size: 36, weight: .bold))
-                        .foregroundStyle(.green)
+                        .font(.system(size: 32, weight: .semibold))
+                        .foregroundStyle(DesignTokens.successColor)
                 }
 
                 VStack(spacing: 9) {
@@ -377,11 +378,11 @@ struct CompletionView: View {
                 }
 
                 if grantedCount == totalCount {
-                    PermissionSetupInfoCard(icon: "star.fill", color: .yellow, title: L10n.permissionsSetupInfoAllGrantedTitle, description: L10n.permissionsSetupInfoAllGrantedDesc)
+                    PermissionSetupInfoCard(icon: "star.fill", color: DesignTokens.warningColor, title: L10n.permissionsSetupInfoAllGrantedTitle, description: L10n.permissionsSetupInfoAllGrantedDesc)
                 } else if grantedCount > 0 {
-                    PermissionSetupInfoCard(icon: "checkmark.circle.fill", color: .green, title: L10n.permissionsSetupInfoSomeGrantedTitle, description: L10n.permissionsSetupInfoSomeGrantedDesc)
+                    PermissionSetupInfoCard(icon: "checkmark.circle.fill", color: DesignTokens.successColor, title: L10n.permissionsSetupInfoSomeGrantedTitle, description: L10n.permissionsSetupInfoSomeGrantedDesc)
                 } else {
-                    PermissionSetupInfoCard(icon: "info.circle.fill", color: .blue, title: L10n.permissionsSetupInfoNoneGrantedTitle, description: L10n.permissionsSetupInfoNoneGrantedDesc)
+                    PermissionSetupInfoCard(icon: "info.circle.fill", color: DesignTokens.infoColor, title: L10n.permissionsSetupInfoNoneGrantedTitle, description: L10n.permissionsSetupInfoNoneGrantedDesc)
                 }
             }
             .frame(maxWidth: 560)

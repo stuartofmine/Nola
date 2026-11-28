@@ -32,31 +32,37 @@ struct DesignTokens {
     static let actionColor = mobileColor(0x18181B, 0xF5F5F7)
     static let contentColor = primaryColor
     static let secondaryContentColor = mobileColor(0x52525B, 0xA1A1AA)
-    static let onActionColor = mobileColor(0xFFFFFF, 0x0B0B0C)
+    static let onActionColor = mobileColor(0xFFFFFF, 0x0B0B0D)
     static let onAccentColor = onActionColor
-    static let accentSubtleColor = mobileColor(0xEBEBEF, 0x202024)
-    static let chatBackgroundColor = mobileColor(0xFAFAFA, 0x0b0b0c)
+    static let accentSubtleColor = mobileColor(0xEBEBF0, 0x202027)
+    static let chatBackgroundColor = mobileColor(0xFAFAFB, 0x0B0B0D)
     static let successColor = Color("NolaSuccess")
     static let warningColor = Color("NolaWarning")
     static let dangerColor = Color("NolaDanger")
-    static let infoColor = mobileColor(0x2563EB, 0x78B4F8)
+    static let infoColor = mobileColor(0x2D5DA8, 0x7BAEE8)
 
     // Both Apple clients align fallback surfaces with canonical Monochrome Obsidian & Porcelain tokens.
-    static let backgroundColor = mobileColor(0xFAFAFA, 0x0b0b0c)
-    static let chromeColor = mobileColor(0xF2F2F4, 0x131315)
-    static let surfaceColor = mobileColor(0xFFFFFF, 0x131315)
+    static let backgroundColor = mobileColor(0xFAFAFB, 0x0B0B0D)
+    static let chromeColor = mobileColor(0xF3F3F6, 0x141418)
+    static let surfaceColor = mobileColor(0xFFFFFF, 0x141418)
     static let cardBackgroundColor = surfaceColor
-    static let elevatedColor = mobileColor(0xFFFFFF, 0x242428)
-    static let rowFillColor = mobileColor(0xF2F2F4, 0x1a1a1d)
+    static let elevatedColor = mobileColor(0xFFFFFF, 0x222229)
+    static let rowFillColor = mobileColor(0xF3F3F6, 0x19191F)
+    static let userBubbleColor = mobileColor(0xEEF0F5, 0x1C1D24)
+    static let userBubbleBorderColor = mobileColor(0xE0E3EC, 0x2D2E38)
     static let secondaryBackgroundColor = rowFillColor
     static let mutedFillColor = secondaryBackgroundColor
-    static let switchTintColor = actionColor
-    static let borderColor = mobileColor(0xE4E4E7, 0x26262a)
+    static let switchTintColor = successColor
+    static let borderColor = mobileColor(0xE4E4E9, 0x27272E)
     static let strongBorderColor = Color("NolaControlOutline")
-    static let separatorColor = mobileColor(0xE4E4E7, 0x26262a)
+    static let separatorColor = mobileColor(0xE4E4E9, 0x27272E)
 
     static func hairlineBorderColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.10) : borderColor
+        colorScheme == .dark ? Color.white.opacity(0.09) : borderColor
+    }
+
+    static func focusBorderColor(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.26) : Color.black.opacity(0.24)
     }
 
     static let overlayStrongOpacity = 0.18
@@ -704,8 +710,8 @@ extension View {
             .background(
                 NolaSurfaceBackground(
                     fill: DesignTokens.surfaceColor,
-                    border: DesignTokens.strongBorderColor,
-                    cornerRadius: 12,
+                    border: DesignTokens.borderColor,
+                    cornerRadius: 10,
                     raised: false
                 )
             )

@@ -271,7 +271,7 @@ struct MacAutomationCenterView: View {
                             : String(localized: "Paused", table: "AutomationCenter")
                     )
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(automation.isEnabled ? Color.green : Color.secondary)
+                    .foregroundStyle(automation.isEnabled ? MacDesignColor.success : Color.secondary)
 
                     Toggle(
                         String(localized: "Enabled", table: "AutomationCenter"),
@@ -458,7 +458,7 @@ struct MacAutomationCenterView: View {
                     : "exclamationmark.triangle.fill"
             )
             .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(latestRunCompleted ? Color.green : Color.orange)
+            .foregroundStyle(latestRunCompleted ? MacDesignColor.success : MacDesignColor.warning)
             if let latestFinishedAt {
                 Text(latestFinishedAt, style: .relative)
                     .font(.system(size: 13))

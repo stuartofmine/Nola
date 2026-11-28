@@ -111,7 +111,7 @@ struct MacHealthSummaryView: View {
                                         x: .value(macHealthText("mac.health.chart.day", "Day"), day.date, unit: .day),
                                         y: .value(macHealthText("mac.health.steps", "Steps"), day.steps)
                                     )
-                                    .foregroundStyle(Color.blue.gradient)
+                                    .foregroundStyle(MacDesignColor.info.gradient)
                                     .cornerRadius(3)
                                     .accessibilityLabel(day.date.formatted(date: .abbreviated, time: .omitted))
                                     .accessibilityValue("\(day.steps.formatted()) \(macHealthText("mac.health.steps", "Steps"))")
@@ -184,7 +184,7 @@ struct MacHealthSummaryView: View {
             || Date().timeIntervalSince(snapshot.generatedAt) > 86_400
         let title = stale ? macHealthText("mac.health.stale", "May be outdated") : macHealthText("mac.health.fresh", "Up to date")
         return Label(title, systemImage: stale ? "clock.badge.exclamationmark" : "checkmark.circle.fill")
-            .font(.system(size: 10.5, weight: .medium)).foregroundStyle(stale ? Color.orange : Color.green)
+            .font(.system(size: 10.5, weight: .medium)).foregroundStyle(stale ? MacDesignColor.warning : MacDesignColor.success)
     }
 
     private func activityDate(_ snapshot: HealthSummarySyncPayload) -> some View {
@@ -198,7 +198,7 @@ struct MacHealthSummaryView: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(.green)
                 .frame(width: 42, height: 42)
-                .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
+                .background(MacDesignColor.success.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
             VStack(alignment: .leading, spacing: 3) {
                 Text(workout.name)
                     .font(.system(size: 12.5, weight: .semibold))

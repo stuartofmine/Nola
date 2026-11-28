@@ -284,7 +284,7 @@ private struct MacWebSourceRow: View {
             if isRefreshing { ProgressView().controlSize(.mini).frame(width: 16) }
             else {
                 Image(systemName: source.lastError == nil ? "network" : "exclamationmark.triangle")
-                    .foregroundStyle(source.lastError == nil ? Color.accentColor : Color.orange)
+                    .foregroundStyle(source.lastError == nil ? Color.accentColor : MacDesignColor.warning)
                     .frame(width: 16)
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -376,7 +376,7 @@ private struct MacWebSourceDetail: View {
                                 ForEach(Array(runs.prefix(5).enumerated()), id: \.element.id) { index, run in
                                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                                         Image(systemName: run.succeeded ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                                            .foregroundStyle(run.succeeded ? Color.green : Color.orange)
+                                            .foregroundStyle(run.succeeded ? MacDesignColor.success : MacDesignColor.warning)
                                         Text(run.finishedAt, style: .relative)
                                             .foregroundStyle(.secondary)
                                         Text(run.detail)

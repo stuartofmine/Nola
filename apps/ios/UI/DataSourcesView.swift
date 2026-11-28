@@ -776,7 +776,7 @@ private struct DataSourceCapabilityIntro: View {
                     .foregroundStyle(.teal)
                     .frame(width: 34, height: 34)
                     .background(
-                        Color.teal.opacity(0.09),
+                        DesignTokens.successColor.opacity(0.09),
                         in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                     )
                 VStack(alignment: .leading, spacing: 2) {
@@ -924,7 +924,7 @@ struct EnhancedDataSourceRow: View {
 
                 Label(policy.displayName, systemImage: policy.systemImageName)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(policy == .blocked ? Color.red : color)
+                    .foregroundStyle(policy == .blocked ? DesignTokens.dangerColor : color)
                     .lineLimit(1)
                 
                 Text(state.detailText)
@@ -1032,7 +1032,7 @@ private struct DataSourceAccessGuide: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.green)
                         .frame(width: 28, height: 28)
-                        .background(Color.green.opacity(0.09), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(DesignTokens.successColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(L10n.homeDataSourceLocalStorageLabel)
                             .font(.subheadline.weight(.semibold))
@@ -1110,7 +1110,7 @@ private struct InlineURLSourcesList: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 11)
-                    .background(Color.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .background(DesignTokens.dangerColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .padding(.bottom, 10)
@@ -1371,10 +1371,10 @@ private struct DataSourceUsageTimeline: View {
                 HStack(alignment: .top, spacing: 11) {
                     Image(systemName: record.disclosedToCloud == true ? "cloud.fill" : "arrow.turn.down.right")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(record.disclosedToCloud == true ? Color.blue : Color.green)
+                        .foregroundStyle(record.disclosedToCloud == true ? DesignTokens.infoColor : DesignTokens.successColor)
                         .frame(width: 28, height: 28)
                         .background(
-                            (record.disclosedToCloud == true ? Color.blue : Color.green).opacity(0.09),
+                            (record.disclosedToCloud == true ? DesignTokens.infoColor : DesignTokens.successColor).opacity(0.09),
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                         )
 
@@ -1390,7 +1390,7 @@ private struct DataSourceUsageTimeline: View {
                         .foregroundStyle(.secondary)
                         Text(disclosureText(record.disclosedToCloud))
                             .font(.caption2.weight(.medium))
-                            .foregroundStyle(record.disclosedToCloud == true ? Color.blue : Color.secondary)
+                            .foregroundStyle(record.disclosedToCloud == true ? DesignTokens.infoColor : Color.secondary)
                     }
                     Spacer(minLength: 0)
                 }
@@ -1467,7 +1467,7 @@ struct HealthDataSourceRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Label(policy.displayName, systemImage: policy.systemImageName)
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(policy == .blocked ? Color.red : Color.red.opacity(0.88))
+                    .foregroundStyle(policy == .blocked ? DesignTokens.dangerColor : DesignTokens.dangerColor.opacity(0.88))
                     .lineLimit(1)
             }
 

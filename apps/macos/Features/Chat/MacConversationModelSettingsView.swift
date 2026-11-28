@@ -223,7 +223,7 @@ struct MacConversationModelSettingsView: View {
                             invalidNumericFields.insert("Seed")
                         }
                     }))
-                    .foregroundStyle(invalidNumericFields.contains("Seed") ? Color.red : Color.primary)
+                    .foregroundStyle(invalidNumericFields.contains("Seed") ? MacDesignColor.danger : Color.primary)
                     if invalidNumericFields.contains("Seed") {
                         Label(String(localized: "Enter a valid whole number."), systemImage: "exclamationmark.circle")
                             .font(.caption).foregroundStyle(.red)
@@ -326,7 +326,7 @@ struct MacConversationModelSettingsView: View {
                     invalidNumericFields.insert(title)
                 }
             }))
-                .foregroundStyle(invalidNumericFields.contains(title) ? Color.red : Color.primary)
+                .foregroundStyle(invalidNumericFields.contains(title) ? MacDesignColor.danger : Color.primary)
                 .frame(width: 110).disabled(value.wrappedValue == nil)
                 .help("\(range.lowerBound)–\(range.upperBound)")
           }
@@ -357,7 +357,7 @@ struct MacConversationModelSettingsView: View {
                     invalidNumericFields.insert(title)
                 }
             }))
-                .foregroundStyle(invalidNumericFields.contains(title) ? Color.red : Color.primary)
+                .foregroundStyle(invalidNumericFields.contains(title) ? MacDesignColor.danger : Color.primary)
                 .frame(width: 110).disabled(value.wrappedValue == nil)
                 .help("\(range.lowerBound)–\(range.upperBound)")
           }

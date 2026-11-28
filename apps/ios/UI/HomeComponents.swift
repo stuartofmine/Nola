@@ -714,11 +714,11 @@ private enum HomeTodayBySourceGrouping {
         case .url:
             return ("link", DesignTokens.primaryColor)
         case .calendar:
-            return ("calendar", Color.blue)
+            return ("calendar", DesignTokens.infoColor)
         case .reminder:
-            return ("checklist", Color.orange)
+            return ("checklist", DesignTokens.warningColor)
         case .health:
-            return ("heart.text.square", Color.pink)
+            return ("heart.text.square", DesignTokens.dangerColor)
         case .manual:
             return ("square.and.pencil", Color.secondary)
         }

@@ -128,41 +128,45 @@ enum MacDesignTokens {
     /// Native macOS chrome continues binding semantic Asset Catalog entries through `MacDesignColor`.
     enum Palette {
         enum Light {
-            static let canvas: UInt32 = 0xFAFAFA
+            static let canvas: UInt32 = 0xFAFAFB
             static let surface: UInt32 = 0xFFFFFF
-            static let surfaceSubtle: UInt32 = 0xF2F2F4
+            static let surfaceSubtle: UInt32 = 0xF3F3F6
             static let surfaceElevated: UInt32 = 0xFFFFFF
+            static let userBubble: UInt32 = 0xEEF0F5
+            static let userBubbleBorder: UInt32 = 0xE0E3EC
             static let ink: UInt32 = 0x111113
             static let inkSecondary: UInt32 = 0x52525B
             static let inkMuted: UInt32 = 0x63636E
-            static let border: UInt32 = 0xE4E4E7
+            static let border: UInt32 = 0xE4E4E9
             static let outline: UInt32 = 0x71717A
             static let accent: UInt32 = 0x18181B
             static let onAccent: UInt32 = 0xFFFFFF
-            static let accentSubtle: UInt32 = 0xEBEBEF
-            static let success: UInt32 = 0x147537
-            static let warning: UInt32 = 0x925605
-            static let danger: UInt32 = 0xC81E1E
-            static let info: UInt32 = 0x2563EB
+            static let accentSubtle: UInt32 = 0xEBEBF0
+            static let success: UInt32 = 0x166E43
+            static let warning: UInt32 = 0x94540A
+            static let danger: UInt32 = 0xB82525
+            static let info: UInt32 = 0x2D5DA8
         }
 
         enum Dark {
-            static let canvas: UInt32 = 0x0b0b0c
-            static let surface: UInt32 = 0x131315
-            static let surfaceSubtle: UInt32 = 0x1a1a1d
-            static let surfaceElevated: UInt32 = 0x242428
+            static let canvas: UInt32 = 0x0B0B0D
+            static let surface: UInt32 = 0x141418
+            static let surfaceSubtle: UInt32 = 0x19191F
+            static let surfaceElevated: UInt32 = 0x222229
+            static let userBubble: UInt32 = 0x1C1D24
+            static let userBubbleBorder: UInt32 = 0x2D2E38
             static let ink: UInt32 = 0xF5F5F7
             static let inkSecondary: UInt32 = 0xA1A1AA
-            static let inkMuted: UInt32 = 0x8E8E93
-            static let border: UInt32 = 0x26262a
-            static let outline: UInt32 = 0x7a7a82
+            static let inkMuted: UInt32 = 0x8E8E98
+            static let border: UInt32 = 0x27272E
+            static let outline: UInt32 = 0x7C7C87
             static let accent: UInt32 = 0xF5F5F7
-            static let onAccent: UInt32 = 0x0B0B0C
-            static let accentSubtle: UInt32 = 0x202024
-            static let success: UInt32 = 0x5CD68D
-            static let warning: UInt32 = 0xF0B85A
-            static let danger: UInt32 = 0xF28080
-            static let info: UInt32 = 0x78B4F8
+            static let onAccent: UInt32 = 0x0B0B0D
+            static let accentSubtle: UInt32 = 0x202027
+            static let success: UInt32 = 0x58C98A
+            static let warning: UInt32 = 0xE6B25E
+            static let danger: UInt32 = 0xEB7A7A
+            static let info: UInt32 = 0x7BAEE8
         }
 
         static func fallbackNSColor(light: UInt32, dark: UInt32) -> NSColor {
@@ -330,6 +334,14 @@ enum MacDesignColor {
         light: MacDesignTokens.Palette.Light.surfaceSubtle,
         dark: MacDesignTokens.Palette.Dark.surface
     ).opacity(0.72)
+    static let userBubble = MacDesignTokens.Palette.fallbackColor(
+        light: MacDesignTokens.Palette.Light.userBubble,
+        dark: MacDesignTokens.Palette.Dark.userBubble
+    )
+    static let userBubbleBorder = MacDesignTokens.Palette.fallbackColor(
+        light: MacDesignTokens.Palette.Light.userBubbleBorder,
+        dark: MacDesignTokens.Palette.Dark.userBubbleBorder
+    )
     static let panel = Color("NolaSurface")
     static let hover = Color("NolaControlHover")
     static let pressed = Color("NolaControlPressed")
@@ -342,11 +354,11 @@ enum MacDesignColor {
         light: MacDesignTokens.Palette.Light.info,
         dark: MacDesignTokens.Palette.Dark.info
     )
-    static let switchTrackOn = MacDesignTokens.Palette.fallbackColor(light: 0x147537, dark: 0x5CD68D)
-    static let switchTrackOnHover = MacDesignTokens.Palette.fallbackColor(light: 0x1D5E3B, dark: 0x4CC67D)
-    static let switchTrackOff = MacDesignTokens.Palette.fallbackColor(light: 0xE4E4E7, dark: 0x2E2E33)
-    static let switchTrackOffHover = MacDesignTokens.Palette.fallbackColor(light: 0xD4D4D8, dark: 0x3A3A40)
-    static let switchBorderOff = MacDesignTokens.Palette.fallbackColor(light: 0xC4C4CA, dark: 0x48484F)
+    static let switchTrackOn = MacDesignTokens.Palette.fallbackColor(light: 0x166E43, dark: 0x58C98A)
+    static let switchTrackOnHover = MacDesignTokens.Palette.fallbackColor(light: 0x125A36, dark: 0x49B67A)
+    static let switchTrackOff = MacDesignTokens.Palette.fallbackColor(light: 0xE4E4E9, dark: 0x2E2E35)
+    static let switchTrackOffHover = MacDesignTokens.Palette.fallbackColor(light: 0xD4D4DC, dark: 0x3A3A43)
+    static let switchBorderOff = MacDesignTokens.Palette.fallbackColor(light: 0xC4C4CC, dark: 0x484852)
 }
 
 private struct MacGlobalWorkspaceChromeKey: EnvironmentKey {

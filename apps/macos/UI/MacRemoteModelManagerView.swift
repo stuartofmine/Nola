@@ -437,7 +437,7 @@ struct MacRemoteModelManagerView: View {
             Button { showsFeedback.toggle() } label: {
                 Label(feedbackTitle ?? "", systemImage: feedbackIsError ? "exclamationmark.circle" : "info.circle")
                     .font(.caption).lineLimit(1)
-                    .foregroundStyle(feedbackIsError ? Color.orange : Color.secondary)
+                    .foregroundStyle(feedbackIsError ? MacDesignColor.warning : Color.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
@@ -1260,7 +1260,7 @@ struct MacRemoteModelManagerView: View {
                         ? "bubble.left" : "exclamationmark.circle")
                         .font(.caption)
                         .foregroundStyle(model.wrappedValue.hasExecutionCapabilityDeclaration
-                            ? Color.secondary : Color.orange)
+                            ? Color.secondary : MacDesignColor.warning)
                     if !model.wrappedValue.hasExecutionCapabilityDeclaration {
                         Button(String(localized: "Review capabilities", table: "ModelCenter")) {
                             detailSection = .advanced
@@ -2423,7 +2423,7 @@ struct MacAddRemoteModelSheet: View {
                     invalidNumericFields.remove(title)
                 } else { invalidNumericFields.insert(title) }
             }))
-                .foregroundStyle(invalidNumericFields.contains(title) ? Color.red : Color.primary)
+                .foregroundStyle(invalidNumericFields.contains(title) ? MacDesignColor.danger : Color.primary)
                 .textFieldStyle(.roundedBorder)
                 .labelsHidden()
                 .multilineTextAlignment(.trailing)

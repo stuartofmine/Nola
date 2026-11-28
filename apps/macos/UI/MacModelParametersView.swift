@@ -64,7 +64,7 @@ struct MacModelParameterDraftForm: View {
                                 draft.invalidFields.remove("seed")
                             } else { draft.invalidFields.insert("seed") }
                         }))
-                    .foregroundStyle(draft.invalidFields.contains("seed") ? Color.red : Color.primary)
+                    .foregroundStyle(draft.invalidFields.contains("seed") ? MacDesignColor.danger : Color.primary)
                     .frame(width: 140)
                 }
                 Text(String(localized: "mac.model_parameters.custom_prompt")).font(.headline).gridCellColumns(2)
@@ -142,7 +142,7 @@ struct MacModelParameterDraftForm: View {
             TextField(title, text: Binding(
                 get: { draft.text[key] ?? String(draft.parameters[keyPath: path]) },
                 set: { draft.update($0, field: key, integer: path, range: range) }))
-            .foregroundStyle(draft.invalidFields.contains(key) ? Color.red : Color.primary)
+            .foregroundStyle(draft.invalidFields.contains(key) ? MacDesignColor.danger : Color.primary)
             .frame(width: 140).monospacedDigit()
             .accessibilityIdentifier("model-parameter-" + key)
             .help("\(range.lowerBound)–\(range.upperBound)")
@@ -155,7 +155,7 @@ struct MacModelParameterDraftForm: View {
             TextField(title, text: Binding(
                 get: { draft.text[key] ?? String(draft.parameters[keyPath: path]) },
                 set: { draft.update($0, field: key, decimal: path, range: range) }))
-            .foregroundStyle(draft.invalidFields.contains(key) ? Color.red : Color.primary)
+            .foregroundStyle(draft.invalidFields.contains(key) ? MacDesignColor.danger : Color.primary)
             .frame(width: 140).monospacedDigit()
             .accessibilityIdentifier("model-parameter-" + key)
             .help("\(range.lowerBound)–\(range.upperBound)")
@@ -481,7 +481,7 @@ struct MacModelParametersView: View {
         HStack(spacing: 13) {
             MacIconTile(
                 symbol: route.isLocal ? "cpu.fill" : "cloud.fill",
-                tint: route.isLocal ? Color.green : MacDesignColor.brand,
+                tint: route.isLocal ? MacDesignColor.success : MacDesignColor.brand,
                 size: MacDesignTokens.Control.featureIcon
             )
             VStack(alignment: .leading, spacing: 3) {
@@ -707,7 +707,7 @@ struct MacModelParametersView: View {
                     invalidNumericFields.remove(title)
                 } else { invalidNumericFields.insert(title) }
             }))
-                .foregroundStyle(invalidNumericFields.contains(title) ? Color.red : Color.primary)
+                .foregroundStyle(invalidNumericFields.contains(title) ? MacDesignColor.danger : Color.primary)
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
@@ -730,7 +730,7 @@ struct MacModelParametersView: View {
                     invalidNumericFields.remove(title)
                 } else { invalidNumericFields.insert(title) }
             }))
-                .foregroundStyle(invalidNumericFields.contains(title) ? Color.red : Color.primary)
+                .foregroundStyle(invalidNumericFields.contains(title) ? MacDesignColor.danger : Color.primary)
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()

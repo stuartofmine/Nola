@@ -74,7 +74,7 @@ struct ModelTestView: View {
 
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(useLocal ? Color.green : Color.blue)
+                            .fill(useLocal ? DesignTokens.successColor : DesignTokens.infoColor)
                             .frame(width: 8, height: 8)
                         Text(useLocal ? L10n.modelTestLocalLabel : L10n.modelTestCloudLabel)
                             .font(.caption)

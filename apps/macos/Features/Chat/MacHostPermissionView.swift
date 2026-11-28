@@ -87,7 +87,7 @@ struct MacHostPermissionCard: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.orange)
                     .frame(width: 26, height: 26)
-                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .background(MacDesignColor.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .accessibilityHidden(true)
                 HStack(spacing: 8) {
                     Text(displayName)

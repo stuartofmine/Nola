@@ -28,7 +28,7 @@ struct NotificationIconView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 4)
                         .frame(minWidth: 16, minHeight: 16)
-                        .background(Color.red, in: Capsule())
+                        .background(DesignTokens.dangerColor, in: Capsule())
                         .offset(x: 9, y: -8)
                         .accessibilityLabel(Text(NSLocalizedString("notifications.unread.label", value: "未读通知", comment: "Unread notifications indicator label")))
                 }

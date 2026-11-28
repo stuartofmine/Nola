@@ -101,7 +101,7 @@ struct MacMedicationSearchView: View {
                             .font(.system(size: 21, weight: .medium))
                             .foregroundStyle(.green)
                             .frame(width: 46, height: 46)
-                            .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                            .background(MacDesignColor.success.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
                         VStack(alignment: .leading, spacing: 4) {
                             Text(result.name)
                                 .font(.system(size: 24, weight: .semibold, design: .rounded))

@@ -730,10 +730,10 @@ struct ChatComposer<ModelControl: View>: View {
                             }
                             .shadow(
                                 color: focus.wrappedValue
-                                    ? DesignTokens.infoColor.opacity(colorScheme == .dark ? 0.18 : 0.12)
-                                    : Color.black.opacity(colorScheme == .dark ? 0.34 : 0.06),
-                                radius: focus.wrappedValue ? 10 : (colorScheme == .dark ? 14 : 8),
-                                y: focus.wrappedValue ? 2 : (colorScheme == .dark ? 5 : 2)
+                                    ? Color.black.opacity(colorScheme == .dark ? 0.44 : 0.08)
+                                    : Color.black.opacity(colorScheme == .dark ? 0.34 : 0.05),
+                                radius: focus.wrappedValue ? (colorScheme == .dark ? 16 : 12) : (colorScheme == .dark ? 14 : 8),
+                                y: focus.wrappedValue ? (colorScheme == .dark ? 6 : 3) : (colorScheme == .dark ? 5 : 2)
                             )
                             .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: focus.wrappedValue)
                     )
@@ -904,7 +904,7 @@ struct ChatComposer<ModelControl: View>: View {
 
     private var composerBorderColor: Color {
         if focus.wrappedValue {
-            return DesignTokens.infoColor.opacity(colorScheme == .dark ? 0.60 : 0.55)
+            return DesignTokens.focusBorderColor(for: colorScheme)
         }
         return DesignTokens.hairlineBorderColor(for: colorScheme)
     }
