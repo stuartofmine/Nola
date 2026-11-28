@@ -93,17 +93,17 @@ internal fun ActivityScreen(onOpenConversation: (String) -> Unit, onOpenPlans: (
                     value = searchDraft, onValueChange = { searchDraft = it },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                     placeholder = { Text(stringResource(R.string.activity_search_title), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = { Icon(painterResource(R.drawable.nola_search), null, Modifier.size(20.dp)) },
+                    leadingIcon = { Icon(painterResource(R.drawable.nola_search), null, Modifier.size(18.dp)) },
                     trailingIcon = if (searchDraft.isNotEmpty()) { {
                         IconButton(onClick = { searchDraft = ""; search = "" }) {
                             Icon(Icons.Filled.Close, stringResource(R.string.notifications_clear_search))
                         }
                     } } else null,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        unfocusedBorderColor = Color.Transparent,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedBorderColor = NolaColors.hairlineBorder,
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
                     ),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),

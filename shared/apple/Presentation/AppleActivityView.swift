@@ -54,6 +54,7 @@ final class AppleActivityDetailReader {
 }
 
 struct AppleActivityView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let load: @MainActor (AppleActivityQuery) async throws -> AppleActivityPage
     let detail: @MainActor (AppleActivityEntry) async throws -> AppleActivityDetail?
     let openSource: (String) -> Void
@@ -99,8 +100,17 @@ struct AppleActivityView: View {
                     sourceButton("conversation", title: Text("activity.conversation"))
                     sourceButton("agent", title: Text("activity.agent"))
                     sourceButton("automation", title: Text("activity.plan"))
-                }.padding(2).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-                    .accessibilityElement(children: .contain).accessibilityLabel(Text("activity.source"))
+                }
+                .padding(3)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.045))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08), lineWidth: 0.75)
+                        }
+                )
+                .accessibilityElement(children: .contain).accessibilityLabel(Text("activity.source"))
                 ViewThatFits(in: .horizontal) {
                     HStack {
                         snapshotCount.fixedSize()
@@ -112,7 +122,7 @@ struct AppleActivityView: View {
                         attentionToggle
                     }
                 }.font(.subheadline)
-            }.padding()
+            }.padding(.horizontal).padding(.top, 12).padding(.bottom, 8)
             Text("activity.localScope").font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal)
@@ -157,7 +167,11 @@ struct AppleActivityView: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(minHeight: 44)
-                .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: 12))
+                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                }
                 #endif
                 Button { requestReload(more: false) } label: {
                     Label("activity.refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
@@ -165,6 +179,14 @@ struct AppleActivityView: View {
                 }
                 #if os(macOS)
                 .macToolbarIcon()
+                #else
+                .buttonStyle(.plain)
+                .foregroundStyle(DesignTokens.secondaryContentColor)
+                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                }
                 #endif
                 .disabled(busy).help(Text("activity.refresh"))
                     .accessibilityIdentifier("activity.refresh")
@@ -185,19 +207,39 @@ struct AppleActivityView: View {
                 }
                 ForEach(displayEntries) { entry in
                     Button { if let openDetail { openDetail(entry) } else { selected = entry } } label: {
-                        VStack(alignment: .leading, spacing: 5) {
+                        VStack(alignment: .leading, spacing: 6) {
                             Text(entry.title.isEmpty ? String(localized: "chat.conversation.default_title") : entry.title)
-                                .foregroundStyle(.primary).lineLimit(2)
-                            HStack {
-                                Text(LocalizedStringKey(entry.source == "agent" ? "activity.agent" : entry.source == "automation" ? "activity.plan" : "activity.conversation"))
-                                Text("·").accessibilityHidden(true)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                            HStack(spacing: 6) {
                                 Text(LocalizedStringKey("activity.status." + entry.status))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(statusTint(for: entry.status))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(statusTint(for: entry.status).opacity(0.12), in: Capsule())
+                                Text(LocalizedStringKey(entry.source == "agent" ? "activity.agent" : entry.source == "automation" ? "activity.plan" : "activity.conversation"))
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: Capsule())
                                 Spacer()
                                 Text(entry.date, format: .dateTime.month().day().hour().minute())
-                            }.font(.caption).foregroundStyle(.secondary)
-                            if entry.needs_response { Text("workspace.today.waiting").font(.caption) }
-                        }.frame(maxWidth: .infinity, minHeight: actionSize, alignment: .leading).padding(.vertical, 4)
-                            .contentShape(Rectangle())
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            if entry.needs_response {
+                                Text("workspace.today.waiting")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color("NolaWarning"))
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: actionSize, alignment: .leading)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                     }.buttonStyle(.plain).listRowBackground(Color.clear)
                         .accessibilityIdentifier("activity.run.\(entry.run_id)")
                 }
@@ -243,6 +285,15 @@ struct AppleActivityView: View {
             activeRequestKey = nil; busy = false
         }
     }
+    private func statusTint(for status: String) -> Color {
+        switch status {
+        case "completed": return Color("NolaSuccess")
+        case "failed": return Color("NolaDanger")
+        case "running", "in_progress": return Color("AccentColor")
+        case "waiting", "pending": return Color("NolaWarning")
+        default: return .secondary
+        }
+    }
     @ViewBuilder private var snapshotCount: some View {
         if !waitingForCurrentQuery && !entries.isEmpty {
             HStack(spacing: 4) {
@@ -252,13 +303,27 @@ struct AppleActivityView: View {
         }
     }
     private func sourceButton(_ value: String, title: Text) -> some View {
-        Button { source = value } label: {
-            title.font(.callout).frame(maxWidth: .infinity, minHeight: actionSize)
-                .background(source == value ? Color.primary.opacity(0.08) : .clear,
-                    in: RoundedRectangle(cornerRadius: 6))
+        let isSelected = source == value
+        return Button { source = value } label: {
+            title
+                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity, minHeight: max(36, actionSize - 6))
+                .background {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.11) : Color("NolaSurface"))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08), lineWidth: 0.5)
+                            }
+                    }
+                }
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(.primary)
-            .accessibilityAddTraits(source == value ? .isSelected : [])
+        }.buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityIdentifier("activity.source." + value)
             .help(title)
     }
@@ -277,7 +342,7 @@ struct AppleActivityView: View {
         #else
         Toggle("workspace.today.needsResponse", isOn: $attention)
             .toggleStyle(.switch)
-            .tint(Color(red: 0x23 / 255.0, green: 0x70 / 255.0, blue: 0x47 / 255.0))
+            .tint(DesignTokens.actionColor)
         #endif
     }
 

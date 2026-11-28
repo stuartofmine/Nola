@@ -151,23 +151,10 @@ struct ChatBubble: View {
             if message.role == .user {
                 userMessage
             } else {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     if assistantBubbleFill == nil {
-                        HStack(spacing: 8) {
-                            Text(verbatim: "n")
-                                .font(.system(size: max(12.5, monogramFontSize), weight: .semibold, design: .rounded))
-                                .foregroundStyle(DesignTokens.contentColor)
-                                .frame(width: max(22, monogramSize), height: max(22, monogramSize))
-                                .background(DesignTokens.accentSubtleColor, in: Circle())
-                                .overlay(
-                                    Circle()
-                                        .stroke(Color.primary.opacity(colorScheme == .dark ? 0.24 : 0.18), lineWidth: 0.75)
-                                )
-                            Text(verbatim: "Nola")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(DesignTokens.contentColor)
-                        }
-                        .accessibilityHidden(true)
+                        AppleConversationSignature()
+                            .accessibilityHidden(true)
                     }
                     assistantMessage
                     if !displayedSourceReferences.isEmpty {
@@ -346,10 +333,10 @@ struct ChatBubble: View {
                 }
                 if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let bubbleShape = UnevenRoundedRectangle(
-                        topLeadingRadius: 18,
-                        bottomLeadingRadius: 18,
-                        bottomTrailingRadius: 6,
-                        topTrailingRadius: 18,
+                        topLeadingRadius: 16,
+                        bottomLeadingRadius: 16,
+                        bottomTrailingRadius: 16,
+                        topTrailingRadius: 5,
                         style: .continuous
                     )
                     ExpertMentionText(text: message.content, mentions: message.expertMentions)
@@ -359,16 +346,21 @@ struct ChatBubble: View {
                         .multilineTextAlignment(.leading)
                         .textSelection(.enabled)
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 11)
                         .background(
                             bubbleShape
-                                .fill(DesignTokens.accentSubtleColor)
+                                .fill(DesignTokens.elevatedColor)
                                 .overlay {
                                     bubbleShape.strokeBorder(
-                                        DesignTokens.hairlineBorderColor(for: colorScheme),
+                                        Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.08),
                                         lineWidth: 0.75
                                     )
                                 }
+                                .shadow(
+                                    color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.04),
+                                    radius: 4,
+                                    y: 1
+                                )
                         )
                         .opacity(message.includeInContext ? 1 : 0.82)
                         .contentShape(bubbleShape)

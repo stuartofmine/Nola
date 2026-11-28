@@ -90,6 +90,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -378,9 +379,9 @@ internal fun SettingsContent(
             }
             MobileSettingsGroup(R.string.settings_group_connections) {
                 IMSettingsRow(R.drawable.nola_models, R.string.models_title, onOpenModels)
-                HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 34.dp))
+                HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
                 IMSettingsRow(R.drawable.nola_person, R.string.chat_experts, onOpenExperts)
-                HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 34.dp))
+                HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
                 IMSettingsRow(R.drawable.nola_execution, R.string.settings_capabilities, onOpenIntelligence)
             }
             MobileSettingsGroup(R.string.settings_group_security) {
@@ -623,23 +624,33 @@ private fun SettingsDetailHeader(section: String, onBack: () -> Unit) {
 @Composable
 private fun MobileSettingsGroup(label: Int, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        Text(stringResource(label), style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
-        content()
+        Text(
+            stringResource(label).uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .nolaSurface(radius = 14.dp, fill = MaterialTheme.colorScheme.surface)
+        ) {
+            content()
+        }
     }
 }
 
 @Composable
 private fun IMSettingsRow(icon: Int, label: Int, onClick: () -> Unit) {
     IMSettingsRowContainer(label = label, onClick = onClick) {
-        Icon(painterResource(icon), null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+        Icon(painterResource(icon), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
     }
 }
 
 @Composable
 private fun IMSettingsRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Int, onClick: () -> Unit) {
     IMSettingsRowContainer(label = label, onClick = onClick) {
-        Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+        Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
     }
 }
 
@@ -648,20 +659,27 @@ private fun IMSettingsRowContainer(label: Int, onClick: () -> Unit, iconContent:
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .heightIn(min = 56.dp)
-            .padding(horizontal = 4.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        iconContent()
-        Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(NolaColors.rowFill),
+            contentAlignment = Alignment.Center
+        ) {
+            iconContent()
+        }
+        Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         Icon(
             painterResource(R.drawable.nola_chevron),
             contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
+            modifier = Modifier.size(14.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
         )
     }
 }

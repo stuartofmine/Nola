@@ -74,12 +74,23 @@ struct ModelsView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
+            HStack(spacing: 3) {
                 sourceTabButton(0, title: NSLocalizedString("model.setup.service", value: "Service address", comment: "Service address tab"))
                 sourceTabButton(1, title: NSLocalizedString("model.center.local_models", value: "Local models", comment: "Local models"))
                 sourceTabButton(2, title: NSLocalizedString("model.center.host_models", value: "Host", comment: "Host"))
             }
-            .padding(.horizontal, 20).padding(.vertical, 8)
+            .padding(3)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(DesignTokens.rowFillColor)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                    }
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
             .overlay(alignment: .bottom) {
                 Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5)
             }
@@ -148,18 +159,29 @@ struct ModelsView: View {
     }
 
     private func sourceTabButton(_ value: Int, title: String) -> some View {
-        Button { withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { sourceTab = value } } label: {
-            Text(title).font(.subheadline.weight(sourceTab == value ? .semibold : .regular))
-                .foregroundStyle(sourceTab == value ? DesignTokens.primaryColor : DesignTokens.secondaryContentColor)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
-                .overlay(alignment: .bottom) {
-                    if sourceTab == value { Capsule().fill(DesignTokens.actionColor).frame(height: 2) }
+        let isSelected = sourceTab == value
+        return Button { withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { sourceTab = value } } label: {
+            Text(title)
+                .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity, minHeight: 38)
+                .background {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.11) : DesignTokens.surfaceColor)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                    .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : DesignTokens.borderColor, lineWidth: 0.5)
+                            }
+                    }
                 }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("model.setup.source.\(value)")
-        .accessibilityAddTraits(sourceTab == value ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var apiContent: some View {

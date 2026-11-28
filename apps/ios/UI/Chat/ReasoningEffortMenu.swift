@@ -12,6 +12,7 @@ nonisolated enum ReasoningEffortPresentation {
 }
 
 struct ReasoningEffortMenu: View {
+    @Environment(\.colorScheme) private var colorScheme
     let efforts: [String]
     let preference: String
     var disabled = false
@@ -31,12 +32,24 @@ struct ReasoningEffortMenu: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "brain").font(.caption)
+                    Image(systemName: "brain").font(.system(size: 11, weight: .medium))
                     Text(ReasoningEffortPresentation.label(preference)).lineLimit(1)
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                 }
-                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(preference == "automatic" ? DesignTokens.secondaryContentColor : DesignTokens.contentColor)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.06) : DesignTokens.rowFillColor)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                        }
+                )
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain).disabled(disabled)
             .accessibilityLabel(ReasoningEffortPresentation.title)

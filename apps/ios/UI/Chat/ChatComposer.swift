@@ -713,7 +713,7 @@ struct ChatComposer<ModelControl: View>: View {
                         messageEditor
                             .padding(.horizontal, 12)
                             .padding(.top, 4)
-                        HStack(spacing: 0) {
+                        HStack(spacing: 4) {
                             attachmentButton
                             modelControl
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -722,20 +722,38 @@ struct ChatComposer<ModelControl: View>: View {
                     }
                     .padding(6)
                     .background(
-                        NolaSurfaceBackground(fill: DesignTokens.surfaceColor,
-                                              border: composerBorderColor,
-                                              cornerRadius: 25, raised: false)
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(DesignTokens.surfaceColor)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .strokeBorder(composerBorderColor, lineWidth: focus.wrappedValue ? 1.25 : 0.75)
+                            }
+                            .shadow(
+                                color: focus.wrappedValue
+                                    ? DesignTokens.infoColor.opacity(colorScheme == .dark ? 0.18 : 0.12)
+                                    : Color.black.opacity(colorScheme == .dark ? 0.34 : 0.06),
+                                radius: focus.wrappedValue ? 10 : (colorScheme == .dark ? 14 : 8),
+                                y: focus.wrappedValue ? 2 : (colorScheme == .dark ? 5 : 2)
+                            )
                             .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: focus.wrappedValue)
                     )
                 } else {
-                    HStack(alignment: .bottom, spacing: 3) {
+                    HStack(alignment: .bottom, spacing: 4) {
                         attachmentButton
                         messageEditor
                             .padding(.horizontal, 14)
                             .background(
-                                NolaSurfaceBackground(fill: DesignTokens.surfaceColor,
-                                                      border: composerBorderColor,
-                                                      cornerRadius: 22, raised: false)
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(DesignTokens.surfaceColor)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .strokeBorder(composerBorderColor, lineWidth: focus.wrappedValue ? 1.25 : 0.75)
+                                    }
+                                    .shadow(
+                                        color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.05),
+                                        radius: colorScheme == .dark ? 10 : 6,
+                                        y: 2
+                                    )
                                     .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: focus.wrappedValue)
                             )
                         sendButton
@@ -947,10 +965,14 @@ struct ChatComposer<ModelControl: View>: View {
                 } else {
                     Image("nola-plus")
                         .renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 20, height: 20)
-                        .foregroundColor(.primary)
+                        .frame(width: 17, height: 17)
+                        .foregroundColor(.secondary)
                 }
             }
+            .frame(width: 34, height: 34)
+            .background(
+                Circle().fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.primary.opacity(0.055))
+            )
             .frame(width: composerButtonSize, height: composerButtonSize)
         }
         .buttonStyle(NolaPressableButtonStyle())

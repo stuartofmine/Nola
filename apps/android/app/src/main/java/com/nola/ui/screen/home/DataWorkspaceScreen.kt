@@ -124,6 +124,7 @@ import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
 import com.nola.ui.components.rememberReduceMotionEnabled
+import com.nola.ui.theme.nolaSurface
 import java.text.NumberFormat
 import java.time.Instant
 
@@ -185,34 +186,47 @@ internal fun InformationOverview(onOpen: (Int) -> Unit) {
     LazyColumn(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
         .testTag("information.overview"),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = nolaPageGutter(), end = nolaPageGutter(), bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             NolaRootPageTitle(stringResource(R.string.tab_information))
         }
-        items(sections, key = { it.first }) { (page, label) ->
-            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surface)
-                .clickable(role = Role.Button) { onOpen(page) }
-                .testTag("information.category.$page")
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(36.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp)),
-                    contentAlignment = Alignment.Center) {
-                    Icon(painterResource(when (page) {
-                        4 -> R.drawable.nola_file
-                        0 -> R.drawable.nola_folder
-                        1 -> R.drawable.nola_person
-                        2 -> R.drawable.nola_calendar
-                        else -> R.drawable.nola_clock
-                    }), contentDescription = null, modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .nolaSurface(radius = 14.dp, fill = MaterialTheme.colorScheme.surface)
+            ) {
+                sections.forEachIndexed { index, (page, label) ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 58.dp)
+                        .clickable(role = Role.Button) { onOpen(page) }
+                        .testTag("information.category.$page")
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(Modifier.size(34.dp).background(com.nola.ui.components.NolaColors.rowFill, RoundedCornerShape(8.dp)),
+                            contentAlignment = Alignment.Center) {
+                            Icon(painterResource(when (page) {
+                                4 -> R.drawable.nola_file
+                                0 -> R.drawable.nola_folder
+                                1 -> R.drawable.nola_person
+                                2 -> R.drawable.nola_calendar
+                                else -> R.drawable.nola_clock
+                            }), contentDescription = null, modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.primary)
+                        }
+                        Text(stringResource(label), Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium))
+                        Icon(painterResource(R.drawable.nola_chevron), contentDescription = null, modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f))
+                    }
+                    if (index != sections.lastIndex) {
+                        HorizontalDivider(
+                            color = com.nola.ui.components.NolaColors.hairlineBorder,
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(start = 60.dp)
+                        )
+                    }
                 }
-                Text(stringResource(label), Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp, lineHeight = 24.sp))
-                Icon(painterResource(R.drawable.nola_chevron), contentDescription = null, modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
