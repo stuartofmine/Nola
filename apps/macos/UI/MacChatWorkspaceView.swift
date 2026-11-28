@@ -654,7 +654,7 @@ struct MacChatWorkspaceView: View {
     }
 
     private var configuredWorkspace: some View {
-        workspaceCanvas
+        AnyView(workspaceCanvas)
         .environment(\.expertMentionProfile, mentionProfile)
         .environment(\.macMessageEditAction, MacMessageEditAction(sourceAllowsEditing: canReadLocalConversationFiles, enabled: !model.isRunning && !roomWorkspace.hasUnsettledExpertWork(conversationID: model.selectedConversationID)) { conversation, message in
             Task { @MainActor in
@@ -836,7 +836,7 @@ struct MacChatWorkspaceView: View {
     }
 
     var body: some View {
-        configuredWorkspace
+        AnyView(configuredWorkspace)
         .focusedSceneValue(
             \.nolaMacCommandActions,
             MacCommandActions(
