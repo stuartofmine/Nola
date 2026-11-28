@@ -16,6 +16,7 @@ struct ChatEmptyStateCard: View {
     let onSuggestion: (String) -> Void
     let onPrimaryAction: () -> Void
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
 
     private var suggestions: [(String, String)] {
         [
@@ -27,11 +28,12 @@ struct ChatEmptyStateCard: View {
     }
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 22) {
             VStack(spacing: 8) {
                 Text(NSLocalizedString("chat.empty.greeting", value: "Where shall we start?", comment: "Chat empty greeting"))
-                    .font(.title2.weight(.semibold))
+                    .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(DesignTokens.contentColor)
+                    .multilineTextAlignment(.center)
 
                 if let emptyStateDescription {
                     Text(emptyStateDescription)
@@ -50,16 +52,33 @@ struct ChatEmptyStateCard: View {
                         ForEach(items, id: \.0) { item in
                             suggestionButton(item)
                             if item.0 != items.last?.0 {
-                                Divider().padding(.leading, 53)
+                                Rectangle()
+                                    .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 56)
                             }
                         }
                     }
-                    .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(
+                        NolaSurfaceBackground(
+                            fill: DesignTokens.surfaceColor,
+                            border: DesignTokens.hairlineBorderColor(for: colorScheme),
+                            cornerRadius: 14
+                        )
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 10)], spacing: 10) {
                         ForEach(items, id: \.0) { item in
                             suggestionButton(item)
-                                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .background(
+                                    NolaSurfaceBackground(
+                                        fill: DesignTokens.surfaceColor,
+                                        border: DesignTokens.hairlineBorderColor(for: colorScheme),
+                                        cornerRadius: 14
+                                    )
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                     }
                 }
@@ -92,9 +111,9 @@ struct ChatEmptyStateCard: View {
     private func suggestionButton(_ item: (String, String)) -> some View {
         Button { onSuggestion(item.1) } label: {
             suggestionLabel(icon: item.0, title: item.1)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(NolaPressableStyle())
@@ -103,7 +122,7 @@ struct ChatEmptyStateCard: View {
     @ViewBuilder
     private func suggestionLabel(icon: String, title: String) -> some View {
         if horizontalSizeClass == .compact {
-            HStack(spacing: 11) {
+            HStack(spacing: 12) {
                 suggestionIcon(icon)
                 suggestionText(title)
                 Spacer(minLength: 4)
@@ -121,6 +140,7 @@ struct ChatEmptyStateCard: View {
             .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(DesignTokens.primaryColor)
             .frame(width: 30, height: 30)
+            .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .accessibilityHidden(true)
     }
 

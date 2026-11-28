@@ -43,6 +43,7 @@ struct DesignTokens {
 
     // Both Apple clients align fallback surfaces with canonical Monochrome Obsidian & Porcelain tokens.
     static let backgroundColor = mobileColor(0xFAFAFA, 0x0b0b0c)
+    static let chromeColor = mobileColor(0xF2F2F4, 0x131315)
     static let surfaceColor = mobileColor(0xFFFFFF, 0x131315)
     static let cardBackgroundColor = surfaceColor
     static let elevatedColor = mobileColor(0xFFFFFF, 0x242428)
@@ -55,7 +56,7 @@ struct DesignTokens {
     static let separatorColor = mobileColor(0xE4E4E7, 0x26262a)
 
     static func hairlineBorderColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.09) : borderColor
+        colorScheme == .dark ? Color.white.opacity(0.10) : borderColor
     }
 
     static let overlayStrongOpacity = 0.18
@@ -335,18 +336,18 @@ struct NolaPageHeader: View {
         return layout {
             if let icon, !icon.isEmpty {
                 ZStack {
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
-                        .fill(tint.opacity(DesignTokens.overlayMediumOpacity))
-                        .frame(width: 42, height: 42)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(tint.opacity(0.09))
+                        .frame(width: 40, height: 40)
                     Image(systemName: icon)
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(tint)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(.title, design: .serif, weight: .semibold))
+                    .font(.system(.title2, design: .default, weight: .semibold))
                     .foregroundColor(DesignTokens.contentColor)
                     .fixedSize(horizontal: false, vertical: true)
                 if let subtitle, !subtitle.isEmpty {
@@ -382,7 +383,7 @@ struct NolaCard<Content: View>: View {
         .padding(DesignTokens.spacing_lg)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(NolaSurfaceBackground(fill: DesignTokens.surfaceColor, border: strokeColor,
-                                          cornerRadius: DesignTokens.radius_md))
+                                          cornerRadius: 14))
     }
 }
 

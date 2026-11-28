@@ -173,7 +173,7 @@ struct MainTabView: View {
     }
 
     private func bottomNavigation(selectedTab: NolaTab) -> some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 4) {
             ForEach([NolaTab.chat, .activity, .information, .settings], id: \.self) { tab in
                 let isSelected = selectedTab == tab
                 Button {
@@ -181,29 +181,34 @@ struct MainTabView: View {
                         selectedTabBinding.wrappedValue = tab
                     }
                 } label: {
-                    VStack(spacing: 2) {
+                    VStack(spacing: 3) {
                         Image(tab.icon).renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 21, height: 21)
-                            .frame(width: 44, height: 28)
-                            .background {
-                                if isSelected {
-                                    let pillFill = colorScheme == .dark ? Color.white.opacity(0.10) : DesignTokens.accentSubtleColor
-                                    if reduceMotion {
-                                        Capsule().fill(pillFill)
-                                    } else {
-                                        Capsule()
-                                            .fill(pillFill)
-                                            .matchedGeometryEffect(id: "main.tab.activePill", in: tabPillNamespace)
-                                    }
-                                }
-                            }
+                            .frame(width: 20, height: 20)
                         Text(tab.title)
-                            .font(.caption2.weight(isSelected ? .semibold : .regular))
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.85)
                     }
-                    .foregroundStyle(isSelected ? DesignTokens.actionColor : DesignTokens.secondaryContentColor)
+                    .foregroundStyle(isSelected ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
                     .frame(maxWidth: .infinity, minHeight: 50)
+                    .padding(.vertical, 3)
+                    .background {
+                        if isSelected {
+                            let pillFill = colorScheme == .dark ? Color.white.opacity(0.09) : DesignTokens.surfaceColor
+                            let pillStroke = colorScheme == .dark ? Color.white.opacity(0.11) : DesignTokens.borderColor
+                            let pill = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(pillFill)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(pillStroke, lineWidth: 0.75)
+                                }
+                            if reduceMotion {
+                                pill
+                            } else {
+                                pill.matchedGeometryEffect(id: "main.tab.activePill", in: tabPillNamespace)
+                            }
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
                 .accessibilityLabel(Text(tab.title))
@@ -212,9 +217,12 @@ struct MainTabView: View {
             }
         }
         .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: selectedTab)
-        .buttonStyle(.plain).padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 4)
-        .background(DesignTokens.backgroundColor.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) { Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5) }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+        .padding(.bottom, 5)
+        .background(DesignTokens.chromeColor.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) { Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.75) }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
     }

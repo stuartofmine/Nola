@@ -1103,8 +1103,8 @@ internal fun ChatScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.background)
-                .padding(horizontal = NolaSpacing.sm, vertical = 6.dp),
+                .background(NolaColors.chrome)
+                .padding(horizontal = NolaSpacing.sm, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             NolaIconButton(
@@ -1126,7 +1126,7 @@ internal fun ChatScreen(
             ) {
                 Text(
                     conversationTitle,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 20.sp),
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -1512,12 +1512,13 @@ internal fun ChatScreen(
                         Box(Modifier.weight(1f)) {
                             TextButton(
                                 onClick = { showModelMenu = true },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(9.dp),
+                                border = androidx.compose.foundation.BorderStroke(0.75.dp, NolaColors.hairlineBorder),
                                 colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                                    containerColor = if (NolaColors.isDark) Color.White.copy(alpha = 0.06f) else NolaColors.rowFill,
                                     contentColor = MaterialTheme.colorScheme.onSurface,
                                 ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 modifier = Modifier.heightIn(min = 36.dp).testTag("chat.modelPicker"),
                             ) {
                                 Text(state.currentModel?.name ?: stringResource(R.string.chat_no_model_configured), maxLines = 1,
@@ -2773,8 +2774,8 @@ internal fun ChatComposerBar(
             ),
             label = "chat-composer-border",
         )
-        Column(Modifier.fillMaxWidth().nolaSurface(radius = 24.dp, raised = true,
-            fill = MaterialTheme.colorScheme.surfaceContainerHigh,
+        Column(Modifier.fillMaxWidth().nolaSurface(radius = 18.dp, raised = true,
+            fill = MaterialTheme.colorScheme.surface,
             border = composerBorder).padding(horizontal = 6.dp, vertical = 5.dp)) {
             BasicTextField(
                 value = currentEditor,
@@ -3050,8 +3051,7 @@ fun ChatEmptyState(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(NolaRadius.md))
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .nolaSurface(radius = 14.dp, fill = MaterialTheme.colorScheme.surface)
                 ) {
                     suggestions.forEachIndexed { index, (title, prompt) ->
                         if (index > 0) {
@@ -3757,19 +3757,23 @@ fun MessageBubble(
         }
         if (isUser) {
             if (visibleText.isNotBlank()) {
-                val userBubbleShape = RoundedCornerShape(18.dp)
+                val userBubbleShape = RoundedCornerShape(topStart = 16.dp, topEnd = 5.dp, bottomEnd = 16.dp, bottomStart = 16.dp)
+                val isDark = NolaColors.isDark
                 BoxWithConstraints(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
-                    val bubbleMaxWidth = minOf(maxWidth * 0.86f, 520.dp)
+                    val bubbleMaxWidth = minOf(maxWidth * 0.80f, 520.dp)
                     Card(
                         modifier = Modifier.widthIn(max = bubbleMaxWidth),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
                         ),
-                        border = androidx.compose.foundation.BorderStroke(0.75.dp, NolaColors.hairlineBorder),
+                        border = androidx.compose.foundation.BorderStroke(
+                            0.75.dp,
+                            if (isDark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.08f)
+                        ),
                         shape = userBubbleShape,
                     ) {
                         Text(
@@ -3783,7 +3787,7 @@ fun MessageBubble(
                                         ref.agentId, linkInteractionListener = { onExpertMention(ref) }), ref.start, ref.end)
                                 }
                             },
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 15.sp,
                                 lineHeight = 22.sp,

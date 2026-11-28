@@ -13,6 +13,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -466,9 +467,15 @@ fun IntelligenceScreen(
 
 @Composable
 private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (CapabilitySection) -> Unit) {
+    val isDark = com.nola.ui.components.NolaColors.isDark
+    val trackShape = RoundedCornerShape(10.dp)
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(com.nola.ui.components.NolaColors.segmentTrack, trackShape)
+            .border(0.75.dp, com.nola.ui.components.NolaColors.hairlineBorder, trackShape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         CapabilitySection.entries.forEach { section ->
             val label = when (section) {
@@ -481,17 +488,31 @@ private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (Capab
                 CapabilitySection.MCP -> INTELLIGENCE_CAPABILITY_MCP_TAB_TAG
                 CapabilitySection.PLUGINS -> "intelligence.capabilities.plugins"
             }
+            val isSelected = section == selected
+            val itemShape = RoundedCornerShape(8.dp)
             Surface(
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-                    .testTag(tag).selectable(selected = section == selected, role = Role.Tab, onClick = { onSelect(section) }),
-                color = selectionBackground(section == selected),
-                contentColor = if (section == selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 42.dp)
+                    .clip(itemShape)
+                    .then(
+                        if (isSelected) Modifier.border(
+                            0.5.dp,
+                            if (isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.outlineVariant,
+                            itemShape
+                        ) else Modifier
+                    )
+                    .testTag(tag)
+                    .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(section) }),
+                shape = itemShape,
+                color = if (isSelected) com.nola.ui.components.NolaColors.segmentSelected else Color.Transparent,
+                contentColor = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
             ) {
-                Box(Modifier.padding(horizontal = 6.dp, vertical = 9.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.padding(horizontal = 6.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
                     Text(
                         label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -847,7 +868,11 @@ private fun CapabilityLibraryCard(
                 title = emptyTitle,
                 message = emptyText,
                 action = {
-                    Button(onClick = onAdd) { Text(addLabel) }
+                    Button(
+                        onClick = onAdd,
+                        shape = com.nola.ui.theme.NolaContinuousShape(12.dp),
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) { Text(addLabel) }
                 },
             )
         } else {
