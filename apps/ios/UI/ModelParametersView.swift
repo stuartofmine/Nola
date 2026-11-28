@@ -400,7 +400,7 @@ struct ModelParametersView: View {
                 .foregroundColor(.secondary)
             Text("\(range.lowerBound.formatted()) ... \(range.upperBound.formatted())")
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(valid ? Color.secondary : Color.red)
+                .foregroundStyle(valid ? Color.secondary : DesignTokens.dangerColor)
         }
     }
 
@@ -434,7 +434,7 @@ struct ModelParametersView: View {
             }
             Text("\(range.lowerBound) ... \(range.upperBound) \(unit)")
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(valid ? Color.secondary : Color.red)
+                .foregroundStyle(valid ? Color.secondary : DesignTokens.dangerColor)
         }
     }
 

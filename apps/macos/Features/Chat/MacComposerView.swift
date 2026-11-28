@@ -621,10 +621,10 @@ struct MacComposerView: View {
         }
         .shadow(
             color: composerFocused.wrappedValue
-                ? MacDesignColor.info.opacity(colorScheme == .dark ? 0.20 : 0.14)
+                ? Color.black.opacity(colorScheme == .dark ? 0.48 : 0.08)
                 : Color.black.opacity(colorScheme == .dark ? 0.36 : 0.05),
-            radius: composerFocused.wrappedValue ? 10 : (colorScheme == .dark ? 16 : 8),
-            y: composerFocused.wrappedValue ? 2 : (colorScheme == .dark ? 6 : 2)
+            radius: composerFocused.wrappedValue ? (colorScheme == .dark ? 18 : 12) : (colorScheme == .dark ? 14 : 8),
+            y: composerFocused.wrappedValue ? (colorScheme == .dark ? 6 : 3) : (colorScheme == .dark ? 5 : 2)
         )
         .onHover { isInputHovered = $0 }
         .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: dropTargeted)
@@ -1088,9 +1088,9 @@ struct MacComposerView: View {
 
     private var composerStrokeColor: Color {
         if dropTargeted { return MacDesignColor.info }
-        if state.isPlanMode { return MacDesignColor.brand.opacity(colorScheme == .dark ? 0.55 : 0.45) }
+        if state.isPlanMode { return MacDesignColor.brand.opacity(colorScheme == .dark ? 0.45 : 0.38) }
         if composerFocused.wrappedValue {
-            return MacDesignColor.info.opacity(colorScheme == .dark ? 0.65 : 0.55)
+            return colorScheme == .dark ? Color.white.opacity(0.26) : Color.black.opacity(0.24)
         }
         if colorScheme == .dark {
             if contrast == .increased { return Color.white.opacity(0.28) }

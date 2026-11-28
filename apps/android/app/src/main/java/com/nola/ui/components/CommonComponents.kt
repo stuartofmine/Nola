@@ -55,6 +55,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
@@ -1188,6 +1189,7 @@ fun NolaSwitch(
     enabled: Boolean = true,
 ) {
     val haptics = rememberNolaHaptics()
+    val isDark = NolaColors.isDark
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange?.let { callback ->
@@ -1198,6 +1200,14 @@ fun NolaSwitch(
         },
         modifier = modifier,
         enabled = enabled,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = NolaColors.success,
+            checkedBorderColor = Color.Transparent,
+            uncheckedThumbColor = if (isDark) Color(0xFFD4D4DC) else Color.White,
+            uncheckedTrackColor = if (isDark) Color(0xFF2E2E35) else Color(0xFFE4E4E9),
+            uncheckedBorderColor = if (isDark) Color(0xFF484852) else Color(0xFFC4C4CC),
+        ),
     )
 }
 

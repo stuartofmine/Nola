@@ -1013,7 +1013,7 @@ private struct MacDataSourceContractSummary: View {
         HStack(alignment: .top, spacing: 7) {
             Image(systemName: symbol)
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(contract?.isUsable == true ? Color.green : Color.secondary)
+                .foregroundStyle(contract?.isUsable == true ? MacDesignColor.success : Color.secondary)
                 .frame(width: 14, height: 14)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title.uppercased())
@@ -1141,7 +1141,7 @@ private struct MacDataSourceUsageRow: View {
     var body: some View {
         HStack(spacing: 11) {
             Image(systemName: record.disclosedToCloud ? "cloud" : "macbook")
-                .font(.system(size: 11, weight: .medium)).foregroundStyle(record.disclosedToCloud ? Color.blue : Color.green)
+                .font(.system(size: 11, weight: .medium)).foregroundStyle(record.disclosedToCloud ? MacDesignColor.info : MacDesignColor.success)
                 .frame(width: 28, height: 28).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 2) {
                 Text(record.sourceTitle).font(.system(size: 11.5, weight: .semibold))

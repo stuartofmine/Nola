@@ -280,7 +280,7 @@ struct MacExecutionReadinessBanner: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.orange)
                         .frame(width: 28, height: 28)
-                        .background(Color.orange.opacity(0.10), in: Circle())
+                        .background(MacDesignColor.warning.opacity(0.10), in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
                         Text(issue.title)
                             .font(.system(size: 11.5, weight: .semibold))
@@ -301,7 +301,7 @@ struct MacExecutionReadinessBanner: View {
                 }
                 .padding(.horizontal, 16)
                 .frame(minHeight: 46)
-                .background(Color.orange.opacity(0.045))
+                .background(MacDesignColor.warning.opacity(0.045))
                 .overlay(alignment: .bottom) { Divider().opacity(0.45) }
                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }

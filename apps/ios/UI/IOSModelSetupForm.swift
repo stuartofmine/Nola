@@ -21,6 +21,7 @@ struct IOSModelSetupForm: View {
     @Binding var draft: IOSModelSetupDraft
     let onSaved: (ModelInfo) -> Void
     private enum Field: Hashable { case endpoint, key, model, name }
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focusedField: Field?
     @State private var showsAdvanced = false
     @State private var error: String?
@@ -98,17 +99,19 @@ struct IOSModelSetupForm: View {
                             } label: {
                                 Text(preset.title)
                                     .font(.footnote.weight(selected ? .semibold : .medium))
-                                    .foregroundStyle(selected ? DesignTokens.actionColor : DesignTokens.contentColor)
+                                    .foregroundStyle(selected ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
                                     .padding(.horizontal, 14)
                                     .frame(minHeight: 36)
                                     .background(
-                                        selected ? DesignTokens.accentSubtleColor : DesignTokens.surfaceColor,
-                                        in: Capsule()
+                                        selected
+                                            ? (colorScheme == .dark ? Color.white.opacity(0.13) : DesignTokens.surfaceColor)
+                                            : (colorScheme == .dark ? Color.white.opacity(0.045) : DesignTokens.rowFillColor),
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     )
                                     .overlay(
-                                        Capsule().stroke(
-                                            selected ? DesignTokens.actionColor : DesignTokens.borderColor,
-                                            lineWidth: selected ? 1.25 : 1
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(
+                                            selected ? DesignTokens.focusBorderColor(for: colorScheme) : DesignTokens.hairlineBorderColor(for: colorScheme),
+                                            lineWidth: selected ? 1 : 0.75
                                         )
                                     )
                                     .frame(minHeight: 44)
@@ -124,7 +127,7 @@ struct IOSModelSetupForm: View {
                 }
             }
 
-            field(NSLocalizedString("model.connections.endpoint", comment: "API address")) {
+            field(NSLocalizedString("model.connections.endpoint", comment: "API address"), focused: focusedField == .endpoint) {
                 TextField(text: $draft.endpoint, prompt: Text(verbatim: "https://api.example.com/v1")) {
                     Text(NSLocalizedString("model.connections.endpoint", comment: "API endpoint"))
                 }
@@ -132,13 +135,13 @@ struct IOSModelSetupForm: View {
                     .submitLabel(.next).onSubmit { focusedField = .key }
                     .accessibilityIdentifier("model.setup.endpoint")
             }
-            field(NSLocalizedString("model.setup.api_key", value: "API key", comment: "API key")) {
+            field(NSLocalizedString("model.setup.api_key", value: "API key", comment: "API key"), focused: focusedField == .key) {
                 SecureField(NSLocalizedString("model.setup.key_hint", value: "As required by your service", comment: "API key hint"), text: $draft.secret)
                     .focused($focusedField, equals: .key)
                     .submitLabel(.next).onSubmit { focusedField = .model }
                     .accessibilityIdentifier("model.setup.key")
             }
-            field(NSLocalizedString("model.setup.model_id", value: "Default model ID", comment: "Default model ID")) {
+            field(NSLocalizedString("model.setup.model_id", value: "Default model ID", comment: "Default model ID"), focused: focusedField == .model) {
                 TextField(NSLocalizedString("model.setup.model_hint", value: "Model ID from your service", comment: "Model ID hint"), text: $draft.modelID)
                     .focused($focusedField, equals: .model)
                     .submitLabel(.done).onSubmit { focusedField = nil }
@@ -165,7 +168,7 @@ struct IOSModelSetupForm: View {
             }
             DisclosureGroup(isExpanded: $showsAdvanced) {
                 VStack(alignment: .leading, spacing: 14) {
-                    field(NSLocalizedString("model.connections.name", comment: "Connection name")) {
+                    field(NSLocalizedString("model.connections.name", comment: "Connection name"), focused: focusedField == .name) {
                         TextField(NSLocalizedString("model.setup.name_hint", value: "Optional connection name", comment: "Optional connection name"), text: $draft.name)
                             .focused($focusedField, equals: .name)
                             .submitLabel(.done).onSubmit { focusedField = nil }
@@ -189,16 +192,16 @@ struct IOSModelSetupForm: View {
                     .frame(minHeight: 44)
             }
             .disclosureGroupStyle(NolaRowDisclosureStyle())
-            if let error { Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled).accessibilityIdentifier("model.setup.error") }
+            if let error { Text(error).font(.callout).foregroundStyle(DesignTokens.dangerColor).textSelection(.enabled).accessibilityIdentifier("model.setup.error") }
             Button(action: save) {
-                HStack {
+                HStack(spacing: 8) {
                     if busy { ProgressView().tint(DesignTokens.onActionColor) }
                     Text(NSLocalizedString("model.setup.save", value: "Save and use", comment: "Save and use model"))
-                }.foregroundStyle(saveDisabled ? Color.secondary : DesignTokens.onActionColor)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity, minHeight: 46)
             }
-            .buttonStyle(.borderedProminent).tint(DesignTokens.actionColor)
-            .foregroundStyle(DesignTokens.onActionColor)
+            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
             .disabled(saveDisabled)
             .accessibilityIdentifier("model.setup.save")
         }
@@ -207,12 +210,13 @@ struct IOSModelSetupForm: View {
         .onDisappear { cancelDiscovery() }
     }
 
-    private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private func field<Content: View>(_ title: String, focused: Bool = false, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-            content().disabled(busy || draft.savedModel != nil).padding(12).frame(minHeight: 44)
+            content().disabled(busy || draft.savedModel != nil).padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: 44)
                 .background(NolaSurfaceBackground(fill: DesignTokens.surfaceColor,
-                    border: DesignTokens.strongBorderColor, cornerRadius: 12, raised: false))
+                    border: focused ? DesignTokens.focusBorderColor(for: colorScheme) : DesignTokens.hairlineBorderColor(for: colorScheme),
+                    cornerRadius: 10, raised: false))
         }
     }
 
@@ -331,7 +335,7 @@ struct IOSModelProtocolEditor: View {
             } footer: {
                 Text(NSLocalizedString("model.protocol.guidance", value: "For tools with reasoning, choose Responses if your service supports it. Some Chat Completions models require reasoning to be disabled explicitly.", comment: "API protocol compatibility guidance"))
             }
-            if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            if let error { Text(error).foregroundStyle(DesignTokens.dangerColor).textSelection(.enabled) }
             Button(NSLocalizedString("model.setup.save", value: "Save and use", comment: "Save and use model")) {
                 guard !saving else { return }
                 saving = true; error = nil

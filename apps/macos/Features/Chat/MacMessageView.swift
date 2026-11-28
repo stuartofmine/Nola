@@ -412,15 +412,15 @@ struct MacMessageView: View {
                                     let shape = UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16,
                                         bottomTrailingRadius: 16, topTrailingRadius: 5)
                                     shape
-                                        .fill(MacDesignColor.surfaceRaised)
+                                        .fill(MacDesignColor.userBubble)
                                         .overlay {
                                             shape.strokeBorder(
-                                                Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.08),
+                                                MacDesignColor.userBubbleBorder,
                                                 lineWidth: 0.75
                                             )
                                         }
                                         .shadow(
-                                            color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.04),
+                                            color: Color.black.opacity(colorScheme == .dark ? 0.16 : 0.03),
                                             radius: 4,
                                             y: 1
                                         )

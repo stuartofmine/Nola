@@ -3767,12 +3767,12 @@ fun MessageBubble(
                     Card(
                         modifier = Modifier.widthIn(max = bubbleMaxWidth),
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            containerColor = NolaColors.userBubble,
                             contentColor = MaterialTheme.colorScheme.onSurface,
                         ),
                         border = androidx.compose.foundation.BorderStroke(
                             0.75.dp,
-                            if (isDark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.08f)
+                            NolaColors.userBubbleBorder
                         ),
                         shape = userBubbleShape,
                     ) {
