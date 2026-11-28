@@ -167,8 +167,9 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
         view.pastedText = mentionEditor.pasted
         ChatComposerAccessibility.configure(view)
         let inkColor = UIColor(DesignTokens.contentColor)
-        view.textColor = inkColor
-        view.tintColor = UIColor(DesignTokens.actionColor)
+        if view.textColor != inkColor { view.textColor = inkColor }
+        let tint = UIColor(DesignTokens.actionColor)
+        if view.tintColor != tint { view.tintColor = tint }
         if view.markedTextRange == nil {
             if view.text != text { view.text = text }
             if let request = mentionEditor.caretRequest, context.coordinator.lastCaret != request.revision {
@@ -198,12 +199,19 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
                 view.typingAttributes[.foregroundColor] = inkColor
             }
         }
-        view.isEditable = isEditable
+        if view.isEditable != isEditable { view.isEditable = isEditable }
         view.onPasteFiles = onPasteFiles
         view.onPasteFailure = onPasteFailure
-        if focus.wrappedValue != view.isFirstResponder {
-            if focus.wrappedValue { view.becomeFirstResponder() }
-            else { view.resignFirstResponder() }
+        let desiredFocus = focus.wrappedValue
+        if desiredFocus != view.isFirstResponder, view.window != nil {
+            DispatchQueue.main.async { [weak view] in
+                guard let view, view.window != nil else { return }
+                if desiredFocus {
+                    if !view.isFirstResponder { view.becomeFirstResponder() }
+                } else {
+                    if view.isFirstResponder { view.resignFirstResponder() }
+                }
+            }
         }
     }
 
@@ -262,10 +270,20 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
             if parent.text != textView.text { parent.text = textView.text }
         }
         func textViewDidBeginEditing(_ textView: UITextView) {
-            if !parent.focus.wrappedValue { parent.focus.wrappedValue = true }
+            if !parent.focus.wrappedValue {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.parent.focus.wrappedValue else { return }
+                    self.parent.focus.wrappedValue = true
+                }
+            }
         }
         func textViewDidEndEditing(_ textView: UITextView) {
-            if parent.focus.wrappedValue { parent.focus.wrappedValue = false }
+            if parent.focus.wrappedValue {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.parent.focus.wrappedValue else { return }
+                    self.parent.focus.wrappedValue = false
+                }
+            }
         }
     }
 }
@@ -703,22 +721,27 @@ struct ChatComposer<ModelControl: View>: View {
                         }
                     }
                     .padding(6)
-                    .background(NolaSurfaceBackground(fill: DesignTokens.surfaceColor,
-                                                      border: composerBorderColor,
-                                                      cornerRadius: 25, raised: false))
+                    .background(
+                        NolaSurfaceBackground(fill: DesignTokens.surfaceColor,
+                                              border: composerBorderColor,
+                                              cornerRadius: 25, raised: false)
+                            .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: focus.wrappedValue)
+                    )
                 } else {
                     HStack(alignment: .bottom, spacing: 3) {
                         attachmentButton
                         messageEditor
                             .padding(.horizontal, 14)
-                            .background(NolaSurfaceBackground(fill: DesignTokens.surfaceColor,
-                                                              border: composerBorderColor,
-                                                              cornerRadius: 22, raised: false))
+                            .background(
+                                NolaSurfaceBackground(fill: DesignTokens.surfaceColor,
+                                                      border: composerBorderColor,
+                                                      cornerRadius: 22, raised: false)
+                                    .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: focus.wrappedValue)
+                            )
                         sendButton
                     }
                 }
             }
-            .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: focus.wrappedValue)
         }
         .padding(.horizontal, 12)
         .tint(DesignTokens.actionColor)

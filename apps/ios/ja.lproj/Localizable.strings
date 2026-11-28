@@ -2983,6 +2983,7 @@
 "activity.result" = "結果";
 "activity.source" = "提供元";
 "activity.status.action_completed" = "操作完了";
+"activity.status.completed" = "完了";
 "activity.status.answered" = "回答済み";
 "activity.status.blocked" = "ブロック";
 "activity.status.cancelled" = "キャンセル済み";

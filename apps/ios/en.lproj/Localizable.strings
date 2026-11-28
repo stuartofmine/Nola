@@ -3174,6 +3174,7 @@
 "activity.sourceActions" = "Authorization, input and recovery use the source conversation’s current controls.";
 "activity.unavailable" = "This run is no longer available.";
 "activity.status.answered" = "Answered";
+"activity.status.completed" = "Completed";
 "activity.status.action_completed" = "Action completed";
 "activity.status.delegation_accepted" = "Delegated";
 "activity.status.incomplete" = "Incomplete";

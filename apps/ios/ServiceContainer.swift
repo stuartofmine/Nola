@@ -781,6 +781,17 @@ public final class ServiceContainer: ObservableObject {
         if !useLocalModel && selected?.isWebBackend != true {
             isReconfiguring = true
             defer { isReconfiguring = false }
+            guard let selected else {
+                if let service = llmClient as? ModelService {
+                    service.usePlaceholderProvider()
+                } else {
+                    llmClient = ModelService(provider: PlaceholderLocalProvider.shared)
+                }
+                lastCloudConfiguration = nil
+                lastConfigSignature = nil
+                logger.log(.debug, "config", "No active cloud model selected; provider idle")
+                return
+            }
             do {
                 // Resolve the current profile and credential even when a previously
                 // prepared provider appears unchanged. Revocation precedes deduplication.
@@ -804,7 +815,12 @@ public final class ServiceContainer: ObservableObject {
                 lastCloudConfiguration = nil
                 lastConfigSignature = nil
                 let stage = (error as? IOSContainerCloudConfigurationFailure)?.rawValue ?? "unknown"
-                logger.log(.warn, "config", "Cloud configuration rejected at \(stage); provider cleared")
+                logger.log(
+                    .warn,
+                    "config",
+                    "Cloud configuration rejected at \(stage); provider cleared",
+                    metadata: ["modelId": selected.id]
+                )
             }
             return
         }

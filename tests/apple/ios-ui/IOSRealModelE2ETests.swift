@@ -105,6 +105,88 @@ final class IOSRealModelE2ETests: XCTestCase {
         #endif
     }
 
+    // MARK: - Test 1b: Deterministic Full-App Launch, Real Click-Through & ChatView Composer Typing (Zero LAN Dependency)
+
+    func testDeterministicFullAppLaunchClickThroughAndChatComposerTyping() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let runID = "ios-full-ui-click-\(UUID().uuidString)"
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = runID
+        app.launch()
+
+        // 1. Chat tab -> open a fresh full ChatView -> tap composer & type real CJK+EN text (guards EXC_BAD_ACCESS stack overflow!)
+        tapRootTab("chat", in: app)
+        let newChat = app.buttons["chat.conversations.new"]
+        XCTAssertTrue(newChat.waitForExistence(timeout: 12), "Chat conversation list must show New Conversation button")
+        newChat.tap()
+
+        let input = app.textViews["chat.composer.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10), "Full ChatView composer input must mount cleanly without crashing")
+        input.tap()
+        input.typeText("Hello Nola UI check 123")
+
+        let sendButton = app.buttons["chat.composer.send"]
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 5), "Chat composer Send button must exist")
+        XCTAssertTrue(sendButton.isEnabled, "Send button must activate after typing into composer")
+        saveEvidenceScreenshot("ios-xcuitest-chat.png")
+
+        // Tap Attach button to verify menu opens cleanly, then dismiss and go back to list
+        let attachButton = app.buttons["chat.composer.attach"]
+        if attachButton.waitForExistence(timeout: 3) && attachButton.isHittable {
+            attachButton.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+
+        let back = app.buttons["chat.navigation.back"]
+        if back.waitForExistence(timeout: 4) && back.isHittable {
+            back.tap()
+        } else if app.navigationBars.buttons.element(boundBy: 0).exists {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
+        XCTAssertTrue(newChat.waitForExistence(timeout: 8), "Returning from ChatView must land back on conversation list")
+
+        // 2. Activity tab
+        tapRootTab("activity", in: app)
+        XCTAssertTrue(app.buttons["activity.plans"].waitForExistence(timeout: 10), "Activity tab must render plans entry")
+        saveEvidenceScreenshot("ios-xcuitest-activity.png")
+
+        // 3. Library / Information tab
+        tapRootTab("information", in: app)
+        XCTAssertTrue(app.buttons["information.knowledge"].waitForExistence(timeout: 10), "Information/Library tab must render knowledge entry")
+        saveEvidenceScreenshot("ios-xcuitest-library.png")
+
+        // 4. Settings tab -> Models -> switch across all 3 source tabs
+        tapRootTab("settings", in: app)
+        XCTAssertTrue(app.buttons["settings.category.general"].waitForExistence(timeout: 10), "Settings tab must render General category")
+        saveEvidenceScreenshot("ios-xcuitest-settings.png")
+
+        let modelsButton = app.buttons["settings.models"]
+        for _ in 0..<4 where !modelsButton.isHittable { app.swipeUp() }
+        XCTAssertTrue(modelsButton.waitForExistence(timeout: 8), "Settings must expose Models entry")
+        modelsButton.tap()
+
+        let endpointField = app.textFields["model.setup.endpoint"]
+        XCTAssertTrue(endpointField.waitForExistence(timeout: 8), "Models screen must render endpoint input")
+        saveEvidenceScreenshot("ios-xcuitest-models.png")
+
+        for sourceIdx in [1, 2, 0] {
+            let sourceTab = app.buttons["model.setup.source.\(sourceIdx)"]
+            if sourceTab.waitForExistence(timeout: 4) && sourceTab.isHittable {
+                sourceTab.tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            }
+        }
+        XCTAssertTrue(app.state == .runningForeground, "App must remain running smoothly in foreground after full click-through")
+        #else
+        throw XCTSkip("Requires iOS Simulator")
+        #endif
+    }
+
     // MARK: - Test 2: Real LAN model setup, real chat reply, and all 4 tabs + subpages
 
     func testRealModelSetupChatAndAllTabs() throws {

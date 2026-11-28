@@ -2998,6 +2998,7 @@
 "activity.result" = "Результат";
 "activity.source" = "Источник";
 "activity.status.action_completed" = "Действие выполнено";
+"activity.status.completed" = "Завершено";
 "activity.status.answered" = "Ответ дан";
 "activity.status.blocked" = "Заблокировано";
 "activity.status.cancelled" = "Отменено";
