@@ -760,6 +760,22 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
         }
     }
 
+    public func hasRequestedReadAuthorization() async -> Bool {
+        guard HKHealthStore.isHealthDataAvailable() else { return false }
+        if Self.hasCompletedAuthorizationRequest {
+            return true
+        }
+        return await withCheckedContinuation { cont in
+            healthStore.getRequestStatusForAuthorization(toShare: [], read: defaultReadTypes) { status, error in
+                if error != nil {
+                    cont.resume(returning: false)
+                    return
+                }
+                cont.resume(returning: status == .unnecessary)
+            }
+        }
+    }
+
     public func startObserverQueries() {
         observerLock.lock()
         let alreadyStarted = !observerQueries.isEmpty
@@ -785,7 +801,15 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
             
             let query = HKObserverQuery(sampleType: sampleType, predicate: nil) { _, completionHandler, error in
                 if let error = error {
-                    Logger.shared.log(.warn, "HealthDataSource", "Observer query error", metadata: ["error": error.localizedDescription])
+                    let nsError = error as NSError
+                    let isNotDetermined = nsError.domain == HKError.errorDomain
+                        && nsError.code == HKError.errorAuthorizationNotDetermined.rawValue
+                    Logger.shared.log(
+                        isNotDetermined ? .debug : .warn,
+                        "HealthDataSource",
+                        "Observer query error",
+                        metadata: ["error": error.localizedDescription]
+                    )
                     completionHandler()
                     return
                 }

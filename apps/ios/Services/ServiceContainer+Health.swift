@@ -32,7 +32,11 @@ extension ServiceContainer {
         }
 
         healthDataSourceEnabled = true
-        h.startObserverQueries()
+        if await h.hasRequestedReadAuthorization() {
+            h.startObserverQueries()
+        } else {
+            logger.log(.debug, "ServiceContainer", "Deferring HealthKit observer queries until read authorization is requested")
+        }
         logger.log(.info, "ServiceContainer", NSLocalizedString("autogen.ServiceContainer.5dacf1e6", comment: "AUTOGEN"))
     }
 

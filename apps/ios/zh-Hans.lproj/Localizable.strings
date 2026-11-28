@@ -3166,6 +3166,7 @@
 "activity.sourceActions" = "授权、补充输入和恢复使用来源会话中的当前操作。";
 "activity.unavailable" = "此运行记录已不可用。";
 "activity.status.answered" = "已回答";
+"activity.status.completed" = "已完成";
 "activity.status.action_completed" = "操作完成";
 "activity.status.delegation_accepted" = "已委派";
 "activity.status.incomplete" = "未完成";

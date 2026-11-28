@@ -149,6 +149,334 @@ struct ChatConversationLoadRecovery {
     }
 }
 
+// MARK: - Extracted Subviews (Keep ChatView.body & chatMainContent stack frames small in Debug builds)
+
+private struct ChatInspectorPreviewContent: View {
+    let url: URL
+    let onClose: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Divider()
+                ChatAttachmentQuickLook(url: url)
+                    .id(url)
+                    .background(DesignTokens.backgroundColor)
+                    .ignoresSafeArea(.container, edges: .bottom)
+            }
+            .background(DesignTokens.backgroundColor)
+            .navigationTitle(url.lastPathComponent)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(L10n.close)
+                    .accessibilityIdentifier("chat.inspector.preview.close")
+                }
+            }
+        }
+        .inspectorColumnWidth(min: 320, ideal: 380, max: 520)
+    }
+}
+
+private struct ChatIMSearchSheetView: View {
+    @Binding var searchText: String
+    let messages: [ChatMessage]
+    let onClose: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Group {
+                    Text("chat.search.loaded.scope").font(.caption).foregroundStyle(.secondary)
+                    ForEach(messages.filter { !searchText.isEmpty && $0.content.localizedStandardContains(searchText) }) { message in
+                        Text(verbatim: message.content).font(.body).textSelection(.enabled)
+                    }
+                }
+                .listRowBackground(DesignTokens.cardBackgroundColor)
+                .listRowSeparatorTint(DesignTokens.borderColor)
+            }
+            .nolaGroupedSurface()
+            .searchable(text: $searchText, prompt: Text("chat.search.loaded.title"))
+            .navigationTitle(Text("chat.search.loaded.title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.close, action: onClose)
+                }
+            }
+        }
+        .toggleStyle(NolaSwitchToggleStyle())
+    }
+}
+
+private struct ChatV2SurfacesBannerView: View {
+    let surfaces: [(key: String, surface: AgentCoreJSONValue)]
+    let activeConversationID: String
+    let onSubmit: (String, [String: Any]) async throws -> [String: Any]
+
+    var body: some View {
+        let cardsStack = VStack(alignment: .leading, spacing: 8) {
+            ForEach(surfaces, id: \.key) { item in
+                IOSV2UISurfaceCard(
+                    snapshotValue: item.surface,
+                    conversationID: activeConversationID,
+                    onSubmit: onSubmit
+                )
+            }
+        }
+        .padding(.horizontal, DesignTokens.spacing_lg)
+        .padding(.vertical, 4)
+
+        ViewThatFits(in: .vertical) {
+            cardsStack
+            ScrollView {
+                cardsStack
+            }
+            .frame(maxHeight: 280)
+        }
+        .frame(maxHeight: 280)
+    }
+}
+
+private struct ChatRemoteRunRecoveryBannerView: View {
+    let remoteSubmissionPending: Bool
+    let remoteRunNeedsResume: Bool
+    let remoteRunObservationError: String?
+    let canCancelRejectedUIQueue: Bool
+    let onCancelPendingSubmission: () -> Void
+    let onResumeObservedRun: () -> Void
+    let onCancelRejectedUIQueue: () -> Void
+    let onRetryObservation: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if remoteSubmissionPending {
+                Button(
+                    NSLocalizedString("chat.host.cancel_submission", value: "Cancel pending submission", comment: "Cancel without sending a new request"),
+                    action: onCancelPendingSubmission
+                )
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+            }
+            if remoteRunNeedsResume {
+                Button(
+                    NSLocalizedString("chat.host.resume_existing_run", value: "Resume existing task", comment: "Resume the exact interrupted Host Run"),
+                    action: onResumeObservedRun
+                )
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("chat.host.resume_existing_run")
+            } else if let message = remoteRunObservationError {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                    if canCancelRejectedUIQueue {
+                        Button(
+                            NSLocalizedString("a2ui.queue.cancel_rejected", value: "Remove unexecuted form action", comment: "Cancel rejected UI queue action"),
+                            action: onCancelRejectedUIQueue
+                        )
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("chat.ui.cancelRejectedQueue")
+                    }
+                    Button(
+                        NSLocalizedString("chat.host.retry_observation", value: "Reconnect to task", comment: "Read the existing Host Run without new input"),
+                        action: onRetryObservation
+                    )
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("chat.host.retry_observation")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                .stroke(DesignTokens.borderColor, lineWidth: 1)
+        )
+        .padding(.horizontal, DesignTokens.spacing_lg)
+        .padding(.top, DesignTokens.spacing_xs)
+    }
+}
+
+private struct ChatStatusBannersView: View {
+    let chatManager: ChatManager
+    let currentConversationID: UUID?
+    let loadFailure: ChatConversationLoadRecovery.Failure?
+    let v2CompactionSummary: String?
+    let pendingV2UserQuestion: ChatManager.V2UserQuestionPrompt?
+    let v2Surfaces: [(key: String, surface: AgentCoreJSONValue)]
+    let activeV2ConversationID: String
+    let hostPermissionSubmissionError: String?
+    let hasPendingHostPermission: Bool
+    let remoteSubmissionPending: Bool
+    let remoteRunNeedsResume: Bool
+    let remoteRunObservationError: String?
+    let errorBannerMessage: String?
+    let errorBannerOccurrenceID: UUID?
+    let modelRecoveryNotice: String?
+    let onRetryLoad: (UUID) -> Void
+    let onOpenModelTab: () -> Void
+    let onRenderErrorRecovery: (String, UUID) -> AnyView
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let failure = loadFailure, failure.conversationID == currentConversationID {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(NSLocalizedString("chat.history.load_failed", comment: "Conversation refresh failed"))
+                            .font(.callout)
+                        Spacer()
+                        Button(NSLocalizedString("chat.history.retry", comment: "Retry reading conversation")) {
+                            onRetryLoad(failure.conversationID)
+                        }.frame(minHeight: 44)
+                    }
+                    DisclosureGroup(NSLocalizedString("chat.history.error_details", comment: "Conversation read error details")) {
+                        Text(failure.message).font(.caption).textSelection(.enabled)
+                    }
+                    .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
+                }
+                .padding(.horizontal, 16)
+                .accessibilityIdentifier("chat.history.load_error")
+            }
+
+            if let summary = v2CompactionSummary, !summary.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(.secondary)
+                    Text(summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        chatManager.dismissV2CompactionSummary()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                        .stroke(DesignTokens.borderColor, lineWidth: 1)
+                )
+                .padding(.horizontal, DesignTokens.spacing_lg)
+                .padding(.vertical, 4)
+                .accessibilityIdentifier("chat.v2.compactionBanner")
+            }
+
+            if let questionPrompt = pendingV2UserQuestion {
+                IOSV2UserQuestionCard(
+                    prompt: questionPrompt,
+                    onRespond: { requestID, answer in
+                        try await chatManager.respondToV2UserQuestion(
+                            requestID: requestID,
+                            answer: answer
+                        )
+                    }
+                )
+                .padding(.horizontal, DesignTokens.spacing_lg)
+                .padding(.vertical, 4)
+            }
+
+            if !v2Surfaces.isEmpty {
+                ChatV2SurfacesBannerView(
+                    surfaces: v2Surfaces,
+                    activeConversationID: activeV2ConversationID,
+                    onSubmit: { convID, interaction in
+                        try await chatManager.submitV2UIInteraction(
+                            conversationId: convID,
+                            interaction: interaction
+                        )
+                    }
+                )
+            }
+
+            if let message = hostPermissionSubmissionError, hasPendingHostPermission {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(DesignTokens.dangerColor)
+                    .accessibilityIdentifier("chat.permission.submission_error")
+            }
+
+            if remoteSubmissionPending || remoteRunNeedsResume || remoteRunObservationError != nil {
+                ChatRemoteRunRecoveryBannerView(
+                    remoteSubmissionPending: remoteSubmissionPending,
+                    remoteRunNeedsResume: remoteRunNeedsResume,
+                    remoteRunObservationError: remoteRunObservationError,
+                    canCancelRejectedUIQueue: chatManager.canCancelRejectedUIQueue,
+                    onCancelPendingSubmission: { chatManager.cancelPendingRemoteSubmission() },
+                    onResumeObservedRun: { chatManager.resumeObservedRemoteRun() },
+                    onCancelRejectedUIQueue: { chatManager.cancelRejectedUIQueue() },
+                    onRetryObservation: { chatManager.retryRemoteRunObservation() }
+                )
+            }
+
+            if let message = errorBannerMessage, let occurrenceID = errorBannerOccurrenceID {
+                onRenderErrorRecovery(message, occurrenceID)
+            }
+
+            UnknownEffectRecoverySurface(manager: chatManager)
+
+            if let notice = modelRecoveryNotice, !notice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ChatModelConfigurationBannerView(message: notice, onConfigure: onOpenModelTab)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+    }
+}
+
+private struct ChatModelConfigurationBannerView: View {
+    let message: String
+    let onConfigure: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(DesignTokens.warningColor)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            Button(action: onConfigure) {
+                Text(NSLocalizedString("chat.model.configuration.action", value: "配置", comment: "Open model configuration action"))
+                    .font(.caption.weight(.semibold))
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("chat.model.configuration.action")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(DesignTokens.warningColor.opacity(0.07), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                .stroke(DesignTokens.warningColor.opacity(0.20), lineWidth: 1)
+        )
+        .padding(.horizontal, DesignTokens.spacing_lg)
+        .padding(.top, DesignTokens.spacing_xs)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.model.configuration.notice")
+    }
+}
+
 // MARK: - Chat View
 
 nonisolated enum ChatHostConnectionPhase: Equatable {
@@ -1059,7 +1387,7 @@ struct ChatView: View {
     }
 
     private var chatPrimaryContent: some View {
-        chatMainContent(showsHistoryToggle: false)
+        AnyView(chatMainContent(showsHistoryToggle: false))
             .onReceive(NotificationCenter.default.publisher(for: .nolaModelConfigured)) { notification in
                 guard let model = notification.object as? ModelInfo,
                       notification.userInfo?["owner"] as? String == (container.chatManager.currentConversationId?.uuidString ?? "unsent") else { return }
@@ -1188,7 +1516,7 @@ struct ChatView: View {
 
     var body: some View {
         Group {
-            chatPrimaryContent
+            AnyView(chatPrimaryContent)
             .environment(\.expertMentionProfile, mentionProfile)
             .environment(\.iosSourceAllowsMessageEditing, expertSourceOwner == .local)
             .environment(\.iosOpenAttachmentPreview) { url in
@@ -1199,34 +1527,9 @@ struct ChatView: View {
                 set: { if !$0 { inspectorPreviewURL = nil } }
             )) {
                 if let url = inspectorPreviewURL {
-                    NavigationStack {
-                        VStack(spacing: 0) {
-                            Divider()
-                            ChatAttachmentQuickLook(url: url)
-                                .id(url)
-                                .background(DesignTokens.backgroundColor)
-                                .ignoresSafeArea(.container, edges: .bottom)
-                        }
-                        .background(DesignTokens.backgroundColor)
-                        .navigationTitle(url.lastPathComponent)
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button {
-                                    inspectorPreviewURL = nil
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.body.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 44, height: 44)
-                                        .contentShape(Rectangle())
-                                }
-                                .accessibilityLabel(L10n.close)
-                                .accessibilityIdentifier("chat.inspector.preview.close")
-                            }
-                        }
+                    ChatInspectorPreviewContent(url: url) {
+                        inspectorPreviewURL = nil
                     }
-                    .inspectorColumnWidth(min: 320, ideal: 380, max: 520)
                 }
             }
             .sheet(item: $mentionHistory) { selection in
@@ -1272,24 +1575,11 @@ struct ChatView: View {
             }
             .modifier(IOSRenameConversationAlert(target: $renameTarget, draft: $renameDraft, confirm: confirmRenameConversation))
             .sheet(isPresented: $showIMSearch) {
-                NavigationStack {
-                    List {
-                        Group {
-                            Text("chat.search.loaded.scope").font(.caption).foregroundStyle(.secondary)
-                            ForEach((messages + agentRoomWorkspace.rows.map(\.message)).filter { !imSearch.isEmpty && $0.content.localizedStandardContains(imSearch) }) { message in
-                                Text(verbatim: message.content).font(.body).textSelection(.enabled)
-                            }
-                        }
-                        .listRowBackground(DesignTokens.cardBackgroundColor)
-                        .listRowSeparatorTint(DesignTokens.borderColor)
-                    }
-                    .nolaGroupedSurface()
-                    .searchable(text: $imSearch, prompt: Text("chat.search.loaded.title"))
-                    .navigationTitle(Text("chat.search.loaded.title"))
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { showIMSearch = false } } }
-                }
-                .toggleStyle(NolaSwitchToggleStyle())
+                ChatIMSearchSheetView(
+                    searchText: $imSearch,
+                    messages: messages + agentRoomWorkspace.rows.map(\.message),
+                    onClose: { showIMSearch = false }
+                )
             }
             .sheet(isPresented: $showContextSheet, onDismiss: { loadConversationState(for: container.chatManager.currentConversationId) }) {
                 NavigationStack {
@@ -1410,174 +1700,30 @@ struct ChatView: View {
             .environmentObject(container)
             }
 
-            Group {
-            if let failure = conversationLoadRecovery.failure,
-               failure.conversationID == container.chatManager.currentConversationId {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(NSLocalizedString("chat.history.load_failed", comment: "Conversation refresh failed"))
-                            .font(.callout)
-                        Spacer()
-                        Button(NSLocalizedString("chat.history.retry", comment: "Retry reading conversation")) {
-                            loadMessages(for: failure.conversationID)
-                        }.frame(minHeight: 44)
-                    }
-                    DisclosureGroup(NSLocalizedString("chat.history.error_details", comment: "Conversation read error details")) {
-                        Text(failure.message).font(.caption).textSelection(.enabled)
-                    }
-                    .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
-                }
-                .padding(.horizontal, 16)
-                .accessibilityIdentifier("chat.history.load_error")
-            }
-            if let summary = v2CompactionSummary, !summary.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "info.circle")
-                        .foregroundStyle(.secondary)
-                    Text(summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button {
-                        container.chatManager.dismissV2CompactionSummary()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                        .stroke(DesignTokens.borderColor, lineWidth: 1)
-                )
-                .padding(.horizontal, DesignTokens.spacing_lg)
-                .padding(.vertical, 4)
-                .accessibilityIdentifier("chat.v2.compactionBanner")
-            }
-
-            if let questionPrompt = pendingV2UserQuestion {
-                IOSV2UserQuestionCard(
-                    prompt: questionPrompt,
-                    onRespond: { requestID, answer in
-                        try await container.chatManager.respondToV2UserQuestion(
-                            requestID: requestID,
-                            answer: answer
-                        )
-                    }
-                )
-                .padding(.horizontal, DesignTokens.spacing_lg)
-                .padding(.vertical, 4)
-            }
-
-            if !v2UiSurfaces.isEmpty {
-                let activeConvID = container.chatManager.v2SessionID ?? container.chatManager.currentConversationId?.uuidString ?? ""
-                let indexedSurfaces: [(key: String, surface: AgentCoreJSONValue)] = v2UiSurfaces.enumerated().map { index, surface in
+            ChatStatusBannersView(
+                chatManager: container.chatManager,
+                currentConversationID: container.chatManager.currentConversationId,
+                loadFailure: conversationLoadRecovery.failure,
+                v2CompactionSummary: v2CompactionSummary,
+                pendingV2UserQuestion: pendingV2UserQuestion,
+                v2Surfaces: v2UiSurfaces.enumerated().map { index, surface in
                     (key: Self.v2SurfaceKey(for: surface, index: index), surface: surface)
+                },
+                activeV2ConversationID: container.chatManager.v2SessionID ?? container.chatManager.currentConversationId?.uuidString ?? "",
+                hostPermissionSubmissionError: hostPermissionSubmissionError,
+                hasPendingHostPermission: pendingHostPermissionRequest != nil,
+                remoteSubmissionPending: remoteSubmissionPending,
+                remoteRunNeedsResume: remoteRunNeedsResume,
+                remoteRunObservationError: remoteRunObservationError,
+                errorBannerMessage: errorPresentation.conversationID == container.chatManager.currentConversationId ? errorPresentation.message : nil,
+                errorBannerOccurrenceID: errorPresentation.conversationID == container.chatManager.currentConversationId ? errorPresentation.occurrenceID : nil,
+                modelRecoveryNotice: messages.isEmpty ? nil : effectiveModelRecoveryNotice,
+                onRetryLoad: { loadMessages(for: $0) },
+                onOpenModelTab: openModelTab,
+                onRenderErrorRecovery: { message, occurrenceID in
+                    AnyView(errorRecoveryBanner(message, occurrenceID: occurrenceID))
                 }
-                let cardsStack = VStack(alignment: .leading, spacing: 8) {
-                    ForEach(indexedSurfaces, id: \.key) { item in
-                        IOSV2UISurfaceCard(
-                            snapshotValue: item.surface,
-                            conversationID: activeConvID,
-                            onSubmit: { convID, interaction in
-                                try await container.chatManager.submitV2UIInteraction(
-                                    conversationId: convID,
-                                    interaction: interaction
-                                )
-                            }
-                        )
-                    }
-                }
-                .padding(.horizontal, DesignTokens.spacing_lg)
-                .padding(.vertical, 4)
-
-                ViewThatFits(in: .vertical) {
-                    cardsStack
-                    ScrollView {
-                        cardsStack
-                    }
-                    .frame(maxHeight: 280)
-                }
-                .frame(maxHeight: 280)
-            }
-
-            if let message = hostPermissionSubmissionError, pendingHostPermissionRequest != nil {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(DesignTokens.dangerColor)
-                    .accessibilityIdentifier("chat.permission.submission_error")
-            }
-
-            if remoteSubmissionPending || remoteRunNeedsResume || remoteRunObservationError != nil {
-                VStack(alignment: .leading, spacing: 8) {
-                    if remoteSubmissionPending {
-                        Button(NSLocalizedString("chat.host.cancel_submission", value: "Cancel pending submission", comment: "Cancel without sending a new request")) {
-                            container.chatManager.cancelPendingRemoteSubmission()
-                        }
-                        .buttonStyle(.bordered)
-                        .frame(minHeight: 44)
-                    }
-                    if remoteRunNeedsResume {
-                        Button(NSLocalizedString("chat.host.resume_existing_run", value: "Resume existing task", comment: "Resume the exact interrupted Host Run")) {
-                            container.chatManager.resumeObservedRemoteRun()
-                        }
-                        .buttonStyle(.bordered)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("chat.host.resume_existing_run")
-                    } else if let message = remoteRunObservationError {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(message).font(.caption).foregroundStyle(.secondary)
-                            if container.chatManager.canCancelRejectedUIQueue {
-                                Button(NSLocalizedString("a2ui.queue.cancel_rejected", value: "Remove unexecuted form action", comment: "Cancel rejected UI queue action")) {
-                                    container.chatManager.cancelRejectedUIQueue()
-                                }
-                                .buttonStyle(.bordered)
-                                .frame(minHeight: 44)
-                                .accessibilityIdentifier("chat.ui.cancelRejectedQueue")
-                            }
-                            Button(NSLocalizedString("chat.host.retry_observation", value: "Reconnect to task", comment: "Read the existing Host Run without new input")) {
-                                container.chatManager.retryRemoteRunObservation()
-                            }
-                            .buttonStyle(.bordered)
-                            .frame(minHeight: 44)
-                        }
-                        .accessibilityIdentifier("chat.host.retry_observation")
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                        .stroke(DesignTokens.borderColor, lineWidth: 1)
-                )
-                .padding(.horizontal, DesignTokens.spacing_lg)
-                .padding(.top, DesignTokens.spacing_xs)
-            }
-
-            if let message = errorPresentation.message,
-               let occurrenceID = errorPresentation.occurrenceID,
-               errorPresentation.conversationID == container.chatManager.currentConversationId {
-                errorRecoveryBanner(message, occurrenceID: occurrenceID)
-            }
-
-            UnknownEffectRecoverySurface(manager: container.chatManager)
-
-            if !messages.isEmpty,
-               let notice = effectiveModelRecoveryNotice,
-               !notice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                modelConfigurationBanner(notice)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-
-            }
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) { chatInputDock }
@@ -1813,39 +1959,6 @@ struct ChatView: View {
             embeddedInNavigationStack: embeddedInNavigationStack
         )
         .environmentObject(container)
-    }
-
-    private func modelConfigurationBanner(_ message: String) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(DesignTokens.warningColor)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 6)
-            Button {
-                openModelTab()
-            } label: {
-                Text(tr("chat.model.configuration.action", "配置", comment: "Open model configuration action"))
-                    .font(.caption.weight(.semibold))
-                    .frame(minHeight: 44)
-            }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("chat.model.configuration.action")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(DesignTokens.warningColor.opacity(0.07), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .stroke(DesignTokens.warningColor.opacity(0.20), lineWidth: 1)
-        )
-        .padding(.horizontal, DesignTokens.spacing_lg)
-        .padding(.top, DesignTokens.spacing_xs)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.model.configuration.notice")
     }
 
     private func openConversationSettings() {

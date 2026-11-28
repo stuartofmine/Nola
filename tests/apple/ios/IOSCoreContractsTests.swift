@@ -1634,4 +1634,47 @@ final class IOSCoreContractsTests: XCTestCase {
         let persistedModel = try XCTUnwrap(try reopened.modelProfile(id: "ios-mock-profile"))
         XCTAssertEqual(persistedModel.modelName, "ios-mock-model")
     }
+
+    /// Regression test for `Thread 1: EXC_BAD_ACCESS (code=2, address=0x16b60fff8)` main-thread
+    /// stack overflow when evaluating `ChatView.body -> chatPrimaryContent -> chatMainContent`
+    /// in unoptimized Debug (`-Onone`) builds.
+    @MainActor
+    func testIOSChatViewMountsAndRelayoutsWithoutMainThreadStackOverflow() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nola-ios-chatview-stack-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("nola-v2.db"))
+        let container = ServiceContainer(applicationRuntime: runtime)
+
+        let rootView = NavigationStack {
+            ChatView()
+                .environmentObject(container)
+        }
+
+        let phone = try await renderSwiftUIView(
+            rootView,
+            size: CGSize(width: 390, height: 844),
+            style: .dark
+        )
+        _ = try assertUIImageHasVisibleInk(phone.image, context: "ChatView iPhone dark full mount")
+
+        let pad = try await renderSwiftUIView(
+            rootView,
+            size: CGSize(width: 1024, height: 768),
+            style: .light
+        )
+        _ = try assertUIImageHasVisibleInk(pad.image, context: "ChatView iPad light full mount")
+
+        // Also mount full MainTabView across all 4 root tabs to guard every root screen's Debug stack frame.
+        for tab in [NolaTab.chat, .activity, .information, .settings] {
+            let tabImg = try await renderSwiftUIView(
+                MainTabView(initialTab: tab).environmentObject(container),
+                size: CGSize(width: 390, height: 844),
+                style: .dark
+            )
+            _ = try assertUIImageHasVisibleInk(tabImg.image, context: "MainTabView(\(tab.rawValue)) iPhone dark mount")
+        }
+    }
 }

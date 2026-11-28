@@ -2997,6 +2997,7 @@
 "activity.result" = "Resultado";
 "activity.source" = "Fuente";
 "activity.status.action_completed" = "Acción completada";
+"activity.status.completed" = "Completado";
 "activity.status.answered" = "Respondido";
 "activity.status.blocked" = "Bloqueado";
 "activity.status.cancelled" = "Cancelado";

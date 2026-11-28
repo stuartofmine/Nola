@@ -1300,4 +1300,62 @@ final class MacRichRenderingVisualAuditTests: XCTestCase {
             "Cold reopen must preserve configured mock-nola-model profile"
         )
     }
+
+    // MARK: - 7. Full Root MacChatWorkspaceView Mount & Layout Safety Audit
+
+    func testFullMacChatWorkspaceViewMountsAndRendersWithoutStackOverflow() async throws {
+        let evidence = try evidenceDirectory()
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nola-mac-full-workspace-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("nola-v2.db"))
+        let configStore = MacAppleChatConfigurationStore(applicationPort: port)
+        let repository = MacCanonicalConversationRepository(store: port)
+        let agentRuntime = MacAgentHostRuntime(credentialStore: configStore)
+        let remoteHost = E2ENoOpRemoteHost()
+        let suiteName = "com.gaojc.Nola.mac-workspace-audit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let wm = MacWorkspaceModel(
+            canonicalRepository: repository,
+            localAgentRuntime: agentRuntime,
+            remoteHost: remoteHost,
+            modelApplication: port,
+            bookmarkStore: MacSecurityScopedBookmarkStore(defaults: defaults),
+            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")),
+            completionNotifier: { _, _, _ in },
+            readinessIssue: { _ in nil }
+        )
+        defer { wm.presentationDidDetach() }
+        wm.newConversation()
+        await wm.loadSelectedConversationIfNeeded()
+
+        let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"))
+        let webStore = MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry)
+        let deps = MacInspectorDependencies(
+            dataRegistry: registry,
+            platformData: MacPlatformDataService.shared,
+            webSources: webStore,
+            chromeMessaging: MacChromeMessagingService.shared
+        )
+        let fullWorkspace = MacChatWorkspaceView(
+            forcesInspectorVisible: true,
+            canonicalRepository: repository,
+            localAgentRuntime: agentRuntime,
+            remoteHost: remoteHost,
+            inspectorDependencies: deps,
+            model: wm
+        )
+
+        let darkURL = evidence.appendingPathComponent("full-workspace-dark.png")
+        let darkBitmap = try await renderToPNG(fullWorkspace, size: NSSize(width: 1280, height: 800), colorScheme: .dark, to: darkURL)
+        try assertRenderedBitmapHasVisibleInk(darkBitmap.cgImage, context: "MacChatWorkspaceView full mount (dark)")
+
+        let lightURL = evidence.appendingPathComponent("full-workspace-light.png")
+        let lightBitmap = try await renderToPNG(fullWorkspace, size: NSSize(width: 1280, height: 800), colorScheme: .light, to: lightURL)
+        try assertRenderedBitmapHasVisibleInk(lightBitmap.cgImage, context: "MacChatWorkspaceView full mount (light)")
+    }
 }
