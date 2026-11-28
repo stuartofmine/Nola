@@ -41,7 +41,7 @@ struct BriefDisplayView: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     HStack(alignment: .top, spacing: 12) {
                         Circle()
-                            .fill(Color.blue)
+                            .fill(DesignTokens.infoColor)
                             .frame(width: 6, height: 6)
                             .padding(.top, 6)
                         

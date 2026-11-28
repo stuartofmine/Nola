@@ -233,7 +233,7 @@ struct ChatMoreSettingsSheet: View {
         if let message = errorMessage ?? statusMessage, !message.isEmpty {
             HStack(spacing: 10) {
                 Image(systemName: errorMessage == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(errorMessage == nil ? DesignTokens.successColor : Color.red)
+                    .foregroundStyle(errorMessage == nil ? DesignTokens.successColor : DesignTokens.dangerColor)
                 Text(message)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.primary)
@@ -355,7 +355,7 @@ struct ChatMoreSettingsSheet: View {
                             .foregroundStyle(verified ? DesignTokens.successColor : .orange)
                             .frame(width: 38, height: 38)
                             .background(
-                                (verified ? DesignTokens.successColor : Color.orange).opacity(0.10),
+                                (verified ? DesignTokens.successColor : DesignTokens.warningColor).opacity(0.10),
                                 in: RoundedRectangle(cornerRadius: 11, style: .continuous)
                             )
                         VStack(alignment: .leading, spacing: 3) {

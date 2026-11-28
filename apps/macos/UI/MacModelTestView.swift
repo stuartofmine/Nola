@@ -256,7 +256,7 @@ struct MacModelTestView: View {
     private var statusRow: some View {
         HStack(spacing: 8) {
             Circle()
-                .fill(canRun ? Color.green : Color.orange)
+                .fill(canRun ? MacDesignColor.success : MacDesignColor.warning)
                 .frame(width: 7, height: 7)
             Text(activeModelName)
                 .font(.system(size: 11.5, weight: .medium))

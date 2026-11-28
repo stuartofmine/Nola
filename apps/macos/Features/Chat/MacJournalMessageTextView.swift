@@ -1641,7 +1641,7 @@ private struct MacJournalModelAttemptView: View {
                 Spacer(minLength: 8)
                 if !presentation.hasSuccessor {
                     Text(presentation.title()).font(.caption)
-                        .foregroundStyle(presentation.isFailure ? Color.red : Color.secondary)
+                        .foregroundStyle(presentation.isFailure ? MacDesignColor.danger : Color.secondary)
                 }
             }
             if let failureSummary {

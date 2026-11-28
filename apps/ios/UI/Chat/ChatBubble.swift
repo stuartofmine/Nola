@@ -349,15 +349,15 @@ struct ChatBubble: View {
                         .padding(.vertical, 11)
                         .background(
                             bubbleShape
-                                .fill(DesignTokens.elevatedColor)
+                                .fill(DesignTokens.userBubbleColor)
                                 .overlay {
                                     bubbleShape.strokeBorder(
-                                        Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.08),
+                                        DesignTokens.userBubbleBorderColor,
                                         lineWidth: 0.75
                                     )
                                 }
                                 .shadow(
-                                    color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.04),
+                                    color: Color.black.opacity(colorScheme == .dark ? 0.16 : 0.03),
                                     radius: 4,
                                     y: 1
                                 )
@@ -570,7 +570,7 @@ struct ChatBubble: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: attempt.presentation.symbolName)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(attempt.presentation.isFailure ? Color.red : Color.secondary)
+                .foregroundStyle(attempt.presentation.isFailure ? DesignTokens.dangerColor : Color.secondary)
             VStack(alignment: .leading, spacing: 3) {
                 if attempt.presentation.kind == .cancelled && ChatResponseStatusPolicy.terminalState(message.metadata) == .cancelled {
                     DisclosureGroup("chat.request.diagnostic_details") {
@@ -605,8 +605,8 @@ struct ChatBubble: View {
         }
         .padding(9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background((attempt.presentation.isFailure ? Color.red : Color.secondary).opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).stroke((attempt.presentation.isFailure ? Color.red : Color.secondary).opacity(0.18), lineWidth: 0.5) }
+        .background((attempt.presentation.isFailure ? DesignTokens.dangerColor : Color.secondary).opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).stroke((attempt.presentation.isFailure ? DesignTokens.dangerColor : Color.secondary).opacity(0.18), lineWidth: 0.5) }
     }
 
     @ViewBuilder private func compactionSource(_ link: IOSCompactionSourceLink) -> some View {

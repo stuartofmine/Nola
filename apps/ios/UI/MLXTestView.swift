@@ -60,7 +60,7 @@ struct MLXTestView: View {
                     .font(.headline)
                 HStack {
                     Circle()
-                        .fill(isModelDownloaded ? Color.green : Color.orange)
+                        .fill(isModelDownloaded ? DesignTokens.successColor : DesignTokens.warningColor)
                         .frame(width: 10, height: 10)
                     if isModelDownloaded {
                         Text(String(format: L10n.modelDownloadedStatus, "Qwen3 4B (4-bit)"))

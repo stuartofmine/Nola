@@ -46,7 +46,7 @@ struct HomeHealthDashboardCard: View {
                     Spacer()
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(store.snapshot == nil ? Color.secondary : Color.green)
+                            .fill(store.snapshot == nil ? Color.secondary : DesignTokens.successColor)
                             .frame(width: 7, height: 7)
                         Text(store.snapshot == nil
                             ? tr("health.dashboard.waiting", "Waiting")

@@ -628,7 +628,7 @@ struct MacWorkspaceReviewView: View {
     private func operationFeedback(_ receipt: MacGitOperationReceipt) -> some View {
         HStack(alignment: .top, spacing: 9) {
             Image(systemName: receipt.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(receipt.isError ? Color.orange : Color.green)
+                .foregroundStyle(receipt.isError ? MacDesignColor.warning : MacDesignColor.success)
                 .font(.system(size: 13, weight: .semibold))
             VStack(alignment: .leading, spacing: 3) {
                 Text(receipt.title)
@@ -653,7 +653,7 @@ struct MacWorkspaceReviewView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background((receipt.isError ? Color.orange : Color.green).opacity(0.07))
+        .background((receipt.isError ? MacDesignColor.warning : MacDesignColor.success).opacity(0.07))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("mac-git-operation-feedback")
     }

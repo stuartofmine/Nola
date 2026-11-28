@@ -264,11 +264,11 @@ struct NotificationDetailView: View {
                             .padding(16)
                             .background(
                                 RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                                    .fill(Color.orange.opacity(0.08))
+                                    .fill(DesignTokens.warningColor.opacity(0.08))
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                                    .stroke(Color.orange.opacity(0.18), lineWidth: 1)
+                                    .stroke(DesignTokens.warningColor.opacity(0.18), lineWidth: 1)
                             )
                         } else {
                             HStack(spacing: 12) {
@@ -282,7 +282,7 @@ struct NotificationDetailView: View {
                             .padding(16)
                             .background(
                                 RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                                    .fill(Color.green.opacity(0.08))
+                                    .fill(DesignTokens.successColor.opacity(0.08))
                             )
                             .accessibilityElement(children: .combine)
                         }
@@ -312,7 +312,7 @@ struct NotificationDetailView: View {
                                 HStack(spacing: 12) {
                                     ZStack {
                                         RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                            .fill(Color.blue.opacity(0.12))
+                                            .fill(DesignTokens.infoColor.opacity(0.12))
                                             .frame(width: 40, height: 40)
                                         Image(systemName: "link")
                                             .font(.system(size: 16, weight: .semibold))

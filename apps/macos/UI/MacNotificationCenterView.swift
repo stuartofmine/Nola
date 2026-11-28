@@ -397,7 +397,7 @@ struct MacNotificationCenterView: View {
         HStack(alignment: .top, spacing: 16) {
             Image(systemName: item.deliveryState == .scheduled ? "clock.badge.fill" : "bell.badge.fill")
                 .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(item.deliveryState == .scheduled ? Color.orange : Color.accentColor)
+                .foregroundStyle(item.deliveryState == .scheduled ? MacDesignColor.warning : Color.accentColor)
                 .frame(width: 48, height: 48)
                 .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 13))
             VStack(alignment: .leading, spacing: 5) {
@@ -414,7 +414,7 @@ struct MacNotificationCenterView: View {
                     systemImage: item.deliveryState == .scheduled ? "clock" : "checkmark.circle"
                 )
                 .font(.caption.weight(.medium))
-                .foregroundStyle(item.deliveryState == .scheduled ? Color.orange : Color.green)
+                .foregroundStyle(item.deliveryState == .scheduled ? MacDesignColor.warning : MacDesignColor.success)
             }
         }
     }
@@ -459,7 +459,7 @@ struct MacNotificationCenterView: View {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: item.deliveryState == .scheduled ? "clock.fill" : "bell.fill")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(item.deliveryState == .scheduled ? Color.orange : Color.accentColor)
+                    .foregroundStyle(item.deliveryState == .scheduled ? MacDesignColor.warning : Color.accentColor)
                     .frame(width: 30, height: 30)
                     .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 if !item.isRead, item.deliveryState != .scheduled {
@@ -489,7 +489,7 @@ struct MacNotificationCenterView: View {
                             : macNotificationText("mac.notifications.status.delivered", "Delivered"),
                         systemImage: item.deliveryState == .scheduled ? "clock" : "checkmark.circle"
                     )
-                    .foregroundStyle(item.deliveryState == .scheduled ? Color.orange : Color.secondary)
+                    .foregroundStyle(item.deliveryState == .scheduled ? MacDesignColor.warning : Color.secondary)
                     Spacer(minLength: 4)
                     Text(RelativeDateTimeFormatter().localizedString(for: item.date, relativeTo: Date()))
                         .foregroundStyle(.secondary)

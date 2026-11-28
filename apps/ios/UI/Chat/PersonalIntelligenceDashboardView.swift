@@ -539,7 +539,7 @@ struct PersonalIntelligenceDashboardView: View {
 
     private func memoryColor(_ raw: String?) -> Color {
         switch raw {
-        case "procedural": return Color(red: 0.88, green: 0.48, blue: 0.12)
+        case "procedural": return DesignTokens.warningColor
         case "episodic": return secondaryAccent
         default: return accent
         }

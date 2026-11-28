@@ -95,14 +95,16 @@ object NolaColors {
     val primary: Color @Composable get() = MaterialTheme.colorScheme.primary
     val primaryLight: Color @Composable get() = MaterialTheme.colorScheme.primaryContainer
     val accent: Color @Composable get() = MaterialTheme.colorScheme.primary
-    val success: Color @Composable get() = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF5CD68D) else Color(0xFF147537)
+    val success: Color @Composable get() = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF58C98A) else Color(0xFF166E43)
     val warning: Color @Composable get() = MaterialTheme.colorScheme.tertiary
     val danger: Color @Composable get() = MaterialTheme.colorScheme.error
-    val info: Color @Composable get() = if (isDark) Color(0xFF78B4F8) else Color(0xFF2563EB)
+    val info: Color @Composable get() = if (isDark) Color(0xFF7BAEE8) else Color(0xFF2D5DA8)
 
-    val bgLight = Color(0xFFFAFAFA)
-    val bgDark = Color(0xFF0b0b0c)
-    val chrome: Color @Composable get() = if (isDark) Color(0xFF131315) else Color(0xFFF2F2F4)
+    val bgLight = Color(0xFFFAFAFB)
+    val bgDark = Color(0xFF0B0B0D)
+    val chrome: Color @Composable get() = if (isDark) Color(0xFF141418) else Color(0xFFF3F3F6)
+    val userBubble: Color @Composable get() = if (isDark) Color(0xFF1C1D24) else Color(0xFFEEF0F5)
+    val userBubbleBorder: Color @Composable get() = if (isDark) Color(0xFF2D2E38) else Color(0xFFE0E3EC)
     val surfaceElevated: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainerHigh
     val rowFill: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
     val mutedFill: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainer
@@ -111,9 +113,9 @@ object NolaColors {
     val borderStrong: Color @Composable get() = MaterialTheme.colorScheme.outline
 
     val isDark: Boolean @Composable get() = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val hairlineBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.outlineVariant
-    val composerBorderUnfocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.outlineVariant
-    val composerBorderFocused: Color @Composable get() = info.copy(alpha = if (isDark) 0.62f else 0.55f)
+    val hairlineBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.09f) else MaterialTheme.colorScheme.outlineVariant
+    val composerBorderUnfocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.outlineVariant
+    val composerBorderFocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.26f) else Color.Black.copy(alpha = 0.24f)
     val composerDisabledFill: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val segmentTrack: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.055f) else MaterialTheme.colorScheme.surfaceContainer
     val segmentSelected: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.surface
@@ -670,17 +672,20 @@ fun NolaChip(
     val isDark = NolaColors.isDark
     val bg = when {
         selected && isDark -> Color.White.copy(alpha = 0.13f)
-        selected -> MaterialTheme.colorScheme.primaryContainer
+        selected -> MaterialTheme.colorScheme.surface
         isDark -> Color.White.copy(alpha = 0.045f)
-        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+        else -> MaterialTheme.colorScheme.surfaceVariant
     }
+    val border = if (selected) NolaColors.composerBorderFocused else NolaColors.hairlineBorder
     val fg = if (selected) MaterialTheme.colorScheme.onSurface
              else MaterialTheme.colorScheme.onSurfaceVariant
+    val shape = NolaContinuousShape(NolaRadius.control)
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(NolaRadius.pill))
+            .clip(shape)
             .background(bg)
+            .border(if (selected) 1.dp else 0.75.dp, border, shape)
             .clickable(role = androidx.compose.ui.semantics.Role.Button) { onClick() }
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .padding(horizontal = NolaSpacing.md, vertical = NolaSpacing.sm),

@@ -53,7 +53,7 @@ struct ModelTestDetailViewNew: View {
                             .fontWeight(.semibold)
                         HStack(spacing: DesignTokens.spacing_sm) {
                             Circle()
-                                .fill(isLocal ? Color.green : Color.blue)
+                                .fill(isLocal ? DesignTokens.successColor : DesignTokens.infoColor)
                                 .frame(width: 8, height: 8)
                             Text(modelName)
                                 .font(.caption)
@@ -283,7 +283,7 @@ struct ModelTestDetailViewNew: View {
                             Image(systemName: "trash.fill")
                                 .font(.body)
                                 .frame(width: 44, height: 44)
-                                .background(Color.red.opacity(0.1))
+                                .background(DesignTokens.dangerColor.opacity(0.1))
                                 .foregroundColor(.red)
                                 .cornerRadius(DesignTokens.radius_md)
                         }

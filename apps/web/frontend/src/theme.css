@@ -23,12 +23,12 @@
     color-scheme: light dark;
     --content: #111113;
     color: var(--content); background: var(--canvas); font-size: 100%; line-height: 1.5;
-    --canvas: #fafafa; --surface: #ffffff; --surface-subtle: #f2f2f4; --surface-elevated: #ffffff; --rail: #f3f3f6; --panel: #f2f2f4; --border: #e4e4e7; --muted: #52525b; --ink-muted: #63636e;
+    --canvas: #fafafb; --surface: #ffffff; --surface-subtle: #f3f3f6; --surface-elevated: #ffffff; --rail: #f3f3f6; --panel: #f3f3f6; --border: #e4e4e9; --muted: #52525b; --ink-muted: #63636e;
     --user-bubble-bg: #eef0f5; --user-bubble-border: #e0e3ec;
     --topbar-height: 48px;
     --primary: #18181b; --on-primary: #ffffff;
-    --accent: #18181b; --on-accent: #ffffff; --accent-subtle: #ebebef; --outline: #71717a;
-    --switch-on: #147537; --switch-off: #e4e4e7; --switch-off-border: #d4d4d8;
+    --accent: #18181b; --on-accent: #ffffff; --accent-subtle: #ebebf0; --outline: #71717a;
+    --switch-on: #166e43; --switch-off: #e4e4e9; --switch-off-border: #d4d4d8;
     --hover: var(--accent-subtle);
     --control-bg: var(--surface); --control-border: var(--border); --control-hover-bg: var(--accent-subtle); --control-hover-border: var(--outline); --control-active-bg: color-mix(in srgb, var(--accent-subtle) 82%, var(--border));
     --glass-track-bg: var(--panel); --glass-track-border: var(--border);
@@ -37,7 +37,7 @@
     --input-bg: var(--surface); --input-border: var(--border); --input-hover-border: var(--outline); --input-focus-border: var(--accent);
     --dialog-border: var(--border); --dialog-shadow: 0 12px 40px rgb(0 0 0 / .22);
     --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2352525b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-    --danger: #c81e1e; --radius: 16px;
+    --danger: #b82525; --radius: 16px;
     --surface-gradient: var(--surface);
     --surface-highlight: transparent;
     --surface-shadow: none;
@@ -46,7 +46,7 @@
     --text-title: 1.75rem; --text-section: 1rem; --text-body: 1rem; --text-detail: .8125rem;
     --section-space: 28px;
     --radius-control: 10px; --radius-message: 18px;
-    --success: #147537; --warning: #925605; --info: #2563eb;
+    --success: #166e43; --warning: #94540a; --info: #2d5da8;
     --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted);
     --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
     --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel);
@@ -58,9 +58,9 @@
 @media (prefers-color-scheme: dark) {
     :root:not([data-appearance="light"]) {
         color-scheme: dark;
-        --content: #f5f5f7; --canvas: #0b0b0d; --surface: #141418; --surface-subtle: #19191f; --surface-elevated: #222229; --rail: #121215; --panel: #16161a; --border: rgba(255, 255, 255, .09); --muted: #a1a1aa; --ink-muted: #8e8e93;
-        --user-bubble-bg: #1c1d24; --user-bubble-border: rgba(255, 255, 255, .11);
-        --primary: #f5f5f7; --on-primary: #0b0b0d; --accent: #f5f5f7; --on-accent: #0b0b0d; --accent-subtle: #202026; --outline: #7a7a85;
+        --content: #f5f5f7; --canvas: #0b0b0d; --surface: #141418; --surface-subtle: #19191f; --surface-elevated: #222229; --rail: #141418; --panel: #19191f; --border: #27272e; --muted: #a1a1aa; --ink-muted: #8e8e98;
+        --user-bubble-bg: #1c1d24; --user-bubble-border: #2d2e38;
+        --primary: #f5f5f7; --on-primary: #0b0b0d; --accent: #f5f5f7; --on-accent: #0b0b0d; --accent-subtle: #202027; --outline: #7c7c87;
         --switch-on: #2e8b57; --switch-off: #2c2c32; --switch-off-border: #3f3f48;
         --hover: var(--accent-subtle);
         --control-bg: rgba(255, 255, 255, .05); --control-border: rgba(255, 255, 255, .10); --control-hover-bg: rgba(255, 255, 255, .10); --control-hover-border: rgba(255, 255, 255, .18); --control-active-bg: rgba(255, 255, 255, .14);
@@ -73,7 +73,7 @@
         --surface-highlight: transparent;
         --surface-shadow: none;
         --control-shadow: none;
-        --danger: #f28080; --success: #5cd68d; --warning: #f0b85a; --info: #78b4f8;
+        --danger: #eb7a7a; --success: #58c98a; --warning: #e6b25e; --info: #7baee8;
         --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted);
         --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
         --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel);
@@ -278,9 +278,9 @@ dialog form { display: grid; gap: 20px; }
 
 :root[data-appearance="dark"] {
     color-scheme: dark;
-    --content: #f5f5f7; --canvas: #0b0b0d; --surface: #141418; --surface-subtle: #19191f; --surface-elevated: #222229; --rail: #121215; --panel: #16161a; --border: rgba(255, 255, 255, .09); --muted: #a1a1aa; --ink-muted: #8e8e93;
-    --user-bubble-bg: #1c1d24; --user-bubble-border: rgba(255, 255, 255, .11);
-    --primary: #f5f5f7; --on-primary: #0b0b0d; --accent: #f5f5f7; --on-accent: #0b0b0d; --accent-subtle: #202026; --outline: #7a7a85;
+    --content: #f5f5f7; --canvas: #0b0b0d; --surface: #141418; --surface-subtle: #19191f; --surface-elevated: #222229; --rail: #141418; --panel: #19191f; --border: #27272e; --muted: #a1a1aa; --ink-muted: #8e8e98;
+    --user-bubble-bg: #1c1d24; --user-bubble-border: #2d2e38;
+    --primary: #f5f5f7; --on-primary: #0b0b0d; --accent: #f5f5f7; --on-accent: #0b0b0d; --accent-subtle: #202027; --outline: #7c7c87;
     --switch-on: #2e8b57; --switch-off: #2c2c32; --switch-off-border: #3f3f48;
     --hover: var(--accent-subtle);
     --control-bg: rgba(255, 255, 255, .05); --control-border: rgba(255, 255, 255, .10); --control-hover-bg: rgba(255, 255, 255, .10); --control-hover-border: rgba(255, 255, 255, .18); --control-active-bg: rgba(255, 255, 255, .14);
@@ -293,7 +293,7 @@ dialog form { display: grid; gap: 20px; }
     --surface-highlight: transparent;
     --surface-shadow: none;
     --control-shadow: none;
-    --danger: #f28080; --success: #5cd68d; --warning: #f0b85a; --info: #78b4f8;
+    --danger: #eb7a7a; --success: #58c98a; --warning: #e6b25e; --info: #7baee8;
     --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted);
     --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
     --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel);
