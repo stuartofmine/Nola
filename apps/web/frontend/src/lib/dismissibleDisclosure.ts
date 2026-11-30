@@ -18,12 +18,29 @@ export function dismissibleDisclosure(node: HTMLDetailsElement) {
             close(true);
         }
     };
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('focusin', outside);
-    node.addEventListener('keydown', keydown);
-    return {destroy() {
+    let globalListening = false;
+    const attachGlobal = () => {
+        if (globalListening) return;
+        globalListening = true;
+        document.addEventListener('pointerdown', outside);
+        document.addEventListener('focusin', outside);
+    };
+    const detachGlobal = () => {
+        if (!globalListening) return;
+        globalListening = false;
         document.removeEventListener('pointerdown', outside);
         document.removeEventListener('focusin', outside);
+    };
+    const onToggle = () => {
+        if (node.open) attachGlobal();
+        else detachGlobal();
+    };
+    if (node.open) attachGlobal();
+    node.addEventListener('toggle', onToggle);
+    node.addEventListener('keydown', keydown);
+    return {destroy() {
+        detachGlobal();
+        node.removeEventListener('toggle', onToggle);
         node.removeEventListener('keydown', keydown);
     }};
 }

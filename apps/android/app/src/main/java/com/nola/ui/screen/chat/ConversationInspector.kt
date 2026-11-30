@@ -186,6 +186,15 @@ internal fun ConversationProgressPanel(
                 Text(stringResource(R.string.inspector_progress_unavailable), color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = { refresh++ }) { Text(stringResource(R.string.common_refresh)) }
             }
+            val activeTasks = state.coreTaskProjection.orderedTasks.filter { owner != null && it.ownerSessionId == state.coreTaskProjection.sessionId }
+            if (owner != null) {
+                FocusAndDelegationOverview(
+                    mainSessionTitle = state.conversations.firstOrNull { it.id == owner }?.title?.takeIf { it.isNotBlank() } ?: "Nola",
+                    isMainRunning = state.processingState != com.nola.domain.model.ProcessingState.Idle || state.activeResponseId != null,
+                    progress = value,
+                    tasks = activeTasks,
+                )
+            }
             value?.let { progress ->
                 if (host != null || state.currentModel?.source != com.nola.domain.model.ModelInfo.ModelSource.WebHost) {
                     controlError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -305,25 +314,182 @@ internal fun ConversationProgressPanel(
             }
             if (owner == null) Text(stringResource(R.string.inspector_conversation_needed))
             else expertChildren(owner)
-            val activeTasks = state.coreTaskProjection.orderedTasks.filter { owner != null && it.ownerSessionId == state.coreTaskProjection.sessionId }
-            if (activeTasks.isNotEmpty()) {
-                NolaCard {
-                    activeTasks.forEachIndexed { index, task ->
-                        if (index > 0) HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        }
+    }
+}
+
+@Composable
+private fun FocusAndDelegationOverview(
+    mainSessionTitle: String,
+    isMainRunning: Boolean,
+    progress: ConversationProgress?,
+    tasks: List<com.nola.core.AgentCoreTaskHandle>,
+) {
+    val activeSubagent = tasks.firstOrNull { !it.state.isTerminal }
+    val activeTodo = progress?.todos?.firstOrNull { it.status == "in_progress" || it.status == "running" }
+        ?: progress?.todos?.firstOrNull { it.status == "pending" }
+    val totalTodos = progress?.todos?.size ?: 0
+    val completedTodos = progress?.todos?.count { it.status == "completed" || it.status == "done" } ?: 0
+    val runningTaskCount = tasks.count { !it.state.isTerminal }
+
+    val focusEyebrow = when {
+        activeSubagent != null -> "当前专注 · SUBAGENT"
+        activeTodo != null -> "当前专注 · 计划步骤"
+        progress?.objective != null -> "当前专注 · 会话目标"
+        else -> "当前专注 · 主会话"
+    }
+    val focusTitle = when {
+        activeSubagent != null -> activeSubagent.currentStep?.takeIf { it.isNotBlank() } ?: stringResource(R.string.canonical_running)
+        activeTodo != null -> activeTodo.text
+        progress?.objective != null -> progress.objective
+        isMainRunning -> mainSessionTitle
+        else -> stringResource(R.string.inspector_no_plan)
+    }
+    val focusStatus = when {
+        activeSubagent != null -> activeSubagent.state.wireValue
+        activeTodo != null -> activeTodo.status
+        progress?.status != null -> progress.status
+        isMainRunning -> "running"
+        else -> "pending"
+    }
+
+    // 1. Current Focus Card
+    NolaCard(modifier = Modifier.testTag("inspector.focus.card")) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(if (isMainRunning || runningTaskCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+            )
+            Text(
+                focusEyebrow,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            NolaBadge(text = progressStatusText(focusStatus), tint = progressStatusTint(focusStatus))
+        }
+        Text(
+            focusTitle,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        if (totalTodos > 0) {
+            LinearProgressIndicator(
+                progress = { completedTodos.toFloat() / totalTodos.coerceAtLeast(1).toFloat() },
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)),
+            )
+            Text(
+                "$completedTodos / $totalTodos",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    // 2. Main Session ↔ Subagent Delegation Tree
+    if (tasks.isNotEmpty() || isMainRunning) {
+        NolaCard(modifier = Modifier.testTag("inspector.delegation.tree")) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                NolaSectionTitle(title = "主会话与委派关系", modifier = Modifier.weight(1f))
+                if (tasks.isNotEmpty()) {
+                    NolaBadge(
+                        text = if (runningTaskCount > 0) "$runningTaskCount 运行中 · 共 ${tasks.size}" else "共 ${tasks.size}",
+                        tint = if (runningTaskCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            // Main Session Root Node
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("n", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimary)
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("主会话 · Nola", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        mainSessionTitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+                NolaBadge(
+                    text = if (runningTaskCount > 0) "协调中" else if (isMainRunning) "运行中" else "就绪",
+                    tint = if (runningTaskCount > 0 || isMainRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            // Delegated Subagent Child Branches
+            if (tasks.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, top = 6.dp)
+                        .border(0.dp, Color.Transparent),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    tasks.forEach { task ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                task.currentStep?.takeIf { it.isNotBlank() } ?: stringResource(R.string.canonical_running),
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f),
+                            Box(
+                                modifier = Modifier
+                                    .width(12.dp)
+                                    .height(1.5.dp)
+                                    .background(MaterialTheme.colorScheme.outlineVariant),
                             )
-                            NolaBadge(
-                                text = progressStatusText(task.state.wireValue),
-                                tint = progressStatusTint(task.state.wireValue),
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        task.currentStep?.takeIf { it.isNotBlank() } ?: stringResource(R.string.canonical_running),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 2,
+                                    )
+                                    Text(
+                                        "委派自 主会话",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                NolaBadge(
+                                    text = progressStatusText(task.state.wireValue),
+                                    tint = progressStatusTint(task.state.wireValue),
+                                )
+                            }
                         }
                     }
                 }

@@ -3850,6 +3850,63 @@ pub(super) fn collect_conversation_context_blocks(
         });
     }
 
+    // 5. Active subagent-callable Experts (`expert_peer` records)
+    let all_experts: Vec<Value> = suite.list_records("expert_peer").unwrap_or_default();
+    let mut expert_lines = Vec::new();
+    for exp in &all_experts {
+        let avail = exp
+            .get("availability")
+            .and_then(|v| v.as_str())
+            .unwrap_or("active");
+        if avail.eq_ignore_ascii_case("disabled") || avail.eq_ignore_ascii_case("archived") {
+            continue;
+        }
+        let callable = exp
+            .pointer("/defaults/subagentCallable")
+            .or_else(|| exp.get("subagent_callable"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if !callable {
+            continue;
+        }
+        let eid = exp.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let name = exp.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if eid.is_empty() || name.is_empty() {
+            continue;
+        }
+        let desc = exp
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let tools: Vec<&str> = exp
+            .get("allowed_tools")
+            .and_then(|v| v.as_array())
+            .filter(|a| !a.is_empty())
+            .or_else(|| exp.pointer("/defaults/allowedTools").and_then(|v| v.as_array()))
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let tool_note = if tools.is_empty() {
+            "tools: all default".to_string()
+        } else {
+            format!("tools: {}", tools.join(", "))
+        };
+        if desc.is_empty() {
+            expert_lines.push(format!("- @{name} (id={eid}; {tool_note})"));
+        } else {
+            expert_lines.push(format!("- @{name} (id={eid}; {tool_note}) — {desc}"));
+        }
+    }
+    if !expert_lines.is_empty() {
+        extra.push(FrozenSystemBlock {
+            id: "available_subagent_experts".into(),
+            text: format!(
+                "[Available Experts (Callable as Subagents)]\nYou can directly invoke any of these saved experts as a focused subagent via `delegate_expert` or `spawn_agent(expert=...)` when delegating specialized work helps the user's request:\n{}",
+                expert_lines.join("\n")
+            ),
+        });
+    }
+
     extra
 }
 

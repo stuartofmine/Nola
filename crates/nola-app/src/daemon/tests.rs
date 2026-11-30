@@ -4154,3 +4154,207 @@ fn streaming_journal_storage_is_o1_bounded_roots_and_indexed_records() {
     );
     assert_eq!(indexed_records[0]["header"]["sequence"], "51");
 }
+
+#[test]
+fn reasoning_part_seals_to_completed_immediately_when_text_delta_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let created = dispatch_command(
+        &store,
+        &suite,
+        "create_conversation",
+        &json!({"title": "Reasoning seal test"}),
+    )
+    .unwrap();
+    let conv_id = created["id"].as_str().unwrap().to_string();
+    let _ = dispatch_command(
+        &store,
+        &suite,
+        "begin_assistant_turn",
+        &json!({
+            "input": {
+                "conversation_id": conv_id,
+                "user_message_id": "u-seal-r",
+                "assistant_message_id": "a-seal-r",
+                "user_text": "hello",
+                "core_config": {"session_id": "s-seal-r", "model": "qwen3"},
+                "submission": {"type": "user_input", "submission_id": "run-seal-r"}
+            }
+        }),
+    )
+    .unwrap();
+    let claimed = dispatch_command(
+        &store,
+        &suite,
+        "claim_committed_host_requests",
+        &json!({"input": {"run_id": "run-seal-r", "worker_generation": "g1", "lease_owner": "o1", "claimed_at_ms": 1000, "lease_expires_at_ms": 2000}}),
+    )
+    .unwrap();
+    let req_id = claimed["requests"][0]["request_id"].as_str().unwrap().to_string();
+    let r_pid = claimed["requests"][0]["payload"]["reasoning_part_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let t_pid = claimed["requests"][0]["payload"]["text_part_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 1. Streaming reasoning delta publishes state="running".
+    let _ = dispatch_command(
+        &store,
+        &suite,
+        "reduce_and_accept_host_response",
+        &json!({"input": {"conversation_id": conv_id, "run_id": "run-seal-r", "response": {"request_id": req_id, "payload": {"type": "model_delta", "channel": "reasoning", "part_id": r_pid, "delta": "Step 1: analyze"}}}}),
+    )
+    .unwrap();
+    let r_live = store
+        .get_module_record::<Value>(
+            "assistant_journal_part",
+            &format!("{conv_id}:run-seal-r:{r_pid}"),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(r_live["metadata"]["data"]["state"], "running");
+
+    // 2. First body text delta MUST immediately seal reasoning to state="completed".
+    let _ = dispatch_command(
+        &store,
+        &suite,
+        "reduce_and_accept_host_response",
+        &json!({"input": {"conversation_id": conv_id, "run_id": "run-seal-r", "response": {"request_id": req_id, "payload": {"type": "model_delta", "channel": "text", "part_id": t_pid, "delta": "Here is the answer."}}}}),
+    )
+    .unwrap();
+    let r_after_text = store
+        .get_module_record::<Value>(
+            "assistant_journal_part",
+            &format!("{conv_id}:run-seal-r:{r_pid}"),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        r_after_text["metadata"]["data"]["state"], "completed",
+        "reasoning part must transition to completed as soon as body text streaming begins"
+    );
+}
+
+#[test]
+fn editable_expert_prompt_tool_suite_and_subagent_delegation_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+
+    // 1. Save an expert with editable systemPrompt, selected allowedTools, and subagentCallable=true via defaults.
+    let saved = dispatch_agent_room_command(
+        &store,
+        &suite,
+        &json!({
+            "command": {
+                "type": "configure_agent",
+                "input": {
+                    "id": "exp-sec-1",
+                    "name": "Security Pro",
+                    "description": "Audits auth and SSRF",
+                    "defaults": {
+                        "systemPrompt": "Audit every SSRF and auth boundary with exact file:line citations.",
+                        "allowedTools": ["read_file", "grep", "web_search"],
+                        "subagentCallable": true
+                    }
+                }
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        saved["expert"]["system_prompt"],
+        "Audit every SSRF and auth boundary with exact file:line citations."
+    );
+    assert_eq!(
+        saved["expert"]["allowed_tools"],
+        json!(["read_file", "grep", "web_search"])
+    );
+
+    // 2. Capture parent mobile delegation config with a broader tool catalog.
+    let _ = dispatch_command(
+        &store,
+        &suite,
+        "capture_mobile_delegation_configuration",
+        &json!({
+            "config": {
+                "session_id": "parent-exp-1",
+                "tools": [
+                    {"function": {"name": "read_file"}},
+                    {"function": {"name": "grep"}},
+                    {"function": {"name": "web_search"}},
+                    {"function": {"name": "run_shell"}}
+                ],
+                "host_catalog": {"host_id": "ios-host-1"},
+                "context_window": {"context_window_tokens": 128000, "reserved_output_tokens": 4096},
+                "turn_identity": {}
+            }
+        }),
+    )
+    .unwrap();
+
+    // 3. Delegate directly to the saved expert as a mobile subagent: verify prompt + scoped tools are materialized!
+    let prepared = dispatch_command(
+        &store,
+        &suite,
+        "prepare_mobile_delegated_task",
+        &json!({
+            "input": {
+                "request": {
+                    "conversation_id": "parent-exp-1",
+                    "payload": {
+                        "call_id": "call-exp-subagent-1",
+                        "capability_id": "delegate_expert",
+                        "input": {
+                            "expert_name": "Security Pro",
+                            "prompt": "Audit the web_fetch SSRF guard."
+                        }
+                    }
+                },
+                "now_ms": 2000
+            }
+        }),
+    )
+    .unwrap();
+    let task_id = prepared["prepared"]["task"]["id"].as_str().unwrap().to_string();
+    assert_eq!(prepared["prepared"]["task"]["expert_id"], "exp-sec-1");
+    assert_eq!(prepared["prepared"]["task"]["expert_name"], "Security Pro");
+
+    let child_cfg = dispatch_command(
+        &store,
+        &suite,
+        "load_mobile_task_child_configuration",
+        &json!({"task_id": task_id}),
+    )
+    .unwrap();
+    assert_eq!(
+        child_cfg["expert_system_prompt"],
+        "Audit every SSRF and auth boundary with exact file:line citations."
+    );
+    let scoped_tool_names: Vec<&str> = child_cfg["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(scoped_tool_names, vec!["read_file", "grep", "web_search"]);
+
+    // 4. load_conversation_task_projection_v1 surfaces the delegated expert task for the right sidebar tree.
+    let proj = dispatch_command(
+        &store,
+        &suite,
+        "load_conversation_task_projection_v1",
+        &json!({"conversation_id": "parent-exp-1"}),
+    )
+    .unwrap();
+    let order = proj["task_projection"]["order"].as_array().unwrap();
+    assert_eq!(order.len(), 1);
+    let projected = &proj["task_projection"]["tasks"][&task_id];
+    assert_eq!(projected["expert_name"], "Security Pro");
+    assert_eq!(projected["expert_id"], "exp-sec-1");
+    assert!(projected["lineage"]["child_session_id"].as_str().is_some_and(|s| !s.is_empty()));
+}

@@ -39,7 +39,10 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
@@ -101,6 +104,16 @@ class AndroidAgentHostExecutor(
                 "Host tools cannot execute in the Android device executor"
             }
             when {
+                request.toolName == "web_search" -> AndroidAgentHostCallResult(
+                    callId = request.callId,
+                    output = webSearch(request),
+                    isError = false,
+                )
+                request.toolName == "web_fetch" -> AndroidAgentHostCallResult(
+                    callId = request.callId,
+                    output = webFetch(request),
+                    isError = false,
+                )
                 request.toolName in setOf("device_github_skill_find", "device_github_skill_install", "device_skill_read_resource") ->
                     githubSkill(request, activatedPackageRefs)
                 request.toolName == "skill_invoke" -> invokeSkill(request, activatedPackageRefs)
@@ -629,6 +642,155 @@ class AndroidAgentHostExecutor(
         instant(isoKey) ?: longValue(msKey)?.let(Instant::ofEpochMilli)
 
 
+    private suspend fun webSearch(request: AndroidAgentHostCallRequest): JsonElement =
+        withContext(Dispatchers.IO) {
+            val query = request.arguments.text("query")?.trim()?.takeIf(String::isNotEmpty)
+                ?: error("web_search requires query")
+            val maxResults = (request.arguments.longValue("max_results")?.toInt() ?: 6).coerceIn(1, 10)
+            val encoded = URLEncoder.encode(query, Charsets.UTF_8.name())
+            var provider = "duckduckgo_html"
+            var hits: List<AndroidMobileWebGuard.SearchHit> = emptyList()
+
+            runCatching {
+                val (status, _, body) = fetchPublicUrlBytes(
+                    rawUrl = "https://html.duckduckgo.com/html/?q=$encoded",
+                    accept = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+                    timeoutMs = 12_000,
+                )
+                if (status in 200..399) {
+                    hits = AndroidMobileWebGuard.parseDuckDuckGoHtml(body.decodeToString(), maxResults)
+                }
+            }
+
+            if (hits.isEmpty()) {
+                provider = "bing_rss"
+                runCatching {
+                    val (status, _, body) = fetchPublicUrlBytes(
+                        rawUrl = "https://www.bing.com/search?format=rss&q=$encoded",
+                        accept = "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.1",
+                        timeoutMs = 12_000,
+                    )
+                    if (status in 200..399) {
+                        hits = AndroidMobileWebGuard.parseBingRss(body.decodeToString(), maxResults)
+                    }
+                }
+            }
+
+            buildJsonObject {
+                put("query", query)
+                put("provider", provider)
+                put("count", hits.size)
+                put(
+                    "results",
+                    buildJsonArray {
+                        hits.forEach { hit ->
+                            add(
+                                buildJsonObject {
+                                    put("title", hit.title)
+                                    put("url", hit.url)
+                                    put("snippet", hit.snippet)
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+        }
+
+    private suspend fun webFetch(request: AndroidAgentHostCallRequest): JsonElement =
+        withContext(Dispatchers.IO) {
+            val rawUrl = request.arguments.text("url")?.trim()?.takeIf(String::isNotEmpty)
+                ?: error("web_fetch requires url")
+            val maxChars = (request.arguments.longValue("max_chars")?.toInt() ?: 12_000).coerceIn(500, 40_000)
+            val (status, contentType, bytes, finalUrl) = fetchPublicUrlBytes(
+                rawUrl = rawUrl,
+                accept = "text/html, application/json, text/plain;q=0.9, */*;q=0.1",
+                timeoutMs = 15_000,
+            )
+            val rawBody = bytes.decodeToString()
+            val headLower = rawBody.take(512).lowercase()
+            val isHtml = contentType.lowercase().contains("html") ||
+                headLower.contains("<html") ||
+                headLower.contains("<!doctype html")
+            val title: String
+            val body: String
+            val truncated: Boolean
+            if (isHtml) {
+                val extracted = AndroidMobileWebGuard.extractReadableText(rawBody, maxChars)
+                title = extracted.title
+                body = extracted.text
+                truncated = extracted.truncated
+            } else {
+                title = ""
+                if (rawBody.length > maxChars) {
+                    body = rawBody.substring(0, maxChars)
+                    truncated = true
+                } else {
+                    body = rawBody
+                    truncated = false
+                }
+            }
+            buildJsonObject {
+                put("url", finalUrl)
+                put("status", status)
+                put("content_type", contentType)
+                put("title", title)
+                put("body", body)
+                put("truncated", truncated)
+            }
+        }
+
+    private data class FetchedUrlResponse(
+        val status: Int,
+        val contentType: String,
+        val bytes: ByteArray,
+        val finalUrl: String,
+    )
+
+    private fun fetchPublicUrlBytes(
+        rawUrl: String,
+        accept: String,
+        timeoutMs: Int,
+    ): FetchedUrlResponse {
+        var currentUrl = AndroidMobileWebGuard.validatePublicUrl(rawUrl, resolveDns = true)
+        repeat(4) { hop ->
+            val connection = (currentUrl.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                requestMethod = "GET"
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+                )
+                setRequestProperty("Accept", accept)
+            }
+            try {
+                val status = connection.responseCode
+                if (status in setOf(301, 302, 303, 307, 308)) {
+                    require(hop < 3) { "Too many HTTP redirects" }
+                    val location = connection.getHeaderField("Location")?.trim()
+                        ?.takeIf(String::isNotEmpty)
+                        ?: error("Redirect missing Location header")
+                    val nextUrl = URL(currentUrl, location).toExternalForm()
+                    currentUrl = AndroidMobileWebGuard.validatePublicUrl(nextUrl, resolveDns = true)
+                    return@repeat
+                }
+                val stream = if (status in 200..399) connection.inputStream else connection.errorStream
+                val bytes = stream?.use { readLimited(it, MAX_NETWORK_BYTES) } ?: ByteArray(0)
+                return FetchedUrlResponse(
+                    status = status,
+                    contentType = connection.contentType ?: "",
+                    bytes = bytes,
+                    finalUrl = currentUrl.toExternalForm(),
+                )
+            } finally {
+                connection.disconnect()
+            }
+        }
+        error("Too many HTTP redirects")
+    }
+
     private fun readLimited(input: java.io.InputStream, limit: Int): ByteArray {
         val output = ByteArrayOutputStream(minOf(limit, 32 * 1024))
         val buffer = ByteArray(16 * 1024)
@@ -655,3 +817,211 @@ internal fun androidAgentFileArtifacts(uri: String, operation: String): JsonArra
             }
         )
     }
+
+/** SSRF-safe public URL validation, search-result parsing, and HTML text extraction for Android web tools. */
+internal object AndroidMobileWebGuard {
+    data class SearchHit(val title: String, val url: String, val snippet: String)
+    data class ExtractedPage(val title: String, val text: String, val truncated: Boolean)
+
+    private val scriptStyleRegex = Regex(
+        "<(script|style|noscript|svg)\\b[^>]*>.*?</\\1>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val titleRegex = Regex(
+        "<title\\b[^>]*>(.*?)</title>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val htmlTagRegex = Regex("<[^>]+>", RegexOption.DOT_MATCHES_ALL)
+    private val whitespaceRegex = Regex("[ \\t\\r\\u000C\\u000B]+")
+    private val multiNewlineRegex = Regex("\\n{3,}")
+    private val ddgAnchorRegex = Regex(
+        "<a\\b[^>]*class=\"[^\"]*result__a[^\"]*\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val ddgSnippetRegex = Regex(
+        "class=\"[^\"]*result__snippet[^\"]*\"[^>]*>(.*?)</(?:a|div|span)>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val rssItemRegex = Regex(
+        "<item\\b[^>]*>(.*?)</item>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val rssLinkRegex = Regex(
+        "<link\\b[^>]*>(.*?)</link>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val rssDescRegex = Regex(
+        "<description\\b[^>]*>(.*?)</description>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+
+    fun validatePublicUrl(raw: String, resolveDns: Boolean = false): URL {
+        val trimmed = raw.trim()
+        val url = runCatching { URL(trimmed) }.getOrElse {
+            throw IllegalArgumentException("A valid public HTTP(S) URL is required")
+        }
+        val scheme = url.protocol.lowercase()
+        require(scheme == "http" || scheme == "https") { "Only http and https URLs are allowed" }
+        val host = url.host.trim().lowercase().trim('[', ']')
+        require(host.isNotEmpty()) { "A valid public HTTP(S) URL is required" }
+        require(!isBlockedHostName(host) && !isPrivateIpLiteral(host)) {
+            "Access to private or local host '$host' is blocked"
+        }
+        if (resolveDns) {
+            val addresses = InetAddress.getAllByName(host)
+            require(addresses.isNotEmpty()) { "Unable to resolve host '$host'" }
+            for (addr in addresses) {
+                require(!isPrivateAddress(addr)) {
+                    "Access to private or local address for host '$host' is blocked"
+                }
+            }
+        }
+        return url
+    }
+
+    private fun isBlockedHostName(host: String): Boolean =
+        host == "localhost" ||
+            host == "localhost.localdomain" ||
+            host.endsWith(".localhost") ||
+            host.endsWith(".local") ||
+            host.endsWith(".internal") ||
+            host.endsWith(".home.arpa") ||
+            host == "metadata.google.internal"
+
+    private fun isPrivateIpLiteral(host: String): Boolean {
+        val ipv4Parts = host.split('.')
+        if (ipv4Parts.size == 4 && ipv4Parts.all { it.toIntOrNull() in 0..255 }) {
+            val a = ipv4Parts[0].toInt()
+            val b = ipv4Parts[1].toInt()
+            return isPrivateIpv4Octets(a, b)
+        }
+        if (host.contains(':')) {
+            return runCatching {
+                val addr = InetAddress.getByName(host)
+                isPrivateAddress(addr)
+            }.getOrDefault(true)
+        }
+        return false
+    }
+
+    private fun isPrivateAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress) {
+            return true
+        }
+        val bytes = addr.address
+        if (bytes.size == 4) {
+            val a = bytes[0].toInt() and 0xff
+            val b = bytes[1].toInt() and 0xff
+            return isPrivateIpv4Octets(a, b)
+        }
+        if (bytes.size == 16) {
+            val b0 = bytes[0].toInt() and 0xff
+            val b1 = bytes[1].toInt() and 0xff
+            if ((b0 and 0xfe) == 0xfc) return true // fc00::/7 ULA
+            if (b0 == 0xfe && (b1 and 0xc0) == 0x80) return true // fe80::/10 link-local
+            val isV4Mapped = (0 until 10).all { bytes[it].toInt() == 0 } &&
+                (bytes[10].toInt() and 0xff) == 0xff &&
+                (bytes[11].toInt() and 0xff) == 0xff
+            if (isV4Mapped) {
+                return isPrivateIpv4Octets(bytes[12].toInt() and 0xff, bytes[13].toInt() and 0xff)
+            }
+        }
+        return false
+    }
+
+    private fun isPrivateIpv4Octets(a: Int, b: Int): Boolean =
+        a == 0 ||
+            a == 10 ||
+            a == 127 ||
+            (a == 100 && b in 64..127) ||
+            (a == 169 && b == 254) ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            a >= 224
+
+    fun extractReadableText(html: String, maxChars: Int): ExtractedPage {
+        val title = titleRegex.find(html)?.groupValues?.getOrNull(1)
+            ?.let { normalizeWhitespace(decodeEntities(htmlTagRegex.replace(it, " "))) }
+            .orEmpty()
+        val noHeadMeta = titleRegex.replace(scriptStyleRegex.replace(html, "\n"), "\n")
+        val stripped = htmlTagRegex.replace(noHeadMeta, " ")
+        val normalized = normalizeWhitespace(decodeEntities(stripped))
+        return if (normalized.length > maxChars) {
+            ExtractedPage(title = title, text = normalized.substring(0, maxChars), truncated = true)
+        } else {
+            ExtractedPage(title = title, text = normalized, truncated = false)
+        }
+    }
+
+    fun parseDuckDuckGoHtml(html: String, limit: Int): List<SearchHit> {
+        val anchors = ddgAnchorRegex.findAll(html).toList()
+        val snippets = ddgSnippetRegex.findAll(html).toList()
+        val out = ArrayList<SearchHit>(minOf(limit, anchors.size))
+        for ((index, match) in anchors.withIndex()) {
+            if (out.size >= limit) break
+            val rawHref = decodeEntities(match.groupValues[1])
+            val resolvedUrl = unwrapDuckDuckGoUrl(rawHref)
+            if (runCatching { validatePublicUrl(resolvedUrl, resolveDns = false) }.isFailure) continue
+            val title = normalizeWhitespace(decodeEntities(htmlTagRegex.replace(match.groupValues[2], " ")))
+            if (title.isEmpty()) continue
+            val snippet = snippets.getOrNull(index)?.groupValues?.getOrNull(1)
+                ?.let { normalizeWhitespace(decodeEntities(htmlTagRegex.replace(it, " "))) }
+                .orEmpty()
+            out.add(SearchHit(title = title, url = resolvedUrl, snippet = snippet))
+        }
+        return out
+    }
+
+    fun parseBingRss(xml: String, limit: Int): List<SearchHit> {
+        val out = ArrayList<SearchHit>(limit)
+        for (match in rssItemRegex.findAll(xml)) {
+            if (out.size >= limit) break
+            val block = match.groupValues[1]
+            val title = titleRegex.find(block)?.groupValues?.getOrNull(1)
+                ?.let { normalizeWhitespace(decodeEntities(htmlTagRegex.replace(it, " "))) }
+                .orEmpty()
+            val link = rssLinkRegex.find(block)?.groupValues?.getOrNull(1)
+                ?.let { decodeEntities(it).trim() }
+                .orEmpty()
+            val snippet = rssDescRegex.find(block)?.groupValues?.getOrNull(1)
+                ?.let { normalizeWhitespace(decodeEntities(htmlTagRegex.replace(it, " "))) }
+                .orEmpty()
+            if (title.isEmpty()) continue
+            if (runCatching { validatePublicUrl(link, resolveDns = false) }.isFailure) continue
+            out.add(SearchHit(title = title, url = link, snippet = snippet))
+        }
+        return out
+    }
+
+    private fun unwrapDuckDuckGoUrl(raw: String): String {
+        val normalized = if (raw.startsWith("//")) "https:$raw" else raw
+        val query = normalized.substringAfter('?', "")
+        val uddg = query.split('&')
+            .firstOrNull { it.startsWith("uddg=") }
+            ?.substringAfter("uddg=")
+            ?.takeIf(String::isNotEmpty)
+        return if (uddg != null) {
+            runCatching { URLDecoder.decode(uddg, Charsets.UTF_8.name()) }.getOrDefault(normalized)
+        } else {
+            normalized
+        }
+    }
+
+    private fun decodeEntities(text: String): String =
+        text.replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&nbsp;", " ")
+            .replace("<![CDATA[", "")
+            .replace("]]>", "")
+
+    private fun normalizeWhitespace(text: String): String {
+        val compact = whitespaceRegex.replace(text, " ")
+        val lines = compact.split('\n').joinToString("\n") { it.trim() }
+        return multiNewlineRegex.replace(lines, "\n\n").trim()
+    }
+}

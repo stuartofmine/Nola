@@ -194,6 +194,46 @@
     let taskError = $state('');
 
     const effectivePlan = $derived(plan ?? localPlan);
+    let selectedFocusTaskId = $state<string | null>(null);
+    let showGoalEditor = $state(false);
+
+    const activeSubagentTasks = $derived.by(() =>
+        displayedTasks.filter(t => ['running', 'queued', 'waiting', 'in_progress', 'executing'].includes(t.status.toLowerCase())),
+    );
+    const activePlanStep = $derived.by(
+        () =>
+            effectivePlan.steps.find(s => ['in_progress', 'running'].includes((s.status ?? '').toLowerCase())) ??
+            effectivePlan.steps.find(s => ['pending', 'queued', ''].includes((s.status ?? '').toLowerCase())) ??
+            null,
+    );
+    const completedPlanSteps = $derived.by(
+        () => effectivePlan.steps.filter(s => ['completed', 'done'].includes((s.status ?? '').toLowerCase())).length,
+    );
+    const focusedTask = $derived.by(() => {
+        if (selectedFocusTaskId) {
+            const explicit = displayedTasks.find(item => item.id === selectedFocusTaskId);
+            if (explicit) return explicit;
+        }
+        return activeSubagentTasks[0] ?? null;
+    });
+    const currentFocusHeadline = $derived.by(() => {
+        if (focusedTask) return focusedTask.title;
+        if (activePlanStep) return activePlanStep.title;
+        if (goal?.title) return goal.title;
+        return streaming ? t($locale, 'chatPage.toolRunning') : t($locale, 'chatInspector.noLiveTasks');
+    });
+    const currentFocusSubtitle = $derived.by(() => {
+        if (focusedTask?.detail) return focusedTask.detail;
+        if (activePlanStep && goal?.title) return goal.title;
+        if (goal?.description) return goal.description;
+        return '';
+    });
+    const currentFocusStatus = $derived.by(() => {
+        if (focusedTask) return focusedTask.status;
+        if (activePlanStep?.status) return activePlanStep.status;
+        if (streaming) return 'running';
+        return goal ? 'pending' : 'idle';
+    });
 
     // Tab 2: Diff, Checkpoints & Worktrees
     let diffSnapshot = $state<V2WorkspaceDiffSnapshot | null>(null);
@@ -861,6 +901,208 @@
         {#if !conversationId}
             <p class="inspector-muted">{t($locale, 'chatInspector.noConversationSelected')}</p>
         {:else if activeTab === 'tasks'}
+            <!-- 1. Current Focus Spotlight Card -->
+            <section class="focus-spotlight" data-status={currentFocusStatus} data-testid="inspector-focus-card">
+                <div class="focus-eyebrow-row">
+                    <span class="focus-dot" class:live={streaming || activeSubagentTasks.length > 0}></span>
+                    <span class="focus-eyebrow">
+                        {#if focusedTask}
+                            {$locale === 'zh-Hans' ? '当前专注 · SUBAGENT' : 'FOCUS · SUBAGENT'}
+                        {:else if activePlanStep}
+                            {$locale === 'zh-Hans' ? '当前专注 · 计划步骤' : 'FOCUS · PLAN STEP'}
+                        {:else if goal}
+                            {$locale === 'zh-Hans' ? '当前专注 · 会话目标' : 'FOCUS · GOAL'}
+                        {:else}
+                            {$locale === 'zh-Hans' ? '当前专注 · 主会话' : 'FOCUS · MAIN SESSION'}
+                        {/if}
+                    </span>
+                    <span class="status-pill" data-status={currentFocusStatus}>
+                        {currentFocusStatus === 'idle'
+                            ? ($locale === 'zh-Hans' ? '待命' : 'Idle')
+                            : localizeTaskStatus(currentFocusStatus, $locale)}
+                    </span>
+                </div>
+                <strong class="focus-title">{currentFocusHeadline}</strong>
+                {#if focusedTask?.agent}
+                    <div class="focus-meta-row">
+                        <span class="focus-agent-pill">@{focusedTask.agent}</span>
+                        {#if selectedFocusTaskId}
+                            <button type="button" class="link-mini" onclick={() => (selectedFocusTaskId = null)}>
+                                {$locale === 'zh-Hans' ? '自动跟踪' : 'Auto-follow'}
+                            </button>
+                        {/if}
+                    </div>
+                {/if}
+                {#if currentFocusSubtitle}
+                    <p class="focus-sub">{currentFocusSubtitle.slice(0, 180)}</p>
+                {/if}
+                {#if effectivePlan.steps.length}
+                    <div class="focus-progress">
+                        <div class="focus-progress-track">
+                            <div
+                                class="focus-progress-fill"
+                                style:width={`${Math.round((completedPlanSteps / Math.max(1, effectivePlan.steps.length)) * 100)}%`}
+                            ></div>
+                        </div>
+                        <span class="focus-progress-count">{completedPlanSteps} / {effectivePlan.steps.length}</span>
+                    </div>
+                {/if}
+                {#if focusedTask && ['running', 'queued', 'waiting'].includes(focusedTask.status.toLowerCase())}
+                    <div class="inspector-btn-row">
+                        <button
+                            type="button"
+                            class="task-stop-btn danger"
+                            disabled={stoppingTaskId === focusedTask.id}
+                            onclick={() => void handleStopTask(focusedTask)}
+                        >
+                            {t($locale, 'chatInspector.stopTask')}
+                        </button>
+                    </div>
+                {/if}
+            </section>
+
+            <!-- 2. Main Session ↔ Subagent Delegation Tree -->
+            <section class="inspector-section" data-testid="inspector-delegation-tree">
+                <div class="section-row">
+                    <h3>{$locale === 'zh-Hans' ? '主会话与委派关系' : 'Main Session & Subagents'}</h3>
+                    {#if displayedTasks.length}
+                        <span class="inspector-muted">
+                            {activeSubagentTasks.length > 0
+                                ? ($locale === 'zh-Hans'
+                                    ? `${activeSubagentTasks.length} 运行中 · 共 ${displayedTasks.length}`
+                                    : `${activeSubagentTasks.length} active · ${displayedTasks.length}`)
+                                : `${displayedTasks.length}`}
+                        </span>
+                    {/if}
+                </div>
+                {#if taskError}<p class="inspector-error" role="alert">{taskError}</p>{/if}
+
+                <div class="delegation-graph">
+                    <div class="main-session-root" class:active={streaming || activeSubagentTasks.length > 0}>
+                        <span class="root-monogram" aria-hidden="true">n</span>
+                        <div class="root-copy">
+                            <strong>{$locale === 'zh-Hans' ? '主会话 · Nola' : 'Main Session · Nola'}</strong>
+                            <small class="inspector-muted">
+                                {#if activeSubagentTasks.length > 0}
+                                    {$locale === 'zh-Hans'
+                                        ? `正在协调 ${activeSubagentTasks.length} 个委派任务`
+                                        : `Coordinating ${activeSubagentTasks.length} delegated task(s)`}
+                                {:else if streaming}
+                                    {$locale === 'zh-Hans' ? '主助手正在执行回复' : 'Main assistant responding'}
+                                {:else}
+                                    {$locale === 'zh-Hans' ? '主控就绪 · 可随时委派专家子任务' : 'Ready · can delegate to saved experts'}
+                                {/if}
+                            </small>
+                        </div>
+                        <span class="status-pill" data-status={streaming || activeSubagentTasks.length > 0 ? 'running' : 'completed'}>
+                            {activeSubagentTasks.length > 0
+                                ? ($locale === 'zh-Hans' ? '协调中' : 'Coordinating')
+                                : streaming
+                                  ? localizeTaskStatus('running', $locale)
+                                  : ($locale === 'zh-Hans' ? '就绪' : 'Ready')}
+                        </span>
+                    </div>
+
+                    {#if rootTasks.length === 0}
+                        <p class="delegation-empty inspector-muted">{t($locale, 'chatInspector.noLiveTasks')}</p>
+                    {:else}
+                        <ul class="delegation-branches">
+                            {#each rootTasks as item (item.id)}
+                                {@const children = childTasksOf(item.id)}
+                                {@const isFocused = focusedTask?.id === item.id}
+                                <li class="delegation-branch">
+                                    <div
+                                        class="delegation-node"
+                                        class:focused={isFocused}
+                                        data-status={item.status}
+                                        role="button"
+                                        tabindex="0"
+                                        onclick={() => (selectedFocusTaskId = isFocused ? null : item.id)}
+                                        onkeydown={e => {
+                                            if (e.key === 'Enter' || e.key === ' ') {
+                                                e.preventDefault();
+                                                selectedFocusTaskId = isFocused ? null : item.id;
+                                            }
+                                        }}
+                                    >
+                                        <span class="node-avatar" aria-hidden="true">
+                                            {(item.agent || item.title || 'S').slice(0, 1).toUpperCase()}
+                                        </span>
+                                        <div class="task-copy">
+                                            <div class="task-title-row">
+                                                <span class="task-label">{item.title}</span>
+                                                <span class="status-pill" data-status={item.status}>
+                                                    {localizeTaskStatus(item.status, $locale)}
+                                                </span>
+                                            </div>
+                                            <div class="node-meta-row">
+                                                {#if item.agent}
+                                                    <span class="focus-agent-pill">@{item.agent}</span>
+                                                {/if}
+                                                <span class="node-edge-tag">
+                                                    {$locale === 'zh-Hans' ? '委派自 主会话' : 'Delegated from Main'}
+                                                </span>
+                                            </div>
+                                            {#if item.detail}
+                                                <small class="inspector-muted">{item.detail.slice(0, 140)}</small>
+                                            {/if}
+                                        </div>
+                                        {#if item.status === 'running' || item.status === 'queued' || item.status === 'waiting'}
+                                            <button
+                                                type="button"
+                                                class="task-stop-btn danger"
+                                                disabled={stoppingTaskId === item.id}
+                                                onclick={e => {
+                                                    e.stopPropagation();
+                                                    void handleStopTask(item);
+                                                }}
+                                            >
+                                                {t($locale, 'chatInspector.stopTask')}
+                                            </button>
+                                        {/if}
+                                    </div>
+                                    {#if children.length}
+                                        <ul class="delegation-subbranches">
+                                            {#each children as child (child.id)}
+                                                <li class="delegation-branch">
+                                                    <div class="delegation-node sub" data-status={child.status}>
+                                                        <span class="task-dot" aria-hidden="true">
+                                                            {child.status === 'completed' ? '✓' : child.status === 'failed' ? '!' : '•'}
+                                                        </span>
+                                                        <div class="task-copy">
+                                                            <div class="task-title-row">
+                                                                <span class="task-label">{child.title}</span>
+                                                                <span class="status-pill" data-status={child.status}>
+                                                                    {localizeTaskStatus(child.status, $locale)}
+                                                                </span>
+                                                            </div>
+                                                            {#if child.detail}
+                                                                <small class="inspector-muted">{child.detail.slice(0, 100)}</small>
+                                                            {/if}
+                                                        </div>
+                                                        {#if child.status === 'running' || child.status === 'queued'}
+                                                            <button
+                                                                type="button"
+                                                                class="task-stop-btn danger"
+                                                                disabled={stoppingTaskId === child.id}
+                                                                onclick={() => void handleStopTask(child)}
+                                                            >
+                                                                {t($locale, 'chatInspector.stopTask')}
+                                                            </button>
+                                                        {/if}
+                                                    </div>
+                                                </li>
+                                            {/each}
+                                        </ul>
+                                    {/if}
+                                </li>
+                            {/each}
+                        </ul>
+                    {/if}
+                </div>
+            </section>
+
+            <!-- 3. Plan Mode -->
             <section class="inspector-section">
                 <div class="section-row">
                     <h3>{t($locale, 'chatInspector.planMode')}</h3>
@@ -937,8 +1179,18 @@
                 {#if planError}<p class="inspector-error" role="alert">{planError}</p>{/if}
             </section>
 
+            <!-- 4. Goal Controls -->
             <section class="inspector-section">
-                <h3>{t($locale, 'chatInspector.goal')}</h3>
+                <div class="section-row">
+                    <h3>{t($locale, 'chatInspector.goal')}</h3>
+                    <button type="button" class="link-mini" onclick={() => (showGoalEditor = !showGoalEditor)}>
+                        {showGoalEditor
+                            ? t($locale, 'shell.cancel')
+                            : goal
+                              ? t($locale, 'chatInspector.updateGoal')
+                              : t($locale, 'chatInspector.setGoal')}
+                    </button>
+                </div>
                 {#if goalLoading}
                     <p class="inspector-muted">{t($locale, 'rooms.loading')}</p>
                 {:else}
@@ -949,112 +1201,46 @@
                                 <p class="inspector-muted">{goal.description}</p>
                             {/if}
                         </div>
-                    {:else}
+                    {:else if !showGoalEditor}
                         <p class="inspector-muted">{t($locale, 'chatInspector.noGoal')}</p>
                     {/if}
-                    <form
-                        class="inspector-form"
-                        onsubmit={e => {
-                            e.preventDefault();
-                            void saveGoal();
-                        }}
-                    >
-                        <input
-                            type="text"
-                            bind:value={goalTitleDraft}
-                            placeholder={t($locale, 'chatInspector.goalTitlePlaceholder')}
-                            aria-label={t($locale, 'chatInspector.goalTitlePlaceholder')}
-                            disabled={goalSaving}
-                        />
-                        <textarea
-                            rows="2"
-                            bind:value={goalDescDraft}
-                            placeholder={t($locale, 'chatInspector.goalDescPlaceholder')}
-                            aria-label={t($locale, 'chatInspector.goalDescPlaceholder')}
-                            disabled={goalSaving}
-                        ></textarea>
-                        <div class="inspector-btn-row">
-                            <button type="submit" class="primary compact-btn" disabled={goalSaving || !goalTitleDraft.trim()}>
-                                {goal ? t($locale, 'chatInspector.updateGoal') : t($locale, 'chatInspector.setGoal')}
-                            </button>
-                            {#if goal}
-                                <button type="button" class="compact-btn" disabled={goalSaving} onclick={clearGoal}>
-                                    {t($locale, 'chatInspector.clearGoal')}
+                    {#if showGoalEditor || !goal}
+                        <form
+                            class="inspector-form"
+                            onsubmit={e => {
+                                e.preventDefault();
+                                void saveGoal();
+                            }}
+                        >
+                            <input
+                                type="text"
+                                bind:value={goalTitleDraft}
+                                placeholder={t($locale, 'chatInspector.goalTitlePlaceholder')}
+                                aria-label={t($locale, 'chatInspector.goalTitlePlaceholder')}
+                                disabled={goalSaving}
+                            />
+                            <textarea
+                                rows="2"
+                                bind:value={goalDescDraft}
+                                placeholder={t($locale, 'chatInspector.goalDescPlaceholder')}
+                                aria-label={t($locale, 'chatInspector.goalDescPlaceholder')}
+                                disabled={goalSaving}
+                            ></textarea>
+                            <div class="inspector-btn-row">
+                                <button type="submit" class="primary compact-btn" disabled={goalSaving || !goalTitleDraft.trim()}>
+                                    {goal ? t($locale, 'chatInspector.updateGoal') : t($locale, 'chatInspector.setGoal')}
                                 </button>
-                            {/if}
-                        </div>
-                    </form>
+                                {#if goal}
+                                    <button type="button" class="compact-btn" disabled={goalSaving} onclick={clearGoal}>
+                                        {t($locale, 'chatInspector.clearGoal')}
+                                    </button>
+                                {/if}
+                            </div>
+                        </form>
+                    {/if}
                     {#if goalError}
                         <p class="inspector-error" role="alert">{goalError}</p>
                     {/if}
-                {/if}
-            </section>
-
-            <section class="inspector-section">
-                <h3>{t($locale, 'chatInspector.subagentTasks')}</h3>
-                {#if taskError}<p class="inspector-error" role="alert">{taskError}</p>{/if}
-                {#if rootTasks.length === 0}
-                    <p class="inspector-muted">{t($locale, 'chatInspector.noLiveTasks')}</p>
-                {:else}
-                    <ul class="task-list">
-                        {#each rootTasks as item (item.id)}
-                            {@const children = childTasksOf(item.id)}
-                            <li class="task-tree-node">
-                                <div class="task-item" data-status={item.status}>
-                                    <span class="task-dot" aria-hidden="true">
-                                        {item.status === 'completed' ? '✓' : item.status === 'failed' ? '!' : item.status === 'cancelled' ? '×' : '•'}
-                                    </span>
-                                    <div class="task-copy">
-                                        <div class="task-title-row">
-                                            <span class="task-label">{item.title}</span>
-                                            {#if item.agent}<span class="status-pill">@{item.agent}</span>{/if}
-                                            <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale)}</span>
-                                        </div>
-                                        {#if item.detail}
-                                            <small class="inspector-muted">{item.detail.slice(0, 140)}</small>
-                                        {/if}
-                                    </div>
-                                    {#if item.status === 'running' || item.status === 'queued' || item.status === 'waiting'}
-                                        <button
-                                            type="button"
-                                            class="task-stop-btn danger"
-                                            disabled={stoppingTaskId === item.id}
-                                            onclick={() => void handleStopTask(item)}
-                                        >
-                                            {t($locale, 'chatInspector.stopTask')}
-                                        </button>
-                                    {/if}
-                                </div>
-                                {#if children.length}
-                                    <ul class="task-children">
-                                        {#each children as child (child.id)}
-                                            <li class="task-item" data-status={child.status}>
-                                                <span class="task-dot" aria-hidden="true">
-                                                    {child.status === 'completed' ? '✓' : child.status === 'failed' ? '!' : '•'}
-                                                </span>
-                                                <div class="task-copy">
-                                                    <span class="task-label">{child.title}</span>
-                                                    {#if child.detail}
-                                                        <small class="inspector-muted">{child.detail.slice(0, 100)}</small>
-                                                    {/if}
-                                                </div>
-                                                {#if child.status === 'running' || child.status === 'queued'}
-                                                    <button
-                                                        type="button"
-                                                        class="task-stop-btn danger"
-                                                        disabled={stoppingTaskId === child.id}
-                                                        onclick={() => void handleStopTask(child)}
-                                                    >
-                                                        {t($locale, 'chatInspector.stopTask')}
-                                                    </button>
-                                                {/if}
-                                            </li>
-                                        {/each}
-                                    </ul>
-                                {/if}
-                            </li>
-                        {/each}
-                    </ul>
                 {/if}
             </section>
         {:else if activeTab === 'artifacts'}
@@ -1737,8 +1923,6 @@
         white-space: nowrap;
         flex-shrink: 0;
     }
-    .task-list,
-    .task-children,
     .diff-file-list,
     .checkpoint-list,
     .source-list {
@@ -1748,25 +1932,6 @@
         display: flex;
         flex-direction: column;
         gap: 6px;
-    }
-    .task-tree-node {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-    }
-    .task-children {
-        padding-inline-start: 14px;
-        border-inline-start: 2px solid var(--border);
-    }
-    .task-item {
-        display: flex;
-        align-items: flex-start;
-        gap: 8px;
-        padding: 6px 8px;
-        border-radius: 7px;
-        border: 1px solid var(--border);
-        background: var(--canvas);
-        font-size: 12px;
     }
     .task-title-row {
         display: flex;
@@ -1786,13 +1951,13 @@
         font-weight: 700;
         color: var(--muted);
     }
-    .task-item[data-status='completed'] .task-dot {
+    .delegation-node[data-status='completed'] .task-dot {
         color: var(--success);
     }
-    .task-item[data-status='failed'] .task-dot {
+    .delegation-node[data-status='failed'] .task-dot {
         color: var(--danger);
     }
-    .task-item[data-status='running'] .task-dot {
+    .delegation-node[data-status='running'] .task-dot {
         color: var(--info);
     }
     .task-copy {
@@ -1949,6 +2114,220 @@
         font-size: 10px;
         font-weight: 600;
         line-height: 1.4;
+    }
+    .focus-spotlight {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 12px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+    }
+    .focus-spotlight[data-status='running'],
+    .focus-spotlight[data-status='in_progress'],
+    .focus-spotlight[data-status='executing'] {
+        border-color: color-mix(in srgb, var(--action) 42%, var(--border));
+    }
+    .focus-eyebrow-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .focus-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: var(--muted);
+        flex-shrink: 0;
+    }
+    .focus-dot.live {
+        background: var(--action);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--action) 20%, transparent);
+    }
+    .focus-eyebrow {
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin-inline-end: auto;
+    }
+    .focus-title {
+        font-size: 13.5px;
+        line-height: 1.35;
+        color: var(--content);
+        word-break: break-word;
+    }
+    .focus-meta-row,
+    .node-meta-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    .focus-agent-pill {
+        padding: 1px 7px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 600;
+        background: var(--accent-subtle);
+        color: var(--content);
+        border: 1px solid var(--border);
+    }
+    .node-edge-tag {
+        font-size: 10.5px;
+        color: var(--muted);
+    }
+    .focus-sub {
+        margin: 0;
+        font-size: 12px;
+        line-height: 1.4;
+        color: var(--muted);
+    }
+    .focus-progress {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .focus-progress-track {
+        flex: 1;
+        height: 4px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--content) 10%, transparent);
+        overflow: hidden;
+    }
+    .focus-progress-fill {
+        height: 100%;
+        border-radius: 999px;
+        background: var(--action);
+        transition: width 180ms ease;
+    }
+    .focus-progress-count {
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        color: var(--muted);
+    }
+    .link-mini {
+        background: none;
+        border: none;
+        padding: 0;
+        font-size: 11px;
+        color: var(--action);
+        cursor: pointer;
+    }
+    .delegation-graph {
+        display: flex;
+        flex-direction: column;
+        gap: 0;
+    }
+    .main-session-root {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+    }
+    .main-session-root.active {
+        border-color: color-mix(in srgb, var(--action) 38%, var(--border));
+    }
+    .root-monogram {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 13px;
+        font-weight: 700;
+        background: var(--action);
+        color: var(--on-action);
+        flex-shrink: 0;
+    }
+    .root-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        min-width: 0;
+        flex: 1;
+    }
+    .root-copy strong {
+        font-size: 12.5px;
+        color: var(--content);
+    }
+    .delegation-empty {
+        margin: 8px 0 0 14px;
+        padding-left: 12px;
+        border-left: 1.5px dashed var(--border);
+    }
+    .delegation-branches {
+        list-style: none;
+        margin: 0 0 0 13px;
+        padding: 8px 0 0 14px;
+        border-left: 1.5px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+    .delegation-branch {
+        position: relative;
+    }
+    .delegation-branch::before {
+        content: '';
+        position: absolute;
+        left: -14px;
+        top: 17px;
+        width: 14px;
+        height: 1.5px;
+        background: var(--border);
+    }
+    .delegation-node {
+        display: flex;
+        align-items: flex-start;
+        gap: 9px;
+        padding: 9px 10px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        cursor: pointer;
+        transition: border-color 140ms ease, background 140ms ease;
+    }
+    .delegation-node:hover {
+        border-color: color-mix(in srgb, var(--action) 45%, var(--border));
+    }
+    .delegation-node.focused {
+        border-color: var(--action);
+        background: color-mix(in srgb, var(--action) 6%, var(--surface));
+    }
+    .delegation-node.sub {
+        cursor: default;
+        padding: 7px 9px;
+    }
+    .node-avatar {
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 11px;
+        font-weight: 700;
+        background: var(--accent-subtle);
+        border: 1px solid var(--border);
+        color: var(--content);
+        flex-shrink: 0;
+        margin-top: 1px;
+    }
+    .delegation-subbranches {
+        list-style: none;
+        margin: 6px 0 0 12px;
+        padding: 0 0 0 12px;
+        border-left: 1.5px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
     }
     @media (max-width: 1024px) {
         .inspector-drawer {

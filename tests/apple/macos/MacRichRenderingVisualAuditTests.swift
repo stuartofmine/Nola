@@ -1358,4 +1358,38 @@ final class MacRichRenderingVisualAuditTests: XCTestCase {
         let lightBitmap = try await renderToPNG(fullWorkspace, size: NSSize(width: 1280, height: 800), colorScheme: .light, to: lightURL)
         try assertRenderedBitmapHasVisibleInk(lightBitmap.cgImage, context: "MacChatWorkspaceView full mount (light)")
     }
+
+    func testJournalProcessDeliveryStopsSpinningOnceTextFollowsOrReasoningCompletes() throws {
+        let decodePart: (String) throws -> MacAssistantJournalPart = { json in
+            try JSONDecoder().decode(MacAssistantJournalPart.self, from: Data(json.utf8))
+        }
+        let runningReasoning = try decodePart("""
+        {"identity":{"source_store_epoch":"e1","conversation_id":"c1","run_id":"r1","assistant_message_id":"m1"},"part_id":"m1:reasoning","generation":"1","revision":"1","metadata_revision":"1","order_key":{"section":"main","position":"0"},"metadata":{"kind":"reasoning","data":{"state":"running","title":{"kind":"inline","value":"Thinking"}}},"bodies":[]}
+        """)
+        let completedReasoning = try decodePart("""
+        {"identity":{"source_store_epoch":"e1","conversation_id":"c1","run_id":"r1","assistant_message_id":"m1"},"part_id":"m1:reasoning","generation":"1","revision":"2","metadata_revision":"2","order_key":{"section":"main","position":"0"},"metadata":{"kind":"reasoning","data":{"state":"completed","title":{"kind":"inline","value":"Thinking"}}},"bodies":[]}
+        """)
+        let textPart = try decodePart("""
+        {"identity":{"source_store_epoch":"e1","conversation_id":"c1","run_id":"r1","assistant_message_id":"m1"},"part_id":"m1:text","generation":"1","revision":"1","metadata_revision":"1","order_key":{"section":"main","position":"1"},"metadata":{"kind":"text","data":{"visibility":"public","is_final":false}},"bodies":[]}
+        """)
+
+        let onlyRunning = MacJournalPartFlow.segments([runningReasoning])
+        XCTAssertEqual(
+            MacJournalPartFlow.processDelivery(run: .running, segment: onlyRunning[0], in: onlyRunning),
+            .running
+        )
+
+        let followedByText = MacJournalPartFlow.segments([runningReasoning, textPart])
+        XCTAssertEqual(followedByText.count, 2)
+        XCTAssertNil(
+            MacJournalPartFlow.processDelivery(run: .running, segment: followedByText[0], in: followedByText),
+            "Thinking header must stop spinning once body text follows it"
+        )
+
+        let onlyCompleted = MacJournalPartFlow.segments([completedReasoning])
+        XCTAssertNil(
+            MacJournalPartFlow.processDelivery(run: .running, segment: onlyCompleted[0], in: onlyCompleted),
+            "Completed reasoning must not spin even while run is wrapping up"
+        )
+    }
 }

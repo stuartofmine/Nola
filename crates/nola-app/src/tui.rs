@@ -31,10 +31,9 @@ use crossterm::terminal::{
 use crossterm::QueueableCommand;
 use nola_engine::{
     approve_agent_plan, compact_session_now, is_plan_mode, load_session_plan, load_session_todos,
-    register_planning_tools, register_subagent_tools, set_plan_mode,
-    AgentEngine, AgentEvent, AgentRunConfig, AgentRunResult,
-    EffectivePolicy, ForceToolSet, HookRunner, HttpModelCaller, ModelCaller, PlanningState,
-    SubagentManager, TaskStatus,
+    register_planning_tools, register_subagent_tools, set_plan_mode, AgentEngine, AgentEvent,
+    AgentRunConfig, AgentRunResult, EffectivePolicy, ForceToolSet, HookRunner, HttpModelCaller,
+    ModelCaller, PlanningState, SubagentManager, SubagentTaskSnapshot, TaskStatus, TodoItem,
 };
 use nola_llm::{CallParams, LlmClient, LlmError, PrivacyRedactor};
 use nola_mcp::{run_interactive_oauth_flow_with_options, McpManager, DEFAULT_OAUTH_CALLBACK_TIMEOUT};
@@ -82,7 +81,11 @@ const SLASH_COMMAND_DESCS: &[(&str, &str, &str)] = &[
     ("/undo", "Undo last workspace checkpoint changes", "撤销上次检查点修改"),
     ("/redo", "Redo undone workspace checkpoint changes", "重做已撤销的检查点修改"),
     ("/worktree", "Manage and integrate Git worktrees", "管理与集成 Git worktree"),
-    ("/tasks", "Inspect active subagent tasks", "查看运行中的子智能体任务"),
+    ("/tasks", "Inspect subagent delegation tree or /tasks <id>", "查看子智能体委派树或 /tasks <id> 详情"),
+    ("/sidebar", "Toggle right Mission Control sidebar (Ctrl+B)", "开关右侧任务与委派边栏（Ctrl+B）"),
+    ("/focus", "Focus main session or a subagent task (Ctrl+J/K)", "聚焦主会话或指定子智能体（Ctrl+J/K）"),
+    ("/delegate", "Delegate a background task directly to an @expert", "直接向 @专家 委派后台子智能体任务"),
+    ("/experts", "Open interactive expert picker (saved + built-in)", "打开专家交互面板（已保存 + 内置角色）"),
     ("/jobs", "Inspect background shell jobs", "查看后台任务"),
     ("/stop", "Stop active turn or background job", "停止当前任务或后台作业"),
     ("/guide", "Inject live steering guidance mid-run", "运行中实时注入引导指令"),
@@ -142,6 +145,10 @@ const SLASH_COMMANDS: &[&str] = &[
     "/diff",
     "/worktree",
     "/tasks",
+    "/sidebar",
+    "/focus",
+    "/delegate",
+    "/experts",
     "/jobs",
     "/stop",
     "/goal",
@@ -1653,6 +1660,7 @@ enum WorkerMsg {
         title: String,
         body: String,
     },
+    SubagentUpdate(SubagentTaskSnapshot),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1660,6 +1668,7 @@ enum PickerKind {
     Model,
     Thinking,
     Permission,
+    Expert,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1816,6 +1825,7 @@ struct TuiApp {
     suite: Arc<ModulesSuite>,
     workspace: PathBuf,
     git_root: Option<PathBuf>,
+    git_branch: Option<String>,
     db_path: PathBuf,
     cfg: AppliedConfig,
     live_route: Arc<Mutex<ModelRouteConfig>>,
@@ -1846,6 +1856,7 @@ struct TuiApp {
     tool_call_previews: HashMap<String, String>,
     spinner_idx: usize,
     transcript: Vec<TranscriptEntry>,
+    entry_render_cache: Vec<Option<(usize, bool, Vec<String>)>>,
     streaming_text: String,
     streaming_reasoning: String,
     scroll_offset: usize,
@@ -1858,6 +1869,13 @@ struct TuiApp {
     worker_tx: mpsc::Sender<WorkerMsg>,
     worker_rx: mpsc::Receiver<WorkerMsg>,
     last_usage: Option<TokenUsage>,
+    cached_plan_mode: bool,
+    cached_subagents: Vec<SubagentTaskSnapshot>,
+    cached_todos: Vec<TodoItem>,
+    last_runtime_sync: Instant,
+    sidebar_visible: bool,
+    sidebar_user_dismissed: bool,
+    focused_task_id: Option<String>,
     should_exit: bool,
     pending_editor_prompt: bool,
     interactive: bool,
@@ -1884,9 +1902,17 @@ impl TuiApp {
             print_entry_line_mode(&entry);
         }
         self.transcript.push(entry);
+        self.entry_render_cache.push(None);
         if self.auto_follow {
             self.scroll_offset = 0;
         }
+    }
+
+    fn clear_transcript(&mut self) {
+        self.transcript.clear();
+        self.entry_render_cache.clear();
+        self.scroll_offset = 0;
+        self.auto_follow = true;
     }
 
     fn push_system(&mut self, msg: impl Into<String>) {
@@ -1914,13 +1940,101 @@ impl TuiApp {
         names.into_iter().collect()
     }
 
-    fn active_background_count(&self) -> usize {
-        let active_subagents = self
-            .subagents
-            .list()
-            .into_iter()
+    fn parse_session_todos(raw: Value) -> Vec<TodoItem> {
+        serde_json::from_value::<Vec<TodoItem>>(raw).unwrap_or_default()
+    }
+
+    fn refresh_cached_runtime_state(&mut self) {
+        self.cached_plan_mode = is_plan_mode(&self.store, &self.session_id);
+        self.cached_subagents = self.subagents.list();
+        self.cached_todos = Self::parse_session_todos(load_session_todos(&self.store, &self.session_id));
+        self.last_runtime_sync = Instant::now();
+    }
+
+    fn upsert_subagent_snapshot(&mut self, snap: SubagentTaskSnapshot) {
+        let was_running = self
+            .cached_subagents
+            .iter()
+            .find(|s| s.task_id == snap.task_id)
+            .map(|s| s.status == TaskStatus::Running)
+            .unwrap_or(false);
+        let is_new = !self.cached_subagents.iter().any(|s| s.task_id == snap.task_id);
+        if let Some(existing) = self
+            .cached_subagents
+            .iter_mut()
+            .find(|s| s.task_id == snap.task_id)
+        {
+            *existing = snap.clone();
+        } else {
+            self.cached_subagents.push(snap.clone());
+        }
+        if is_new && snap.status == TaskStatus::Running && !self.sidebar_user_dismissed {
+            self.sidebar_visible = true;
+        }
+        // Surface a crisp completion notice when a background subagent finishes while main turn is idle
+        if was_running && snap.status != TaskStatus::Running && !self.running {
+            let status_txt = match snap.status {
+                TaskStatus::Completed => self.locale.t("completed", "已完成"),
+                TaskStatus::Failed => self.locale.t("failed", "失败"),
+                TaskStatus::Stopped => self.locale.t("stopped", "已停止"),
+                TaskStatus::Interrupted => self.locale.t("interrupted", "已中断"),
+                TaskStatus::Running => self.locale.t("running", "运行中"),
+            };
+            let elapsed = format_elapsed_ms(snap.started_at_ms, snap.ended_at_ms);
+            let detail = snap
+                .error
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|e| format!(" — {e}"))
+                .or_else(|| {
+                    let first = snap.output.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+                    (!first.is_empty()).then(|| format!(" · {}", truncate_to_width(first, 64)))
+                })
+                .unwrap_or_default();
+            self.push_system(format!(
+                "↳ @{} [{}] {} ({} steps · {}){detail}",
+                snap.role, snap.task_id, status_txt, snap.steps, elapsed
+            ));
+        }
+    }
+
+    fn session_subagents(&self) -> Vec<&SubagentTaskSnapshot> {
+        let mut items: Vec<&SubagentTaskSnapshot> = self
+            .cached_subagents
+            .iter()
+            .filter(|s| {
+                s.status == TaskStatus::Running
+                    || s.parent_session_id.as_deref() == Some(self.session_id.as_str())
+                    || s.parent_task_id.as_deref().is_some_and(|pid| {
+                        self.cached_subagents.iter().any(|p| {
+                            p.task_id == pid
+                                && p.parent_session_id.as_deref() == Some(self.session_id.as_str())
+                        })
+                    })
+            })
+            .collect();
+        if items.is_empty() {
+            // Fall back to recent tasks (up to 6) if no tasks carry explicit session linkage yet
+            let start = self.cached_subagents.len().saturating_sub(6);
+            items = self.cached_subagents[start..].iter().collect();
+        }
+        items
+    }
+
+    fn has_running_subagents(&self) -> bool {
+        self.cached_subagents
+            .iter()
+            .any(|s| s.status == TaskStatus::Running)
+    }
+
+    fn active_subagent_count(&self) -> usize {
+        self.cached_subagents
+            .iter()
             .filter(|s| s.status == TaskStatus::Running)
-            .count();
+            .count()
+    }
+
+    fn active_background_count(&self) -> usize {
         let active_jobs = self
             .ctx
             .shell
@@ -1928,11 +2042,59 @@ impl TuiApp {
             .into_iter()
             .filter(|j| j.get("running").and_then(|v| v.as_bool()).unwrap_or(false))
             .count();
-        active_subagents + active_jobs
+        self.active_subagent_count() + active_jobs
     }
 
     fn current_plan_mode(&self) -> bool {
-        is_plan_mode(&self.store, &self.session_id)
+        self.cached_plan_mode
+    }
+
+    fn cycle_focus_target(&mut self, forward: bool) {
+        let ids: Vec<Option<String>> = std::iter::once(None)
+            .chain(self.session_subagents().into_iter().map(|s| Some(s.task_id.clone())))
+            .collect();
+        if ids.len() <= 1 {
+            self.focused_task_id = None;
+            return;
+        }
+        let pos = ids
+            .iter()
+            .position(|id| id == &self.focused_task_id)
+            .unwrap_or(0);
+        let next = if forward {
+            (pos + 1) % ids.len()
+        } else if pos == 0 {
+            ids.len() - 1
+        } else {
+            pos - 1
+        };
+        self.focused_task_id = ids[next].clone();
+    }
+
+    fn stop_focused_subagent(&mut self) {
+        let target_id = self
+            .focused_task_id
+            .clone()
+            .or_else(|| {
+                self.session_subagents()
+                    .into_iter()
+                    .find(|s| s.status == TaskStatus::Running)
+                    .map(|s| s.task_id.clone())
+            });
+        if let Some(tid) = target_id {
+            self.cmd_stop(&tid);
+        } else if self.running {
+            self.cancel.store(true, Ordering::SeqCst);
+            self.push_system(self.locale.t(
+                "Cancelling active turn...",
+                "正在中断当前执行轮次...",
+            ));
+        } else {
+            self.push_system(self.locale.t(
+                "No active subagent focused to stop.",
+                "当前没有可停止的运行中子智能体。",
+            ));
+        }
     }
 
     fn read_tail_events(&self, sid: &str, limit: usize) -> Result<Vec<nola_store::StoredEvent>, nola_store::StoreError> {
@@ -2059,6 +2221,53 @@ impl TuiApp {
             .configure_runtime(hooks.clone(), Some(Arc::clone(&self.cancel)));
 
         let mut frozen_blocks = build_frozen_system_blocks(&self.workspace, &self.cfg);
+        if let Ok(peers) = self.suite.list_records::<ExpertPeer>("expert_peer") {
+            if !peers.is_empty() {
+                let mut dir_lines = vec![
+                    "Saved Experts Directory (invoke via `delegate_expert` or `spawn_agent(expert=...)` when specialized work helps):".to_string(),
+                ];
+                for p in &peers {
+                    let tools = if p.allowed_tools.is_empty() {
+                        "all tools".to_string()
+                    } else {
+                        p.allowed_tools.join(", ")
+                    };
+                    dir_lines.push(format!(
+                        "- @{} (id={}, role={}): tools=[{}]",
+                        p.name, p.id, p.role, tools
+                    ));
+                }
+                frozen_blocks.push(FrozenSystemBlock {
+                    id: "saved_experts_directory".into(),
+                    text: dir_lines.join("\n"),
+                });
+            }
+            // Resolve explicit @expert mentions in the user's prompt
+            let mentioned: Vec<&ExpertPeer> = peers
+                .iter()
+                .filter(|p| {
+                    let handle = format!("@{}", p.name.replace(' ', "_"));
+                    let raw_handle = format!("@{}", p.name);
+                    final_prompt.contains(&handle) || final_prompt.contains(&raw_handle)
+                })
+                .collect();
+            if !mentioned.is_empty() {
+                let mut m_lines = vec!["User explicitly mentioned saved expert(s):".to_string()];
+                for p in mentioned {
+                    m_lines.push(format!(
+                        "- @{} (id={}, role={}): {}",
+                        p.name,
+                        p.id,
+                        p.role,
+                        truncate_to_width(&p.system_prompt, 240)
+                    ));
+                }
+                frozen_blocks.push(FrozenSystemBlock {
+                    id: "active_expert_mentions".into(),
+                    text: m_lines.join("\n"),
+                });
+            }
+        }
         if let Some(ref expert) = self.active_expert {
             frozen_blocks.push(FrozenSystemBlock {
                 id: format!("expert:{}", expert.role),
@@ -2387,11 +2596,20 @@ impl TuiApp {
                         } else {
                             format!("{arg_preview} · {summary}")
                         };
+                        let tool_name = name.clone();
                         self.transcript.push(TranscriptEntry {
                             kind: TranscriptKind::Tool { is_error },
                             title: name,
                             body,
                         });
+                        if matches!(
+                            tool_name.as_str(),
+                            "todo_write" | "plan_write" | "plan_enter" | "plan_exit"
+                        ) {
+                            self.cached_todos =
+                                Self::parse_session_todos(load_session_todos(&self.store, &self.session_id));
+                            self.cached_plan_mode = is_plan_mode(&self.store, &self.session_id);
+                        }
                     }
                     AgentEvent::Compacted {
                         tokens_before,
@@ -2446,6 +2664,9 @@ impl TuiApp {
                 WorkerMsg::AssistantEntry { title, body } => {
                     self.push_entry(TranscriptKind::Assistant, title, body);
                 }
+                WorkerMsg::SubagentUpdate(snap) => {
+                    self.upsert_subagent_snapshot(snap);
+                }
             }
             if self.auto_follow {
                 self.scroll_offset = 0;
@@ -2473,6 +2694,10 @@ impl TuiApp {
                     | "/guide"
                     | "/stop"
                     | "/tasks"
+                    | "/sidebar"
+                    | "/focus"
+                    | "/delegate"
+                    | "/experts"
                     | "/jobs"
                     | "/status"
                     | "/questions"
@@ -2484,8 +2709,8 @@ impl TuiApp {
             );
             if !allowed_mid_run {
                 self.push_error(self.locale.t(
-                    "Command unavailable while a turn is running. Live mid-run commands: /model, /thinking, /guide, /stop, /tasks, /jobs, /status, /questions, /verbose, /plan show, /clear.",
-                    "当前轮次运行中不可执行该命令。运行中可用命令：/model、/thinking、/guide、/stop、/tasks、/jobs、/status、/questions、/verbose、/plan show、/clear。",
+                    "Command unavailable while a turn is running. Live mid-run commands: /model, /thinking, /guide, /stop, /tasks, /sidebar, /focus, /delegate, /experts, /jobs, /status, /questions, /verbose, /plan show, /clear.",
+                    "当前轮次运行中不可执行该命令。运行中可用命令：/model、/thinking、/guide、/stop、/tasks、/sidebar、/focus、/delegate、/experts、/jobs、/status、/questions、/verbose、/plan show、/clear。",
                 ));
                 return;
             }
@@ -2502,9 +2727,7 @@ impl TuiApp {
                 self.push_system(format_tui_help(self.locale));
             }
             "/clear" => {
-                self.transcript.clear();
-                self.scroll_offset = 0;
-                self.auto_follow = true;
+                self.clear_transcript();
             }
             "/verbose" => {
                 self.verbose_tools = !self.verbose_tools;
@@ -2538,10 +2761,13 @@ impl TuiApp {
             }
             "/new" => {
                 self.session_id = new_id();
+                self.ctx.session_id = self.session_id.clone();
                 self.first_turn = true;
                 self.session_grants.lock().unwrap().clear();
                 self.last_usage = None;
-                self.transcript.clear();
+                self.focused_task_id = None;
+                self.clear_transcript();
+                self.refresh_cached_runtime_state();
                 self.push_system(format!(
                     "{} {}",
                     self.locale
@@ -2557,8 +2783,11 @@ impl TuiApp {
                 match self.store.get_session(rest) {
                     Ok(Some(sess)) => {
                         self.session_id = sess.id.clone();
+                        self.ctx.session_id = self.session_id.clone();
                         self.first_turn = false;
                         self.session_grants.lock().unwrap().clear();
+                        self.focused_task_id = None;
+                        self.refresh_cached_runtime_state();
                         self.push_system(format!(
                             "Resumed session {} ({})",
                             self.session_id, sess.title
@@ -2671,7 +2900,11 @@ impl TuiApp {
             },
             "/diff" => self.cmd_diff(rest),
             "/worktree" => self.cmd_worktree(rest),
-            "/tasks" | "/jobs" => self.cmd_tasks(),
+            "/tasks" | "/jobs" => self.cmd_tasks(rest),
+            "/sidebar" => self.cmd_sidebar(rest),
+            "/focus" => self.cmd_focus(rest),
+            "/delegate" => self.cmd_delegate(rest),
+            "/experts" => self.cmd_experts(rest),
             "/stop" => self.cmd_stop(rest),
             "/goal" | "/goals" => self.cmd_goal(rest),
             "/sources" => self.cmd_sources(rest),
@@ -3211,6 +3444,7 @@ impl TuiApp {
                 match set_plan_mode(&self.store, &self.session_id, next) {
                     Ok(()) => {
                         self.base_policy.plan_mode = next;
+                        self.cached_plan_mode = next;
                         self.push_system(format!(
                             "Plan Mode: {}",
                             if next { "ON [PLAN]" } else { "OFF" }
@@ -3222,6 +3456,7 @@ impl TuiApp {
             "on" | "enable" => match set_plan_mode(&self.store, &self.session_id, true) {
                 Ok(()) => {
                     self.base_policy.plan_mode = true;
+                    self.cached_plan_mode = true;
                     self.push_system("Plan Mode enabled [PLAN]. Mutating tools are gated until plan approval.");
                 }
                 Err(e) => self.push_error(format!("plan error: {e}")),
@@ -3229,6 +3464,7 @@ impl TuiApp {
             "off" | "disable" => match set_plan_mode(&self.store, &self.session_id, false) {
                 Ok(()) => {
                     self.base_policy.plan_mode = false;
+                    self.cached_plan_mode = false;
                     self.push_system("Plan Mode disabled.");
                 }
                 Err(e) => self.push_error(format!("plan error: {e}")),
@@ -3374,30 +3610,306 @@ impl TuiApp {
         }
     }
 
-    fn cmd_tasks(&mut self) {
-        let mut lines = Vec::new();
-        let subs = self.subagents.list();
-        lines.push(format!("Subagents ({}):", subs.len()));
-        if subs.is_empty() {
-            lines.push("  (none)".to_string());
+    fn cmd_sidebar(&mut self, rest: &str) {
+        let arg = rest.trim().to_ascii_lowercase();
+        match arg.as_str() {
+            "on" | "show" | "open" => {
+                self.sidebar_visible = true;
+                self.sidebar_user_dismissed = false;
+            }
+            "off" | "hide" | "close" => {
+                self.sidebar_visible = false;
+                self.sidebar_user_dismissed = true;
+            }
+            _ => {
+                self.sidebar_visible = !self.sidebar_visible;
+                self.sidebar_user_dismissed = !self.sidebar_visible;
+            }
+        }
+        self.refresh_cached_runtime_state();
+        self.push_system(if self.sidebar_visible {
+            self.locale.t(
+                "Mission Control sidebar opened (Ctrl+B to toggle, Ctrl+J/K to focus, Ctrl+X to stop).",
+                "已展开右侧任务与委派边栏（Ctrl+B 开关 · Ctrl+J/K 切换焦点 · Ctrl+X 停止子任务）。",
+            )
         } else {
-            for s in subs {
+            self.locale.t(
+                "Mission Control sidebar hidden (Ctrl+B to reopen).",
+                "已收起右侧任务与委派边栏（Ctrl+B 可随时重新打开）。",
+            )
+        });
+    }
+
+    fn cmd_focus(&mut self, rest: &str) {
+        let target = rest.trim();
+        if target.is_empty() || target.eq_ignore_ascii_case("main") || target.eq_ignore_ascii_case("auto") {
+            self.focused_task_id = None;
+            self.push_system(self.locale.t(
+                "Focus set to Main Session (auto-follows active subagents).",
+                "焦点已切回主会话（自动跟随运行中的子智能体）。",
+            ));
+            return;
+        }
+        self.refresh_cached_runtime_state();
+        if let Some(found) = self
+            .cached_subagents
+            .iter()
+            .find(|s| s.task_id == target || s.task_id.ends_with(target) || s.role.eq_ignore_ascii_case(target))
+            .cloned()
+        {
+            self.focused_task_id = Some(found.task_id.clone());
+            self.sidebar_visible = true;
+            self.sidebar_user_dismissed = false;
+            self.push_system(format!(
+                "{} @{} [{}]",
+                self.locale.t("Focused subagent:", "已聚焦子智能体："),
+                found.role,
+                found.task_id
+            ));
+        } else {
+            self.push_error(format!(
+                "Subagent '{target}' not found. Run `/tasks` to list tasks."
+            ));
+        }
+    }
+
+    fn cmd_delegate(&mut self, rest: &str) {
+        let trimmed = rest.trim();
+        if trimmed.is_empty() {
+            self.push_error(self.locale.t(
+                "Usage: /delegate <@expert_or_role> <task prompt>",
+                "用法：/delegate <@专家或角色名> <委派任务内容>",
+            ));
+            return;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let raw_role = parts.next().unwrap_or("").trim().trim_start_matches('@');
+        let prompt = parts.next().unwrap_or("").trim();
+        if raw_role.is_empty() || prompt.is_empty() {
+            self.push_error(self.locale.t(
+                "Usage: /delegate <@expert_or_role> <task prompt>",
+                "用法：/delegate <@专家或角色名> <委派任务内容>",
+            ));
+            return;
+        }
+
+        // Resolve saved ExpertPeer or built-in role template
+        let mut resolved_role = raw_role.to_string();
+        let mut system_prompt = String::new();
+        let mut model_override: Option<String> = None;
+        let mut allowed_tools: Option<Vec<String>> = None;
+
+        if let Ok(peers) = self.suite.list_records::<ExpertPeer>("expert_peer") {
+            if let Some(p) = peers.into_iter().find(|p| {
+                p.id.eq_ignore_ascii_case(raw_role)
+                    || p.name.eq_ignore_ascii_case(raw_role)
+                    || p.name.replace(' ', "_").eq_ignore_ascii_case(raw_role)
+            }) {
+                resolved_role = p.name;
+                system_prompt = p.system_prompt;
+                model_override = p.model_override;
+                if !p.allowed_tools.is_empty() {
+                    allowed_tools = Some(p.allowed_tools);
+                }
+            }
+        }
+        if system_prompt.is_empty() {
+            for tpl in built_in_role_templates() {
+                let id = tpl["id"].as_str().unwrap_or("");
+                let name = tpl["name"].as_str().unwrap_or(id);
+                if id.eq_ignore_ascii_case(raw_role) || name.eq_ignore_ascii_case(raw_role) {
+                    resolved_role = name.to_string();
+                    system_prompt = tpl["system_prompt"].as_str().unwrap_or("").to_string();
+                    break;
+                }
+            }
+        }
+
+        self.ctx.session_id = self.session_id.clone();
+        match self.subagents.spawn_with_options(
+            &self.ctx,
+            resolved_role.clone(),
+            system_prompt,
+            prompt.to_string(),
+            true,
+            24,
+            model_override,
+            allowed_tools,
+        ) {
+            Ok(snap) => {
+                self.focused_task_id = Some(snap.task_id.clone());
+                self.sidebar_visible = true;
+                self.sidebar_user_dismissed = false;
+                self.upsert_subagent_snapshot(snap.clone());
+                self.push_system(format!(
+                    "↳ {} @{} [{}] · {}",
+                    self.locale.t("Delegated to", "已委派给"),
+                    snap.role,
+                    snap.task_id,
+                    truncate_to_width(prompt, 72)
+                ));
+            }
+            Err(e) => self.push_error(format!("delegate error: {e}")),
+        }
+    }
+
+    fn cmd_experts(&mut self, rest: &str) {
+        if rest.trim().is_empty() && self.interactive {
+            self.open_expert_picker();
+        } else {
+            self.cmd_agent(rest);
+        }
+    }
+
+    fn open_expert_picker(&mut self) {
+        let mut items = vec![PickerItem {
+            value: "clear".into(),
+            label: self
+                .locale
+                .t("Default Assistant (Nola)", "默认主助手（Nola）")
+                .into(),
+            detail: self
+                .locale
+                .t("Clear active expert persona", "恢复默认主会话助手")
+                .into(),
+            is_current: self.active_expert.is_none(),
+        }];
+        if let Ok(peers) = self.suite.list_records::<ExpertPeer>("expert_peer") {
+            for p in peers {
+                let is_curr = self
+                    .active_expert
+                    .as_ref()
+                    .is_some_and(|a| a.name.eq_ignore_ascii_case(&p.name));
+                let tools_note = if p.allowed_tools.is_empty() {
+                    self.locale.t("all tools", "全部工具").to_string()
+                } else {
+                    format!("{} tools", p.allowed_tools.len())
+                };
+                items.push(PickerItem {
+                    value: p.name.clone(),
+                    label: format!("@{}", p.name),
+                    detail: format!("{} · {}", p.role, tools_note),
+                    is_current: is_curr,
+                });
+            }
+        }
+        for tpl in built_in_role_templates() {
+            let id = tpl["id"].as_str().unwrap_or("").to_string();
+            let name = tpl["name"].as_str().unwrap_or(&id).to_string();
+            let desc = tpl["description"].as_str().unwrap_or("").to_string();
+            if id.is_empty() {
+                continue;
+            }
+            let is_curr = self
+                .active_expert
+                .as_ref()
+                .is_some_and(|a| a.role.eq_ignore_ascii_case(&id));
+            items.push(PickerItem {
+                value: id.clone(),
+                label: format!("@{id} ({name})"),
+                detail: truncate_to_width(&desc, 48),
+                is_current: is_curr,
+            });
+        }
+        let title = self
+            .locale
+            .t("Select Expert Persona (/delegate <@name> <task> to spawn)", "选择专家角色（/delegate <@专家> <任务> 可直接委派）")
+            .to_string();
+        self.active_modal = Some(ActiveModal::Picker(PickerState::new(
+            PickerKind::Expert,
+            title,
+            items,
+        )));
+    }
+
+    fn cmd_tasks(&mut self, rest: &str) {
+        self.refresh_cached_runtime_state();
+        let target = rest.trim();
+        if !target.is_empty() {
+            if let Some(snap) = self
+                .cached_subagents
+                .iter()
+                .find(|s| s.task_id == target || s.task_id.ends_with(target))
+                .cloned()
+            {
+                let mut lines = vec![
+                    format!(
+                        "@{} [{}] · {:?} · {} steps · {}",
+                        snap.role,
+                        snap.task_id,
+                        snap.status,
+                        snap.steps,
+                        format_elapsed_ms(snap.started_at_ms, snap.ended_at_ms)
+                    ),
+                ];
+                if let Some(ref model) = snap.model {
+                    lines.push(format!("  Model: {model}"));
+                }
+                if let Some(ref br) = snap.branch {
+                    lines.push(format!("  Worktree branch: {br}"));
+                }
+                if let Some(ref p) = snap.prompt_summary {
+                    lines.push(format!("  Prompt: {p}"));
+                }
+                if let Some(ref tool) = snap.active_tool {
+                    lines.push(format!("  Active tool: {tool}"));
+                }
+                if let Some(ref err) = snap.error {
+                    lines.push(format!("  Error: {err}"));
+                }
+                if !snap.output.trim().is_empty() {
+                    lines.push("  Output:".to_string());
+                    for l in snap.output.lines().take(24) {
+                        lines.push(format!("    {l}"));
+                    }
+                }
+                self.push_system(lines.join("\n"));
+                return;
+            }
+        }
+
+        let mut lines = Vec::new();
+        let subs = self.cached_subagents.clone();
+        let active_n = subs.iter().filter(|s| s.status == TaskStatus::Running).count();
+        lines.push(format!(
+            "◆ Main Session · {} ({} active / {} total subagents)",
+            truncate_to_width(&self.session_id, 16),
+            active_n,
+            subs.len()
+        ));
+        if subs.is_empty() {
+            lines.push("  └─ (no delegated subagents yet — try /delegate @architect <task>)".to_string());
+        } else {
+            let count = subs.len();
+            for (idx, s) in subs.iter().enumerate() {
+                let branch_glyph = if idx + 1 == count { "└─" } else { "├─" };
+                let icon = match s.status {
+                    TaskStatus::Running => "●",
+                    TaskStatus::Completed => "✓",
+                    TaskStatus::Failed => "✗",
+                    TaskStatus::Stopped | TaskStatus::Interrupted => "■",
+                };
                 let wt = s
                     .branch
                     .as_deref()
-                    .map(|b| format!(" [branch:{b}]"))
+                    .map(|b| format!(" [⎇ {b}]"))
                     .unwrap_or_default();
+                let step_info = s
+                    .active_tool
+                    .as_deref()
+                    .map(|t| format!(" · ⚙ {t}"))
+                    .or_else(|| s.last_event_summary.as_deref().map(|e| format!(" · {e}")))
+                    .unwrap_or_default();
+                let elapsed = format_elapsed_ms(s.started_at_ms, s.ended_at_ms);
                 lines.push(format!(
-                    "  {}  [{:?}]  role={}  steps={}{wt}",
-                    s.task_id, s.status, s.role, s.steps
+                    "  {branch_glyph} {icon} @{} [{}]  {:?} · {} steps · {elapsed}{wt}{step_info}",
+                    s.role, s.task_id, s.status, s.steps
                 ));
             }
         }
         let jobs = self.ctx.shell.list_jobs();
-        lines.push(format!("Background shell jobs ({}):", jobs.len()));
-        if jobs.is_empty() {
-            lines.push("  (none)".to_string());
-        } else {
+        if !jobs.is_empty() {
+            lines.push(format!("Background shell jobs ({}):", jobs.len()));
             for j in jobs {
                 let id = j["job_id"].as_str().unwrap_or("");
                 let running = j["running"].as_bool().unwrap_or(false);
@@ -3970,6 +4482,10 @@ impl TuiApp {
     fn cmd_agent(&mut self, rest: &str) {
         let arg = rest.trim().trim_start_matches('@');
         if arg.is_empty() {
+            if self.interactive {
+                self.open_expert_picker();
+                return;
+            }
             let mut lines = Vec::new();
             if let Some(ref active) = self.active_expert {
                 lines.push(format!("Active expert: @{} ({})", active.name, active.role));
@@ -4450,60 +4966,163 @@ impl TuiApp {
     }
 
     fn render_welcome_lines(&self, width: usize) -> Vec<String> {
-        let content_w = width.saturating_sub(4).max(24);
+        let content_w = width.saturating_sub(6).max(24);
         let route = self.route_snapshot();
         let perm_label = match self.permission_profile {
-            PermissionProfile::Cautious => self.locale.t("cautious", "谨慎"),
+            PermissionProfile::Cautious => self.locale.t("cautious", "谨慎模式"),
             PermissionProfile::AllowAll => self.locale.t("allow_all", "全部允许"),
         };
+        let branch_txt = self
+            .git_branch
+            .as_deref()
+            .map(|b| format!(" · {b}"))
+            .unwrap_or_default();
+        let saved_experts_count = self
+            .suite
+            .list_records::<ExpertPeer>("expert_peer")
+            .map(|v| v.len())
+            .unwrap_or(0);
+
         let mut lines = Vec::new();
         lines.push(String::new());
+        lines.push(String::new());
         lines.push(format!(
-            "  \x1b[1;38;5;255mNola\x1b[0m  \x1b[2m{}\x1b[0m",
-            self.locale
-                .t("Local-first Personal AI Assistant", "本地优先个人助手")
+            "   \x1b[1;38;5;255mnola\x1b[0m   \x1b[38;5;244m{}{branch_txt}\x1b[0m",
+            abbreviate_path_with_ellipsis(&self.workspace, content_w.saturating_sub(14).max(16))
         ));
+        let think_label = route.reasoning_effort.as_deref().unwrap_or("auto");
+        let expert_note = if saved_experts_count > 0 {
+            if self.locale == TuiLocale::ZhHans {
+                format!(" · {saved_experts_count} 位专家")
+            } else {
+                format!(" · {saved_experts_count} experts")
+            }
+        } else {
+            String::new()
+        };
         lines.push(format!(
-            "  \x1b[38;5;238m{}\x1b[0m",
-            "─".repeat(content_w)
-        ));
-        lines.push(format!(
-            "  \x1b[2m{}\x1b[0m  {}",
-            self.locale.t("Workspace", "工作目录"),
-            abbreviate_path_with_ellipsis(&self.workspace, content_w.saturating_sub(12))
-        ));
-        lines.push(format!(
-            "  \x1b[2m{}\x1b[0m  \x1b[36m{}\x1b[0m \x1b[2m· {perm_label}\x1b[0m",
-            self.locale.t("Active   ", "当前配置"),
-            truncate_with_ellipsis(&route.model, content_w.saturating_sub(24))
+            "   \x1b[38;5;110m{}\x1b[0m \x1b[38;5;242m· {perm_label} · think:{think_label}{expert_note}\x1b[0m",
+            truncate_with_ellipsis(&route.model, content_w.saturating_sub(28).max(16))
         ));
         if let Some(ref root) = self.git_root {
             if root != &self.workspace {
-                let root_disp = abbreviate_path_with_ellipsis(root, content_w.saturating_sub(24).max(16));
+                let root_disp = abbreviate_path_with_ellipsis(root, content_w.saturating_sub(20).max(16));
                 lines.push(format!(
-                    "  \x1b[33m{}\x1b[0m  \x1b[2m{}\x1b[0m",
-                    self.locale.t("Git Root ", "Git 仓库根"),
-                    truncate_with_ellipsis(
-                        &format!(
-                            "{root_disp} ({})",
-                            self.locale.t(
-                                "launch from repo root for full Git writes",
-                                "如需写 .git 建议从仓库根目录启动"
-                            )
-                        ),
-                        content_w.saturating_sub(13)
-                    )
+                    "   \x1b[38;5;215m{}\x1b[0m \x1b[38;5;242m{root_disp}\x1b[0m",
+                    self.locale.t("git root", "仓库根")
                 ));
             }
         }
         lines.push(String::new());
-        lines.push(format!(
-            "  \x1b[2m/help · /model · /thinking · /allow · /resume · /attach · @file\x1b[0m"
-        ));
+        if content_w >= 54 {
+            if self.locale == TuiLocale::ZhHans {
+                lines.push("   \x1b[38;5;250m/model\x1b[0m    \x1b[38;5;242m切换模型\x1b[0m        \x1b[38;5;250m/experts\x1b[0m   \x1b[38;5;242m选择专家角色\x1b[0m".to_string());
+                lines.push("   \x1b[38;5;250m/delegate\x1b[0m \x1b[38;5;242m委派子智能体\x1b[0m    \x1b[38;5;250mCtrl+B\x1b[0m     \x1b[38;5;242m开关委派侧边栏\x1b[0m".to_string());
+                lines.push("   \x1b[38;5;250m/plan\x1b[0m     \x1b[38;5;242m计划模式\x1b[0m        \x1b[38;5;250m/help\x1b[0m      \x1b[38;5;242m全部命令\x1b[0m".to_string());
+            } else {
+                lines.push("   \x1b[38;5;250m/model\x1b[0m    \x1b[38;5;242mswitch model\x1b[0m    \x1b[38;5;250m/experts\x1b[0m   \x1b[38;5;242mchoose expert\x1b[0m".to_string());
+                lines.push("   \x1b[38;5;250m/delegate\x1b[0m \x1b[38;5;242mspawn subagent\x1b[0m  \x1b[38;5;250mCtrl+B\x1b[0m     \x1b[38;5;242mtoggle agents panel\x1b[0m".to_string());
+                lines.push("   \x1b[38;5;250m/plan\x1b[0m     \x1b[38;5;242mplan mode\x1b[0m       \x1b[38;5;250m/help\x1b[0m      \x1b[38;5;242mall commands\x1b[0m".to_string());
+            }
+        } else if self.locale == TuiLocale::ZhHans {
+            lines.push("   \x1b[38;5;250m/model\x1b[0m     \x1b[38;5;242m切换模型\x1b[0m".to_string());
+            lines.push("   \x1b[38;5;250m/experts\x1b[0m   \x1b[38;5;242m选择专家角色\x1b[0m".to_string());
+            lines.push("   \x1b[38;5;250m/delegate\x1b[0m  \x1b[38;5;242m委派子智能体\x1b[0m".to_string());
+            lines.push("   \x1b[38;5;250mCtrl+B\x1b[0m     \x1b[38;5;242m开关委派侧边栏\x1b[0m".to_string());
+        } else {
+            lines.push("   \x1b[38;5;250m/model\x1b[0m     \x1b[38;5;242mswitch model\x1b[0m".to_string());
+            lines.push("   \x1b[38;5;250m/experts\x1b[0m   \x1b[38;5;242mchoose expert\x1b[0m".to_string());
+            lines.push("   \x1b[38;5;250m/delegate\x1b[0m  \x1b[38;5;242mspawn subagent\x1b[0m".to_string());
+            lines.push("   \x1b[38;5;250mCtrl+B\x1b[0m     \x1b[38;5;242mtoggle agents panel\x1b[0m".to_string());
+        }
         lines
     }
 
-    fn render_transcript_lines(&self, width: usize) -> Vec<String> {
+    fn render_single_entry(entry: &TranscriptEntry, width: usize, verbose_tools: bool, locale: TuiLocale) -> Vec<String> {
+        let mut out = Vec::new();
+        match entry.kind {
+            TranscriptKind::User => {
+                out.extend(render_user_tinted_lines(&entry.body, width));
+                out.push(String::new());
+            }
+            TranscriptKind::Assistant => {
+                out.push(format!(
+                    "\x1b[1;38;5;255mnola\x1b[0m  \x1b[38;5;242m{}\x1b[0m",
+                    entry.title
+                ));
+                out.extend(render_markdown_ansi(&entry.body, width));
+                out.push(String::new());
+            }
+            TranscriptKind::Reasoning => {
+                if verbose_tools {
+                    out.push(format!(
+                        "\x1b[38;5;242m  {}\x1b[0m",
+                        locale.t("Reasoning", "思考过程")
+                    ));
+                    for l in entry.body.lines() {
+                        out.extend(wrap_ansi_line(
+                            &format!("\x1b[38;5;240m  │ \x1b[38;5;244m{l}\x1b[0m"),
+                            width,
+                        ));
+                    }
+                } else {
+                    let chars = entry.body.chars().count();
+                    out.push(format!(
+                        "\x1b[38;5;242m  ◦ {} · {chars} {}\x1b[0m",
+                        locale.t("Thought", "已思考"),
+                        locale.t("chars", "字")
+                    ));
+                }
+            }
+            TranscriptKind::Tool { is_error } => {
+                let is_subagent_tool = matches!(
+                    entry.title.as_str(),
+                    "spawn_agent" | "delegate_expert" | "task_control" | "list_experts"
+                ) || entry.title.starts_with("RUN spawn_agent")
+                    || entry.title.starts_with("RUN delegate_expert");
+                let line = if is_error {
+                    format!(
+                        "  \x1b[38;5;203m✗ {}\x1b[0m  \x1b[38;5;244m{}\x1b[0m",
+                        entry.title, entry.body
+                    )
+                } else if is_subagent_tool {
+                    format!(
+                        "  \x1b[38;5;110m↳ {}\x1b[0m  \x1b[38;5;246m{}\x1b[0m",
+                        entry.title, entry.body
+                    )
+                } else {
+                    format!(
+                        "  \x1b[38;5;78m✓\x1b[0m \x1b[38;5;250m{}\x1b[0m  \x1b[38;5;242m{}\x1b[0m",
+                        entry.title, entry.body
+                    )
+                };
+                out.extend(wrap_ansi_line(&line, width));
+            }
+            TranscriptKind::System => {
+                for l in entry.body.lines() {
+                    out.extend(wrap_ansi_line(
+                        &format!("\x1b[38;5;238m  │\x1b[0m \x1b[38;5;246m{l}\x1b[0m"),
+                        width,
+                    ));
+                }
+                out.push(String::new());
+            }
+            TranscriptKind::Error => {
+                for (idx, l) in entry.body.lines().enumerate() {
+                    let formatted = if idx == 0 {
+                        format!("\x1b[38;5;203m  │ ✗ {l}\x1b[0m")
+                    } else {
+                        format!("\x1b[38;5;203m  │   {l}\x1b[0m")
+                    };
+                    out.extend(wrap_ansi_line(&formatted, width));
+                }
+                out.push(String::new());
+            }
+        }
+        out
+    }
+
+    fn render_transcript_lines(&mut self, width: usize) -> Vec<String> {
         if self.transcript.is_empty()
             && self.streaming_reasoning.is_empty()
             && self.streaming_text.is_empty()
@@ -4512,73 +5131,24 @@ impl TuiApp {
             return self.render_welcome_lines(width);
         }
 
+        if self.entry_render_cache.len() != self.transcript.len() {
+            self.entry_render_cache.resize(self.transcript.len(), None);
+        }
+
         let mut lines = vec![String::new()];
-        for entry in &self.transcript {
-            match entry.kind {
-                TranscriptKind::User => {
-                    lines.extend(render_user_tinted_lines(&entry.body, width));
-                    lines.push(String::new());
-                }
-                TranscriptKind::Assistant => {
-                    lines.push(format!("\x1b[1;36m◆ {}\x1b[0m", entry.title));
-                    lines.extend(render_markdown_ansi(&entry.body, width));
-                    lines.push(String::new());
-                }
-                TranscriptKind::Reasoning => {
-                    if self.verbose_tools {
-                        lines.push(format!(
-                            "\x1b[2m◦ {}\x1b[0m",
-                            self.locale.t("Reasoning", "思考过程")
-                        ));
-                        for l in entry.body.lines() {
-                            lines.extend(wrap_ansi_line(
-                                &format!("\x1b[38;5;244m│ {l}\x1b[0m"),
-                                width,
-                            ));
-                        }
-                    } else {
-                        let chars = entry.body.chars().count();
-                        lines.push(format!(
-                            "\x1b[2m  ◦ {} ({chars} {}, /verbose)\x1b[0m",
-                            self.locale.t("Thought", "思考完成"),
-                            self.locale.t("chars", "字")
-                        ));
-                    }
-                }
-                TranscriptKind::Tool { is_error } => {
-                    let line = if is_error {
-                        format!(
-                            "  \x1b[1;31m✗ {}\x1b[0m  \x1b[31m{}\x1b[0m",
-                            entry.title, entry.body
-                        )
-                    } else {
-                        format!(
-                            "  \x1b[32m✓\x1b[0m \x1b[1m{}\x1b[0m  \x1b[2m{}\x1b[0m",
-                            entry.title, entry.body
-                        )
-                    };
-                    lines.extend(wrap_ansi_line(&line, width));
-                }
-                TranscriptKind::System => {
-                    for l in entry.body.lines() {
-                        lines.extend(wrap_ansi_line(
-                            &format!("\x1b[38;5;240m▎\x1b[0m \x1b[38;5;110m{l}\x1b[0m"),
-                            width,
-                        ));
-                    }
-                    lines.push(String::new());
-                }
-                TranscriptKind::Error => {
-                    for (idx, l) in entry.body.lines().enumerate() {
-                        let formatted = if idx == 0 {
-                            format!("\x1b[31m▎\x1b[0m \x1b[1;31m✗ {l}\x1b[0m")
-                        } else {
-                            format!("\x1b[31m▎\x1b[0m   \x1b[31m{l}\x1b[0m")
-                        };
-                        lines.extend(wrap_ansi_line(&formatted, width));
-                    }
-                    lines.push(String::new());
-                }
+        let verbose_tools = self.verbose_tools;
+        let locale = self.locale;
+        for (idx, entry) in self.transcript.iter().enumerate() {
+            let needs_rebuild = match self.entry_render_cache[idx] {
+                Some((cached_w, cached_v, _)) => cached_w != width || cached_v != verbose_tools,
+                None => true,
+            };
+            if needs_rebuild {
+                let rendered = Self::render_single_entry(entry, width, verbose_tools, locale);
+                self.entry_render_cache[idx] = Some((width, verbose_tools, rendered));
+            }
+            if let Some((_, _, ref cached)) = self.entry_render_cache[idx] {
+                lines.extend(cached.iter().cloned());
             }
         }
 
@@ -4610,24 +5180,66 @@ impl TuiApp {
             } else {
                 format!("{preview} · {secs:.1}s")
             };
-            let live_line = format!(
-                "  \x1b[36m{spinner}\x1b[0m \x1b[1m{name}\x1b[0m  \x1b[2m{detail}\x1b[0m"
+            let is_subagent_tool = matches!(
+                name.as_str(),
+                "spawn_agent" | "delegate_expert" | "task_control"
             );
+            let live_line = if is_subagent_tool {
+                format!(
+                    "  \x1b[38;5;110m{spinner} ↳ {name}\x1b[0m  \x1b[38;5;244m{detail}\x1b[0m"
+                )
+            } else {
+                format!(
+                    "  \x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;252m{name}\x1b[0m  \x1b[38;5;242m{detail}\x1b[0m"
+                )
+            };
             lines.extend(wrap_ansi_line(&live_line, width));
         }
         if !self.streaming_text.is_empty() {
             let model = self.route_snapshot().model;
-            lines.push(format!("\x1b[1;36m◆ {model}\x1b[0m"));
+            lines.push(format!("\x1b[1;38;5;255mnola\x1b[0m  \x1b[38;5;242m{model}\x1b[0m"));
             let mut rendered = render_markdown_ansi(&self.streaming_text, width);
             if let Some(last) = rendered.last_mut() {
                 if !last.ends_with('╯') && !last.ends_with('┘') {
-                    last.push_str("\x1b[36m▍\x1b[0m");
+                    last.push_str("\x1b[38;5;110m▍\x1b[0m");
                 }
             }
             lines.extend(rendered);
         }
 
         lines
+    }
+
+    fn build_sidebar_lines(&self, width: usize, height: usize) -> Vec<String> {
+        let route = self.route_snapshot();
+        let active_tool_label = self
+            .active_tool
+            .as_ref()
+            .map(|(name, preview, _)| {
+                if preview.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name}: {preview}")
+                }
+            });
+        let session_tasks: Vec<SubagentTaskSnapshot> = self
+            .session_subagents()
+            .into_iter()
+            .cloned()
+            .collect();
+        let ctx = MissionControlContext {
+            locale: self.locale,
+            main_model: route.model,
+            main_running: self.running,
+            main_elapsed_secs: self.turn_started_at.map(|t| t.elapsed().as_secs_f32()),
+            main_active_tool: active_tool_label,
+            active_expert_role: self.active_expert.as_ref().map(|e| e.role.clone()),
+            focused_task_id: self.focused_task_id.clone(),
+            spinner: SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()],
+            tasks: session_tasks,
+            todos: self.cached_todos.clone(),
+        };
+        render_mission_control_sidebar(&ctx, width, height)
     }
 
     fn draw_screen(&mut self) -> io::Result<()> {
@@ -4640,7 +5252,13 @@ impl TuiApp {
             .workspace
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("workspace");
+            .unwrap_or("workspace")
+            .to_string();
+        let branch_badge = self
+            .git_branch
+            .as_deref()
+            .map(|b| format!(" · {b}"))
+            .unwrap_or_default();
         let plan_badge = if self.current_plan_mode() {
             " [PLAN]"
         } else {
@@ -4651,7 +5269,20 @@ impl TuiApp {
             .as_ref()
             .map(|e| format!(" · @{}", e.role))
             .unwrap_or_default();
+        let active_subagents = self.active_subagent_count();
         let tasks_count = self.active_background_count();
+
+        let show_sidebar = self.sidebar_visible && cols >= 80;
+        let sidebar_width = if show_sidebar {
+            ((cols * 32) / 100).clamp(28, 42)
+        } else {
+            0
+        };
+        let main_pane_cols = if show_sidebar {
+            cols.saturating_sub(sidebar_width + 1).max(36)
+        } else {
+            cols
+        };
 
         let overlay_lines = if self.active_modal.is_some() {
             self.build_modal_lines(cols)
@@ -4660,12 +5291,12 @@ impl TuiApp {
         };
         let show_attach_bar = !self.pending_attachments.is_empty() && self.active_modal.is_none();
         let overlay_height = overlay_lines.len() + usize::from(show_attach_bar);
-        // Bottom stack: overlay + optional attach bar + top sep + composer + bottom sep + status bar
-        let footer_height = 4 + overlay_height;
+        // Bottom stack: overlay + optional attach bar + top sep + composer + status bar
+        let footer_height = 3 + overlay_height;
         let header_height = 2usize;
         let viewport_height = rows.saturating_sub(header_height + footer_height).max(2);
 
-        let all_lines = self.render_transcript_lines(cols.saturating_sub(3));
+        let all_lines = self.render_transcript_lines(main_pane_cols.saturating_sub(3));
         let max_scroll = all_lines.len().saturating_sub(viewport_height);
         if self.auto_follow {
             self.scroll_offset = 0;
@@ -4674,25 +5305,46 @@ impl TuiApp {
         }
         let end_idx = all_lines.len().saturating_sub(self.scroll_offset);
         let start_idx = end_idx.saturating_sub(viewport_height);
+        let sidebar_lines = if show_sidebar {
+            self.build_sidebar_lines(sidebar_width, viewport_height)
+        } else {
+            Vec::new()
+        };
 
         let mut out = io::stdout().lock();
         // Synchronized update reduces flicker in modern terminals (ignored safely by older terminals)
         let _ = write!(out, "\x1b[?2026h");
         out.queue(Hide)?;
 
-        // Row 0: Minimalist dark top bar (no harsh solid blue banner)
+        // Row 0: Quiet minimalist header bar (zero visual noise)
         out.queue(MoveTo(0, 0))?;
         out.queue(Clear(ClearType::CurrentLine))?;
-        let left_header = format!("  \x1b[1mNola\x1b[0m \x1b[2m· {ws_name}{plan_badge}{expert_badge}\x1b[0m");
-        let right_header = if self.running {
-            let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
+        let left_header = format!(
+            "  \x1b[1;38;5;255mnola\x1b[0m  \x1b[38;5;242m{ws_name}{branch_badge}{plan_badge}{expert_badge}\x1b[0m"
+        );
+        let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
+        let right_header = if self.running && active_subagents > 0 {
             let elapsed = self
                 .turn_started_at
                 .map(|t| format!("{:.1}s", t.elapsed().as_secs_f32()))
-                .unwrap_or_else(|| "RUN".to_string());
-            format!("\x1b[36m{spinner}\x1b[0m \x1b[2m{elapsed}\x1b[0m  ")
+                .unwrap_or_default();
+            format!(
+                "\x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;246m{elapsed} · {active_subagents} {}\x1b[0m  ",
+                self.locale.t("agents", "子任务")
+            )
+        } else if self.running {
+            let elapsed = self
+                .turn_started_at
+                .map(|t| format!("{:.1}s", t.elapsed().as_secs_f32()))
+                .unwrap_or_else(|| "run".to_string());
+            format!("\x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;244m{elapsed}\x1b[0m  ")
+        } else if active_subagents > 0 {
+            format!(
+                "\x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;246m{active_subagents} {} · ^B\x1b[0m  ",
+                self.locale.t("agents", "子任务")
+            )
         } else {
-            "\x1b[32m●\x1b[0m \x1b[2mLIVE\x1b[0m  ".to_string()
+            "\x1b[38;5;78m●\x1b[0m  ".to_string()
         };
         let rw = str_display_width(&right_header);
         let clipped_left = truncate_to_width(&left_header, cols.saturating_sub(rw + 1));
@@ -4700,12 +5352,21 @@ impl TuiApp {
         let hpad = cols.saturating_sub(lw + rw);
         write!(out, "{clipped_left}{}{right_header}", " ".repeat(hpad))?;
 
-        // Row 1: Subtle divider
+        // Row 1: Subtle divider (with T-junction when Mission Control sidebar is open)
         out.queue(MoveTo(0, 1))?;
         out.queue(Clear(ClearType::CurrentLine))?;
-        write!(out, "\x1b[38;5;238m{}\x1b[0m", "─".repeat(cols))?;
+        if show_sidebar {
+            write!(
+                out,
+                "\x1b[38;5;238m{}┬{}\x1b[0m",
+                "─".repeat(main_pane_cols),
+                "─".repeat(sidebar_width)
+            )?;
+        } else {
+            write!(out, "\x1b[38;5;238m{}\x1b[0m", "─".repeat(cols))?;
+        }
 
-        // Viewport rows + subtle right-edge scrollbar when content overflows
+        // Viewport rows: Left Main Transcript + subtle scrollbar + optional Right Mission Control Sidebar
         let needs_scrollbar = all_lines.len() > viewport_height && viewport_height >= 3;
         let thumb_len = if needs_scrollbar {
             ((viewport_height * viewport_height) / all_lines.len().max(1)).clamp(1, viewport_height)
@@ -4719,20 +5380,41 @@ impl TuiApp {
             0
         };
 
+        let left_text_budget = main_pane_cols.saturating_sub(if needs_scrollbar { 2 } else { 1 });
         for row_idx in 0..viewport_height {
             let y = (header_height + row_idx) as u16;
             out.queue(MoveTo(0, y))?;
             out.queue(Clear(ClearType::CurrentLine))?;
-            if let Some(line) = all_lines.get(start_idx + row_idx) {
-                write!(out, " {line}\x1b[0m")?;
-            }
-            if needs_scrollbar {
-                let in_thumb = row_idx >= thumb_top && row_idx < thumb_top + thumb_len;
-                out.queue(MoveTo((cols - 1) as u16, y))?;
-                if in_thumb {
-                    write!(out, "\x1b[38;5;244m┃\x1b[0m")?;
+            let raw_left = all_lines.get(start_idx + row_idx).map(String::as_str).unwrap_or("");
+            if show_sidebar {
+                let padded_left = pad_ansi_to_width(raw_left, left_text_budget);
+                let sb_char = if needs_scrollbar {
+                    if row_idx >= thumb_top && row_idx < thumb_top + thumb_len {
+                        "\x1b[38;5;244m┃\x1b[0m"
+                    } else {
+                        "\x1b[38;5;236m│\x1b[0m"
+                    }
                 } else {
-                    write!(out, "\x1b[38;5;236m│\x1b[0m")?;
+                    ""
+                };
+                let right_row = sidebar_lines.get(row_idx).map(String::as_str).unwrap_or("");
+                let padded_right = pad_ansi_to_width(right_row, sidebar_width);
+                write!(
+                    out,
+                    " {padded_left}{sb_char}\x1b[38;5;238m│\x1b[0m{padded_right}\x1b[0m"
+                )?;
+            } else {
+                if !raw_left.is_empty() {
+                    write!(out, " {raw_left}\x1b[0m")?;
+                }
+                if needs_scrollbar {
+                    let in_thumb = row_idx >= thumb_top && row_idx < thumb_top + thumb_len;
+                    out.queue(MoveTo((cols - 1) as u16, y))?;
+                    if in_thumb {
+                        write!(out, "\x1b[38;5;244m┃\x1b[0m")?;
+                    } else {
+                        write!(out, "\x1b[38;5;236m│\x1b[0m")?;
+                    }
                 }
             }
         }
@@ -4784,6 +5466,13 @@ impl TuiApp {
                 "─".repeat(left_d),
                 "─".repeat(right_d)
             )?;
+        } else if show_sidebar && overlay_lines.is_empty() && !show_attach_bar {
+            write!(
+                out,
+                "\x1b[38;5;238m{}┴{}\x1b[0m",
+                "─".repeat(main_pane_cols),
+                "─".repeat(sidebar_width)
+            )?;
         } else {
             write!(out, "\x1b[38;5;238m{}\x1b[0m", "─".repeat(cols))?;
         }
@@ -4799,7 +5488,7 @@ impl TuiApp {
             _ => ("  › ", &self.composer),
         };
         let prompt_w = str_display_width(prompt_prefix);
-        write!(out, "\x1b[1;36m{prompt_prefix}\x1b[0m")?;
+        write!(out, "\x1b[1;38;5;110m{prompt_prefix}\x1b[0m")?;
 
         let avail = cols.saturating_sub(prompt_w + 2).max(10);
         let mut slice_start = 0usize;
@@ -4808,18 +5497,13 @@ impl TuiApp {
                 None => {
                     let placeholder = if self.running {
                         self.locale.t(
-                            "Running... /guide <msg> or Esc to cancel",
-                            "执行中... 输入 /guide 引导或按 Esc 中断",
+                            "Running… /guide <msg> or Esc to stop",
+                            "执行中… 输入 /guide 引导或按 Esc 停止",
                         )
                     } else {
-                        self.locale.t("Type a message...", "输入消息...")
+                        self.locale.t("Ask anything…", "输入消息…")
                     };
-                    let right_hint = if cols >= 56 { "/help · @file  " } else { "" };
-                    let rh_w = str_display_width(right_hint);
-                    let clipped_ph = truncate_to_width(placeholder, avail.saturating_sub(rh_w + 1));
-                    let ph_w = str_display_width(&clipped_ph);
-                    let gap = cols.saturating_sub(prompt_w + ph_w + rh_w);
-                    write!(out, "\x1b[2m{clipped_ph}{}{right_hint}\x1b[0m", " ".repeat(gap))?;
+                    write!(out, "\x1b[38;5;242m{}\x1b[0m", truncate_to_width(placeholder, avail))?;
                 }
                 Some(ActiveModal::Picker(_)) => {
                     let ph = self.locale.t("Type to filter...", "输入关键字过滤...");
@@ -4864,13 +5548,7 @@ impl TuiApp {
         }
         cursor_y += 1;
 
-        // Bottom composer divider
-        out.queue(MoveTo(0, cursor_y))?;
-        out.queue(Clear(ClearType::CurrentLine))?;
-        write!(out, "\x1b[38;5;238m{}\x1b[0m", "─".repeat(cols))?;
-        cursor_y += 1;
-
-        // Minimalist bottom status bar with dynamic context usage color & mini gauge
+        // Quiet single-line status bar directly beneath composer (clean, no double-bar box)
         out.queue(MoveTo(0, cursor_y))?;
         out.queue(Clear(ClearType::CurrentLine))?;
         let perm_label = match self.permission_profile {
@@ -4884,7 +5562,7 @@ impl TuiApp {
             format!("think:{think_label}"),
         ];
         if tasks_count > 0 {
-            left_parts.push(format!("tasks:{tasks_count}"));
+            left_parts.push(format!("agents:{tasks_count}"));
         }
         if !self.pending_attachments.is_empty() {
             left_parts.push(format!("files:{}", self.pending_attachments.len()));
@@ -4907,22 +5585,16 @@ impl TuiApp {
             })
             .unwrap_or(0.0);
         let ctx_sgr = if ctx_pct >= 85.0 {
-            "\x1b[1;31m"
+            "\x1b[38;5;203m"
         } else if ctx_pct >= 65.0 {
-            "\x1b[33m"
+            "\x1b[38;5;215m"
         } else {
-            "\x1b[2m"
-        };
-        let gauge = if cols >= 74 {
-            let filled = ((ctx_pct / 20.0).round() as usize).min(5);
-            format!("{}{} ", "▪".repeat(filled), "▫".repeat(5 - filled))
-        } else {
-            String::new()
+            "\x1b[38;5;242m"
         };
         let right_status_plain = format!(
-            "{} {gauge}{:.0}%  ",
-            self.locale.t("Context", "上下文"),
-            ctx_pct
+            "{:.0}% {}  ",
+            ctx_pct,
+            self.locale.t("ctx", "上下文")
         );
         let rsw = str_display_width(&right_status_plain);
         let clipped_ls = truncate_with_ellipsis(&left_status, cols.saturating_sub(rsw + 1));
@@ -4930,7 +5602,7 @@ impl TuiApp {
         let spad = cols.saturating_sub(lsw + rsw);
         write!(
             out,
-            "\x1b[2m{clipped_ls}\x1b[0m{}{ctx_sgr}{right_status_plain}\x1b[0m",
+            "\x1b[38;5;242m{clipped_ls}\x1b[0m{}{ctx_sgr}{right_status_plain}\x1b[0m",
             " ".repeat(spad)
         )?;
 
@@ -5218,6 +5890,7 @@ impl TuiApp {
                                     PickerKind::Model => self.cmd_model(&chosen.value),
                                     PickerKind::Thinking => self.cmd_thinking(&chosen.value),
                                     PickerKind::Permission => self.cmd_allow(&chosen.value),
+                                    PickerKind::Expert => self.cmd_agent(&chosen.value),
                                 }
                                 return;
                             }
@@ -5333,9 +6006,43 @@ impl TuiApp {
                     self.slash_menu_selected = 0;
                     return;
                 }
+                KeyCode::Char('b') | KeyCode::Char('B') => {
+                    self.sidebar_visible = !self.sidebar_visible;
+                    self.sidebar_user_dismissed = !self.sidebar_visible;
+                    if self.sidebar_visible {
+                        self.refresh_cached_runtime_state();
+                    }
+                    return;
+                }
+                KeyCode::Char('j') | KeyCode::Char('J') => {
+                    if !self.sidebar_visible {
+                        self.sidebar_visible = true;
+                        self.sidebar_user_dismissed = false;
+                        self.refresh_cached_runtime_state();
+                    }
+                    self.cycle_focus_target(true);
+                    return;
+                }
+                KeyCode::Char('p') | KeyCode::Char('P') => {
+                    if !self.sidebar_visible {
+                        self.sidebar_visible = true;
+                        self.sidebar_user_dismissed = false;
+                        self.refresh_cached_runtime_state();
+                    }
+                    self.cycle_focus_target(false);
+                    return;
+                }
+                KeyCode::Char('x') | KeyCode::Char('X') => {
+                    self.stop_focused_subagent();
+                    return;
+                }
                 KeyCode::Char('l') | KeyCode::Char('L') => {
-                    self.transcript.clear();
+                    self.clear_transcript();
+                    return;
+                }
+                KeyCode::End => {
                     self.scroll_offset = 0;
+                    self.auto_follow = true;
                     return;
                 }
                 _ => {}
@@ -5373,7 +6080,14 @@ impl TuiApp {
             KeyCode::Left => self.composer.move_left(),
             KeyCode::Right => self.composer.move_right(),
             KeyCode::Home => self.composer.move_home(),
-            KeyCode::End => self.composer.move_end(),
+            KeyCode::End => {
+                if self.composer.buffer.is_empty() && self.scroll_offset > 0 {
+                    self.scroll_offset = 0;
+                    self.auto_follow = true;
+                } else {
+                    self.composer.move_end();
+                }
+            }
             KeyCode::Up => {
                 if slash_menu_open {
                     let count = slash_candidates.len();
@@ -5521,11 +6235,18 @@ pub fn run_tui(
     }
 
     let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&raw_caller)));
+    let _ = subagents.reconcile_orphaned_tasks();
     subagents.configure_parent(route.clone(), base_policy.clone());
     register_subagent_tools(&subagents, &mut registry);
 
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerMsg>();
+    {
+        let tx_sub = worker_tx.clone();
+        subagents.set_observer(Some(Arc::new(move |snap| {
+            let _ = tx_sub.send(WorkerMsg::SubagentUpdate(snap));
+        })));
+    }
     let pending_questions: Arc<Mutex<Vec<PendingQuestionRecord>>> =
         Arc::new(Mutex::new(Vec::new()));
 
@@ -5600,11 +6321,21 @@ pub fn run_tui(
     let locale = TuiLocale::from_env();
 
     let git_root = detect_git_root(workspace);
+    let git_branch = detect_git_branch(workspace);
+    let initial_plan_mode = is_plan_mode(&store, &session_id);
+    let initial_subagents = subagents.list();
+    let initial_todos = TuiApp::parse_session_todos(load_session_todos(&store, &session_id));
+    let default_sidebar_visible = initial_subagents
+        .iter()
+        .any(|s| s.status == TaskStatus::Running);
+    let mut ctx = ctx;
+    ctx.session_id = session_id.clone();
     let mut app = TuiApp {
         store,
         suite,
         workspace: workspace.to_path_buf(),
         git_root,
+        git_branch,
         db_path: launch.db_path,
         cfg,
         live_route,
@@ -5635,6 +6366,7 @@ pub fn run_tui(
         tool_call_previews: HashMap::new(),
         spinner_idx: 0,
         transcript: Vec::new(),
+        entry_render_cache: Vec::new(),
         streaming_text: String::new(),
         streaming_reasoning: String::new(),
         scroll_offset: 0,
@@ -5647,6 +6379,13 @@ pub fn run_tui(
         worker_tx,
         worker_rx,
         last_usage: None,
+        cached_plan_mode: initial_plan_mode,
+        cached_subagents: initial_subagents,
+        cached_todos: initial_todos,
+        last_runtime_sync: Instant::now(),
+        sidebar_visible: default_sidebar_visible,
+        sidebar_user_dismissed: false,
+        focused_task_id: None,
         should_exit: false,
         pending_editor_prompt: false,
         interactive,
@@ -5699,9 +6438,14 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
             dirty = true;
         }
 
-        if app.running && last_tick.elapsed() >= Duration::from_millis(120) {
+        let any_active = app.running || app.has_running_subagents();
+        if any_active && last_tick.elapsed() >= Duration::from_millis(100) {
             app.spinner_idx = app.spinner_idx.wrapping_add(1);
             last_tick = Instant::now();
+            dirty = true;
+        }
+        if any_active && app.last_runtime_sync.elapsed() >= Duration::from_millis(600) {
+            app.refresh_cached_runtime_state();
             dirty = true;
         }
 
@@ -5710,7 +6454,12 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
             dirty = false;
         }
 
-        if event::poll(Duration::from_millis(50)).unwrap_or(false) {
+        let poll_timeout = if any_active {
+            Duration::from_millis(16)
+        } else {
+            Duration::from_millis(50)
+        };
+        if event::poll(poll_timeout).unwrap_or(false) {
             match event::read() {
                 Ok(Event::Key(key)) => {
                     app.handle_key_event(key);
@@ -6023,6 +6772,390 @@ fn detect_git_root(workspace: &Path) -> Option<PathBuf> {
     }
 }
 
+fn detect_git_branch(workspace: &Path) -> Option<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(workspace)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if raw.is_empty() || raw == "HEAD" {
+        None
+    } else {
+        Some(raw)
+    }
+}
+
+fn format_elapsed_ms(started_at_ms: i64, ended_at_ms: Option<i64>) -> String {
+    let end = ended_at_ms.unwrap_or_else(now_ms);
+    let secs = (end.saturating_sub(started_at_ms).max(0) as f64) / 1000.0;
+    if secs < 60.0 {
+        format!("{secs:.1}s")
+    } else {
+        let total = secs as u64;
+        format!("{}m{:02}s", total / 60, total % 60)
+    }
+}
+
+fn pad_ansi_to_width(s: &str, width: usize) -> String {
+    let clipped = truncate_to_width(s, width);
+    let w = str_display_width(&clipped);
+    if w >= width {
+        clipped
+    } else {
+        format!("{clipped}{}", " ".repeat(width - w))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct MissionControlContext {
+    locale: TuiLocale,
+    main_model: String,
+    main_running: bool,
+    main_elapsed_secs: Option<f32>,
+    main_active_tool: Option<String>,
+    active_expert_role: Option<String>,
+    focused_task_id: Option<String>,
+    spinner: &'static str,
+    tasks: Vec<SubagentTaskSnapshot>,
+    todos: Vec<TodoItem>,
+}
+
+fn render_mission_control_sidebar(
+    ctx: &MissionControlContext,
+    width: usize,
+    height: usize,
+) -> Vec<String> {
+    let inner_w = width.saturating_sub(3).max(18);
+    let mut lines: Vec<String> = Vec::with_capacity(height);
+
+    let active_subs: Vec<&SubagentTaskSnapshot> = ctx
+        .tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Running)
+        .collect();
+    let focused_task = ctx
+        .focused_task_id
+        .as_deref()
+        .and_then(|id| ctx.tasks.iter().find(|t| t.task_id == id))
+        .or_else(|| active_subs.first().copied());
+    let active_todo = ctx
+        .todos
+        .iter()
+        .find(|t| t.status.eq_ignore_ascii_case("in_progress") || t.status.eq_ignore_ascii_case("running"))
+        .or_else(|| ctx.todos.iter().find(|t| t.status.eq_ignore_ascii_case("pending")));
+
+    lines.push(String::new());
+
+    // 1. Current Focus (clean typographic section — zero inner box clutter)
+    lines.push(format!(
+        "  \x1b[38;5;242m{}\x1b[0m",
+        ctx.locale.t("Focus", "当前专注")
+    ));
+    if let Some(task) = focused_task {
+        let (dot, status_lbl) = match task.status {
+            TaskStatus::Running => (
+                format!("\x1b[38;5;110m{}\x1b[0m", ctx.spinner),
+                ctx.locale.t("running", "运行中"),
+            ),
+            TaskStatus::Completed => (
+                "\x1b[38;5;78m✓\x1b[0m".to_string(),
+                ctx.locale.t("done", "完成"),
+            ),
+            TaskStatus::Failed => (
+                "\x1b[38;5;203m✗\x1b[0m".to_string(),
+                ctx.locale.t("failed", "失败"),
+            ),
+            TaskStatus::Stopped | TaskStatus::Interrupted => (
+                "\x1b[38;5;215m■\x1b[0m".to_string(),
+                ctx.locale.t("stopped", "已停止"),
+            ),
+        };
+        let elapsed = format_elapsed_ms(task.started_at_ms, task.ended_at_ms);
+        lines.push(format!(
+            "  {dot} \x1b[1;38;5;255m@{}\x1b[0m \x1b[38;5;244m· {status_lbl} · {elapsed}\x1b[0m",
+            truncate_to_width(&task.role, inner_w.saturating_sub(18).max(8))
+        ));
+        if let Some(ref tool) = task.active_tool {
+            lines.push(format!(
+                "    \x1b[38;5;110m{}\x1b[0m \x1b[38;5;242m· step {}\x1b[0m",
+                truncate_to_width(tool, inner_w.saturating_sub(12).max(8)),
+                task.steps
+            ));
+        } else if let Some(ref summary) = task.last_event_summary {
+            lines.push(format!(
+                "    \x1b[38;5;244m{}\x1b[0m",
+                truncate_to_width(summary, inner_w.saturating_sub(4).max(10))
+            ));
+        }
+        if let Some(ref br) = task.branch {
+            lines.push(format!(
+                "    \x1b[38;5;242m{}\x1b[0m",
+                truncate_to_width(br, inner_w.saturating_sub(4).max(10))
+            ));
+        }
+        let preview_src = task
+            .error
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                task.output
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .map(str::trim)
+            })
+            .or(task.prompt_summary.as_deref())
+            .unwrap_or("");
+        if !preview_src.is_empty() {
+            let wrapped = wrap_ansi_line(
+                &format!("\x1b[38;5;246m{preview_src}\x1b[0m"),
+                inner_w.saturating_sub(4).max(12),
+            );
+            for l in wrapped.into_iter().take(2) {
+                lines.push(format!("    {l}"));
+            }
+        }
+    } else if let Some(todo) = active_todo {
+        lines.push(format!(
+            "  \x1b[38;5;110m▶\x1b[0m \x1b[1;38;5;255m{}\x1b[0m",
+            ctx.locale.t("Plan step", "当前计划")
+        ));
+        let wrapped = wrap_ansi_line(
+            &format!("\x1b[38;5;250m{}\x1b[0m", todo.title),
+            inner_w.saturating_sub(4).max(12),
+        );
+        for l in wrapped.into_iter().take(2) {
+            lines.push(format!("    {l}"));
+        }
+    } else {
+        let dot = if ctx.main_running {
+            let elapsed = ctx
+                .main_elapsed_secs
+                .map(|s| format!(" · {s:.1}s"))
+                .unwrap_or_default();
+            format!(
+                "\x1b[38;5;110m{}\x1b[0m \x1b[1;38;5;255m{}\x1b[0m\x1b[38;5;244m{elapsed}\x1b[0m",
+                ctx.spinner,
+                ctx.locale.t("Main Session", "主会话执行中")
+            )
+        } else {
+            format!(
+                "\x1b[38;5;78m●\x1b[0m \x1b[1;38;5;255m{}\x1b[0m \x1b[38;5;244m· {}\x1b[0m",
+                ctx.locale.t("Main Session", "主会话"),
+                ctx.locale.t("ready", "就绪")
+            )
+        };
+        lines.push(format!("  {dot}"));
+        if let Some(ref tool) = ctx.main_active_tool {
+            lines.push(format!(
+                "    \x1b[38;5;110m{}\x1b[0m",
+                truncate_to_width(tool, inner_w.saturating_sub(4).max(10))
+            ));
+        } else {
+            let persona = ctx
+                .active_expert_role
+                .as_deref()
+                .map(|r| format!("@{r} · "))
+                .unwrap_or_default();
+            lines.push(format!(
+                "    \x1b[38;5;242m{persona}{}\x1b[0m",
+                truncate_to_width(&ctx.main_model, inner_w.saturating_sub(4).max(10))
+            ));
+        }
+    }
+
+    // 2. Main Session ↔ Subagent Delegation Tree
+    lines.push(String::new());
+    let agents_header = if !active_subs.is_empty() {
+        format!(
+            "  \x1b[38;5;242m{}\x1b[0m  \x1b[38;5;110m{} {}\x1b[0m",
+            ctx.locale.t("Agents", "委派关系"),
+            active_subs.len(),
+            ctx.locale.t("active", "运行中")
+        )
+    } else {
+        format!(
+            "  \x1b[38;5;242m{}\x1b[0m",
+            ctx.locale.t("Agents", "委派关系")
+        )
+    };
+    lines.push(agents_header);
+
+    let main_focused = ctx.focused_task_id.is_none();
+    let main_state = if !active_subs.is_empty() {
+        format!(
+            "\x1b[38;5;110m{}\x1b[0m",
+            ctx.locale.t("coordinating", "协调中")
+        )
+    } else if ctx.main_running {
+        format!("\x1b[38;5;110m{}\x1b[0m", ctx.locale.t("running", "运行中"))
+    } else {
+        format!("\x1b[38;5;242m{}\x1b[0m", ctx.locale.t("ready", "就绪"))
+    };
+    let main_dot = if main_focused {
+        "\x1b[38;5;110m●\x1b[0m"
+    } else {
+        "\x1b[38;5;244m●\x1b[0m"
+    };
+    let main_name_style = if main_focused {
+        "\x1b[1;38;5;255m"
+    } else {
+        "\x1b[38;5;250m"
+    };
+    lines.push(format!(
+        "  {main_dot} {main_name_style}{}\x1b[0m \x1b[38;5;240m·\x1b[0m {main_state}",
+        ctx.locale.t("Main · Nola", "主会话 · Nola")
+    ));
+
+    if ctx.tasks.is_empty() {
+        lines.push(format!(
+            "    \x1b[38;5;238m└─\x1b[0m \x1b[38;5;242m{}\x1b[0m",
+            ctx.locale.t("None yet", "暂无委派")
+        ));
+    } else {
+        let task_ids: BTreeSet<&str> = ctx.tasks.iter().map(|t| t.task_id.as_str()).collect();
+        let roots: Vec<&SubagentTaskSnapshot> = ctx
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.parent_task_id
+                    .as_deref()
+                    .map(|pid| !task_ids.contains(pid))
+                    .unwrap_or(true)
+            })
+            .collect();
+
+        fn append_branch(
+            lines: &mut Vec<String>,
+            ctx: &MissionControlContext,
+            task: &SubagentTaskSnapshot,
+            prefix: &str,
+            is_last: bool,
+            inner_w: usize,
+            depth: usize,
+        ) {
+            let connector = if is_last { "└─" } else { "├─" };
+            let child_prefix = format!("{prefix}{}", if is_last { "   " } else { "│  " });
+            let is_focused = ctx.focused_task_id.as_deref() == Some(task.task_id.as_str());
+            let (glyph, color) = match task.status {
+                TaskStatus::Running => (ctx.spinner, "\x1b[38;5;110m"),
+                TaskStatus::Completed => ("✓", "\x1b[38;5;78m"),
+                TaskStatus::Failed => ("✗", "\x1b[38;5;203m"),
+                TaskStatus::Stopped | TaskStatus::Interrupted => ("■", "\x1b[38;5;215m"),
+            };
+            let elapsed = format_elapsed_ms(task.started_at_ms, task.ended_at_ms);
+            let meta = format!("{elapsed}");
+            let role_budget = inner_w
+                .saturating_sub(str_display_width(prefix) + str_display_width(&meta) + 8)
+                .max(6);
+            let role_txt = truncate_to_width(&task.role, role_budget);
+            let name_style = if is_focused {
+                "\x1b[1;38;5;255m"
+            } else {
+                "\x1b[38;5;250m"
+            };
+            lines.push(format!(
+                "  {prefix}\x1b[38;5;238m{connector}\x1b[0m {color}{glyph}\x1b[0m {name_style}@{role_txt}\x1b[0m \x1b[38;5;242m{meta}\x1b[0m"
+            ));
+
+            if let Some(sub_info) = task
+                .active_tool
+                .as_deref()
+                .map(|t| format!("{t} · step {}", task.steps))
+                .or_else(|| task.last_event_summary.clone())
+                .or_else(|| task.prompt_summary.clone())
+            {
+                let sub_budget = inner_w
+                    .saturating_sub(str_display_width(&child_prefix) + 4)
+                    .max(8);
+                lines.push(format!(
+                    "  \x1b[38;5;238m{child_prefix}\x1b[0m\x1b[38;5;242m{}\x1b[0m",
+                    truncate_to_width(&sub_info, sub_budget)
+                ));
+            }
+
+            if depth < 3 {
+                let children: Vec<&SubagentTaskSnapshot> = ctx
+                    .tasks
+                    .iter()
+                    .filter(|c| c.parent_task_id.as_deref() == Some(task.task_id.as_str()))
+                    .collect();
+                let child_count = children.len();
+                for (cidx, child) in children.into_iter().enumerate() {
+                    append_branch(
+                        lines,
+                        ctx,
+                        child,
+                        &child_prefix,
+                        cidx + 1 == child_count,
+                        inner_w,
+                        depth + 1,
+                    );
+                }
+            }
+        }
+
+        let root_count = roots.len();
+        for (idx, root) in roots.into_iter().enumerate() {
+            append_branch(&mut lines, ctx, root, " ", idx + 1 == root_count, inner_w, 0);
+        }
+    }
+
+    // 3. Compact Plan / Todo progress (only when todos exist)
+    if !ctx.todos.is_empty() && lines.len() + 4 < height {
+        lines.push(String::new());
+        let done = ctx
+            .todos
+            .iter()
+            .filter(|t| t.status.eq_ignore_ascii_case("completed") || t.status.eq_ignore_ascii_case("done"))
+            .count();
+        let total = ctx.todos.len();
+        lines.push(format!(
+            "  \x1b[38;5;242m{}  {done}/{total}\x1b[0m",
+            ctx.locale.t("Plan", "计划")
+        ));
+        let remaining_rows = height.saturating_sub(lines.len() + 2);
+        for todo in ctx.todos.iter().take(remaining_rows.min(4)) {
+            let glyph = match todo.status.to_ascii_lowercase().as_str() {
+                "completed" | "done" => "\x1b[38;5;78m✓\x1b[0m",
+                "in_progress" | "running" => "\x1b[38;5;110m▶\x1b[0m",
+                _ => "\x1b[38;5;242m○\x1b[0m",
+            };
+            lines.push(format!(
+                "  {glyph} \x1b[38;5;248m{}\x1b[0m",
+                truncate_to_width(&todo.title, inner_w.saturating_sub(4).max(8))
+            ));
+        }
+    }
+
+    // Pin understated key legend at the bottom row of the sidebar
+    if height >= 4 {
+        let legend = if inner_w >= 30 {
+            ctx.locale.t("^J/^P focus · ^X stop · ^B close", "^J/^P 切换 · ^X 停止 · ^B 收起")
+        } else {
+            ctx.locale.t("^J/^P · ^X stop · ^B", "^J/^P · ^X 停 · ^B 关")
+        };
+        let footer = format!(
+            "  \x1b[38;5;240m{}\x1b[0m",
+            truncate_to_width(legend, inner_w)
+        );
+        lines.truncate(height.saturating_sub(1));
+        while lines.len() + 1 < height {
+            lines.push(String::new());
+        }
+        lines.push(footer);
+    } else {
+        while lines.len() < height {
+            lines.push(String::new());
+        }
+        lines.truncate(height);
+    }
+    lines
+}
+
 /// Pure read-only shell commands with no redirection, piping, subshell, or command chaining.
 fn is_readonly_safe_shell_command(cmd: &str) -> bool {
     let trimmed = cmd.trim();
@@ -6087,6 +7220,44 @@ fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
+        "spawn_agent" | "delegate_expert" => {
+            let role = args
+                .get("expert")
+                .or_else(|| args.get("role"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("subagent");
+            let task = args
+                .get("prompt")
+                .or_else(|| args.get("task"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if task.is_empty() {
+                format!("@{role}")
+            } else {
+                format!("@{role}: {task}")
+            }
+        }
+        "task_control" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("list");
+            let tid = args
+                .get("task_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if tid.is_empty() {
+                action.to_string()
+            } else {
+                format!("{action} {tid}")
+            }
+        }
+        "list_experts" => "saved experts".to_string(),
+        "todo_write" => {
+            let count = args
+                .get("todos")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            format!("{count} todo(s)")
+        }
         _ => String::new(),
     };
     let redacted = PrivacyRedactor::redact_text(&raw);
@@ -6295,8 +7466,12 @@ fn format_tui_help(locale: TuiLocale) -> String {
     /undo | /redo                          撤销/重做工作区检查点修改
     /diff [--staged]                       查看 git status 与 diff --stat
     /worktree [list|create|remove|integrate] 管理与集成 Git worktree
-  多智能体、目标与知识库：
-    /tasks | /jobs | /stop [id]            查看或停止子智能体/后台任务
+  多智能体、任务边栏与知识库：
+    /sidebar [on|off] | Ctrl+B             开关右侧任务与委派边栏（主会话 ↔ 子智能体树）
+    /focus [main|<task_id>] | Ctrl+J/P     切换专注任务焦点（Ctrl+X 停止当前聚焦子任务）
+    /delegate <@专家> <任务>               直接向已保存专家或内置角色委派后台子智能体
+    /experts | /agent [name|clear]         打开交互面板选择专家角色（支持 @专家名 补全）
+    /tasks [task_id] | /jobs | /stop [id]  查看委派树/任务输出详情或停止后台作业
     /goal [list|create|run|pause|cancel|status] 自主目标全生命周期管理
     /sources [list|add|index|search]       RAG 数据源管理与检索
     /mcp [list|tools|auth <id>]            查看 MCP 服务/工具并触发 OAuth
@@ -6325,8 +7500,12 @@ Slash commands (Tab-completable; live commands work mid-run):
     /undo | /redo                          Undo / redo workspace checkpoint changes
     /diff [--staged]                       Show git status & git diff --stat
     /worktree [list|create|remove|integrate] Manage & integrate Git worktrees
-  Agents, Goals, RAG & Integrations:
-    /tasks | /jobs | /stop [id]            Inspect or stop subagents & background jobs
+  Agents, Mission Control & Integrations:
+    /sidebar [on|off] | Ctrl+B             Toggle right Mission Control sidebar (Delegation Tree)
+    /focus [main|<task_id>] | Ctrl+J/P     Cycle focused task (Ctrl+X stops focused subagent)
+    /delegate <@expert> <task>             Delegate a background subagent directly to an expert
+    /experts | /agent [name|clear]         Interactive expert picker (@name completion)
+    /tasks [task_id] | /jobs | /stop [id]  Inspect delegation tree, task output, or stop jobs
     /goal [list|create|run|pause|cancel|status] Autonomous goal control
     /sources [list|add|index|search]       Manage & search RAG data sources
     /mcp [list|tools|auth <id>]            Inspect MCP servers/tools & trigger OAuth 2.1

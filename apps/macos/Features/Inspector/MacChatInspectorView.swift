@@ -166,7 +166,7 @@ struct MacChatInspector: View {
         _platformData = State(initialValue: dependencies.platformData)
         _webSources = State(initialValue: dependencies.webSources)
         _chrome = State(
-            initialValue: MacInspectorChromeModel(service: dependencies.chromeMessaging)
+            initialValue: MacInspectorChromeModel(service: dependencies.chromeMessaging, preload: false)
         )
         _navigation = StateObject(wrappedValue: navigation ?? MacInspectorNavigationState())
     }
@@ -204,6 +204,9 @@ struct MacChatInspector: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(MacDesignColor.inspector.ignoresSafeArea())
+        .task {
+            chrome.refresh()
+        }
         .onReceive(
             NotificationCenter.default.publisher(for: .macChromeBridgeStatusDidChange)
                 .receive(on: RunLoop.main)

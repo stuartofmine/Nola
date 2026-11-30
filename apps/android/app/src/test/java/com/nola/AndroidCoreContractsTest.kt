@@ -38,8 +38,17 @@ import com.nola.domain.projection.sourceCardFacts
 import com.nola.llm.provider.LocaleWebAgentSummaryTextSource
 import com.nola.llm.provider.WebAgentProvider
 import com.nola.ui.components.NolaColors
+import com.nola.ui.screen.chat.CanonicalMessageBlock
+import com.nola.ui.screen.chat.canonicalMessageBlocks
+import com.nola.ui.screen.chat.isActivityBlockLive
 import com.nola.ui.theme.DarkColors
+import com.nola.core.AgentModelCompletion
+import com.nola.core.AgentModelEvent
+import com.nola.core.AndroidAgentToolRegistry
+import com.nola.core.AndroidMobileWebGuard
+import com.nola.core.coalesceQueuedTextDeltas
 import com.nola.ui.theme.LightColors
+import kotlinx.coroutines.flow.flowOf
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import java.io.BufferedReader
@@ -546,6 +555,24 @@ class AndroidCoreContractsTest {
         assertEquals(listOf("source-part", "real-coord"), decodeAnswerSourcesFromMeta(rich.meta).map { it.id })
         assertEquals("write", (rich.canonicalParts[2] as ConversationProjectionV1.Part.Attachment).operation)
 
+        // Thinking/activity block stops spinning once body text follows it or reasoning completes.
+        val runningReasoning = ConversationProjectionV1.Part.Reasoning(
+            partId = "m1:reasoning", revision = 1L, state = ConversationProjectionV1.ActivityState.Running,
+            summary = "Analyzing...", title = "Thinking",
+        )
+        val completedReasoning = runningReasoning.copy(
+            revision = 2L, state = ConversationProjectionV1.ActivityState.Completed,
+        )
+        val bodyText = ConversationProjectionV1.Part.Text(
+            partId = "m1:text", revision = 2L, markdown = "Body text.", isFinal = false,
+        )
+        val onlyRunning = canonicalMessageBlocks(listOf(runningReasoning))
+        assertTrue(isActivityBlockLive(onlyRunning[0] as CanonicalMessageBlock.Activity, onlyRunning, isStreaming = true))
+        val followedByText = canonicalMessageBlocks(listOf(runningReasoning, bodyText))
+        assertFalse(isActivityBlockLive(followedByText[0] as CanonicalMessageBlock.Activity, followedByText, isStreaming = true))
+        val onlyCompleted = canonicalMessageBlocks(listOf(completedReasoning))
+        assertFalse(isActivityBlockLive(onlyCompleted[0] as CanonicalMessageBlock.Activity, onlyCompleted, isStreaming = true))
+
         // Tool full_output owner binding & private-field leakage rejection.
         val validTool = JsonObject(toolPart + ("full_output" to Json.parseToJsonElement("""{"message_id":"contract-assistant-1","part_id":"contract-assistant-1:tool:call-1","tool_call_id":"call-1"}""")))
         assertEquals(
@@ -896,5 +923,103 @@ class AndroidCoreContractsTest {
               "execution_ownership": { "kind": "user" }
             }
         """.trimIndent()
+    }
+
+    @Test
+    fun mobileWebSearchAndFetchRegistrySsrfGuardAndDeltaCoalescingWork() = runBlocking {
+        // 1. Android tool registry exposes web_search, web_fetch, list_experts, and delegate_expert.
+        assertEquals("android.web.search", AndroidAgentToolRegistry.handlerId("web_search"))
+        assertEquals("android.web.fetch", AndroidAgentToolRegistry.handlerId("web_fetch"))
+        assertEquals("android.experts.list", AndroidAgentToolRegistry.handlerId("list_experts"))
+        assertEquals("android.experts.delegate", AndroidAgentToolRegistry.handlerId("delegate_expert"))
+        assertTrue(AndroidAgentToolRegistry.candidates.any { it.toolId == "web_search" })
+        assertTrue(AndroidAgentToolRegistry.candidates.any { it.toolId == "web_fetch" })
+        assertTrue(AndroidAgentToolRegistry.candidates.any { it.toolId == "list_experts" })
+        assertTrue(AndroidAgentToolRegistry.candidates.any { it.toolId == "delegate_expert" })
+
+        // Editable expert defaults round-trip systemPrompt, allowedTools, and subagentCallable.
+        val mergedDefaults = com.nola.ui.screen.chat.mergeExpertEditorDefaults(
+            original = buildJsonObject {},
+            changeModel = false,
+            selectedModel = null,
+            changeTemplate = false,
+            selectedTemplateId = null,
+            changeSystemPrompt = true,
+            systemPrompt = "You are a web research specialist.",
+            changeAllowedTools = true,
+            allowedTools = listOf("web_search", "web_fetch"),
+            changeSubagentCallable = true,
+            subagentCallable = true,
+        )
+        assertEquals("You are a web research specialist.", mergedDefaults["systemPrompt"]?.jsonPrimitive?.content)
+        assertEquals(listOf("web_search", "web_fetch"), mergedDefaults["allowedTools"]?.jsonArray?.map { it.jsonPrimitive.content })
+        assertEquals("true", mergedDefaults["subagentCallable"]?.jsonPrimitive?.content)
+
+        // 2. SSRF guard blocks loopback, private, link-local, CGNAT, and non-HTTP URLs.
+        val blockedUrls = listOf(
+            "http://localhost/admin",
+            "http://127.0.0.1:8080/secret",
+            "http://10.0.0.1/internal",
+            "http://192.168.1.1/router",
+            "http://172.16.0.5/cluster",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.64.0.1/cgnat",
+            "http://[::1]/loopback",
+            "http://[fc00::1]/ula",
+            "http://[fe80::1]/linklocal",
+            "http://printer.local/",
+            "file:///etc/passwd",
+        )
+        blockedUrls.forEach { raw ->
+            assertFails("Expected SSRF block for $raw") {
+                AndroidMobileWebGuard.validatePublicUrl(raw, resolveDns = false)
+            }
+        }
+        assertEquals("example.com", AndroidMobileWebGuard.validatePublicUrl("https://example.com/news", resolveDns = false).host)
+
+        // 3. DuckDuckGo HTML, Bing RSS, and HTML text extraction work deterministically.
+        val ddgHits = AndroidMobileWebGuard.parseDuckDuckGoHtml(
+            """<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fkotlinlang.org%2F">Kotlin &amp; Docs</a><a class="result__snippet">Official Kotlin guide.</a>""",
+            limit = 5,
+        )
+        assertEquals(1, ddgHits.size)
+        assertEquals("Kotlin & Docs", ddgHits[0].title)
+        assertEquals("https://kotlinlang.org/", ddgHits[0].url)
+        assertEquals("Official Kotlin guide.", ddgHits[0].snippet)
+
+        val bingHits = AndroidMobileWebGuard.parseBingRss(
+            """<rss><channel><item><title>Nola</title><link>https://example.org/nola</link><description>Local AI</description></item></channel></rss>""",
+            limit = 5,
+        )
+        assertEquals(1, bingHits.size)
+        assertEquals("https://example.org/nola", bingHits[0].url)
+
+        val page = AndroidMobileWebGuard.extractReadableText(
+            "<html><head><title>Doc &amp; Spec</title><style>body{}</style></head><body><script>bad()</script><p>Readable body.</p></body></html>",
+            maxChars = 500,
+        )
+        assertEquals("Doc & Spec", page.title)
+        assertEquals("Readable body.", page.text)
+        assertFalse(page.truncated)
+
+        // 4. Time-window coalescer preserves order, channel boundaries, and reduces commit count.
+        val events = flowOf(
+            AgentModelEvent.ReasoningDelta("Step "),
+            AgentModelEvent.ReasoningDelta("1: "),
+            AgentModelEvent.ReasoningDelta("analyze"),
+            AgentModelEvent.TextDelta("Hello"),
+            AgentModelEvent.TextDelta(" "),
+            AgentModelEvent.TextDelta("Android"),
+            AgentModelEvent.TextDelta("!"),
+            AgentModelEvent.Completed(AgentModelCompletion(finishReason = "stop", content = "Hello Android!")),
+        ).coalesceQueuedTextDeltas(windowMs = 65L).toList()
+
+        val reasoning = events.filterIsInstance<AgentModelEvent.ReasoningDelta>().joinToString("") { it.text }
+        val text = events.filterIsInstance<AgentModelEvent.TextDelta>().joinToString("") { it.text }
+        val deltaCount = events.count { it is AgentModelEvent.ReasoningDelta || it is AgentModelEvent.TextDelta }
+        assertEquals("Step 1: analyze", reasoning)
+        assertEquals("Hello Android!", text)
+        assertTrue(events.last() is AgentModelEvent.Completed)
+        assertTrue("Expected burst deltas to coalesce (got $deltaCount)", deltaCount < 7)
     }
 }

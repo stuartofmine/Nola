@@ -3,6 +3,7 @@
 // - Purpose: Executes the mobile-safe subset of shared agent host calls on iOS.
 
 import Foundation
+import Darwin
 import CoreLocation
 import EventKit
 import UIKit
@@ -146,6 +147,8 @@ public actor IOSAgentHostExecutor {
                     output = try await readSkillResource(request)
                 case "memory_search":
                     output = try searchMemory(request)
+                case "list_experts":
+                    output = try listCallableExperts()
                 default:
                     throw HostExecutorError.unsupported(toolName)
                 }
@@ -155,6 +158,10 @@ public actor IOSAgentHostExecutor {
                 output = try writeScopedFile(request)
             case .network:
                 switch toolName {
+                case "web_search":
+                    output = try await webSearch(request)
+                case "web_fetch":
+                    output = try await fetchNetworkResource(request)
                 case "device_github_skill_find":
                     guard let query = request.arguments.objectValue?["query"]?.stringValue else {
                         throw HostExecutorError.missingArgument("query")
@@ -405,24 +412,146 @@ public actor IOSAgentHostExecutor {
         }
     }
 
+    private func listCallableExperts() throws -> AgentCoreJSONValue {
+        let runtime = try githubRuntime()
+        let agents = try IOSAgentRoomService(runtime: runtime).directory().agents
+        let callable: [AgentCoreJSONValue] = agents.compactMap { agent in
+            guard agent.availability == "active" else { return nil }
+            let draft = try? AppleExpertConfigurationDraft(defaults: agent.defaults)
+            guard draft?.subagentCallable ?? true else { return nil }
+            let tools = (draft?.allowedTools ?? []).map(AgentCoreJSONValue.string)
+            return .object([
+                "id": .string(agent.id),
+                "name": .string(agent.name),
+                "description": .string(agent.description),
+                "has_system_prompt": .bool(!(draft?.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)),
+                "allowed_tools": .array(tools),
+                "subagent_callable": .bool(true)
+            ])
+        }
+        return .object([
+            "count": .number(Double(callable.count)),
+            "experts": .array(callable)
+        ])
+    }
+
+    private func webSearch(_ request: IOSAgentHostCall) async throws -> AgentCoreJSONValue {
+        guard let rawQuery = request.arguments.objectValue?["query"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawQuery.isEmpty else {
+            throw HostExecutorError.missingArgument("query")
+        }
+        let maxResults: Int = {
+            if case .number(let n)? = request.arguments.objectValue?["max_results"] {
+                return max(1, min(10, Int(n)))
+            }
+            return 6
+        }()
+        let encodedQuery = rawQuery.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? rawQuery
+        var hits: [(title: String, url: String, snippet: String)] = []
+        var provider = "duckduckgo_html"
+
+        if let ddgURL = URL(string: "https://html.duckduckgo.com/html/?q=\(encodedQuery)") {
+            var urlReq = URLRequest(url: ddgURL)
+            urlReq.timeoutInterval = 12
+            urlReq.setValue(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+                forHTTPHeaderField: "User-Agent"
+            )
+            urlReq.setValue("text/html,application/xhtml+xml;q=0.9,*/*;q=0.1", forHTTPHeaderField: "Accept")
+            if let (data, response) = try? await session.data(for: urlReq),
+               let http = response as? HTTPURLResponse,
+               (200..<400).contains(http.statusCode),
+               data.count <= Self.maxNetworkBytes {
+                let html = String(decoding: data, as: UTF8.self)
+                hits = IOSMobileWebGuard.parseDuckDuckGoHTML(html, limit: maxResults)
+            }
+        }
+
+        if hits.isEmpty,
+           let bingURL = URL(string: "https://www.bing.com/search?format=rss&q=\(encodedQuery)") {
+            provider = "bing_rss"
+            var urlReq = URLRequest(url: bingURL)
+            urlReq.timeoutInterval = 12
+            urlReq.setValue("application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.1", forHTTPHeaderField: "Accept")
+            if let (data, response) = try? await session.data(for: urlReq),
+               let http = response as? HTTPURLResponse,
+               (200..<400).contains(http.statusCode),
+               data.count <= Self.maxNetworkBytes {
+                let xml = String(decoding: data, as: UTF8.self)
+                hits = IOSMobileWebGuard.parseBingRSS(xml, limit: maxResults)
+            }
+        }
+
+        let items: [AgentCoreJSONValue] = hits.map { hit in
+            .object([
+                "title": .string(hit.title),
+                "url": .string(hit.url),
+                "snippet": .string(hit.snippet)
+            ])
+        }
+        return .object([
+            "query": .string(rawQuery),
+            "provider": .string(provider),
+            "count": .number(Double(items.count)),
+            "results": .array(items)
+        ])
+    }
+
     private func fetchNetworkResource(_ request: IOSAgentHostCall) async throws -> AgentCoreJSONValue {
-        guard let raw = request.arguments.objectValue?["url"]?.stringValue,
-              let url = URL(string: raw),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
+        guard let raw = request.arguments.objectValue?["url"]?.stringValue else {
             throw HostExecutorError.missingArgument("HTTP(S) url")
         }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 15
-        request.setValue("application/json, text/plain, text/html;q=0.8, */*;q=0.1", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: request)
+        let url = try IOSMobileWebGuard.validatePublicURL(raw)
+        let maxChars: Int = {
+            if case .number(let n)? = request.arguments.objectValue?["max_chars"] {
+                return max(500, min(40_000, Int(n)))
+            }
+            return 12_000
+        }()
+        var urlRequest = URLRequest(url: url)
+        urlRequest.timeoutInterval = 15
+        urlRequest.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+            forHTTPHeaderField: "User-Agent"
+        )
+        urlRequest.setValue("text/html, application/json, text/plain;q=0.9, */*;q=0.1", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: urlRequest)
+        if let finalURL = response.url {
+            _ = try IOSMobileWebGuard.validatePublicURL(finalURL.absoluteString)
+        }
         guard data.count <= Self.maxNetworkBytes else { throw HostExecutorError.outputTooLarge }
         let http = response as? HTTPURLResponse
+        let contentType = http?.value(forHTTPHeaderField: "Content-Type") ?? ""
+        let rawBody = String(decoding: data, as: UTF8.self)
+        let isHTML = contentType.lowercased().contains("html")
+            || rawBody.prefix(512).lowercased().contains("<html")
+            || rawBody.prefix(512).lowercased().contains("<!doctype html")
+        let title: String
+        let body: String
+        let truncated: Bool
+        if isHTML {
+            let extracted = IOSMobileWebGuard.extractReadableText(fromHTML: rawBody, maxChars: maxChars)
+            title = extracted.title
+            body = extracted.text
+            truncated = extracted.truncated
+        } else {
+            title = ""
+            if rawBody.count > maxChars {
+                body = String(rawBody.prefix(maxChars))
+                truncated = true
+            } else {
+                body = rawBody
+                truncated = false
+            }
+        }
         return .object([
-            "url": .string(url.absoluteString),
+            "url": .string((response.url ?? url).absoluteString),
             "status": .number(Double(http?.statusCode ?? 0)),
-            "content_type": .string(http?.value(forHTTPHeaderField: "Content-Type") ?? ""),
-            "body": .string(String(decoding: data, as: UTF8.self))
+            "content_type": .string(contentType),
+            "title": .string(title),
+            "body": .string(body),
+            "truncated": .bool(truncated)
         ])
     }
 
@@ -659,5 +788,236 @@ private extension AgentCoreJSONValue {
     nonisolated var objectValue: [String: AgentCoreJSONValue]? {
         guard case .object(let value) = self else { return nil }
         return value
+    }
+}
+
+/// SSRF-safe public URL validation, search-result parsing, and HTML text extraction for iOS web tools.
+nonisolated public enum IOSMobileWebGuard {
+    public enum ValidationError: LocalizedError, Equatable {
+        case invalidURL
+        case unsupportedScheme
+        case blockedHost(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .invalidURL: return "A valid public HTTP(S) URL is required"
+            case .unsupportedScheme: return "Only http and https URLs are allowed"
+            case .blockedHost(let host): return "Access to private or local host '\(host)' is blocked"
+            }
+        }
+    }
+
+    private static let scriptStyleRegex = try! NSRegularExpression(
+        pattern: #"(?is)<(script|style|noscript|svg)\b[^>]*>.*?</\1>"#
+    )
+    private static let titleRegex = try! NSRegularExpression(
+        pattern: #"(?is)<title\b[^>]*>(.*?)</title>"#
+    )
+    private static let htmlTagRegex = try! NSRegularExpression(pattern: #"(?is)<[^>]+>"#)
+    private static let whitespaceRegex = try! NSRegularExpression(pattern: #"[ \t\r\f\v]+"#)
+    private static let multiNewlineRegex = try! NSRegularExpression(pattern: #"\n{3,}"#)
+    private static let ddgAnchorRegex = try! NSRegularExpression(
+        pattern: #"(?is)<a\b[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#
+    )
+    private static let ddgSnippetRegex = try! NSRegularExpression(
+        pattern: #"(?is)class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div|span)>"#
+    )
+    private static let rssItemRegex = try! NSRegularExpression(pattern: #"(?is)<item\b[^>]*>(.*?)</item>"#)
+    private static let rssLinkRegex = try! NSRegularExpression(pattern: #"(?is)<link\b[^>]*>(.*?)</link>"#)
+    private static let rssDescRegex = try! NSRegularExpression(pattern: #"(?is)<description\b[^>]*>(.*?)</description>"#)
+
+    public static func validatePublicURL(_ raw: String) throws -> URL {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else { throw ValidationError.invalidURL }
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            throw ValidationError.unsupportedScheme
+        }
+        guard let rawHost = url.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawHost.isEmpty else {
+            throw ValidationError.invalidURL
+        }
+        let host = rawHost.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if isBlockedHostName(host) || isPrivateIPLiteral(host) {
+            throw ValidationError.blockedHost(host)
+        }
+        return url
+    }
+
+    private static func isBlockedHostName(_ host: String) -> Bool {
+        if host == "localhost"
+            || host == "localhost.localdomain"
+            || host.hasSuffix(".localhost")
+            || host.hasSuffix(".local")
+            || host.hasSuffix(".internal")
+            || host.hasSuffix(".home.arpa")
+            || host == "metadata.google.internal" {
+            return true
+        }
+        return false
+    }
+
+    private static func isPrivateIPLiteral(_ host: String) -> Bool {
+        var ipv4 = in_addr()
+        if inet_pton(AF_INET, host, &ipv4) == 1 {
+            let ip = UInt32(bigEndian: ipv4.s_addr)
+            return isPrivateIPv4(ip)
+        }
+        var ipv6 = in6_addr()
+        if inet_pton(AF_INET6, host, &ipv6) == 1 {
+            let bytes = withUnsafeBytes(of: &ipv6) { Array($0) }
+            guard bytes.count == 16 else { return true }
+            let isAllZero = bytes.allSatisfy { $0 == 0 }
+            let isLoopback = bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
+            let isULA = (bytes[0] & 0xfe) == 0xfc
+            let isLinkLocal = bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80
+            let isMulticast = bytes[0] == 0xff
+            if isAllZero || isLoopback || isULA || isLinkLocal || isMulticast {
+                return true
+            }
+            // IPv4-mapped IPv6 ::ffff:a.b.c.d
+            let isV4Mapped = bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xff && bytes[11] == 0xff
+            if isV4Mapped {
+                let ip = (UInt32(bytes[12]) << 24)
+                    | (UInt32(bytes[13]) << 16)
+                    | (UInt32(bytes[14]) << 8)
+                    | UInt32(bytes[15])
+                return isPrivateIPv4(ip)
+            }
+            return false
+        }
+        return false
+    }
+
+    private static func isPrivateIPv4(_ ip: UInt32) -> Bool {
+        let a = (ip >> 24) & 0xff
+        let b = (ip >> 16) & 0xff
+        if a == 0 || a == 10 || a == 127 { return true }
+        if a == 100 && (b >= 64 && b <= 127) { return true } // CGNAT 100.64.0.0/10
+        if a == 169 && b == 254 { return true } // Link-local / cloud metadata
+        if a == 172 && (b >= 16 && b <= 31) { return true }
+        if a == 192 && b == 168 { return true }
+        if a >= 224 { return true } // Multicast / reserved
+        return false
+    }
+
+    public static func extractReadableText(
+        fromHTML html: String,
+        maxChars: Int
+    ) -> (title: String, text: String, truncated: Bool) {
+        let title = firstCapture(in: html, regex: titleRegex)
+            .map { decodeHTMLEntities(stripTags($0)).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        let fullRange = NSRange(html.startIndex..<html.endIndex, in: html)
+        let noScripts = scriptStyleRegex.stringByReplacingMatches(in: html, range: fullRange, withTemplate: "\n")
+        let noTitleRange = NSRange(noScripts.startIndex..<noScripts.endIndex, in: noScripts)
+        let noTitle = titleRegex.stringByReplacingMatches(in: noScripts, range: noTitleRange, withTemplate: "\n")
+        let stripped = stripTags(noTitle)
+        let decoded = decodeHTMLEntities(stripped)
+        let normalized = normalizeWhitespace(decoded)
+        if normalized.count > maxChars {
+            return (title, String(normalized.prefix(maxChars)), true)
+        }
+        return (title, normalized, false)
+    }
+
+    public static func parseDuckDuckGoHTML(
+        _ html: String,
+        limit: Int
+    ) -> [(title: String, url: String, snippet: String)] {
+        let range = NSRange(html.startIndex..<html.endIndex, in: html)
+        let anchors = ddgAnchorRegex.matches(in: html, range: range)
+        let snippets = ddgSnippetRegex.matches(in: html, range: range)
+        var results: [(title: String, url: String, snippet: String)] = []
+        for (idx, match) in anchors.enumerated() {
+            guard results.count < limit,
+                  match.numberOfRanges > 2,
+                  let hrefRange = Range(match.range(at: 1), in: html),
+                  let titleRange = Range(match.range(at: 2), in: html) else { continue }
+            let rawHref = decodeHTMLEntities(String(html[hrefRange]))
+            let resolvedURL = unwrapDuckDuckGoURL(rawHref)
+            guard (try? validatePublicURL(resolvedURL)) != nil else { continue }
+            let title = normalizeWhitespace(decodeHTMLEntities(stripTags(String(html[titleRange]))))
+            guard !title.isEmpty else { continue }
+            var snippet = ""
+            if idx < snippets.count,
+               snippets[idx].numberOfRanges > 1,
+               let sRange = Range(snippets[idx].range(at: 1), in: html) {
+                snippet = normalizeWhitespace(decodeHTMLEntities(stripTags(String(html[sRange]))))
+            }
+            results.append((title: title, url: resolvedURL, snippet: snippet))
+        }
+        return results
+    }
+
+    public static func parseBingRSS(
+        _ xml: String,
+        limit: Int
+    ) -> [(title: String, url: String, snippet: String)] {
+        let range = NSRange(xml.startIndex..<xml.endIndex, in: xml)
+        let items = rssItemRegex.matches(in: xml, range: range)
+        var results: [(title: String, url: String, snippet: String)] = []
+        for match in items {
+            guard results.count < limit,
+                  match.numberOfRanges > 1,
+                  let bodyRange = Range(match.range(at: 1), in: xml) else { continue }
+            let block = String(xml[bodyRange])
+            let title = firstCapture(in: block, regex: titleRegex)
+                .map { normalizeWhitespace(decodeHTMLEntities(stripTags($0))) } ?? ""
+            let link = firstCapture(in: block, regex: rssLinkRegex)
+                .map { decodeHTMLEntities($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+            let desc = firstCapture(in: block, regex: rssDescRegex)
+                .map { normalizeWhitespace(decodeHTMLEntities(stripTags($0))) } ?? ""
+            guard !title.isEmpty, (try? validatePublicURL(link)) != nil else { continue }
+            results.append((title: title, url: link, snippet: desc))
+        }
+        return results
+    }
+
+    private static func unwrapDuckDuckGoURL(_ raw: String) -> String {
+        let normalized = raw.hasPrefix("//") ? "https:\(raw)" : raw
+        guard let comps = URLComponents(string: normalized),
+              let uddg = comps.queryItems?.first(where: { $0.name == "uddg" })?.value,
+              !uddg.isEmpty else {
+            return normalized
+        }
+        return uddg
+    }
+
+    private static func firstCapture(in text: String, regex: NSRegularExpression) -> String? {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, range: range),
+              match.numberOfRanges > 1,
+              let r = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[r])
+    }
+
+    private static func stripTags(_ html: String) -> String {
+        let range = NSRange(html.startIndex..<html.endIndex, in: html)
+        return htmlTagRegex.stringByReplacingMatches(in: html, range: range, withTemplate: " ")
+    }
+
+    private static func decodeHTMLEntities(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "<![CDATA[", with: "")
+            .replacingOccurrences(of: "]]>", with: "")
+    }
+
+    private static func normalizeWhitespace(_ text: String) -> String {
+        let r1 = NSRange(text.startIndex..<text.endIndex, in: text)
+        let compactSpaces = whitespaceRegex.stringByReplacingMatches(in: text, range: r1, withTemplate: " ")
+        let lines = compactSpaces
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .joined(separator: "\n")
+        let r2 = NSRange(lines.startIndex..<lines.endIndex, in: lines)
+        return multiNewlineRegex
+            .stringByReplacingMatches(in: lines, range: r2, withTemplate: "\n\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

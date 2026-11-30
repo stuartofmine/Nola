@@ -499,6 +499,7 @@ struct ChatView: View {
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var messages: [ChatMessage] = []
     @State private var taskResultDestination: AppleTaskChildDestination?
     @State private var conversationLoadRecovery = ChatConversationLoadRecovery()
@@ -1351,58 +1352,66 @@ struct ChatView: View {
     }
 
     private var compactConversationHeader: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             Button { dismiss() } label: {
                 Image("nola-back").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 20, height: 20)
+                    .frame(width: 19, height: 19)
                     .foregroundStyle(DesignTokens.contentColor)
                     .frame(width: 36, height: 36)
+                    .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: Circle())
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(Text(L10n.chatTitle))
             .accessibilityIdentifier("chat.navigation.back")
             Button(action: openWorkTools) {
-                VStack(alignment: .center, spacing: 1) {
+                VStack(alignment: .center, spacing: 2) {
                     HStack(spacing: 4) {
                         Text(verbatim: currentConversationSubtitle)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(DesignTokens.contentColor)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 9, height: 9).foregroundStyle(.secondary)
+                            .frame(width: 8, height: 8)
+                            .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.8))
                             .accessibilityHidden(true)
                     }
                     Text(verbatim: currentModelConnectionLabel)
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(selectedModel == nil ? DesignTokens.warningColor : DesignTokens.secondaryContentColor)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
             }.accessibilityIdentifier("chat.conversation.details")
             Button { showIMSearch = true } label: {
                 Image("nola-search").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 19, height: 19)
-                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                    .frame(width: 17, height: 17)
+                    .foregroundStyle(DesignTokens.contentColor.opacity(0.82))
                     .frame(width: 36, height: 36)
+                    .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: Circle())
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }.accessibilityLabel(Text("chat.search.loaded.title"))
 
         }
-        .buttonStyle(.plain).padding(.horizontal, 6).padding(.vertical, 4)
-        .background(DesignTokens.chromeColor.ignoresSafeArea(edges: .top))
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(DesignTokens.borderColor).frame(height: 0.75)
+            Rectangle()
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                .frame(height: 0.5)
         }
     }
 
     private var chatPrimaryContent: some View {
-        AnyView(chatMainContent(showsHistoryToggle: false))
+        chatMainContent(showsHistoryToggle: false)
             .onReceive(NotificationCenter.default.publisher(for: .nolaModelConfigured)) { notification in
                 guard let model = notification.object as? ModelInfo,
                       notification.userInfo?["owner"] as? String == (container.chatManager.currentConversationId?.uuidString ?? "unsent") else { return }
@@ -1531,7 +1540,7 @@ struct ChatView: View {
 
     var body: some View {
         Group {
-            AnyView(chatPrimaryContent)
+            chatPrimaryContent
             .environment(\.expertMentionProfile, mentionProfile)
             .environment(\.iosSourceAllowsMessageEditing, expertSourceOwner == .local)
             .environment(\.iosOpenAttachmentPreview) { url in
@@ -2020,7 +2029,18 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
-        .background(DesignTokens.backgroundColor)
+        .background(
+            LinearGradient(
+                stops: [
+                    .init(color: DesignTokens.backgroundColor.opacity(0), location: 0),
+                    .init(color: DesignTokens.backgroundColor.opacity(0.92), location: 0.28),
+                    .init(color: DesignTokens.backgroundColor, location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+        )
     }
 
     private var permissionApplicationStatusText: String {

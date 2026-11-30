@@ -10,8 +10,13 @@ export const desktopPluginsChanged = 'nola:desktop-plugins-changed';
 export const desktopPluginPath = (id: string) => '/plugin-page?' + new URLSearchParams({id});
 export const desktopPluginCatalog = readable<Catalog>({pages: [], ready: false}, set => {
     let controller: AbortController | undefined;
-    async function refresh() {
+    let lastFetchedAt = 0;
+    const FOCUS_TTL_MS = 30_000;
+    async function refresh(force = false) {
         if (document.hidden) return;
+        const now = Date.now();
+        if (!force && lastFetchedAt > 0 && now - lastFetchedAt < FOCUS_TTL_MS) return;
+        lastFetchedAt = now;
         controller?.abort();
         const request = new AbortController();
         controller = request;
@@ -25,15 +30,17 @@ export const desktopPluginCatalog = readable<Catalog>({pages: [], ready: false},
             if (!request.signal.aborted) set({pages: [], ready: false, error: errorMessage(error)});
         }
     }
-    void refresh();
-    window.addEventListener(desktopPluginsChanged, refresh);
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    const forceRefresh = () => { void refresh(true); };
+    const passiveRefresh = () => { void refresh(false); };
+    void refresh(true);
+    window.addEventListener(desktopPluginsChanged, forceRefresh);
+    window.addEventListener('focus', passiveRefresh);
+    document.addEventListener('visibilitychange', passiveRefresh);
     return () => {
         controller?.abort();
-        window.removeEventListener(desktopPluginsChanged, refresh);
-        window.removeEventListener('focus', refresh);
-        document.removeEventListener('visibilitychange', refresh);
+        window.removeEventListener(desktopPluginsChanged, forceRefresh);
+        window.removeEventListener('focus', passiveRefresh);
+        document.removeEventListener('visibilitychange', passiveRefresh);
     };
 });
 

@@ -1,3 +1,26 @@
+<script lang="ts" module>
+    let sharedReducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const motionListeners = new Set<(value: boolean) => void>();
+    let motionQuery: MediaQueryList | null = null;
+
+    function subscribeReducedMotion(cb: (value: boolean) => void): () => void {
+        if (typeof matchMedia !== 'function') return () => {};
+        if (!motionQuery) {
+            motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+            sharedReducedMotion = motionQuery.matches;
+            motionQuery.addEventListener('change', () => {
+                sharedReducedMotion = motionQuery?.matches ?? false;
+                for (const listener of motionListeners) listener(sharedReducedMotion);
+            });
+        }
+        motionListeners.add(cb);
+        cb(sharedReducedMotion);
+        return () => {
+            motionListeners.delete(cb);
+        };
+    }
+</script>
+
 <script lang="ts">
     import { untrack, getContext, onDestroy } from 'svelte';
     import { TextReveal, STREAMING_TEXT_SELECTION, type RevealPiece } from '../lib/streamingText';
@@ -6,7 +29,7 @@
     } = $props();
     const preserveSelection = getContext<(() => void) | undefined>(STREAMING_TEXT_SELECTION);
     const reveal = new TextReveal();
-    let reducedMotion = $state(typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+    let reducedMotion = $state(sharedReducedMotion);
     let view = $state.raw(untrack(() => reveal.update(text, visiblePrefix, streaming, performance.now(), reducedMotion)));
     const observeMotion = $derived(streaming || view.pieces.length > 0);
     const nodes = new Map<number, { node: HTMLElement; piece: RevealPiece }>();
@@ -42,11 +65,9 @@
     });
     $effect(() => {
         if (!observeMotion) return;
-        const preference = matchMedia('(prefers-reduced-motion: reduce)');
-        const changed = () => { reducedMotion = preference.matches; };
-        preference.addEventListener('change', changed);
-        changed();
-        return () => preference.removeEventListener('change', changed);
+        return subscribeReducedMotion(value => {
+            reducedMotion = value;
+        });
     });
     onDestroy(() => { if (frame) cancelAnimationFrame(frame); });
 </script>

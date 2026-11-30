@@ -44,9 +44,21 @@ final class MacInspectorChromeModel {
     private(set) var actionError: String?
     private(set) var isCheckingConnection = false
 
-    init(service: any MacInspectorChromeMessaging) {
+    private static let emptySnapshot = MacChromeBridgeSnapshot(
+        isChromeInstalled: false,
+        isServiceRunning: false,
+        isNativeHostInstalled: false,
+        isExtensionPrepared: false,
+        isExtensionConnected: false,
+        extensionVersion: nil,
+        capabilities: [],
+        lastSeen: nil,
+        errorMessage: nil
+    )
+
+    init(service: any MacInspectorChromeMessaging, preload: Bool = true) {
         self.service = service
-        snapshot = service.snapshot(now: .now)
+        snapshot = preload ? service.snapshot(now: .now) : Self.emptySnapshot
     }
 
     func refresh() {

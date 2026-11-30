@@ -71,22 +71,86 @@ struct AppleExpertExecutorControls: View {
     }
 }
 
-/// Selector editing only. Core owns defaults validation and configuration
-/// capture; platform adapters retain the exact original JSON representation.
+/// Canonical selectable tool suite catalog shared across iOS and macOS expert editors.
+nonisolated struct AppleExpertToolOption: Identifiable, Hashable, Sendable {
+    let id: String
+    let fallbackLabel: String
+    let systemImage: String
+
+    func displayName() -> String {
+        AppleToolDisplayName.localized(id) ?? fallbackLabel
+    }
+}
+
+nonisolated enum AppleExpertToolCatalog {
+    static let standardTools: [AppleExpertToolOption] = [
+        .init(id: "web_search", fallbackLabel: "Web Search", systemImage: "globe"),
+        .init(id: "web_fetch", fallbackLabel: "Web Fetch", systemImage: "safari"),
+        .init(id: "read_file", fallbackLabel: "Read File", systemImage: "doc.text"),
+        .init(id: "write_file", fallbackLabel: "Write File", systemImage: "square.and.pencil"),
+        .init(id: "edit_file", fallbackLabel: "Edit File", systemImage: "pencil.line"),
+        .init(id: "grep", fallbackLabel: "Text Search", systemImage: "magnifyingglass"),
+        .init(id: "codebase_search", fallbackLabel: "Code Search", systemImage: "chevron.left.forwardslash.chevron.right"),
+        .init(id: "git_diff", fallbackLabel: "Git Diff", systemImage: "arrow.triangle.branch"),
+        .init(id: "run_shell", fallbackLabel: "Run Shell", systemImage: "terminal"),
+        .init(id: "memory_search", fallbackLabel: "Memory Search", systemImage: "brain"),
+        .init(id: "skill_invoke", fallbackLabel: "Invoke Skill", systemImage: "sparkles"),
+    ]
+
+    static func mergedOptions(including extras: [String]) -> [AppleExpertToolOption] {
+        var seen = Set(standardTools.map(\.id))
+        var out = standardTools
+        for raw in extras {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            out.append(.init(id: trimmed, fallbackLabel: trimmed, systemImage: "wrench.and.screwdriver"))
+        }
+        return out
+    }
+}
+
+/// Editable expert configuration (selectors, materialized prompt, tool suite, and subagent flag).
+/// Platform adapters retain the exact original JSON representation for unknown keys.
 nonisolated struct AppleExpertConfigurationDraft: Equatable, Sendable {
     var executor: AppleExpertExecutor?
     var modelID: String
     var templateID: String
     var reasoningEffort: String
+    var systemPrompt: String
+    var allowedTools: [String]
+    var subagentCallable: Bool
 
-    init(modelID: String? = nil, templateID: String? = nil, reasoningEffort: String? = nil) {
+    init(
+        modelID: String? = nil,
+        templateID: String? = nil,
+        reasoningEffort: String? = nil,
+        systemPrompt: String? = nil,
+        allowedTools: [String] = [],
+        subagentCallable: Bool = true
+    ) {
         self.modelID = modelID ?? ""
         self.templateID = templateID ?? ""
         self.reasoningEffort = reasoningEffort ?? "automatic"
+        self.systemPrompt = systemPrompt ?? ""
+        self.allowedTools = allowedTools
+        self.subagentCallable = subagentCallable
     }
 
-    func applying<JSON: Codable>(to original: [String: JSON], originalSelection: Self,
-                        makeString: (String) -> JSON) throws -> [String: JSON] {
+    mutating func toggleTool(_ toolID: String) {
+        if let idx = allowedTools.firstIndex(of: toolID) {
+            allowedTools.remove(at: idx)
+        } else {
+            allowedTools.append(toolID)
+        }
+    }
+
+    func applying<JSON: Codable>(
+        to original: [String: JSON],
+        originalSelection: Self,
+        makeString: (String) -> JSON,
+        makeStringArray: ([String]) -> JSON,
+        makeBool: (Bool) -> JSON
+    ) throws -> [String: JSON] {
         var fields = original
         for (key, selected, previous) in [
             ("modelSelectionID", modelID, originalSelection.modelID),
@@ -102,6 +166,18 @@ nonisolated struct AppleExpertConfigurationDraft: Equatable, Sendable {
         if executor != nil { fields.removeValue(forKey: "expertReasoningEffort") }
         if executor != originalSelection.executor {
             fields["expertExecutor"] = try executor.map { try JSONDecoder().decode(JSON.self, from: JSONEncoder().encode($0)) }
+        }
+        if systemPrompt != originalSelection.systemPrompt {
+            let trimmed = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { fields.removeValue(forKey: "systemPrompt") }
+            else { fields["systemPrompt"] = makeString(systemPrompt) }
+        }
+        if allowedTools != originalSelection.allowedTools {
+            if allowedTools.isEmpty { fields.removeValue(forKey: "allowedTools") }
+            else { fields["allowedTools"] = makeStringArray(allowedTools) }
+        }
+        if subagentCallable != originalSelection.subagentCallable {
+            fields["subagentCallable"] = makeBool(subagentCallable)
         }
         return fields
     }

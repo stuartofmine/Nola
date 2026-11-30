@@ -118,6 +118,148 @@ nonisolated public enum AgentModelEvent: Sendable {
     case completed(AgentModelCompletion)
 }
 
+/// Coalesces rapid streaming text/reasoning deltas into bounded time windows while
+/// preserving 0ms first-token latency (TTFT) per channel and immediate flushing on
+/// channel switches, tool calls, or stream completion.
+nonisolated public func coalesceStreamingAgentModelEvents(
+    _ upstream: AsyncThrowingStream<AgentModelEvent, Error>,
+    windowNanoseconds: UInt64 = 65_000_000,
+    maxBufferBytes: Int = 1024
+) -> AsyncThrowingStream<AgentModelEvent, Error> {
+    enum DeltaChannel: Equatable {
+        case text
+        case reasoning
+    }
+
+    actor Batcher {
+        private var pendingChannel: DeltaChannel?
+        private var buffer: String = ""
+        private var flushedFirstText = false
+        private var flushedFirstReasoning = false
+        private var lastFlushNs: UInt64 = 0
+        private var timerTask: Task<Void, Never>?
+        private let windowNs: UInt64
+        private let maxBytes: Int
+        private let continuation: AsyncThrowingStream<AgentModelEvent, Error>.Continuation
+
+        init(
+            windowNs: UInt64,
+            maxBytes: Int,
+            continuation: AsyncThrowingStream<AgentModelEvent, Error>.Continuation
+        ) {
+            self.windowNs = windowNs
+            self.maxBytes = maxBytes
+            self.continuation = continuation
+        }
+
+        func push(_ event: AgentModelEvent) {
+            switch event {
+            case .textDelta(let delta):
+                guard !delta.isEmpty else { return }
+                enqueueDelta(delta, channel: .text)
+            case .reasoningDelta(let delta):
+                guard !delta.isEmpty else { return }
+                enqueueDelta(delta, channel: .reasoning)
+            case .toolCallDelta, .completed:
+                flushNow()
+                continuation.yield(event)
+            }
+        }
+
+        func finish(throwing error: Error? = nil) {
+            flushNow()
+            if let error {
+                continuation.finish(throwing: error)
+            } else {
+                continuation.finish()
+            }
+        }
+
+        func cancel() {
+            timerTask?.cancel()
+            timerTask = nil
+            pendingChannel = nil
+            buffer = ""
+        }
+
+        private func enqueueDelta(_ delta: String, channel: DeltaChannel) {
+            if let existing = pendingChannel, existing != channel {
+                flushNow()
+            }
+            pendingChannel = channel
+            buffer.append(delta)
+
+            let isFirstOnChannel = (channel == .text && !flushedFirstText)
+                || (channel == .reasoning && !flushedFirstReasoning)
+            let now = DispatchTime.now().uptimeNanoseconds
+            let elapsed = now >= lastFlushNs ? (now - lastFlushNs) : windowNs
+
+            if isFirstOnChannel || elapsed >= windowNs || buffer.utf8.count >= maxBytes {
+                flushNow()
+            } else if timerTask == nil {
+                let remaining = windowNs > elapsed ? (windowNs - elapsed) : 0
+                timerTask = Task { [weak self] in
+                    if remaining > 0 {
+                        try? await Task.sleep(nanoseconds: remaining)
+                    }
+                    guard !Task.isCancelled else { return }
+                    await self?.flushFromTimer()
+                }
+            }
+        }
+
+        private func flushFromTimer() {
+            timerTask = nil
+            flushNow()
+        }
+
+        private func flushNow() {
+            timerTask?.cancel()
+            timerTask = nil
+            guard let channel = pendingChannel, !buffer.isEmpty else {
+                pendingChannel = nil
+                buffer = ""
+                return
+            }
+            let payload = buffer
+            pendingChannel = nil
+            buffer = ""
+            lastFlushNs = DispatchTime.now().uptimeNanoseconds
+            switch channel {
+            case .text:
+                flushedFirstText = true
+                continuation.yield(.textDelta(payload))
+            case .reasoning:
+                flushedFirstReasoning = true
+                continuation.yield(.reasoningDelta(payload))
+            }
+        }
+    }
+
+    return AsyncThrowingStream { continuation in
+        let batcher = Batcher(
+            windowNs: windowNanoseconds,
+            maxBytes: maxBufferBytes,
+            continuation: continuation
+        )
+        let reader = Task {
+            do {
+                for try await event in upstream {
+                    if Task.isCancelled { break }
+                    await batcher.push(event)
+                }
+                await batcher.finish()
+            } catch {
+                await batcher.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in
+            reader.cancel()
+            Task { await batcher.cancel() }
+        }
+    }
+}
+
 @MainActor
 public protocol AgentModelClient: Sendable {
     /// Provider/transport facts frozen into Core before a Turn starts.

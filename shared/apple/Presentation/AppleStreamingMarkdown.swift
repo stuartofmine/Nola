@@ -427,7 +427,6 @@ private struct ApplePhraseTextRenderer: TextRenderer {
                         var ink = context
                         ink.opacity *= 1 - (1 - AppleStreamingRevealTiming.initialOpacity) * remaining
                         ink.translateBy(x: 0, y: AppleStreamingRevealTiming.rise * remaining)
-                        if remaining > 0.08 { ink.addFilter(.blur(radius: AppleStreamingRevealTiming.blurRadius * remaining)) }
                         ink.draw(glyphs)
                     }
                 } else { context.draw(run) }
@@ -452,7 +451,7 @@ struct AppleStreamingInlineText: View {
     }
 
     var body: some View {
-        if streaming || reveal.hasStreamed { animatedText }
+        if streaming || !reveal.segments.isEmpty { animatedText }
         else { render([]) }
     }
 

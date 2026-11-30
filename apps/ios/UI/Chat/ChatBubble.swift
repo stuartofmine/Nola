@@ -332,13 +332,7 @@ struct ChatBubble: View {
                         .foregroundColor(DesignTokens.warningColor)
                 }
                 if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let bubbleShape = UnevenRoundedRectangle(
-                        topLeadingRadius: 16,
-                        bottomLeadingRadius: 16,
-                        bottomTrailingRadius: 16,
-                        topTrailingRadius: 5,
-                        style: .continuous
-                    )
+                    let bubbleShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
                     ExpertMentionText(text: message.content, mentions: message.expertMentions)
                         .font(.body)
                         .lineSpacing(IOSChatProseMetrics.lineSpacing)
@@ -347,21 +341,7 @@ struct ChatBubble: View {
                         .textSelection(.enabled)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 11)
-                        .background(
-                            bubbleShape
-                                .fill(DesignTokens.userBubbleColor)
-                                .overlay {
-                                    bubbleShape.strokeBorder(
-                                        DesignTokens.userBubbleBorderColor,
-                                        lineWidth: 0.75
-                                    )
-                                }
-                                .shadow(
-                                    color: Color.black.opacity(colorScheme == .dark ? 0.16 : 0.03),
-                                    radius: 4,
-                                    y: 1
-                                )
-                        )
+                        .background(bubbleShape.fill(DesignTokens.userBubbleColor))
                         .opacity(message.includeInContext ? 1 : 0.82)
                         .contentShape(bubbleShape)
                         .contentShape(.contextMenuPreview, bubbleShape)
@@ -427,22 +407,15 @@ struct ChatBubble: View {
                         }
                     }
                 }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
-                        copyButton.fixedSize(horizontal: true, vertical: false)
-                        editMessageButton.fixedSize(horizontal: true, vertical: false)
-                    }
-                    HStack(spacing: 4) {
-                        copyButton.labelStyle(.iconOnly)
-                        editMessageButton.fixedSize(horizontal: true, vertical: false)
-                    }
-                    VStack(alignment: .trailing, spacing: 0) {
-                        copyButton
-                        editMessageButton
-                    }
+                HStack(spacing: 2) {
+                    copyButton.labelStyle(.iconOnly)
+                    editMessageButton.labelStyle(.iconOnly)
                 }
-                .font(.caption).buttonStyle(.borderless).controlSize(.regular)
-                .frame(minHeight: 44, alignment: .trailing)
+                .font(.caption)
+                .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.72))
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .padding(.top, -2)
                 if sourceAllowsEditing && readOnlyHistoryOwner == nil && ownerIsRunning {
                     Text("chat.message.editWait").font(.caption2).foregroundStyle(.secondary)
                 }
@@ -917,13 +890,15 @@ struct ChatBubble: View {
                             return true
                         }
                     })
-                    let latestProcessID = segments.last(where: { $0.kind == .process })?.id
                     ForEach(segments) { segment in
                         if segment.kind == .process {
+                            let segmentIsLive = ChatExecutionProcessPolicy.isSegmentLive(
+                                segment, in: segments, runActive: runtime.isActive
+                            )
                             ChatCanonicalExecutionProcess(parts: segment.parts,
                                 events: message.hostToolEvents, activities: message.traceActivities,
-                                isLive: runtime.isActive && segment.id == latestProcessID,
-                                expanded: processExpansion(segment.parts, live: runtime.isActive),
+                                isLive: segmentIsLive,
+                                expanded: processExpansion(segment.parts, live: segmentIsLive),
                                 toolExpanded: { toolExpansion($0, technical: false) },
                                 technicalExpanded: { toolExpansion($0, technical: true) },
                                 reader: toolReader)
@@ -935,8 +910,10 @@ struct ChatBubble: View {
                     }
                 }
                 if message.canonicalParts.contains(where: { if case .text(let text) = $0 { text.isDisclosed && !text.markdown.isEmpty } else { false } }) {
-                    assistantActionRow
-                    if !isStreaming { answerContextFooter }
+                    if !isStreaming {
+                        assistantActionRow
+                        answerContextFooter
+                    }
                 }
                 if message.canonicalParts.isEmpty && runtime.showsThinking {
                     ChatThinkingProcessView(
@@ -1024,8 +1001,10 @@ struct ChatBubble: View {
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("chat.assistant.answer")
 
-                    assistantActionRow
-                    if !isStreaming { answerContextFooter }
+                    if !isStreaming {
+                        assistantActionRow
+                        answerContextFooter
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1049,46 +1028,43 @@ struct ChatBubble: View {
     }
 
     private var assistantActionRow: some View {
-        HStack(spacing: 4) {
-            copyButton.disabled(isStreaming)
+        HStack(spacing: 2) {
+            copyButton
+                .labelStyle(.iconOnly)
+                .disabled(isStreaming)
             if !copyableText.isEmpty {
                 ShareLink(item: copyableText) {
-                    Label(
-                        NSLocalizedString("chat.message.share", value: "Share", comment: "Share chat message"),
-                        systemImage: "square.and.arrow.up"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.82))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isStreaming)
+                .accessibilityLabel(NSLocalizedString("chat.message.share", value: "Share", comment: "Share chat message"))
                 .accessibilityIdentifier("chat.message.share.\(message.id.uuidString.lowercased())")
             }
             if let onRetry, !ownerIsRunning {
-                Button(action: onRetry) {
-                    Label(
-                        NSLocalizedString("common.retry", value: "Retry", comment: "Retry assistant response"),
-                        systemImage: "arrow.clockwise"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                Button {
+                    NolaHaptics.selection()
+                    onRetry()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.82))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isStreaming)
+                .accessibilityLabel(NSLocalizedString("common.retry", value: "Retry", comment: "Retry assistant response"))
                 .accessibilityIdentifier("chat.message.retry.\(message.id.uuidString.lowercased())")
             }
         }
         .font(.caption)
         .buttonStyle(.borderless)
-        .frame(minHeight: 44)
+        .padding(.top, 2)
     }
 
     private var copyButton: some View {
@@ -1430,10 +1406,10 @@ struct ChatSmoothStreamingMarkdownView: View {
                         ? "chat.assistant.markdown.tail"
                         : "chat.assistant.markdown.committed.\(block.ordinal)")
             }
-            ZStack(alignment: .leading) {
-                if current.isStreaming { ChatStreamingActivityIndicator() }
+            if current.isStreaming {
+                ChatStreamingActivityIndicator()
+                    .frame(height: 8, alignment: .leading)
             }
-            .frame(height: 8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ChatMarkdownInputBridge(
@@ -1499,17 +1475,55 @@ private struct ChatStreamingActivityIndicator: View {
     }
 }
 
-struct ChatMarkdownView: View {
-    let content: String
+/// Bounded NSCache for parsed Markdown blocks so scrolling and re-rendering chat bubbles
+/// stays O(1) instead of reparsing every SwiftUI body pass.
+final class ChatMarkdownBlockCache: @unchecked Sendable {
+    static let shared = ChatMarkdownBlockCache()
 
-    private var blocks: [ChatMarkdownRenderedBlock] {
+    private final class Entry {
+        let blocks: [ChatMarkdownRenderedBlock]
+        init(_ blocks: [ChatMarkdownRenderedBlock]) {
+            self.blocks = blocks
+        }
+    }
+
+    private let cache: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>()
+        cache.countLimit = 256
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
+
+    fileprivate func blocks(for content: String) -> [ChatMarkdownRenderedBlock] {
+        let key = content as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit.blocks
+        }
         var occurrence: [String: Int] = [:]
-        return ChatMarkdownBlockParser.parse(content).map { block in
+        let parsed = ChatMarkdownBlockParser.parse(content).map { block in
             let kind = block.runtimeKind
             let index = occurrence[kind, default: 0]
             occurrence[kind] = index + 1
             return ChatMarkdownRenderedBlock(id: "\(kind)-\(index)", block: block)
         }
+        cache.setObject(Entry(parsed), forKey: key, cost: max(64, content.utf8.count))
+        return parsed
+    }
+
+    func cachedBlockIDs(for content: String) -> [String] {
+        blocks(for: content).map(\.id)
+    }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+}
+
+struct ChatMarkdownView: View {
+    let content: String
+
+    private var blocks: [ChatMarkdownRenderedBlock] {
+        ChatMarkdownBlockCache.shared.blocks(for: content)
     }
 
     var body: some View {
@@ -1601,9 +1615,60 @@ struct ChatMarkdownView: View {
     }
 }
 
-private struct ChatMarkdownRenderedBlock: Identifiable {
+fileprivate struct ChatMarkdownRenderedBlock: Identifiable {
     let id: String
     let block: ChatMarkdownBlock
+}
+
+private final class ChatMarkdownInlineCacheEntry: NSObject {
+    let tokens: [ChatMarkdownInlineToken]
+    let attributed: AttributedString?
+    init(tokens: [ChatMarkdownInlineToken], attributed: AttributedString?) {
+        self.tokens = tokens
+        self.attributed = attributed
+    }
+}
+
+private enum ChatMarkdownInlineCache {
+    private static let tokensCache: NSCache<NSString, ChatMarkdownInlineCacheEntry> = {
+        let storage = NSCache<NSString, ChatMarkdownInlineCacheEntry>()
+        storage.countLimit = 512
+        return storage
+    }()
+
+    private static let attributedCache: NSCache<NSString, ChatMarkdownInlineCacheEntry> = {
+        let storage = NSCache<NSString, ChatMarkdownInlineCacheEntry>()
+        storage.countLimit = 512
+        return storage
+    }()
+
+    static func tokens(for text: String) -> [ChatMarkdownInlineToken] {
+        let key = text as NSString
+        if let hit = tokensCache.object(forKey: key) {
+            return hit.tokens
+        }
+        let parsed = ChatMarkdownInlineMathParser.parse(text)
+        tokensCache.setObject(ChatMarkdownInlineCacheEntry(tokens: parsed, attributed: nil), forKey: key)
+        return parsed
+    }
+
+    static func attributed(for value: String) -> AttributedString {
+        let key = value as NSString
+        if let hit = attributedCache.object(forKey: key), let cached = hit.attributed {
+            return cached
+        }
+        let normalized = ChatMarkdownDisplayNormalizer.preservingSoftLineBreaks(in: value)
+        let parsed = (try? AttributedString(
+            markdown: normalized,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace,
+                failurePolicy: .returnPartiallyParsedIfPossible
+            )
+        )) ?? AttributedString(value)
+        let styled = AppleInlineReferenceStyle.applying(to: parsed, color: DesignTokens.secondaryContentColor)
+        attributedCache.setObject(ChatMarkdownInlineCacheEntry(tokens: [], attributed: styled), forKey: key)
+        return styled
+    }
 }
 
 private struct ChatMarkdownInlineText: View {
@@ -1612,19 +1677,19 @@ private struct ChatMarkdownInlineText: View {
 
     init(_ text: String) {
         self.text = text
-        self.tokens = ChatMarkdownInlineMathParser.parse(text)
+        self.tokens = ChatMarkdownInlineCache.tokens(for: text)
     }
 
     var body: some View {
         if tokens.allSatisfy(\.isPlainText) {
-            AppleStreamingAttributedText(value: attributedText(for: text))
+            AppleStreamingAttributedText(value: ChatMarkdownInlineCache.attributed(for: text))
         } else {
             ChatInlineFlowLayout(horizontalSpacing: 4, verticalSpacing: 3) {
                 ForEach(tokens.indices, id: \.self) { index in
                     switch tokens[index] {
                     case .text(let value):
                         if !value.isEmpty {
-                            AppleStreamingAttributedText(value: attributedText(for: value))
+                            AppleStreamingAttributedText(value: ChatMarkdownInlineCache.attributed(for: value))
                         }
                     case .math(let value):
                         ChatMathLabel(
@@ -1639,18 +1704,6 @@ private struct ChatMarkdownInlineText: View {
                 }
             }
         }
-    }
-
-    private func attributedText(for value: String) -> AttributedString {
-        let normalized = ChatMarkdownDisplayNormalizer.preservingSoftLineBreaks(in: value)
-        let parsed = (try? AttributedString(
-            markdown: normalized,
-            options: AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace,
-                failurePolicy: .returnPartiallyParsedIfPossible
-            )
-        )) ?? AttributedString(value)
-        return AppleInlineReferenceStyle.applying(to: parsed, color: DesignTokens.secondaryContentColor)
     }
 }
 
@@ -3209,6 +3262,25 @@ enum ChatExecutionProcessPolicy {
         AppleMessagePartFlow.isExpanded(choices: choices, defaultExpanded: false)
     }
 
+    static func isSegmentLive(
+        _ segment: AppleMessagePartFlowSegment<IOSConversationProjectionV1.Part>,
+        in segments: [AppleMessagePartFlowSegment<IOSConversationProjectionV1.Part>],
+        runActive: Bool
+    ) -> Bool {
+        // A process segment stops spinning once body text follows it or every
+        // activity inside it has settled, even while the overall run is wrapping up.
+        guard runActive, segment.kind == .process, segments.last?.id == segment.id else {
+            return false
+        }
+        return segment.parts.contains { part in
+            switch part {
+            case .reasoning(let reasoning): return !isTerminal(reasoning.state)
+            case .tool(let tool): return !isTerminal(tool.state)
+            default: return false
+            }
+        }
+    }
+
     static func liveReasoning(_ parts: [IOSConversationProjectionV1.Part], live: Bool) -> [IOSConversationProjectionV1.Part] {
         guard live else { return [] }
         // Identify live reasoning for activity presentation. Disclosure choices
@@ -3759,11 +3831,13 @@ private struct HostToolEventCard: View {
         return projected.isEmpty ? fileOperationSummary : projected
     }
 
+    private static let fileOperationPathRegex = try? NSRegularExpression(
+        pattern: #"(?i)(?:\"|\b)path(?:\"|\b)\s*[:=]\s*[\"']?([^,}\n\"']+)"#
+    )
+
     private var fileOperationSummary: String {
         let source = event.redactedArgsPreview
-        guard !source.isEmpty else { return "" }
-        let pattern = #"(?i)(?:\"|\b)path(?:\"|\b)\s*[:=]\s*[\"']?([^,}\n\"']+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return "" }
+        guard !source.isEmpty, let regex = Self.fileOperationPathRegex else { return "" }
         let range = NSRange(source.startIndex..<source.endIndex, in: source)
         let paths = regex.matches(in: source, range: range).compactMap { match -> String? in
             guard match.numberOfRanges > 1,

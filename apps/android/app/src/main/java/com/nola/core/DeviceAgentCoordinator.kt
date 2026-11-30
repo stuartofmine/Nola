@@ -1022,7 +1022,42 @@ class DeviceAgentCoordinator internal constructor(
             state.cancellationEvidence.returnedLocally(request, canonicalApplication.descriptor.conversationId)
             return submitHostResponse(runtime, request, response, state)
         }
-        if (toolName == "spawn_agent") {
+        if (toolName == "list_experts") {
+            val directory = canonicalApplication.mobileCommand(buildJsonObject {
+                put("type", "agent_room")
+                put("command", buildJsonObject { put("type", "agent_directory") })
+            }).jsonObject
+            val agents = directory["agents"] as? JsonArray ?: JsonArray(emptyList())
+            val callable = buildJsonArray {
+                agents.forEach { elem ->
+                    val obj = elem as? JsonObject ?: return@forEach
+                    val avail = obj["availability"]?.jsonPrimitive?.contentOrNull ?: "active"
+                    val defaults = obj["defaults"] as? JsonObject
+                    val subagentOk = defaults?.get("subagentCallable")?.jsonPrimitive?.booleanOrNull ?: true
+                    if (avail == "active" && subagentOk) {
+                        add(buildJsonObject {
+                            put("id", obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                            put("name", obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                            put("description", obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                            put("allowed_tools", defaults?.get("allowedTools") ?: JsonArray(emptyList()))
+                            put("subagent_callable", true)
+                        })
+                    }
+                }
+            }
+            val resultPayload = buildJsonObject {
+                put("type", "tool_completed")
+                put("call_id", payload.getValue("call_id"))
+                put("output", buildJsonObject {
+                    put("count", callable.size)
+                    put("experts", callable)
+                })
+                put("is_error", false)
+            }
+            state.cancellationEvidence.returnedLocally(request, canonicalApplication.descriptor.conversationId)
+            return submitHostResponse(runtime, request, resultPayload, state)
+        }
+        if (toolName == "spawn_agent" || toolName == "delegate_expert") {
             check(!embeddedMailbox && delegationAllowed && childToolPlan != null) { "Independent child executor is unavailable" }
             val prepared=canonicalApplication.mobileCommand(buildJsonObject {
                 put("type","prepare_mobile_delegated_task");put("input",buildJsonObject {

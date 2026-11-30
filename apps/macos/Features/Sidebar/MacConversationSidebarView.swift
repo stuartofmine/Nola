@@ -23,12 +23,20 @@ struct MacConversationSidebar: View {
     @State private var isCancellingRename = false
     @FocusState private var focusedRenameID: String?
 
-    private var pinned: [MacConversation] {
-        model.filteredConversations.filter(\.isPinned)
-    }
-
-    private var recent: [MacConversation] {
-        model.filteredConversations.filter { !$0.isPinned }
+    private func partitionedConversations() -> (pinned: [MacConversation], recent: [MacConversation]) {
+        let filtered = model.filteredConversations
+        var pinnedList: [MacConversation] = []
+        var recentList: [MacConversation] = []
+        pinnedList.reserveCapacity(filtered.count)
+        recentList.reserveCapacity(filtered.count)
+        for conversation in filtered {
+            if conversation.isPinned {
+                pinnedList.append(conversation)
+            } else {
+                recentList.append(conversation)
+            }
+        }
+        return (pinnedList, recentList)
     }
 
 
@@ -133,6 +141,9 @@ struct MacConversationSidebar: View {
             .padding(.bottom, 12)
 
             ScrollView {
+                let groups = partitionedConversations()
+                let pinned = groups.pinned
+                let recent = groups.recent
                 LazyVStack(alignment: .leading, spacing: 3) {
                     if !pinned.isEmpty {
                         conversationSection(String(localized: "Pinned"), conversations: pinned)

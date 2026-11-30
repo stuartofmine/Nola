@@ -20,7 +20,34 @@ extension AppleExpertConfigurationDraft {
         case .none, .null: effort = nil
         default: throw IOSApplicationRuntimeError.invalidResponse
         }
-        self.init(modelID: model, templateID: template, reasoningEffort: effort)
+        let systemPrompt: String?
+        switch fields["systemPrompt"] {
+        case .string(let value): systemPrompt = value
+        case .none, .null: systemPrompt = nil
+        default: throw IOSApplicationRuntimeError.invalidResponse
+        }
+        let allowedTools: [String]
+        switch fields["allowedTools"] {
+        case .array(let items):
+            allowedTools = items.compactMap { if case .string(let s) = $0 { return s } else { return nil } }
+        case .none, .null:
+            allowedTools = []
+        default: throw IOSApplicationRuntimeError.invalidResponse
+        }
+        let subagentCallable: Bool
+        switch fields["subagentCallable"] {
+        case .bool(let flag): subagentCallable = flag
+        case .none, .null: subagentCallable = true
+        default: throw IOSApplicationRuntimeError.invalidResponse
+        }
+        self.init(
+            modelID: model,
+            templateID: template,
+            reasoningEffort: effort,
+            systemPrompt: systemPrompt,
+            allowedTools: allowedTools,
+            subagentCallable: subagentCallable
+        )
         if let binding = fields["expertExecutor"], binding != .null {
             executor = try JSONDecoder().decode(AppleExpertExecutor.self, from: JSONEncoder().encode(binding))
         }
@@ -35,7 +62,13 @@ extension AppleExpertConfigurationDraft {
 
     nonisolated func applying(to defaults: AgentCoreJSONValue, removingModelOverrides: Set<String> = []) throws -> AgentCoreJSONValue {
         guard case .object(let fields) = defaults else { throw IOSApplicationRuntimeError.invalidResponse }
-        var updated = try applying(to: fields, originalSelection: try Self(defaults: defaults), makeString: { .string($0) })
+        var updated = try applying(
+            to: fields,
+            originalSelection: try Self(defaults: defaults),
+            makeString: { .string($0) },
+            makeStringArray: { .array($0.map(AgentCoreJSONValue.string)) },
+            makeBool: { .bool($0) }
+        )
         if !removingModelOverrides.isEmpty, case .object(let models) = updated["modelOverrides"] {
             let remaining = models.filter { !removingModelOverrides.contains($0.key) }
             updated["modelOverrides"] = remaining.isEmpty ? nil : .object(remaining)
