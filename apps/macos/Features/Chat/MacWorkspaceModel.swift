@@ -415,7 +415,17 @@ final class MacWorkspaceModel {
     @ObservationIgnored private var localModelCatalogCache: (revision: Int, catalog: MacChatModelCatalog?, defaultJSON: String?, failed: Bool)?
     @ObservationIgnored private var localModelResolutionCache: (revision: Int, intent: MacChatModelIntent, resolution: MacChatModelResolution)?
     @ObservationIgnored private var remoteDisplayConfigurationCache: (revision: Int, profileID: String, configuration: MacAppleChatConfiguration?)?
+    @ObservationIgnored private var localModelParametersCache: [String: (revision: Int, parameters: ModelParameters)] = [:]
+    @ObservationIgnored private var pendingDraftSaveTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var v2DeltaFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var v2PendingTextDelta: String = ""
+    @ObservationIgnored private var v2PendingReasoningDelta: String = ""
+    @ObservationIgnored private var v2PendingTarget: (conversationID: String, messageID: UUID, generationID: UInt64)?
     @ObservationIgnored private let conversationWindowCache: MacConversationWindowCache
+
+    var selectedStoredMessageCount: Int {
+        selectedConversationID.flatMap { messagesByConversation[$0]?.count } ?? 0
+    }
 
     private func conversationWindow(for id: String) -> MacConversationWindowModel? {
         conversationWindowCache.window(for: id)
@@ -511,7 +521,11 @@ final class MacWorkspaceModel {
             let requestedRevision = conversationLoadRevision
             Task { @MainActor [weak self] in
                 guard let self, self.isPresentationAttached else { return }
-                if let id = self.selectedConversationID { await self.restoreDraft(conversationID: id) }
+                if let id = self.selectedConversationID {
+                    Task { @MainActor [weak self] in
+                        await self?.restoreDraft(conversationID: id)
+                    }
+                }
                 guard requestedRevision == self.conversationLoadRevision else { return }
                 // Transcript selection is the primary interaction. Security-
                 // scoped bookmark resolution can involve an XPC round trip
@@ -544,12 +558,12 @@ final class MacWorkspaceModel {
     func draftMentions(_ owner: String) -> [AppleDraftMention] { mentionsByConversation[owner] ?? [] }
     private var draftsByConversation: [String: String] = [:]
     @ObservationIgnored private var draftRepository: MacConversationDraftRepository?
-    private var loadedDraftIDs = Set<String>()
-    private var loadingDraftIDs = Set<String>()
-    private var editedDraftTextIDs = Set<String>()
-    private var editedDraftAttachmentIDs = Set<String>()
-    private var editedBrowserSnapshotIDs = Set<String>()
-    private var draftEditRevisions: [String: UInt64] = [:]
+    @ObservationIgnored private var loadedDraftIDs = Set<String>()
+    @ObservationIgnored private var loadingDraftIDs = Set<String>()
+    @ObservationIgnored private var editedDraftTextIDs = Set<String>()
+    @ObservationIgnored private var editedDraftAttachmentIDs = Set<String>()
+    @ObservationIgnored private var editedBrowserSnapshotIDs = Set<String>()
+    @ObservationIgnored private var draftEditRevisions: [String: UInt64] = [:]
     private(set) var draftPersistenceFailures = Set<String>()
     var selectedDraftPersistenceFailed: Bool { selectedConversationID.map { draftPersistenceFailures.contains($0) } ?? false }
     @ObservationIgnored private var remoteRunObservationTask: Task<Void, Never>?
@@ -743,7 +757,10 @@ final class MacWorkspaceModel {
             data = try JSONSerialization.data(withJSONObject: object)
         }
         let decoded = try JSONDecoder().decode(MacInspectorProgressSnapshot?.self, from: data)
-        goalSubmissionAdmission[conversationID] = decoded?.can_submit ?? (decoded?.active == nil)
+        let nextAdmission = decoded?.can_submit ?? (decoded?.active == nil)
+        if goalSubmissionAdmission[conversationID] != nextAdmission {
+            goalSubmissionAdmission[conversationID] = nextAdmission
+        }
         if let operations = decoded?.applied_operations {
             _ = try await AppleGoalControlOutbox.shared.reconcile(hostID: goalTransportHostID(conversationID: conversationID),
                 conversationID: conversationID, appliedOperations: operations)
@@ -1982,7 +1999,13 @@ final class MacWorkspaceModel {
         if let modelID = selectedModelOption?.modelID,
            selectedModelOption?.isLocal == true,
            let profile = MacLocalModelProfile.resolve(modelID) {
-            return MacLocalModelConfigurationStore(applicationPort: modelApplication).parameters(for: profile)
+            if let cached = localModelParametersCache[profile.id],
+               cached.revision == modelConfigurationRevision {
+                return cached.parameters
+            }
+            let resolved = MacLocalModelConfigurationStore(applicationPort: modelApplication).parameters(for: profile)
+            localModelParametersCache[profile.id] = (revision: modelConfigurationRevision, parameters: resolved)
+            return resolved
         }
         return selectedRemoteConfiguration?.parameters
             ?? ModelParametersStore.shared.loadParameters(for: selectedModelOption?.modelID ?? "", isLocal: selectedModelOption?.isLocal == true)
@@ -4856,13 +4879,18 @@ final class MacWorkspaceModel {
 
     func setDraft(_ value: String, conversationID: String, mentions: [AppleDraftMention] = []) {
         guard conversations.contains(where: { $0.id == conversationID }) else { return }
-        mentionsByConversation[conversationID] = mentions
-        if value.isEmpty {
-            draftsByConversation[conversationID] = nil
-        } else {
-            draftsByConversation[conversationID] = value
+        if (mentionsByConversation[conversationID] ?? []) != mentions {
+            mentionsByConversation[conversationID] = mentions
         }
-        persistDraft(conversationID: conversationID)
+        let existing = draftsByConversation[conversationID] ?? ""
+        if existing != value {
+            if value.isEmpty {
+                draftsByConversation[conversationID] = nil
+            } else {
+                draftsByConversation[conversationID] = value
+            }
+            persistDraft(conversationID: conversationID)
+        }
     }
 
     func retrySelectedDraftStorage() {
@@ -4931,13 +4959,33 @@ final class MacWorkspaceModel {
             attachments: (attachmentsByConversation[conversationID] ?? []).map {
                 .init(url: $0.url, text: $0.extractedText, method: $0.extractionMethod, byteCount: $0.byteCount, ready: $0.status == .ready)
             }, browserSnapshot: conversation.browserSnapshot, mentions: mentionsByConversation[conversationID])
-        draftRepository.save(record) { [weak self] succeeded in
-            Task { @MainActor [weak self] in
-                guard let self, self.conversations.contains(where: { $0.id == conversationID }),
-                      self.draftEditRevisions[conversationID] == revision else { return }
-                if succeeded { self.draftPersistenceFailures.remove(conversationID) }
-                else { self.draftPersistenceFailures.insert(conversationID) }
+        pendingDraftSaveTasks[conversationID]?.cancel()
+        let shouldDebounce = textChanged && !attachmentsChanged && !record.text.isEmpty
+        let commitSave = { [weak self] in
+            draftRepository.save(record) { [weak self] succeeded in
+                Task { @MainActor [weak self] in
+                    guard let self, self.conversations.contains(where: { $0.id == conversationID }),
+                          self.draftEditRevisions[conversationID] == revision else { return }
+                    if succeeded {
+                        if self.draftPersistenceFailures.contains(conversationID) {
+                            self.draftPersistenceFailures.remove(conversationID)
+                        }
+                    } else if !self.draftPersistenceFailures.contains(conversationID) {
+                        self.draftPersistenceFailures.insert(conversationID)
+                    }
+                }
             }
+        }
+        if shouldDebounce {
+            pendingDraftSaveTasks[conversationID] = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                guard let self, !Task.isCancelled, self.draftEditRevisions[conversationID] == revision else { return }
+                self.pendingDraftSaveTasks[conversationID] = nil
+                commitSave()
+            }
+        } else {
+            pendingDraftSaveTasks[conversationID] = nil
+            commitSave()
         }
     }
 
@@ -8187,31 +8235,101 @@ final class MacWorkspaceModel {
         // keep their own source/receipt checks below.
         if let v2Event = event.v2Event {
             guard generationID == activeGenerationID else { return }
+            let flushV2Pending: () -> Void = { [weak self] in
+                guard let self else { return }
+                self.v2DeltaFlushTask?.cancel()
+                self.v2DeltaFlushTask = nil
+                let textChunk = self.v2PendingTextDelta
+                let reasoningChunk = self.v2PendingReasoningDelta
+                let target = self.v2PendingTarget
+                self.v2PendingTextDelta = ""
+                self.v2PendingReasoningDelta = ""
+                self.v2PendingTarget = nil
+                guard let target, target.generationID == self.activeGenerationID else { return }
+                if !textChunk.isEmpty {
+                    self.mutateRenderedMessage(
+                        conversationID: target.conversationID,
+                        messageID: target.messageID,
+                        createAssistantIfMissing: true
+                    ) { message in
+                        message.text += textChunk
+                    }
+                }
+                if !reasoningChunk.isEmpty {
+                    self.recordAssistantThinking(
+                        reasoningChunk,
+                        replacing: false,
+                        conversationID: target.conversationID,
+                        messageID: target.messageID
+                    )
+                }
+            }
+            let scheduleV2Flush: () -> Void = { [weak self] in
+                guard let self else { return }
+                if self.v2DeltaFlushTask != nil { return }
+                self.v2DeltaFlushTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(28)) } catch { return }
+                    guard let self, !Task.isCancelled else { return }
+                    self.v2DeltaFlushTask = nil
+                    let textChunk = self.v2PendingTextDelta
+                    let reasoningChunk = self.v2PendingReasoningDelta
+                    let target = self.v2PendingTarget
+                    self.v2PendingTextDelta = ""
+                    self.v2PendingReasoningDelta = ""
+                    self.v2PendingTarget = nil
+                    guard let target, target.generationID == self.activeGenerationID else { return }
+                    if !textChunk.isEmpty {
+                        self.mutateRenderedMessage(
+                            conversationID: target.conversationID,
+                            messageID: target.messageID,
+                            createAssistantIfMissing: true
+                        ) { message in
+                            message.text += textChunk
+                        }
+                    }
+                    if !reasoningChunk.isEmpty {
+                        self.recordAssistantThinking(
+                            reasoningChunk,
+                            replacing: false,
+                            conversationID: target.conversationID,
+                            messageID: target.messageID
+                        )
+                    }
+                }
+            }
             switch v2Event {
             case .sessionStarted(let sessionID, _):
+                v2DeltaFlushTask?.cancel()
+                v2DeltaFlushTask = nil
+                v2PendingTextDelta = ""
+                v2PendingReasoningDelta = ""
+                v2PendingTarget = nil
                 v2SessionIDByConversation[conversationID] = sessionID.isEmpty ? conversationID : sessionID
             case .textDelta(let delta):
                 if !delta.isEmpty {
+                    let isFirstToken = response.isEmpty && v2PendingTextDelta.isEmpty
                     response += delta
-                    let currentResponse = response
-                    mutateRenderedMessage(
-                        conversationID: conversationID,
-                        messageID: assistantMessageID,
-                        createAssistantIfMissing: true
-                    ) { message in
-                        message.text = currentResponse
+                    v2PendingTarget = (conversationID, assistantMessageID, generationID)
+                    v2PendingTextDelta += delta
+                    if isFirstToken || v2PendingTextDelta.count >= 512 {
+                        flushV2Pending()
+                    } else {
+                        scheduleV2Flush()
                     }
                 }
             case .reasoningDelta(let delta):
                 if !delta.isEmpty {
-                    recordAssistantThinking(
-                        delta,
-                        replacing: false,
-                        conversationID: conversationID,
-                        messageID: assistantMessageID
-                    )
+                    let isFirstReasoning = v2PendingReasoningDelta.isEmpty && v2DeltaFlushTask == nil
+                    v2PendingTarget = (conversationID, assistantMessageID, generationID)
+                    v2PendingReasoningDelta += delta
+                    if isFirstReasoning || v2PendingReasoningDelta.count >= 512 {
+                        flushV2Pending()
+                    } else {
+                        scheduleV2Flush()
+                    }
                 }
             case .toolStarted(_, let name):
+                flushV2Pending()
                 recordAssistantTool(
                     event,
                     state: .running,
@@ -8220,6 +8338,7 @@ final class MacWorkspaceModel {
                     messageID: assistantMessageID
                 )
             case .toolFinished(_, let name, _, _):
+                flushV2Pending()
                 applyCompletedToolEvent(
                     event,
                     fallbackTitle: name,
@@ -8227,6 +8346,7 @@ final class MacWorkspaceModel {
                     messageID: assistantMessageID
                 )
             case .compacted(let summary):
+                flushV2Pending()
                 if conversationID == selectedConversationID {
                     v2CompactionSummary = summary
                 }
@@ -8236,8 +8356,10 @@ final class MacWorkspaceModel {
                     state: .completed
                 )
             case .uiSurface(let snapshotJSON):
+                flushV2Pending()
                 upsertV2UISurface(conversationID: conversationID, snapshotJSON: snapshotJSON)
             case .permissionRequested(_, _, _, _):
+                flushV2Pending()
                 if let request = event.permissionRequest,
                    cancellationRequestedGenerationID != generationID {
                     enqueueOrActivatePermission(PendingPermissionQueueEntry(
@@ -8254,6 +8376,7 @@ final class MacWorkspaceModel {
                     ))
                 }
             case .userQuestion(let requestID, _, _):
+                flushV2Pending()
                 if let userInputRequest = event.userInputRequest,
                    cancellationRequestedGenerationID != generationID {
                     v2UserInputRequestIDs.insert(requestID)
@@ -8269,6 +8392,7 @@ final class MacWorkspaceModel {
                     userInputWaitReadRevisions[conversationID, default: 0] &+= 1
                 }
             case .turnCompleted(let sessionID, let finalText):
+                flushV2Pending()
                 if !sessionID.isEmpty {
                     v2SessionIDByConversation[conversationID] = sessionID
                 }

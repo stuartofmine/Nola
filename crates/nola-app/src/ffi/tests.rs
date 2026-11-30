@@ -1145,3 +1145,53 @@ fn ffi_second_pass_contracts_context_expert_updater_mcp_and_child_pump() {
         nola_core_application_free(app);
     }
 }
+
+#[test]
+fn mobile_web_search_and_web_fetch_resolve_under_network_read_only_policy() {
+    for (platform, search_handler, fetch_handler) in [
+        ("ios", "device.web.search", "device.web.fetch"),
+        ("android", "android.web.search", "android.web.fetch"),
+    ] {
+        let req = json!({
+            "schema_version": 1,
+            "platform": platform,
+            "runtime": {
+                "routes": ["device"],
+                "capabilities": ["none", "network"],
+                "authorizations": {"none": "granted", "network": "granted"},
+                "tools": [
+                    {
+                        "tool_id": "web_search",
+                        "handler_id": search_handler,
+                        "route": "device",
+                        "available": true,
+                        "schema": {"type": "function", "function": {"name": "web_search"}}
+                    },
+                    {
+                        "tool_id": "web_fetch",
+                        "handler_id": fetch_handler,
+                        "route": "device",
+                        "available": true,
+                        "schema": {"type": "function", "function": {"name": "web_fetch"}}
+                    }
+                ]
+            },
+            "conversation": {"mode": "device_local", "allowed_tools": [], "denied_tools": []},
+            "user_policy": {"allowed_tools": [], "denied_tools": [], "allowed_capabilities": [], "denied_capabilities": []}
+        })
+        .to_string();
+        let ptr = unsafe { nola_core_tool_policy_resolve(req.as_ptr(), req.len()) };
+        assert!(!ptr.is_null());
+        let out: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
+        unsafe { nola_core_free_c_string(ptr) };
+        let enabled = out["enabled_tools"].as_array().expect("enabled_tools array");
+        assert_eq!(enabled.len(), 2, "both web_search and web_fetch must be enabled on {platform}: {out}");
+        for tool in enabled {
+            assert_eq!(tool["capability"], "network");
+            assert_eq!(tool["permission"], "none");
+            assert_eq!(tool["risk"], "read_only");
+            assert_eq!(tool["authorization"], "granted");
+        }
+    }
+}

@@ -169,6 +169,19 @@ fn canonical_role_template_catalog() -> Value {
             "external_expert_executors": true
         },
         "templates": templates,
+        "available_tools": [
+            "web_search",
+            "web_fetch",
+            "read_file",
+            "edit_file",
+            "write_file",
+            "grep",
+            "codebase_search",
+            "git_diff",
+            "run_shell",
+            "memory_search",
+            "skill_invoke"
+        ],
         "role_templates": built_in_role_templates()
     })
 }
@@ -586,6 +599,71 @@ pub(crate) fn dispatch_agent_room_command(
                     .and_then(|v| v.get("color").and_then(|c| c.as_str()))
                     .map(ToString::to_string)
             };
+            let mut defaults = input
+                .get("defaults")
+                .or_else(|| payload.get("defaults"))
+                .filter(|v| v.is_object())
+                .cloned()
+                .or_else(|| {
+                    prev_val
+                        .as_ref()
+                        .and_then(|v| v.get("defaults").filter(|d| d.is_object()).cloned())
+                })
+                .unwrap_or_else(|| json!({}));
+
+            // Bidirectionally sync editable prompt, tool suite, and model selection between
+            // `defaults` (Apple/Android) and top-level `ExpertPeer` fields (Web/CLI/Subagents).
+            let explicit_prompt = input
+                .get("system_prompt")
+                .or_else(|| payload.get("system_prompt"))
+                .or_else(|| defaults.get("systemPrompt"))
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            let explicit_tools: Option<Vec<String>> = input
+                .get("allowed_tools")
+                .or_else(|| payload.get("allowed_tools"))
+                .or_else(|| defaults.get("allowedTools"))
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                        .collect()
+                });
+            let resolved_model_override = model_override.or_else(|| {
+                defaults
+                    .get("modelSelectionID")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            });
+            let resolved_system_prompt = explicit_prompt
+                .or_else(|| {
+                    prev.as_ref()
+                        .map(|e| e.system_prompt.clone())
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .or_else(|| {
+                    description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_default();
+            let resolved_allowed_tools = explicit_tools
+                .or_else(|| prev.as_ref().map(|e| e.allowed_tools.clone()))
+                .unwrap_or_default();
+
+            if let Some(d_obj) = defaults.as_object_mut() {
+                if !resolved_system_prompt.trim().is_empty() && !d_obj.contains_key("systemPrompt") {
+                    d_obj.insert("systemPrompt".into(), json!(resolved_system_prompt));
+                }
+                if !resolved_allowed_tools.is_empty() && !d_obj.contains_key("allowedTools") {
+                    d_obj.insert("allowedTools".into(), json!(resolved_allowed_tools));
+                }
+            }
+
             let expert = ExpertPeer {
                 id: id.clone(),
                 name: input
@@ -602,36 +680,9 @@ pub(crate) fn dispatch_agent_room_command(
                     .map(ToString::to_string)
                     .or_else(|| prev.as_ref().map(|e| e.role.clone()))
                     .unwrap_or_else(|| "specialist".into()),
-                system_prompt: input
-                    .get("system_prompt")
-                    .or_else(|| payload.get("system_prompt"))
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string)
-                    .or_else(|| {
-                        prev.as_ref()
-                            .map(|e| e.system_prompt.clone())
-                            .filter(|s| !s.trim().is_empty())
-                    })
-                    .or_else(|| {
-                        description
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                    })
-                    .unwrap_or_default(),
-                model_override,
-                allowed_tools: input
-                    .get("allowed_tools")
-                    .or_else(|| payload.get("allowed_tools"))
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|v| v.as_str().map(ToString::to_string))
-                            .collect()
-                    })
-                    .or_else(|| prev.map(|e| e.allowed_tools))
-                    .unwrap_or_default(),
+                system_prompt: resolved_system_prompt,
+                model_override: resolved_model_override,
+                allowed_tools: resolved_allowed_tools,
                 updated_at_ms: now_ms(),
             };
             let prev_rev = prev_val
@@ -650,17 +701,6 @@ pub(crate) fn dispatch_agent_room_command(
                         .map(ToString::to_string)
                 })
                 .unwrap_or_else(|| "active".to_string());
-            let defaults = input
-                .get("defaults")
-                .or_else(|| payload.get("defaults"))
-                .filter(|v| v.is_object())
-                .cloned()
-                .or_else(|| {
-                    prev_val
-                        .as_ref()
-                        .and_then(|v| v.get("defaults").filter(|d| d.is_object()).cloned())
-                })
-                .unwrap_or_else(|| json!({}));
             let mut expert_val = serde_json::to_value(&expert).unwrap_or_else(|_| json!({}));
             if let Some(obj) = expert_val.as_object_mut() {
                 if let Some(desc) = description {
@@ -1528,6 +1568,56 @@ pub(crate) fn dispatch_agent_room_command(
                     .and_then(|v| v.get("description").and_then(|d| d.as_str()))
                     .map(ToString::to_string)
             };
+            let mut defaults = input
+                .get("defaults")
+                .or_else(|| payload.get("defaults"))
+                .filter(|v| v.is_object())
+                .cloned()
+                .or_else(|| {
+                    prev_val
+                        .as_ref()
+                        .and_then(|v| v.get("defaults").filter(|d| d.is_object()).cloned())
+                })
+                .unwrap_or_else(|| json!({}));
+            let resolved_system_prompt = input
+                .get("system_prompt")
+                .or_else(|| payload.get("system_prompt"))
+                .or_else(|| defaults.get("systemPrompt"))
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+                .or_else(|| {
+                    prev.as_ref()
+                        .map(|e| e.system_prompt.clone())
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .or_else(|| {
+                    description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_default();
+            let resolved_allowed_tools = input
+                .get("allowed_tools")
+                .or_else(|| payload.get("allowed_tools"))
+                .or_else(|| defaults.get("allowedTools"))
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                        .collect()
+                })
+                .or_else(|| prev.as_ref().map(|e| e.allowed_tools.clone()))
+                .unwrap_or_default();
+            if let Some(d_obj) = defaults.as_object_mut() {
+                if !resolved_system_prompt.trim().is_empty() && !d_obj.contains_key("systemPrompt") {
+                    d_obj.insert("systemPrompt".into(), json!(resolved_system_prompt));
+                }
+                if !resolved_allowed_tools.is_empty() && !d_obj.contains_key("allowedTools") {
+                    d_obj.insert("allowedTools".into(), json!(resolved_allowed_tools));
+                }
+            }
             let expert = ExpertPeer {
                 id: id.clone(),
                 name: input
@@ -1544,36 +1634,9 @@ pub(crate) fn dispatch_agent_room_command(
                     .map(ToString::to_string)
                     .or_else(|| prev.as_ref().map(|e| e.role.clone()))
                     .unwrap_or_else(|| "specialist".into()),
-                system_prompt: input
-                    .get("system_prompt")
-                    .or_else(|| payload.get("system_prompt"))
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string)
-                    .or_else(|| {
-                        prev.as_ref()
-                            .map(|e| e.system_prompt.clone())
-                            .filter(|s| !s.trim().is_empty())
-                    })
-                    .or_else(|| {
-                        description
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                    })
-                    .unwrap_or_default(),
+                system_prompt: resolved_system_prompt,
                 model_override,
-                allowed_tools: input
-                    .get("allowed_tools")
-                    .or_else(|| payload.get("allowed_tools"))
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|v| v.as_str().map(ToString::to_string))
-                            .collect()
-                    })
-                    .or_else(|| prev.map(|e| e.allowed_tools))
-                    .unwrap_or_default(),
+                allowed_tools: resolved_allowed_tools,
                 updated_at_ms: now_ms(),
             };
             let mut expert_val = serde_json::to_value(&expert).unwrap_or_else(|_| json!({}));
@@ -1581,6 +1644,7 @@ pub(crate) fn dispatch_agent_room_command(
                 if let Some(desc) = description {
                     obj.insert("description".into(), json!(desc));
                 }
+                obj.insert("defaults".into(), defaults);
             }
             suite
                 .upsert_record("expert_peer", &expert.id, &expert_val)

@@ -218,8 +218,8 @@ internal fun NolaBottomNavigation(
             .background(NolaColors.chrome)
     ) {
         HorizontalDivider(
-            thickness = 0.75.dp,
-            color = NolaColors.hairlineBorder
+            thickness = 0.5.dp,
+            color = NolaColors.hairlineBorder.copy(alpha = 0.7f)
         )
         if (largeLabels) {
             // The full selected destination remains visible without shrinking accessibility text.
@@ -243,28 +243,22 @@ internal fun NolaBottomNavigation(
                 val compactLabel = tabLabel
                 val selected = selectedTab == tab
                 val containerColor by animateColorAsState(
-                    targetValue = if (selected) NolaColors.navSelectionPill else Color.Transparent,
-                    animationSpec = nolaTween(NolaMotion.fast, reduceMotion),
-                    label = "bottom-nav-container",
-                )
-                val borderColor by animateColorAsState(
                     targetValue = if (selected) {
-                        if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.outlineVariant
+                        if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f)
                     } else Color.Transparent,
                     animationSpec = nolaTween(NolaMotion.fast, reduceMotion),
-                    label = "bottom-nav-border",
+                    label = "bottom-nav-container",
                 )
                 val tint by animateColorAsState(
                     targetValue = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     animationSpec = nolaTween(NolaMotion.fast, reduceMotion),
                     label = "bottom-nav-tint",
                 )
-                val tabShape = RoundedCornerShape(10.dp)
+                val tabShape = RoundedCornerShape(999.dp)
                 Column(
                     modifier = Modifier.weight(1f).heightIn(min = 50.dp)
                         .clip(tabShape)
                         .background(containerColor, tabShape)
-                        .border(0.75.dp, borderColor, tabShape)
                         .selectable(selected = selected, role = Role.Tab, onClick = {
                             if (!selected) haptics.selection()
                             onSelect(tab)

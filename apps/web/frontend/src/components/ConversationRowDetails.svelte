@@ -33,12 +33,17 @@
         void loadV2Messages(id, controller.signal)
             .then(messages => {
                 if (!current()) return;
-                const latest = [...messages]
-                    .reverse()
-                    .filter(m => m.role !== 'system')
-                    .map(m => (m.role === 'assistant' ? markdownPlainText(m.content) : m.content))
-                    .find(text => text.trim());
-                preview = latest ? latest.replace(/\s+/g, ' ').trim().slice(0, 240) : '';
+                let latest = '';
+                for (let i = messages.length - 1; i >= 0; i--) {
+                    const m = messages[i];
+                    if (m.role === 'system' || !m.content) continue;
+                    const text = (m.role === 'assistant' ? markdownPlainText(m.content) : m.content).trim();
+                    if (text) {
+                        latest = text;
+                        break;
+                    }
+                }
+                preview = latest ? latest.replace(/\s+/g, ' ').slice(0, 240) : '';
             })
             .catch(() => {})
             .finally(() => {

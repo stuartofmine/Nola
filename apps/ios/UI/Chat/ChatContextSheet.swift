@@ -189,6 +189,8 @@ struct ChatContextSheet: View {
     @State private var initialDocuments: [UserUploadedContextItem]?
     @State private var initialMemoryText: [String]?
     @State private var showContextDiagnostics = false
+    @State private var delegatedTasks: [IOSDelegatedTaskNode] = []
+    @State private var planTodos: [IOSPlanTodoNode] = []
 
     init(
         displayMode: DisplayMode,
@@ -295,6 +297,7 @@ struct ChatContextSheet: View {
             }
 
             if displayMode == .context && selectedContextPane == .overview {
+                focusAndDelegationOverviewSection
                 Section {
                     if let contextUsage {
                         VStack(alignment: .leading, spacing: 12) {
@@ -1790,6 +1793,262 @@ struct ChatContextSheet: View {
     }
 
 
+    @ViewBuilder
+    private var focusAndDelegationOverviewSection: some View {
+        let runningTasks = delegatedTasks.filter(\.isActive)
+        let activeTask = runningTasks.first
+        let activeTodo = planTodos.first(where: { $0.status == "in_progress" || $0.status == "running" })
+            ?? planTodos.first(where: { $0.status == "pending" })
+        let doneTodos = planTodos.filter { $0.status == "completed" || $0.status == "done" }.count
+        let focusEyebrow: String = {
+            if activeTask != nil { return NSLocalizedString("inspector.focus.subagent", value: "当前专注 · SUBAGENT", comment: "Subagent focus") }
+            if activeTodo != nil { return NSLocalizedString("inspector.focus.plan", value: "当前专注 · 计划步骤", comment: "Plan focus") }
+            return NSLocalizedString("inspector.focus.main", value: "当前专注 · 主会话", comment: "Main focus")
+        }()
+        let focusTitle: String = {
+            if let task = activeTask { return task.title }
+            if let todo = activeTodo { return todo.content }
+            return conversationTitle.isEmpty ? "Nola" : conversationTitle
+        }()
+        let focusDetail: String? = {
+            if let task = activeTask, let step = task.currentStep, !step.isEmpty, step != task.title { return step }
+            return nil
+        }()
+
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                // Current Focus Spotlight
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(activeTask != nil ? DesignTokens.actionColor : Color.secondary.opacity(0.45))
+                            .frame(width: 7, height: 7)
+                        Text(focusEyebrow)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if let expert = activeTask?.expertName, !expert.isEmpty {
+                            Text("@\(expert)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(DesignTokens.contentColor)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(DesignTokens.rowFillColor, in: Capsule())
+                        }
+                    }
+                    Text(focusTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(3)
+                    if let focusDetail {
+                        Text(focusDetail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    if !planTodos.isEmpty {
+                        let ratio = CGFloat(doneTodos) / CGFloat(max(1, planTodos.count))
+                        HStack(spacing: 8) {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.secondary.opacity(0.14))
+                                    Capsule().fill(DesignTokens.actionColor).frame(width: max(6, geo.size.width * ratio))
+                                }
+                            }
+                            .frame(height: 4)
+                            Text("\(doneTodos)/\(planTodos.count)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                        .stroke(activeTask != nil ? DesignTokens.actionColor.opacity(0.4) : DesignTokens.borderColor, lineWidth: 0.75)
+                )
+                .accessibilityIdentifier("ios-inspector-focus-card")
+
+                // Main Session ↔ Subagent Delegation Tree
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 10) {
+                        Text(verbatim: "n")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(DesignTokens.onActionColor)
+                            .frame(width: 26, height: 26)
+                            .background(DesignTokens.actionColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(NSLocalizedString("inspector.main_session", value: "主会话 · Nola", comment: "Main session node"))
+                                .font(.caption.weight(.semibold))
+                            Text(runningTasks.isEmpty
+                                 ? NSLocalizedString("inspector.main_session.ready", value: "主控就绪 · 可直接委派已配置专家", comment: "Main session ready")
+                                 : String(format: NSLocalizedString("inspector.main_session.coordinating", value: "正在协调 %d 个子任务", comment: "Coordinating subagents"), runningTasks.count))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if !delegatedTasks.isEmpty {
+                            Text("\(delegatedTasks.count)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(DesignTokens.rowFillColor, in: Capsule())
+                        }
+                    }
+                    .padding(10)
+                    .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
+
+                    if !delegatedTasks.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(delegatedTasks) { task in
+                                HStack(alignment: .center, spacing: 8) {
+                                    Rectangle()
+                                        .fill(DesignTokens.borderColor)
+                                        .frame(width: 10, height: 1.5)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(task.title)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 4)
+                                            Text(task.state)
+                                                .font(.caption2)
+                                                .foregroundStyle(task.isActive ? DesignTokens.actionColor : .secondary)
+                                        }
+                                        if let expert = task.expertName, !expert.isEmpty {
+                                            Text("@\(expert) · 委派自 主会话")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if let step = task.currentStep, !step.isEmpty, step != task.title {
+                                            Text(step)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    .padding(9)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
+                                }
+                            }
+                        }
+                        .padding(.leading, 12)
+                        .padding(.top, 6)
+                        .overlay(alignment: .leading) {
+                            Rectangle()
+                                .fill(DesignTokens.borderColor)
+                                .frame(width: 1.5)
+                                .padding(.leading, 12)
+                                .padding(.vertical, 4)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("ios-inspector-delegation-tree")
+            }
+            .padding(.vertical, 4)
+        } header: {
+            Text(NSLocalizedString("inspector.focus_and_subagents", value: "当前专注与 Subagent 委派", comment: "Focus and subagents section header"))
+        }
+        .task(id: conversationID) {
+            await loadDelegationTree()
+        }
+    }
+
+    @MainActor
+    private func loadDelegationTree() async {
+        guard let conversationID else {
+            delegatedTasks = []
+            planTodos = []
+            return
+        }
+        let runtime = container.applicationRuntime
+        let convKey = conversationID.uuidString
+        let loaded: ([IOSDelegatedTaskNode], [IOSPlanTodoNode]) = await Task.detached(priority: .userInitiated) {
+            guard let response = try? runtime.executeAgentCommand(.object([
+                "type": .string("load_conversation_task_projection_v1"),
+                "conversation_id": .string(convKey)
+            ])),
+                  case .object(let root) = response else {
+                return ([], [])
+            }
+            var tasksOut: [IOSDelegatedTaskNode] = []
+            if case .object(let proj)? = root["task_projection"],
+               case .object(let map)? = proj["tasks"] {
+                let order: [String]
+                if case .array(let arr)? = proj["order"] {
+                    order = arr.compactMap { if case .string(let s) = $0 { return s } else { return nil } }
+                } else {
+                    order = Array(map.keys).sorted()
+                }
+                for tid in order {
+                    guard case .object(let obj)? = map[tid] else { continue }
+                    let str: (String) -> String? = { key in
+                        if case .string(let s)? = obj[key] { return s }
+                        return nil
+                    }
+                    tasksOut.append(IOSDelegatedTaskNode(
+                        id: tid,
+                        title: str("title") ?? str("expert_name") ?? "Subagent Task",
+                        state: str("state") ?? "queued",
+                        expertName: str("expert_name"),
+                        currentStep: str("current_step")
+                    ))
+                }
+            }
+            var todosOut: [IOSPlanTodoNode] = []
+            if case .array(let rawTodos)? = root["todos"] {
+                for (idx, item) in rawTodos.enumerated() {
+                    guard case .object(let obj) = item else { continue }
+                    let content: String = {
+                        if case .string(let s)? = obj["content"] { return s }
+                        if case .string(let s)? = obj["title"] { return s }
+                        return ""
+                    }()
+                    let status: String = {
+                        if case .string(let s)? = obj["status"] { return s }
+                        return "pending"
+                    }()
+                    let tid: String = {
+                        if case .string(let s)? = obj["id"] { return s }
+                        return "todo-\(idx)"
+                    }()
+                    if !content.isEmpty {
+                        todosOut.append(IOSPlanTodoNode(id: tid, content: content, status: status))
+                    }
+                }
+            }
+            return (tasksOut, todosOut)
+        }.value
+        guard !Task.isCancelled else { return }
+        delegatedTasks = loaded.0
+        planTodos = loaded.1
+    }
+
+}
+
+private struct IOSDelegatedTaskNode: Identifiable, Sendable {
+    let id: String
+    let title: String
+    let state: String
+    let expertName: String?
+    let currentStep: String?
+
+    var isActive: Bool {
+        ["running", "in_progress", "executing", "queued", "waiting", "pending"].contains(state.lowercased())
+    }
+}
+
+private struct IOSPlanTodoNode: Identifiable, Sendable {
+    let id: String
+    let content: String
+    let status: String
 }
 
 struct GitHubSkillSourceLink: View {

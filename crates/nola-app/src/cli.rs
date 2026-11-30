@@ -1220,6 +1220,7 @@ fn execute_agent_turn(
 
     if !opts.no_tools {
         let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
+        let _ = subagents.reconcile_orphaned_tasks();
         subagents.configure_parent(route.clone(), policy.clone());
         subagents.configure_runtime(hooks.clone(), Some(Arc::clone(&cancel)));
         register_subagent_tools(&subagents, &mut registry);
@@ -2512,9 +2513,49 @@ fn execute_agent_turn(
                         }
                     }
                 }
-            } else if let AgentEvent::TextDelta { delta } = ev {
-                print!("{delta}");
-                let _ = io::stdout().flush();
+            } else {
+                match ev {
+                    AgentEvent::TextDelta { delta } => {
+                        print!("{delta}");
+                        let _ = io::stdout().flush();
+                    }
+                    AgentEvent::ToolStarted {
+                        name, arguments, ..
+                    } if io::stderr().is_terminal() => {
+                        let title = format_tool_display_title(&name, &arguments);
+                        let is_subagent = matches!(
+                            name.as_str(),
+                            "spawn_agent" | "delegate_expert" | "task_control"
+                        );
+                        if is_subagent {
+                            eprintln!("\x1b[38;5;141m↳ {title}\x1b[0m");
+                        } else {
+                            eprintln!("\x1b[2m⚙ {title}\x1b[0m");
+                        }
+                    }
+                    AgentEvent::ToolFinished {
+                        name,
+                        is_error,
+                        summary,
+                        ..
+                    } if io::stderr().is_terminal()
+                        && matches!(
+                            name.as_str(),
+                            "spawn_agent" | "delegate_expert" | "task_control"
+                        ) =>
+                    {
+                        let mark = if is_error { "\x1b[31m✗\x1b[0m" } else { "\x1b[32m✓\x1b[0m" };
+                        let brief: String = summary
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(96)
+                            .collect();
+                        eprintln!("  {mark} \x1b[2m{name}: {brief}\x1b[0m");
+                    }
+                    _ => {}
+                }
             }
         })
         .map_err(|e| e.to_string())?;
@@ -2844,6 +2885,33 @@ fn format_tool_display_title(name: &str, args: &Value) -> String {
             .and_then(|v| v.as_str())
             .map(|p| format!("List {}", basename(p)))
             .unwrap_or_else(|| "List workspace".to_string()),
+        "spawn_agent" | "delegate_expert" => {
+            let role = args
+                .get("expert")
+                .or_else(|| args.get("role"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("subagent");
+            let prompt = args
+                .get("prompt")
+                .or_else(|| args.get("task"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if prompt.is_empty() {
+                format!("Delegate @{role}")
+            } else {
+                format!("Delegate @{role}: {}", clip(prompt, 44))
+            }
+        }
+        "task_control" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("status");
+            let tid = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+            if tid.is_empty() {
+                format!("Subagent {action}")
+            } else {
+                format!("Subagent {action} {tid}")
+            }
+        }
+        "list_experts" => "List saved experts".to_string(),
         _ => name.to_string(),
     }
 }

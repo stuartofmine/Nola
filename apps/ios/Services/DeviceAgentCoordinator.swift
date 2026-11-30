@@ -1182,7 +1182,8 @@ public actor DeviceAgentCoordinator {
                     unconfirmedPhysicalEffects.insert(effectID)
                     try retainChildModelStop(effectID: effectID, request: modelRequest)
                 }
-                let modelEvents = await modelClient.generateAgentTurn(request: modelRequest)
+                let rawModelEvents = await modelClient.generateAgentTurn(request: modelRequest)
+                let modelEvents = coalesceStreamingAgentModelEvents(rawModelEvents)
                 for try await event in modelEvents {
                     try Task.checkCancellation()
                     switch event {
@@ -1463,9 +1464,10 @@ public actor DeviceAgentCoordinator {
         }
         if case .object(let envelope) = request,
            case .object(let payload)? = envelope["payload"],
-           payload.string("capability_id") == "spawn_agent" {
+           let cap = payload.string("capability_id"),
+           cap == "spawn_agent" || cap == "delegate_expert" {
             guard !childOnly, let localTaskHost else {
-                throw DeviceAgentCoordinatorError.unsupportedHostRequest("spawn_agent")
+                throw DeviceAgentCoordinatorError.unsupportedHostRequest(cap)
             }
             enteredExecutor = true
             let prepared = try await localTaskHost.prepare(request)

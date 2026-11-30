@@ -45,6 +45,6 @@ pub use policy::{
     DurablePermissionGrant, EffectivePolicy,
 };
 pub use subagents::{
-    register_subagent_tools, SubagentManager, SubagentSpawnOptions, SubagentTaskSnapshot,
-    SubagentToolFactory, TaskStatus, WaitMode,
+    register_subagent_tools, SubagentManager, SubagentObserver, SubagentSpawnOptions,
+    SubagentTaskSnapshot, SubagentToolFactory, TaskStatus, WaitMode,
 };

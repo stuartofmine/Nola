@@ -18,10 +18,8 @@
     }
     setContext(STREAMING_TEXT_SELECTION, preserveSelection);
     let wasStreaming = untrack(() => streaming);
-    let hasStreamed = $state(untrack(() => streaming));
     $effect.pre(() => {
         source;
-        if (streaming) hasStreamed = true;
         if (streaming || wasStreaming) preserveSelection();
         wasStreaming = streaming;
     });
@@ -29,7 +27,12 @@
     let previous = untrack(() => streaming && initialText ? cache.update(initialText).text : '');
     let visiblePrefix = $state(untrack(() => previous.length));
     const snapshot = $derived(cache.update(source));
-    const content = $derived(snapshot.blocks);
+    const frozenBlocks = $derived(
+        streaming ? snapshot.blocks.slice(0, snapshot.stableBlockCount) : snapshot.blocks,
+    );
+    const tailBlocks = $derived(
+        streaming ? snapshot.blocks.slice(snapshot.stableBlockCount) : [],
+    );
     $effect.pre(() => {
         const next = streaming ? snapshot.text : '';
         visiblePrefix = streaming && next.startsWith(previous) ? previous.length : next.length;
@@ -63,18 +66,18 @@
     }
 </script>
 
-{#snippet inlines(nodes: InlineNode[])}
+{#snippet inlines(nodes: InlineNode[], live: boolean)}
     {#each nodes as node}
-        {#if node.kind === 'text'}{#if streaming || hasStreamed}<StreamingText text={node.text} {streaming} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}
-        {:else if node.kind === 'code'}<code>{#if streaming || hasStreamed}<StreamingText text={node.text} {streaming} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}</code>
+        {#if node.kind === 'text'}{#if live}<StreamingText text={node.text} streaming={true} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}
+        {:else if node.kind === 'code'}<code>{#if live}<StreamingText text={node.text} streaming={true} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}</code>
         {:else if node.kind === 'math'}<span class="math-inline">{@html renderMathExpression(node.text)}</span>
-        {:else if node.kind === 'strong'}<strong>{@render inlines(node.children)}</strong>
-        {:else if node.kind === 'em'}<em>{@render inlines(node.children)}</em>
-        {:else if node.kind === 'del'}<del>{@render inlines(node.children)}</del>
+        {:else if node.kind === 'strong'}<strong>{@render inlines(node.children, live)}</strong>
+        {:else if node.kind === 'em'}<em>{@render inlines(node.children, live)}</em>
+        {:else if node.kind === 'del'}<del>{@render inlines(node.children, live)}</del>
         {:else if node.kind === 'br'}<br />
         {:else if node.kind === 'link'}
-            {#if node.href}<a class:inline-reference={/^https?:/i.test(node.href)} href={node.href} title={node.title} target="_blank" rel="noopener noreferrer">{@render inlines(node.children)}</a>
-            {:else}{@render inlines(node.children)}{/if}
+            {#if node.href}<a class:inline-reference={/^https?:/i.test(node.href)} href={node.href} title={node.title} target="_blank" rel="noopener noreferrer">{@render inlines(node.children, live)}</a>
+            {:else}{@render inlines(node.children, live)}{/if}
         {:else if node.kind === 'image'}
             {#if node.href}<a class="markdown-image-link" href={node.href} target="_blank" rel="noopener noreferrer" aria-label={t($locale, 'shell.markdown.image', { label: node.text || t($locale, 'shell.markdown.view_image') })}><img class="markdown-image" src={node.href} alt={node.text || t($locale, 'shell.markdown.view_image')} loading="lazy" /></a>
             {:else}{node.text}{/if}
@@ -82,19 +85,19 @@
     {/each}
 {/snippet}
 
-{#snippet renderBlocks(nodes: MarkdownBlock[])}
+{#snippet renderBlocks(nodes: MarkdownBlock[], live: boolean)}
     {#each nodes as node}
-        {#if node.kind === 'paragraph'}<p>{@render inlines(node.children)}</p>
-        {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`}>{@render inlines(node.children)}</svelte:element>
+        {#if node.kind === 'paragraph'}<p>{@render inlines(node.children, live)}</p>
+        {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`}>{@render inlines(node.children, live)}</svelte:element>
         {:else if node.kind === 'hr'}<hr />
-        {:else if node.kind === 'quote'}<blockquote>{@render renderBlocks(node.children)}</blockquote>
+        {:else if node.kind === 'quote'}<blockquote>{@render renderBlocks(node.children, live)}</blockquote>
         {:else if node.kind === 'code'}
-            {#if node.language?.toLowerCase() === 'mermaid' && !streaming}
+            {#if node.language?.toLowerCase() === 'mermaid' && !live}
                 <MermaidDiagram source={node.text} />
             {:else}
             <div class="code-block"><div class="code-header"><span>{node.language || t($locale, 'shell.markdown.code')}</span><button type="button" onclick={() => copy(node.text, node)}>{t($locale, copiedBlock === node ? 'shell.markdown.copied' : 'shell.markdown.copy')}</button></div>
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll code.) -->
-                <pre tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.code')}><code>{#if streaming}<StreamingText text={node.text} {streaming} visiblePrefix={prefix(node, node.text.length)} />{:else}{@html highlightCode(node.text, node.language)}{/if}</code></pre>
+                <pre tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.code')}><code>{#if live}<StreamingText text={node.text} streaming={true} visiblePrefix={prefix(node, node.text.length)} />{:else}{@html highlightCode(node.text, node.language)}{/if}</code></pre>
             </div>
             {/if}
         {:else if node.kind === 'math'}
@@ -103,20 +106,20 @@
             <svelte:element this={node.ordered ? 'ol' : 'ul'} start={node.ordered ? node.start : undefined}>
                 {#each node.items as item}<li class:task={item.checked !== undefined}>
                     {#if item.checked !== undefined}<input type="checkbox" checked={item.checked} disabled aria-label={t($locale, item.checked ? 'shell.markdown.completed' : 'shell.markdown.incomplete')} />{/if}
-                    <div>{@render renderBlocks(item.children)}</div>
+                    <div>{@render renderBlocks(item.children, live)}</div>
                 </li>{/each}
             </svelte:element>
         {:else if node.kind === 'table'}
             <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll wide tables.) -->
             <div class="table-scroll" tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.table')}><table>
-                <thead><tr>{#each node.header as cell, index}<th scope="col" style:text-align={node.align[index] ?? 'left'}>{@render inlines(cell)}</th>{/each}</tr></thead>
-                <tbody>{#each node.rows as row}<tr>{#each row as cell, index}<td style:text-align={node.align[index] ?? 'left'}>{@render inlines(cell)}</td>{/each}</tr>{/each}</tbody>
+                <thead><tr>{#each node.header as cell, index}<th scope="col" style:text-align={node.align[index] ?? 'left'}>{@render inlines(cell, live)}</th>{/each}</tr></thead>
+                <tbody>{#each node.rows as row}<tr>{#each row as cell, index}<td style:text-align={node.align[index] ?? 'left'}>{@render inlines(cell, live)}</td>{/each}</tr>{/each}</tbody>
             </table></div>
         {/if}
     {/each}
 {/snippet}
 
-<div class="markdown" bind:this={container}>{@render renderBlocks(content)}{#if copyNotice}<p class="copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
+<div class="markdown" bind:this={container}>{@render renderBlocks(frozenBlocks, false)}{#if tailBlocks.length}{@render renderBlocks(tailBlocks, true)}{/if}{#if copyNotice}<p class="copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
 
 <style>
     .markdown { min-width: 0; line-height: 1.625; overflow-wrap: anywhere; }

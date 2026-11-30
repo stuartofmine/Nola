@@ -20,7 +20,21 @@
     } = $props();
 
     let drag: { id: number; x: number; width: number } | null = null;
+    let rafId: number | null = null;
+    let pendingWidth: number | null = null;
     const change = (next: number) => onchange(Math.round(Math.max(min, Math.min(max, next))));
+
+    function flushPendingWidth() {
+        if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+        }
+        if (pendingWidth !== null) {
+            const next = pendingWidth;
+            pendingWidth = null;
+            change(next);
+        }
+    }
 
     function start(event: PointerEvent) {
         if (event.button !== 0) return;
@@ -33,12 +47,23 @@
 
     function move(event: PointerEvent) {
         if (drag?.id === event.pointerId) {
-            change(drag.width + (event.clientX - drag.x) * (reverse ? -1 : 1));
+            pendingWidth = drag.width + (event.clientX - drag.x) * (reverse ? -1 : 1);
+            if (rafId === null) {
+                rafId = requestAnimationFrame(() => {
+                    rafId = null;
+                    if (pendingWidth !== null) {
+                        const next = pendingWidth;
+                        pendingWidth = null;
+                        change(next);
+                    }
+                });
+            }
         }
     }
 
     function end(event: PointerEvent) {
         if (drag?.id !== event.pointerId) return;
+        flushPendingWidth();
         drag = null;
         const handle = event.currentTarget as HTMLElement;
         if (handle.hasPointerCapture(event.pointerId)) {

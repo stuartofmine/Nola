@@ -14,6 +14,20 @@ internal fun expertExecutorBinding(backendID: String, model: com.nola.data.remot
         }
     }
 
+internal val ANDROID_EXPERT_STANDARD_TOOLS: List<String> = listOf(
+    "web_search",
+    "web_fetch",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "grep",
+    "codebase_search",
+    "git_diff",
+    "run_shell",
+    "memory_search",
+    "skill_invoke",
+)
+
 internal fun mergeExpertEditorDefaults(
     original: JsonObject,
     changeModel: Boolean,
@@ -24,8 +38,15 @@ internal fun mergeExpertEditorDefaults(
     resetModelParameters: String? = null,
     changeExecutor: Boolean = false,
     executor: JsonObject? = null,
+    changeSystemPrompt: Boolean = false,
+    systemPrompt: String? = null,
+    changeAllowedTools: Boolean = false,
+    allowedTools: List<String>? = null,
+    changeSubagentCallable: Boolean = false,
+    subagentCallable: Boolean? = null,
 ): JsonObject {
-    if (!changeExecutor && !changeModel && !changeTemplate && reasoningEffort == null && resetModelParameters == null) return original
+    if (!changeExecutor && !changeModel && !changeTemplate && reasoningEffort == null && resetModelParameters == null &&
+        !changeSystemPrompt && !changeAllowedTools && !changeSubagentCallable) return original
     val fields = original.toMutableMap()
     if (changeExecutor) {
         if (executor == null) fields.remove("expertExecutor") else fields["expertExecutor"] = executor
@@ -51,5 +72,18 @@ internal fun mergeExpertEditorDefaults(
         else fields["expertReasoningEffort"] = JsonPrimitive(reasoningEffort)
     }
     if (fields["expertExecutor"] is JsonObject) fields.remove("expertReasoningEffort")
+    if (changeSystemPrompt) {
+        val trimmed = systemPrompt?.trim().orEmpty()
+        if (trimmed.isEmpty()) fields.remove("systemPrompt")
+        else fields["systemPrompt"] = JsonPrimitive(systemPrompt!!)
+    }
+    if (changeAllowedTools) {
+        val normalized = allowedTools.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (normalized.isEmpty()) fields.remove("allowedTools")
+        else fields["allowedTools"] = JsonArray(normalized.map(::JsonPrimitive))
+    }
+    if (changeSubagentCallable && subagentCallable != null) {
+        fields["subagentCallable"] = JsonPrimitive(subagentCallable)
+    }
     return JsonObject(fields)
 }

@@ -76,25 +76,52 @@
     function labelFor(conversation: ChatConversation): string {
         return displayConversationTitle(conversation.title, t($locale, 'shell.conversations.new'));
     }
-    const visible = $derived(conversations.filter(item => !query.trim() || labelFor(item).toLocaleLowerCase($locale).includes(query.trim().toLocaleLowerCase($locale)) || item.title.toLocaleLowerCase($locale).includes(query.trim().toLocaleLowerCase($locale))).sort((a, b) => Number(b.isPinned) - Number(a.isPinned)));
+    const visible = $derived.by(() => {
+        const trimmed = query.trim();
+        const q = trimmed ? trimmed.toLocaleLowerCase($locale) : '';
+        const list = q
+            ? conversations.filter(
+                  item =>
+                      labelFor(item).toLocaleLowerCase($locale).includes(q) ||
+                      item.title.toLocaleLowerCase($locale).includes(q),
+              )
+            : [...conversations];
+        return list.sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
+    });
     const owner = (): ConversationOperationOwner => ({ conversationId: activeId, generation });
     const current = (captured: ConversationOperationOwner) => !disposed && sameConversationOperation(captured, owner());
+    let cachedLocale = '';
+    let fmtTodayTime: Intl.DateTimeFormat | null = null;
+    let fmtMonthDay: Intl.DateTimeFormat | null = null;
+    let fmtMonthDayYear: Intl.DateTimeFormat | null = null;
+    let fmtMonthYear: Intl.DateTimeFormat | null = null;
+    let fmtRelDay: Intl.RelativeTimeFormat | null = null;
+    function ensureFormatters(loc: string) {
+        if (cachedLocale === loc && fmtTodayTime) return;
+        cachedLocale = loc;
+        fmtTodayTime = new Intl.DateTimeFormat(loc, { hour: '2-digit', minute: '2-digit' });
+        fmtMonthDay = new Intl.DateTimeFormat(loc, { month: 'short', day: 'numeric' });
+        fmtMonthDayYear = new Intl.DateTimeFormat(loc, { month: 'short', day: 'numeric', year: 'numeric' });
+        fmtMonthYear = new Intl.DateTimeFormat(loc, { month: 'long', year: 'numeric' });
+        fmtRelDay = new Intl.RelativeTimeFormat(loc, { numeric: 'auto' });
+    }
     function conversationTime(value: string): string {
         const date = new Date(value);
         if (!Number.isFinite(date.getTime())) return '—';
+        ensureFormatters($locale);
         const today = new Date();
-        return new Intl.DateTimeFormat($locale, date.toDateString() === today.toDateString()
-            ? { hour: '2-digit', minute: '2-digit' }
-            : { month: 'short', day: 'numeric', ...(date.getFullYear() !== today.getFullYear() ? { year: 'numeric' as const } : {}) }).format(date);
+        if (date.toDateString() === today.toDateString()) return fmtTodayTime!.format(date);
+        return date.getFullYear() !== today.getFullYear() ? fmtMonthDayYear!.format(date) : fmtMonthDay!.format(date);
     }
     function conversationGroup(conversation: ChatConversation): string {
         if (conversation.isPinned) return t($locale, 'chatConversations.pinned');
         if (layout === 'sidebar') return t($locale, 'chatConversations.recent');
+        ensureFormatters($locale);
         const date = new Date(conversation.updatedAt), today = new Date(), yesterday = new Date();
         yesterday.setDate(today.getDate() - 1);
-        if (date.toDateString() === today.toDateString()) return new Intl.RelativeTimeFormat($locale, { numeric: 'auto' }).format(0, 'day');
-        if (date.toDateString() === yesterday.toDateString()) return new Intl.RelativeTimeFormat($locale, { numeric: 'auto' }).format(-1, 'day');
-        return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat($locale, { month: 'long', year: 'numeric' }).format(date) : t($locale, 'chatConversations.recent');
+        if (date.toDateString() === today.toDateString()) return fmtRelDay!.format(0, 'day');
+        if (date.toDateString() === yesterday.toDateString()) return fmtRelDay!.format(-1, 'day');
+        return Number.isFinite(date.getTime()) ? fmtMonthYear!.format(date) : t($locale, 'chatConversations.recent');
     }
     async function discardRename(): Promise<boolean> {
         if (!renameDirty) return true;
@@ -153,7 +180,19 @@
         finally { if (!disposed && version === loadVersion) loading = false; }
     }
     $effect(() => { generation; if (mounted) untrack(() => { editingTarget = null; }); });
-    $effect(() => { activeId; generation; if (mounted) untrack(() => { error = ''; loadError = ''; void refresh(); }); });
+    $effect(() => {
+        const currentActiveId = activeId;
+        generation;
+        if (mounted) {
+            untrack(() => {
+                error = '';
+                loadError = '';
+                if (currentActiveId && !conversations.some(item => item.conversationId === currentActiveId)) {
+                    void refresh();
+                }
+            });
+        }
+    });
     onMount(() => { mounted = true; void refresh(); return () => { disposed = true; loadController?.abort(); }; });
     export async function mutateMessage(operation: 'branch' | 'truncate', messageId: string, captured: ConversationOperationOwner) {
         if (!current(captured) || !messageIds.includes(messageId)) return;

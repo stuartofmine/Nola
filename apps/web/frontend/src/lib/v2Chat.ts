@@ -122,6 +122,7 @@ export interface V2Expert {
     systemPrompt?: string;
     modelOverride?: string;
     allowedTools?: string[];
+    subagentCallable?: boolean;
     color?: string;
     enabled?: boolean;
 }
@@ -136,11 +137,20 @@ export interface V2AgentRoom {
     updatedAtMs?: number;
 }
 
+export interface V2RoleTemplate {
+    id: string;
+    name: string;
+    description?: string;
+    role?: string;
+    systemPrompt?: string;
+    suggestedTools?: string[];
+}
+
 export interface V2AgentRoomsDirectory {
     hostId: string;
     rooms: V2AgentRoom[];
     experts: V2Expert[];
-    roleTemplates: Array<{ id: string; name: string; description?: string; role?: string }>;
+    roleTemplates: V2RoleTemplate[];
 }
 
 export interface V2ExpertReply {
@@ -1299,18 +1309,35 @@ function parseExpertItem(raw: unknown): V2Expert | null {
     const id = String(o.id ?? o.expert_id ?? o.agentId ?? o.agent_id ?? '').trim();
     const name = String(o.name ?? o.displayName ?? o.display_name ?? o.title ?? id).trim();
     if (!id || !name) return null;
+    const defaults = o.defaults && typeof o.defaults === 'object' ? (o.defaults as Record<string, unknown>) : undefined;
+    const rawTools = Array.isArray(o.allowedTools)
+        ? o.allowedTools
+        : Array.isArray(o.allowed_tools)
+          ? o.allowed_tools
+          : Array.isArray(defaults?.allowedTools)
+            ? defaults.allowedTools
+            : undefined;
     return {
         id,
         name,
         description: typeof o.description === 'string' ? o.description : typeof o.responsibilities === 'string' ? o.responsibilities : undefined,
         role: typeof o.role === 'string' ? o.role : undefined,
-        systemPrompt: typeof o.systemPrompt === 'string' ? o.systemPrompt : typeof o.system_prompt === 'string' ? o.system_prompt : undefined,
+        systemPrompt:
+            typeof o.systemPrompt === 'string'
+                ? o.systemPrompt
+                : typeof o.system_prompt === 'string'
+                  ? o.system_prompt
+                  : typeof defaults?.systemPrompt === 'string'
+                    ? defaults.systemPrompt
+                    : undefined,
         modelOverride: typeof o.modelOverride === 'string' ? o.modelOverride : typeof o.model_override === 'string' ? o.model_override : undefined,
-        allowedTools: Array.isArray(o.allowedTools)
-            ? o.allowedTools.map(String)
-            : Array.isArray(o.allowed_tools)
-              ? o.allowed_tools.map(String)
-              : undefined,
+        allowedTools: rawTools ? rawTools.map(String).filter(Boolean) : undefined,
+        subagentCallable:
+            typeof defaults?.subagentCallable === 'boolean'
+                ? defaults.subagentCallable
+                : typeof o.subagent_callable === 'boolean'
+                  ? o.subagent_callable
+                  : true,
         color: typeof o.color === 'string' ? o.color : undefined,
         enabled: o.enabled !== false,
     };
@@ -1354,14 +1381,31 @@ export async function fetchV2AgentRoomsDirectory(signal?: AbortSignal): Promise<
         : Array.isArray(res.role_templates)
           ? res.role_templates
           : [];
-    const roleTemplates = rawTemplates
+    const roleTemplates: V2RoleTemplate[] = rawTemplates
         .filter((t): t is Record<string, unknown> => !!t && typeof t === 'object')
-        .map(t => ({
-            id: String(t.id ?? ''),
-            name: String(t.name ?? t.title ?? t.id ?? ''),
-            description: typeof t.description === 'string' ? t.description : undefined,
-            role: typeof t.role === 'string' ? t.role : undefined,
-        }))
+        .map(t => {
+            const toolPack = t.tool_pack && typeof t.tool_pack === 'object' ? (t.tool_pack as Record<string, unknown>) : undefined;
+            const rawTools = Array.isArray(t.suggested_tools)
+                ? t.suggested_tools
+                : Array.isArray(t.suggestedTools)
+                  ? t.suggestedTools
+                  : Array.isArray(toolPack?.tools)
+                    ? toolPack.tools
+                    : [];
+            return {
+                id: String(t.id ?? ''),
+                name: String(t.name ?? t.title ?? t.id ?? ''),
+                description: typeof t.description === 'string' ? t.description : undefined,
+                role: typeof t.role === 'string' ? t.role : undefined,
+                systemPrompt:
+                    typeof t.system_prompt === 'string'
+                        ? t.system_prompt
+                        : typeof t.prompt === 'string'
+                          ? t.prompt
+                          : undefined,
+                suggestedTools: rawTools.map(String).filter(Boolean),
+            };
+        })
         .filter(t => t.id);
     cachedExperts = experts;
     return { hostId, rooms, experts, roleTemplates };
@@ -1376,6 +1420,7 @@ export async function upsertV2Expert(
         systemPrompt?: string;
         modelOverride?: string;
         allowedTools?: string[];
+        subagentCallable?: boolean;
         color?: string;
     },
     signal?: AbortSignal,
@@ -1390,7 +1435,12 @@ export async function upsertV2Expert(
                 description: input.description?.trim() ?? '',
                 system_prompt: input.systemPrompt?.trim() ?? '',
                 ...(input.modelOverride?.trim() ? { model_override: input.modelOverride.trim() } : {}),
-                ...(input.allowedTools ? { allowed_tools: input.allowedTools } : {}),
+                allowed_tools: input.allowedTools ?? [],
+                defaults: {
+                    systemPrompt: input.systemPrompt?.trim() ?? '',
+                    allowedTools: input.allowedTools ?? [],
+                    subagentCallable: input.subagentCallable ?? true,
+                },
                 ...(input.color ? { color: input.color } : {}),
             },
         },

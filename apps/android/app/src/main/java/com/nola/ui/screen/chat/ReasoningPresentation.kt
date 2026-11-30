@@ -25,6 +25,28 @@ internal fun visibleReasoningPlaceholderId(parts: List<ConversationProjectionV1.
     } as? ConversationProjectionV1.Part.Reasoning)
         ?.takeUnless { reasoningIsFinished(it.state, isLive) }?.partId
 
+/** A process/thinking card stops spinning once body text follows it or its steps have settled. */
+internal fun isActivityBlockLive(
+    block: CanonicalMessageBlock.Activity,
+    blocks: List<CanonicalMessageBlock>,
+    isStreaming: Boolean,
+): Boolean {
+    if (!isStreaming) return false
+    if (blocks.lastOrNull()?.key != block.key) return false
+    return block.parts.any { part ->
+        when (part) {
+            is ConversationProjectionV1.Part.Reasoning -> !reasoningIsFinished(part.state, isLive = true)
+            is ConversationProjectionV1.Part.Tool -> part.state in setOf(
+                ConversationProjectionV1.ActivityState.Running,
+                ConversationProjectionV1.ActivityState.Pending,
+                ConversationProjectionV1.ActivityState.WaitingForPermission,
+                ConversationProjectionV1.ActivityState.WaitingForInput,
+            )
+            else -> false
+        }
+    }
+}
+
 /** A live preview describes one active step, never the result of earlier calls. */
 internal fun currentExecutionActivity(parts: List<ConversationProjectionV1.Part>, isLive: Boolean): ConversationProjectionV1.Part? =
     if (!isLive) null else parts.lastOrNull { part -> when (part) {

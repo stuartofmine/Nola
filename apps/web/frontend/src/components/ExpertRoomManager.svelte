@@ -21,6 +21,7 @@
         type V2AgentRoom,
         type V2Expert,
         type V2ModelChoice,
+        type V2RoleTemplate,
     } from '../lib/v2Chat';
     import ExpertBubbleColorPicker from './ExpertBubbleColorPicker.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
@@ -48,7 +49,21 @@
     let hostId = $state('local');
     let experts = $state<V2Expert[]>([]);
     let rooms = $state<V2AgentRoom[]>([]);
-    let roleTemplates = $state<Array<{ id: string; name: string; description?: string; role?: string }>>([]);
+    const STANDARD_TOOL_SUITE = [
+        'web_search',
+        'web_fetch',
+        'read_file',
+        'edit_file',
+        'write_file',
+        'grep',
+        'codebase_search',
+        'git_diff',
+        'run_shell',
+        'memory_search',
+        'skill_invoke',
+    ];
+
+    let roleTemplates = $state<V2RoleTemplate[]>([]);
     let models = $state<V2ModelChoice[]>([]);
     let loading = $state(false);
     let saving = $state(false);
@@ -62,7 +77,38 @@
     let expertDescription = $state('');
     let expertModel = $state('');
     let expertPrompt = $state('');
+    let expertTools = $state<string[]>([]);
+    let expertSubagentCallable = $state(true);
     let expertColor = $state<ExpertBubbleColor>('blue');
+    let searchQuery = $state('');
+
+    const availableToolOptions = $derived.by(() => {
+        const set = new Set<string>(STANDARD_TOOL_SUITE);
+        for (const tId of expertTools) if (tId) set.add(tId);
+        for (const tpl of roleTemplates) {
+            for (const tId of tpl.suggestedTools ?? []) if (tId) set.add(tId);
+        }
+        return Array.from(set);
+    });
+
+    function toggleExpertTool(toolId: string) {
+        if (expertTools.includes(toolId)) {
+            expertTools = expertTools.filter(id => id !== toolId);
+        } else {
+            expertTools = [...expertTools, toolId];
+        }
+    }
+
+    const filteredExperts = $derived.by(() => {
+        const q = searchQuery.trim().toLowerCase();
+        if (!q) return experts;
+        return experts.filter(
+            exp =>
+                exp.name.toLowerCase().includes(q) ||
+                (exp.description ?? '').toLowerCase().includes(q) ||
+                (exp.role ?? '').toLowerCase().includes(q),
+        );
+    });
 
     // Room form state
     let editingRoomId = $state<string | null>(null);
@@ -100,6 +146,8 @@
         expertDescription = '';
         expertModel = '';
         expertPrompt = '';
+        expertTools = [];
+        expertSubagentCallable = true;
         expertColor = 'blue';
     }
 
@@ -110,15 +158,19 @@
         expertDescription = exp.description || '';
         expertModel = exp.modelOverride || '';
         expertPrompt = exp.systemPrompt || '';
+        expertTools = [...(exp.allowedTools ?? [])];
+        expertSubagentCallable = exp.subagentCallable !== false;
         expertColor = expertBubbleColor(hostId, exp.id, exp.color);
     }
 
-    function applyTemplate(templateId: string) {
+    function applyTemplate(templateId: string, replaceIdentity = false) {
         const tpl = roleTemplates.find(item => item.id === templateId);
         if (!tpl) return;
-        if (!expertName.trim()) expertName = tpl.name;
+        if (replaceIdentity || !expertName.trim()) expertName = tpl.name;
         if (tpl.role) expertRole = tpl.role;
-        if (tpl.description && !expertDescription.trim()) expertDescription = tpl.description;
+        if (tpl.description && (replaceIdentity || !expertDescription.trim())) expertDescription = tpl.description;
+        if (tpl.systemPrompt) expertPrompt = tpl.systemPrompt;
+        if (tpl.suggestedTools?.length) expertTools = [...tpl.suggestedTools];
     }
 
     async function saveExpert() {
@@ -134,6 +186,8 @@
                 description: expertDescription,
                 systemPrompt: expertPrompt,
                 modelOverride: expertModel || undefined,
+                allowedTools: expertTools,
+                subagentCallable: expertSubagentCallable,
                 color: expertColor,
             });
             if (disposed) return;
@@ -339,15 +393,43 @@
     {#if error}<p class="mgr-error" role="alert">{error}</p>{/if}
 
     {#if activeTab === 'experts'}
+        {#if roleTemplates.length}
+            <div class="starter-rail" aria-label={t($locale, 'rooms.promptTemplate')}>
+                {#each roleTemplates as tpl (tpl.id)}
+                    <button
+                        type="button"
+                        class="starter-card"
+                        onclick={() => {
+                            resetExpertForm();
+                            applyTemplate(tpl.id, true);
+                        }}
+                    >
+                        <span class="starter-avatar" aria-hidden="true">{tpl.name.slice(0, 1).toUpperCase()}</span>
+                        <span class="starter-copy">
+                            <strong>{tpl.name}</strong>
+                            {#if tpl.description}<small>{tpl.description}</small>{/if}
+                        </span>
+                    </button>
+                {/each}
+            </div>
+        {/if}
         <div class="mgr-grid">
             <section class="mgr-list-col">
+                {#if experts.length > 0}
+                    <input
+                        type="search"
+                        class="mgr-search"
+                        placeholder={t($locale, 'rooms.manageExperts')}
+                        bind:value={searchQuery}
+                    />
+                {/if}
                 {#if loading && !experts.length}
                     <p class="mgr-muted">{t($locale, 'rooms.loading')}</p>
-                {:else if experts.length === 0}
+                {:else if filteredExperts.length === 0}
                     <p class="mgr-muted">{t($locale, 'rooms.noExperts')}</p>
                 {:else}
                     <ul class="entity-list">
-                        {#each experts as exp (exp.id)}
+                        {#each filteredExperts as exp (exp.id)}
                             {@const color = expertBubbleColor(hostId, exp.id, exp.color)}
                             <li class="entity-card" class:selected={editingExpertId === exp.id}>
                                 <div class="entity-head">
@@ -362,6 +444,16 @@
                                 {#if exp.description}
                                     <p class="entity-desc">{exp.description}</p>
                                 {/if}
+                                <div class="member-chips">
+                                    {#if exp.subagentCallable !== false}
+                                        <span class="attached-pill">Subagent</span>
+                                    {/if}
+                                    {#if exp.allowedTools?.length}
+                                        {#each exp.allowedTools as toolId (toolId)}
+                                            <span class="member-chip">{toolId}</span>
+                                        {/each}
+                                    {/if}
+                                </div>
                                 <div class="entity-actions">
                                     <button type="button" class="compact-btn" onclick={() => editExpert(exp)}>
                                         {t($locale, 'chatInspector.edit')}
@@ -389,6 +481,15 @@
                 }}
             >
                 <h3>{editingExpertId ? t($locale, 'rooms.saveAgent') : t($locale, 'rooms.createAgent')}</h3>
+                <div class="live-preview-banner" style:--preview-accent={expertAccentPalette[expertColor]}>
+                    <span class="preview-avatar" aria-hidden="true">
+                        {(expertName.trim() || 'E').slice(0, 1).toUpperCase()}
+                    </span>
+                    <div class="preview-copy">
+                        <strong>@{expertName.trim() || t($locale, 'rooms.createAgent')}</strong>
+                        <small>{expertDescription.trim() || (expertRole || 'specialist')}</small>
+                    </div>
+                </div>
                 {#if roleTemplates.length}
                     <label class="field">
                         <span>{t($locale, 'rooms.promptTemplate')}</span>
@@ -419,7 +520,35 @@
                 </label>
                 <label class="field">
                     <span>{t($locale, 'rooms.rolePrompt')}</span>
-                    <textarea rows="3" bind:value={expertPrompt} disabled={saving}></textarea>
+                    <textarea rows="5" bind:value={expertPrompt} disabled={saving}></textarea>
+                </label>
+                <div class="field">
+                    <div class="tool-suite-head">
+                        <span>Tool Suite ({expertTools.length ? expertTools.length : 'All defaults'})</span>
+                        {#if expertTools.length}
+                            <button type="button" class="link-btn" onclick={() => (expertTools = [])} disabled={saving}>
+                                Reset to all
+                            </button>
+                        {/if}
+                    </div>
+                    <div class="tool-suite-grid">
+                        {#each availableToolOptions as toolId (toolId)}
+                            {@const active = expertTools.includes(toolId)}
+                            <button
+                                type="button"
+                                class="tool-chip"
+                                class:selected={active}
+                                disabled={saving}
+                                onclick={() => toggleExpertTool(toolId)}
+                            >
+                                {active ? '✓ ' : ''}{toolId}
+                            </button>
+                        {/each}
+                    </div>
+                </div>
+                <label class="subagent-toggle">
+                    <input type="checkbox" bind:checked={expertSubagentCallable} disabled={saving} />
+                    <span>Callable directly as a Subagent (<code>delegate_expert</code> / <code>spawn_agent</code>)</span>
                 </label>
                 <div class="field">
                     <span>{t($locale, 'expertColor.bubble')}</span>
@@ -808,6 +937,156 @@
         border-radius: 8px;
         color: var(--danger);
         font-size: 12px;
+    }
+    .starter-rail {
+        display: flex;
+        gap: 8px;
+        overflow-x: auto;
+        padding-bottom: 4px;
+        margin-bottom: 10px;
+    }
+    .starter-card {
+        flex: 0 0 180px;
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        text-align: left;
+        padding: 10px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--content);
+        cursor: pointer;
+    }
+    .starter-card:hover {
+        border-color: var(--action);
+    }
+    .starter-avatar {
+        width: 26px;
+        height: 26px;
+        flex-shrink: 0;
+        border-radius: 7px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 12px;
+        font-weight: 600;
+        background: var(--accent-subtle);
+        color: var(--content);
+    }
+    .starter-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+    }
+    .starter-copy strong {
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .starter-copy small {
+        font-size: 11px;
+        color: var(--muted);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+    }
+    .mgr-search {
+        width: 100%;
+        margin-bottom: 8px;
+        padding: 7px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--content);
+        font-size: 12px;
+    }
+    .live-preview-banner {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: color-mix(in srgb, var(--preview-accent) 12%, var(--surface));
+    }
+    .preview-avatar {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 600;
+        font-size: 14px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        color: var(--content);
+        flex-shrink: 0;
+    }
+    .preview-copy {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+    }
+    .preview-copy strong {
+        font-size: 13px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .preview-copy small {
+        font-size: 11px;
+        color: var(--muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .tool-suite-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+    .link-btn {
+        background: none;
+        border: none;
+        padding: 0;
+        font-size: 11px;
+        color: var(--action);
+        cursor: pointer;
+    }
+    .tool-suite-grid {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    .tool-chip {
+        padding: 4px 9px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--content);
+        font-size: 11px;
+        cursor: pointer;
+    }
+    .tool-chip.selected {
+        background: var(--action);
+        border-color: var(--action);
+        color: var(--on-action);
+        font-weight: 600;
+    }
+    .subagent-toggle {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--content);
+        cursor: pointer;
     }
     @media (max-width: 720px) {
         .mgr-grid {

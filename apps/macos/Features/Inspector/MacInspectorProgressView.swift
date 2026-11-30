@@ -31,11 +31,49 @@ nonisolated struct MacInspectorProgressSnapshot: Decodable, Equatable, Sendable 
         let status: String
     }
     struct Tasks: Decodable, Equatable, Sendable {
+        struct Lineage: Decodable, Equatable, Sendable {
+            let parent_task_id: String?
+            let child_session_id: String?
+        }
         struct Item: Decodable, Equatable, Identifiable, Sendable {
             let id: String
             let owner_session_id: String
             let state: String
             let current_step: String?
+            let kind: String?
+            let title: String?
+            let expert_id: String?
+            let expert_name: String?
+            let progress: Double?
+            let lineage: Lineage?
+
+            init(
+                id: String,
+                owner_session_id: String,
+                state: String,
+                current_step: String?,
+                kind: String? = nil,
+                title: String? = nil,
+                expert_id: String? = nil,
+                expert_name: String? = nil,
+                progress: Double? = nil,
+                lineage: Lineage? = nil
+            ) {
+                self.id = id
+                self.owner_session_id = owner_session_id
+                self.state = state
+                self.current_step = current_step
+                self.kind = kind
+                self.title = title
+                self.expert_id = expert_id
+                self.expert_name = expert_name
+                self.progress = progress
+                self.lineage = lineage
+            }
+
+            var isActive: Bool {
+                ["running", "in_progress", "executing", "queued", "waiting", "pending"].contains(state.lowercased())
+            }
         }
         let order: [String]
         let tasks: [String: Item]
@@ -165,7 +203,13 @@ struct MacInspectorProgressView: View {
               }
               if refresh.loaded {
                   if mode == .combined {
-                      MacInspectorProgressContent(snapshot: snapshot, todos: todos, tasks: tasks)
+                      MacInspectorProgressContent(
+                          snapshot: snapshot,
+                          todos: todos,
+                          tasks: tasks,
+                          mainSessionTitle: model.selectedConversationDisplayTitle,
+                          mainSessionRunning: model.inspectorSelectedConversationIsRunning
+                      )
                           .equatable()
                       Rectangle().fill(MacDesignColor.borderSubtle).frame(height: 1)
                       goalControls.disabled(!refresh.controlsConfirmed || refresh.owner != model.selectedConversationID)
@@ -174,9 +218,13 @@ struct MacInspectorProgressView: View {
                           goalControls.disabled(!refresh.controlsConfirmed || refresh.owner != model.selectedConversationID)
                       }
                       if mode != .goal || snapshot?.active != nil {
-                          MacInspectorProgressContent(snapshot: mode == .goal ? snapshot : nil,
+                          MacInspectorProgressContent(
+                              snapshot: mode == .goal ? snapshot : nil,
                               todos: mode == .progress ? todos : [],
-                              tasks: mode == .progress ? tasks : [])
+                              tasks: mode == .progress ? tasks : [],
+                              mainSessionTitle: model.selectedConversationDisplayTitle,
+                              mainSessionRunning: model.inspectorSelectedConversationIsRunning
+                          )
                               .equatable()
                       }
                   }
@@ -184,7 +232,7 @@ struct MacInspectorProgressView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: "\(model.selectedConversationID ?? ""):\(model.inspectorSelectedConversationIsRunning):\(model.selectedMessages.count):\(retry)") {
+        .task(id: "\(model.selectedConversationID ?? ""):\(model.inspectorSelectedConversationIsRunning):\(model.selectedStoredMessageCount):\(retry)") {
             let requestedOwner = model.selectedConversationID
             if refresh.begin(owner: requestedOwner) {
                 snapshot = nil; todos = []; tasks = []
@@ -401,46 +449,143 @@ struct MacInspectorProgressContent: View, Equatable {
     let snapshot: MacInspectorProgressSnapshot?
     let todos: [MacInspectorProgressSnapshot.Todo]
     let tasks: [MacInspectorProgressSnapshot.Tasks.Item]
+    var mainSessionTitle: String = "Nola"
+    var mainSessionRunning: Bool = false
+
+    @State private var expandedTaskIDs: Set<String> = []
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.snapshot == rhs.snapshot
+            && lhs.todos == rhs.todos
+            && lhs.tasks == rhs.tasks
+            && lhs.mainSessionTitle == rhs.mainSessionTitle
+            && lhs.mainSessionRunning == rhs.mainSessionRunning
+    }
+
+    private var activeTask: MacInspectorProgressSnapshot.Tasks.Item? {
+        tasks.first(where: { $0.isActive }) ?? tasks.last
+    }
+
+    private var activeTodo: MacInspectorProgressSnapshot.Todo? {
+        todos.first(where: { $0.status == "in_progress" || $0.status == "running" })
+            ?? todos.first(where: { $0.status == "pending" })
+    }
+
+    private var completedTodoCount: Int {
+        todos.filter { $0.status == "completed" || $0.status == "done" }.count
+    }
+
+    private var rootTasks: [MacInspectorProgressSnapshot.Tasks.Item] {
+        let ids = Set(tasks.map(\.id))
+        return tasks.filter { task in
+            guard let parent = task.lineage?.parent_task_id, !parent.isEmpty else { return true }
+            return !ids.contains(parent)
+        }
+    }
+
+    private func childTasks(of parentID: String) -> [MacInspectorProgressSnapshot.Tasks.Item] {
+        tasks.filter { $0.lineage?.parent_task_id == parentID }
+    }
+
+    private var focusSummary: (eyebrow: String, title: String, subtitle: String?, state: String, badge: String?)? {
+        if let running = tasks.first(where: { $0.isActive }) {
+            let expertLabel = running.expert_name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let headline = Self.taskDisplayTitle(running)
+            let step = running.current_step?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (
+                eyebrow: String(localized: "当前专注 · Subagent"),
+                title: headline,
+                subtitle: (step != nil && step != headline) ? step : nil,
+                state: running.state,
+                badge: expertLabel.flatMap { $0.isEmpty ? nil : "@\($0)" }
+            )
+        }
+        if let todo = activeTodo {
+            return (
+                eyebrow: String(localized: "当前专注 · 计划步骤"),
+                title: todo.content,
+                subtitle: snapshot?.active?.objective,
+                state: todo.status,
+                badge: todos.isEmpty ? nil : "\(completedTodoCount)/\(todos.count)"
+            )
+        }
+        if let goal = snapshot?.active {
+            return (
+                eyebrow: String(localized: "当前专注 · 会话目标"),
+                title: goal.objective,
+                subtitle: goal.work.current.last?.content,
+                state: goal.status,
+                badge: nil
+            )
+        }
+        if mainSessionRunning {
+            return (
+                eyebrow: String(localized: "当前专注 · 主会话"),
+                title: mainSessionTitle.isEmpty ? "Nola" : mainSessionTitle,
+                subtitle: String(localized: "主助手正在处理当前请求…"),
+                state: "running",
+                badge: nil
+            )
+        }
+        return nil
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
+            if let focus = focusSummary {
+                focusSpotlightCard(focus)
+            }
+
+            if !tasks.isEmpty || mainSessionRunning {
+                delegationTopologySection
+            }
+
             if let goal = snapshot?.active {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     heading("inspector.section.goal")
-                    Text(goal.objective).font(.system(size: 15, weight: .semibold)).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                    status(goal.status)
-                    if let wakeMs = goal.next_wake_at_epoch_ms {
-                        let wakeText = Date(timeIntervalSince1970: TimeInterval(wakeMs) / 1_000)
-                            .formatted(date: .abbreviated, time: .shortened)
-                        Label(
-                            String(format: String(localized: "Scheduled resume: %@"), wakeText),
-                            systemImage: "clock"
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
-                    if goal.status == "needs_user" || goal.status == "paused" {
-                        Text(String(localized: "Reply in chat to continue this goal."))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(goal.objective)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        status(goal.status)
+                        if let wakeMs = goal.next_wake_at_epoch_ms {
+                            let wakeText = Date(timeIntervalSince1970: TimeInterval(wakeMs) / 1_000)
+                                .formatted(date: .abbreviated, time: .shortened)
+                            Label(
+                                String(format: String(localized: "Scheduled resume: %@"), wakeText),
+                                systemImage: "clock"
+                            )
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        }
+                        if goal.status == "needs_user" || goal.status == "paused" {
+                            Text(String(localized: "Reply in chat to continue this goal."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
                 }
             }
-            if !tasks.isEmpty {
-                section("inspector.section.execution") {
-                    ForEach(tasks) { task in
-                        row(Self.taskStepTitle(task), state: task.state)
-                    }
-                }
-            }
+
             if !todos.isEmpty {
                 section("inspector.section.plan") {
-                    ForEach(todos) { todo in
-                        row(todo.content, state: todo.status)
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(todos) { todo in
+                            row(todo.content, state: todo.status)
+                        }
                     }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
                 }
             }
+
             if let goal = snapshot?.active {
                 if !goal.constraintsOutsideRequirements.isEmpty {
                     section("inspector.section.constraints") {
@@ -465,7 +610,7 @@ struct MacInspectorProgressContent: View, Equatable {
                     }
                 }
             }
-            if snapshot?.active == nil && todos.isEmpty && tasks.isEmpty {
+            if snapshot?.active == nil && todos.isEmpty && tasks.isEmpty && !mainSessionRunning {
                 MacInspectorEmptyState(
                     symbol: "checklist",
                     message: String(localized: "inspector.no_plan", table: "ConversationInspector")
@@ -473,6 +618,215 @@ struct MacInspectorProgressContent: View, Equatable {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func focusSpotlightCard(
+        _ focus: (eyebrow: String, title: String, subtitle: String?, state: String, badge: String?)
+    ) -> some View {
+        let isLive = ["running", "in_progress", "executing", "queued", "waiting"].contains(focus.state.lowercased())
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(isLive ? MacDesignColor.brand : Color.secondary.opacity(0.5))
+                    .frame(width: 7, height: 7)
+                Text(focus.eyebrow)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                Spacer(minLength: 4)
+                if let badge = focus.badge {
+                    Text(badge)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(MacDesignColor.chrome, in: Capsule())
+                        .overlay(Capsule().stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                }
+            }
+            Text(focus.title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+            if let sub = focus.subtitle, !sub.isEmpty {
+                Text(sub)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !todos.isEmpty {
+                let ratio = Double(completedTodoCount) / Double(max(1, todos.count))
+                VStack(alignment: .leading, spacing: 4) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.08))
+                            Capsule()
+                                .fill(MacDesignColor.primaryAction)
+                                .frame(width: max(6, geo.size.width * ratio))
+                        }
+                    }
+                    .frame(height: 4)
+                    HStack {
+                        status(focus.state)
+                        Spacer()
+                        Text("\(completedTodoCount) / \(todos.count)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                status(focus.state)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(MacDesignColor.chrome.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(isLive ? MacDesignColor.brand.opacity(0.45) : MacDesignColor.controlOutline, lineWidth: 1)
+        )
+        .accessibilityIdentifier("mac-inspector-focus-card")
+    }
+
+    private var delegationTopologySection: some View {
+        let runningCount = tasks.filter(\.isActive).count
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(String(localized: "主会话与委派关系"))
+                    .font(.system(size: MacDesignTokens.Typography.inspectorDetail, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if !tasks.isEmpty {
+                    Text(runningCount > 0 ? "\(runningCount) 运行中 · 共 \(tasks.count)" : "共 \(tasks.count) 个子任务")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                // Main Session Root Node
+                HStack(spacing: 10) {
+                    Text(verbatim: "n")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(MacDesignColor.onPrimaryAction)
+                        .frame(width: 26, height: 26)
+                        .background(MacDesignColor.primaryAction, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(String(localized: "主会话"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Text(runningCount > 0
+                                 ? String(localized: "协调中")
+                                 : (mainSessionRunning ? String(localized: "执行中") : String(localized: "待命")))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(MacDesignColor.subtleFill, in: Capsule())
+                        }
+                        Text(mainSessionTitle.isEmpty ? "Nola" : mainSessionTitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+
+                // Delegated Subagent Child Branches
+                if !rootTasks.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(rootTasks) { task in
+                            delegatedSubagentNode(task, depth: 0)
+                            ForEach(childTasks(of: task.id)) { child in
+                                delegatedSubagentNode(child, depth: 1)
+                            }
+                        }
+                    }
+                    .padding(.leading, 12)
+                    .padding(.top, 6)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(MacDesignColor.controlOutline)
+                            .frame(width: 1.5)
+                            .padding(.leading, 12)
+                            .padding(.vertical, 4)
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("mac-inspector-delegation-tree")
+    }
+
+    private func delegatedSubagentNode(_ task: MacInspectorProgressSnapshot.Tasks.Item, depth: Int) -> some View {
+        let isExpanded = expandedTaskIDs.contains(task.id)
+        let title = Self.taskDisplayTitle(task)
+        let expertName = task.expert_name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stepText = task.current_step?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack(alignment: .top, spacing: 8) {
+            Rectangle()
+                .fill(MacDesignColor.controlOutline)
+                .frame(width: depth > 0 ? 18 : 10, height: 1.5)
+                .padding(.top, 16)
+
+            Button {
+                if isExpanded { expandedTaskIDs.remove(task.id) }
+                else { expandedTaskIDs.insert(task.id) }
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Image(systemName: Self.symbol(task.state))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(task.isActive ? MacDesignColor.brand : Color.secondary)
+                        Text(title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(isExpanded ? 4 : 1)
+                        Spacer(minLength: 4)
+                        status(task.state)
+                    }
+                    if let expertName, !expertName.isEmpty, expertName != title {
+                        Text("@\(expertName)")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(MacDesignColor.chrome, in: Capsule())
+                    }
+                    if let stepText, !stepText.isEmpty, stepText != title {
+                        Text(stepText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(isExpanded ? 8 : 2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(task.isActive ? MacDesignColor.brand.opacity(0.35) : MacDesignColor.controlOutline, lineWidth: 0.75)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("mac-inspector-subagent-" + task.id)
+        }
+    }
+
+    private static func taskDisplayTitle(_ task: MacInspectorProgressSnapshot.Tasks.Item) -> String {
+        if let title = task.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            return title
+        }
+        if let expert = task.expert_name?.trimmingCharacters(in: .whitespacesAndNewlines), !expert.isEmpty {
+            return expert
+        }
+        return taskStepTitle(task)
     }
 
     private func heading(_ key: String) -> some View {

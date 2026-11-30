@@ -441,6 +441,8 @@ struct MacChatWorkspaceView: View {
     @State private var isTitleHovered = false
     @State private var isSidebarDividerHovered = false
     @State private var isInspectorDividerHovered = false
+    @State private var liveSidebarDragWidth: CGFloat?
+    @State private var liveInspectorDragWidth: CGFloat?
     @State private var leadingTrafficLightInset: CGFloat = 76
     @FocusState private var titleFocused: Bool
     @Environment(\.openWindow) private var openWindow
@@ -654,7 +656,7 @@ struct MacChatWorkspaceView: View {
     }
 
     private var configuredWorkspace: some View {
-        AnyView(workspaceCanvas)
+        workspaceCanvas
         .environment(\.expertMentionProfile, mentionProfile)
         .environment(\.macMessageEditAction, MacMessageEditAction(sourceAllowsEditing: canReadLocalConversationFiles, enabled: !model.isRunning && !roomWorkspace.hasUnsettledExpertWork(conversationID: model.selectedConversationID)) { conversation, message in
             Task { @MainActor in
@@ -773,7 +775,7 @@ struct MacChatWorkspaceView: View {
             }
             if section == .memory { dataNavigation.section = .memory }
         }
-        .task(id: "\(model.selectedConversationID ?? "")/\(model.executionHost)/\(model.selectedMessages.count)/\(model.selectedConversation?.isPersisted ?? false)") {
+        .task(id: "\(model.selectedConversationID ?? "")/\(model.executionHost)/\(model.selectedStoredMessageCount)/\(model.selectedConversation?.isPersisted ?? false)") {
             localPreviewSourceConfirmed = false
             let owner = model.selectedConversationID
             localPreviewOwner = owner
@@ -799,7 +801,7 @@ struct MacChatWorkspaceView: View {
                 }
             }
         }
-        .task(id: "\(model.selectedConversationID ?? "")/\(model.isRunning)/\(model.selectedMessages.count)") {
+        .task(id: "\(model.selectedConversationID ?? "")/\(model.isRunning)/\(model.selectedStoredMessageCount)") {
             guard let id = model.selectedConversationID,
                   model.selectedConversation?.isPersisted == true else { return }
             await roomWorkspace.refreshPeerExchanges(for: id)
@@ -836,7 +838,7 @@ struct MacChatWorkspaceView: View {
     }
 
     var body: some View {
-        AnyView(configuredWorkspace)
+        configuredWorkspace
         .focusedSceneValue(
             \.nolaMacCommandActions,
             MacCommandActions(
@@ -987,7 +989,7 @@ struct MacChatWorkspaceView: View {
         return MacWorkspaceColumnMetrics.inspectorWidth(
             availableWidth: availableWidth,
             sidebarWidth: sidebarWidth,
-            storedWidth: CGFloat(storedInspectorWidth)
+            storedWidth: liveInspectorDragWidth ?? CGFloat(storedInspectorWidth)
         )
     }
 
@@ -998,7 +1000,7 @@ struct MacChatWorkspaceView: View {
         )
         return min(
             min(MacWorkspaceColumnMetrics.maximumSidebarWidth, availableMaximum),
-            max(MacWorkspaceColumnMetrics.minimumSidebarWidth, CGFloat(storedSidebarWidth))
+            max(MacWorkspaceColumnMetrics.minimumSidebarWidth, liveSidebarDragWidth ?? CGFloat(storedSidebarWidth))
         )
     }
 
@@ -1032,13 +1034,11 @@ struct MacChatWorkspaceView: View {
                                 if sidebarDragStartWidth == nil {
                                     sidebarDragStartWidth = start
                                 }
-                                storedSidebarWidth = Double(
-                                    min(
-                                        MacWorkspaceColumnMetrics.maximumSidebarWidth,
-                                        max(
-                                            MacWorkspaceColumnMetrics.minimumSidebarWidth,
-                                            start + value.translation.width
-                                        )
+                                liveSidebarDragWidth = min(
+                                    MacWorkspaceColumnMetrics.maximumSidebarWidth,
+                                    max(
+                                        MacWorkspaceColumnMetrics.minimumSidebarWidth,
+                                        start + value.translation.width
                                     )
                                 )
                             }
@@ -1046,6 +1046,7 @@ struct MacChatWorkspaceView: View {
                                 storedSidebarWidth = Double(
                                     sidebarWidth(availableWidth: availableWidth)
                                 )
+                                liveSidebarDragWidth = nil
                                 sidebarDragStartWidth = nil
                             }
                     )
@@ -1107,17 +1108,16 @@ struct MacChatWorkspaceView: View {
                                 if inspectorDragStartWidth == nil {
                                     inspectorDragStartWidth = start
                                 }
-                                storedInspectorWidth = Double(
-                                    max(
-                                        MacWorkspaceColumnMetrics.minimumInspectorWidth,
-                                        start - value.translation.width
-                                    )
+                                liveInspectorDragWidth = max(
+                                    MacWorkspaceColumnMetrics.minimumInspectorWidth,
+                                    start - value.translation.width
                                 )
                             }
                             .onEnded { _ in
                                 storedInspectorWidth = Double(
                                     inspectorWidth(availableWidth: availableWidth)
                                 )
+                                liveInspectorDragWidth = nil
                                 inspectorDragStartWidth = nil
                             }
                     )
@@ -1556,16 +1556,27 @@ struct MacChatWorkspaceView: View {
     // Borderless AppKit menus do not tint custom SVG labels consistently.
     // Bake only the menu image tint under the selected appearance; keep the
     // shared vector asset and native menu/keyboard behavior unchanged.
+    @MainActor
+    private static var cachedMenuIcons: [String: NSImage] = [:]
+
     private func conversationMenuIcon(_ asset: String, tint: NSColor = .secondaryLabelColor) -> some View {
-        let appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
-        let image = NSImage(size: NSSize(width: 14, height: 14), flipped: false) { bounds in
-            guard let source = NSImage(named: asset) else { return false }
-            appearance?.performAsCurrentDrawingAppearance {
-                source.draw(in: bounds)
-                tint.setFill()
-                bounds.fill(using: .sourceIn)
+        let cacheKey = "\(asset):\(colorScheme == .dark ? "d" : "l"):\(tint.description)"
+        let image: NSImage
+        if let cached = Self.cachedMenuIcons[cacheKey] {
+            image = cached
+        } else {
+            let appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
+            let rendered = NSImage(size: NSSize(width: 14, height: 14), flipped: false) { bounds in
+                guard let source = NSImage(named: asset) else { return false }
+                appearance?.performAsCurrentDrawingAppearance {
+                    source.draw(in: bounds)
+                    tint.setFill()
+                    bounds.fill(using: .sourceIn)
+                }
+                return true
             }
-            return true
+            Self.cachedMenuIcons[cacheKey] = rendered
+            image = rendered
         }
         return Image(nsImage: image).renderingMode(.original)
             .resizable().scaledToFit().frame(width: 14, height: 14)

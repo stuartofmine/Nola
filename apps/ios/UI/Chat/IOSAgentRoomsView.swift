@@ -6,10 +6,16 @@ struct IOSAgentRoomsView: View {
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(AppleExpertAppearance.storageKey) private var appearanceData = Data()
     @State private var agents: [IOSPersistentAgent] = []
     @State private var editing: IOSPersistentAgent?
+    @State private var isShowingEditor = false
+    @State private var searchQuery = ""
     @State private var agentName = ""
     @State private var agentDescription = ""
+    @State private var draftBubbleColor: AppleExpertBubbleColor = .blue
+    @State private var initialBubbleColor: AppleExpertBubbleColor = .blue
     @State private var error: String?
     @State private var models: [ModelInfo] = []
     @State private var roleCatalog: AppleExpertRoleTemplateCatalog?
@@ -30,128 +36,696 @@ struct IOSAgentRoomsView: View {
     private var editorIsDirty: Bool {
         guard let original = try? AppleExpertConfigurationDraft(defaults: editing?.defaults ?? .object([:])) else { return true }
         return agentName != (editing?.name ?? "") || agentDescription != (editing?.description ?? "") ||
-            configuration != original || !removedModelOverrides.isEmpty
+            configuration != original || !removedModelOverrides.isEmpty || draftBubbleColor != initialBubbleColor
+    }
+
+    private var trimmedSearch: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var filteredAgents: [IOSPersistentAgent] {
+        guard !trimmedSearch.isEmpty else { return agents }
+        return agents.filter {
+            $0.name.localizedCaseInsensitiveContains(trimmedSearch)
+                || $0.description.localizedCaseInsensitiveContains(trimmedSearch)
+        }
+    }
+
+    private var filteredRoles: [AppleExpertRoleTemplate] {
+        guard !trimmedSearch.isEmpty else { return roles }
+        return roles.filter {
+            $0.localizedName(locale: locale).localizedCaseInsensitiveContains(trimmedSearch)
+                || $0.localizedDescription(locale: locale).localizedCaseInsensitiveContains(trimmedSearch)
+        }
     }
 
     var body: some View {
         Group {
             if embeddedInNavigationStack {
-                roomsListContent
+                roomsDirectoryContent
             } else {
                 NavigationStack {
-                    roomsListContent
+                    roomsDirectoryContent
                 }
             }
         }
     }
 
-    private var roomsListContent: some View {
-        List {
-            Group {
-                if let error { Text(error).foregroundStyle(.red) }
-                if !agents.isEmpty { expertDirectorySection }
-                expertEditorSection
+    private var roomsDirectoryContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if let error {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(DesignTokens.dangerColor)
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(DesignTokens.dangerColor)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous).stroke(DesignTokens.dangerColor.opacity(0.35), lineWidth: 1))
+                }
+
+                if !agents.isEmpty || !roles.isEmpty {
+                    directorySearchBar
+                }
+
+                if !filteredRoles.isEmpty {
+                    starterRolesShelf
+                }
+
+                myExpertsSection
             }
-            .listRowBackground(DesignTokens.surfaceColor)
-            .listRowSeparatorTint(DesignTokens.borderColor)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
-        .nolaGroupedSurface()
+        .background(DesignTokens.backgroundColor.ignoresSafeArea())
         .scrollDismissesKeyboard(.immediately)
-        .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { drag in
-            if focusedField != nil, abs(drag.translation.height) > abs(drag.translation.width) {
-                focusedField = nil
-            }
-        })
         .navigationTitle("experts.manage")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showingTemplateLibrary, onDismiss: {
-            perform { try container.promptTemplates?.reloadFromPersistence() }
-        }) {
-            NavigationStack {
-                PromptTemplatesView()
-                    .toolbar { ToolbarItem(placement: .cancellationAction) {
-                        Button(L10n.done) { showingTemplateLibrary = false }
-                            .accessibilityIdentifier("experts.templates.done")
-                    } }
-            }.environmentObject(container)
-        }
         .toolbar {
-            if focusedField != nil {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.done) { focusedField = nil }
-                        .accessibilityIdentifier("experts.keyboard.done")
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    openEditor(for: nil)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.semibold))
                 }
-            } else if !embeddedInNavigationStack {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("room.done") { requestEditorAction(.close) }.accessibilityIdentifier("experts.management.done")
+                .accessibilityLabel(Text("room.create_agent"))
+                .accessibilityIdentifier("experts.create")
+            }
+            if !embeddedInNavigationStack {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("room.done") { dismiss() }
+                        .accessibilityIdentifier("experts.management.done")
                 }
             }
+        }
+        .sheet(isPresented: $isShowingEditor) {
+            expertEditorSheet
         }
         .task { await reloadEditorDataAsync() }
-        .onChange(of: configuration.modelID) { _, _ in
-            refreshReasoningEfforts()
+    }
+
+    private var directorySearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            TextField(
+                NSLocalizedString("experts.search.placeholder", value: "搜索专家或角色模板", comment: "Search experts placeholder"),
+                text: $searchQuery
+            )
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .font(.subheadline)
+            if !searchQuery.isEmpty {
+                Button { searchQuery = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .interactiveDismissDisabled(editorIsDirty)
-        .alert(NSLocalizedString("common.discard_changes", value: "Discard Changes?", comment: "Discard expert edit"),
-            isPresented: $showDiscardConfirmation) {
-            Button(NSLocalizedString("common.discard", value: "Discard", comment: "Discard expert edit"), role: .destructive) {
-                if let action = pendingEditorAction { performEditorAction(action) }
-                pendingEditorAction = nil
-            }.accessibilityIdentifier("experts.discard")
-            Button(L10n.cancel, role: .cancel) { pendingEditorAction = nil }.accessibilityIdentifier("experts.keepEditing")
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+        )
+    }
+
+    private var starterRolesShelf: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(NSLocalizedString("experts.starter_roles.title", value: "快速创建 · 精选角色", comment: "Starter role templates section"))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(NSLocalizedString("experts.starter_roles.hint", value: "轻点即用", comment: "One tap hint"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 2)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(Array(filteredRoles.enumerated()), id: \.element.id) { index, role in
+                        let roleName = role.localizedName(locale: locale)
+                        let roleDesc = role.localizedDescription(locale: locale)
+                        let tint = AppleExpertBubbleColor.allCases[index % AppleExpertBubbleColor.allCases.count]
+                        Button {
+                            openEditor(fromRole: role, suggestedColor: tint)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Text(String(roleName.prefix(1)))
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 30, height: 30)
+                                        .background(tint.fill(colorScheme), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
+                                    Text(roleName)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "plus.circle.fill")
+                                        .font(.subheadline)
+                                        .foregroundStyle(DesignTokens.actionColor.opacity(0.85))
+                                }
+                                Text(roleDesc)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                                if !role.toolPack.tools.isEmpty {
+                                    Text(String(format: NSLocalizedString("experts.role.tools_count", value: "%d 项工具专长", comment: "Role tool count"), role.toolPack.tools.count))
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(DesignTokens.rowFillColor, in: Capsule())
+                                }
+                            }
+                            .padding(12)
+                            .frame(width: 196, height: 118, alignment: .topLeading)
+                            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
+                                    .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("experts.starter." + role.id)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
         }
     }
 
-    private var expertDirectorySection: some View {
-        Section("chat.experts.title") {
-            ForEach(agents) { agent in
-                let isSelected = editing?.id == agent.id
-                Button { requestEditorAction(.edit(agent)) } label: {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(agent.name)
-                                .font(.body.weight(isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? DesignTokens.actionColor : .primary)
-                            if !agent.description.isEmpty {
-                                Text(agent.description).font(.caption).foregroundStyle(.secondary)
+    private var myExpertsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("chat.experts.title")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !agents.isEmpty {
+                    Text("\(filteredAgents.count)")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(DesignTokens.rowFillColor, in: Capsule())
+                }
+            }
+            .padding(.horizontal, 2)
+
+            if filteredAgents.isEmpty {
+                VStack(spacing: 14) {
+                    Image(systemName: trimmedSearch.isEmpty ? "person.2.badge.plus" : "magnifyingglass")
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 8)
+                    Text(trimmedSearch.isEmpty
+                         ? NSLocalizedString("experts.empty.title", value: "还没有自定义专家", comment: "No experts yet title")
+                         : NSLocalizedString("experts.empty.search", value: "没有匹配的专家", comment: "No matching experts"))
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text(trimmedSearch.isEmpty
+                         ? NSLocalizedString("experts.empty.subtitle", value: "点击上方角色卡片快速生成，或从零定制专属模型、提示词与气泡颜色。", comment: "No experts subtitle")
+                         : NSLocalizedString("experts.empty.search_hint", value: "试试更换关键词，或创建一个新的专家。", comment: "No matching experts subtitle"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                    if trimmedSearch.isEmpty {
+                        Button {
+                            openEditor(for: nil)
+                        } label: {
+                            Label(String(localized: "room.create_agent"), systemImage: "plus")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_md))
+                        .padding(.top, 4)
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity)
+                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
+                        .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+                )
+            } else {
+                LazyVStack(spacing: 10) {
+                    ForEach(filteredAgents) { agent in
+                        expertDirectoryCard(agent)
+                    }
+                }
+            }
+        }
+    }
+
+    private func expertDirectoryCard(_ agent: IOSPersistentAgent) -> some View {
+        let bubble = AppleExpertAppearance.selected(appearanceData, agentID: agent.id)
+        let draft = try? AppleExpertConfigurationDraft(defaults: agent.defaults)
+        let roleName = draft.flatMap { cfg in
+            roles.first { $0.id.caseInsensitiveCompare(cfg.templateID) == .orderedSame }?.localizedName(locale: locale)
+        }
+        let modelName = draft.flatMap { cfg -> String? in
+            guard !cfg.modelID.isEmpty else { return nil }
+            return models.first { IOSConversationGenerationOverride.modelKey(for: $0) == cfg.modelID }?.name
+        }
+        return Button {
+            openEditor(for: agent)
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                Text(String(agent.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased())
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 42, height: 42)
+                    .background(bubble.fill(colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+                    )
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(agent.name)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if agent.availability != "active" {
+                            Text(String(localized: "experts.archive"))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(DesignTokens.rowFillColor, in: Capsule())
+                        }
+                    }
+                    if !agent.description.isEmpty {
+                        Text(agent.description)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    if roleName != nil || modelName != nil || (draft?.allowedTools.isEmpty == false) || (draft?.subagentCallable ?? true) {
+                        HStack(spacing: 6) {
+                            if draft?.subagentCallable ?? true, agent.availability == "active" {
+                                Text("Subagent")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(DesignTokens.actionColor)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(DesignTokens.accentSubtleColor, in: Capsule())
+                            }
+                            if let roleName {
+                                Text(roleName)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(DesignTokens.contentColor)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(DesignTokens.rowFillColor, in: Capsule())
+                            }
+                            if let toolCount = draft?.allowedTools.count, toolCount > 0 {
+                                Text(String(format: NSLocalizedString("experts.tools.selected_short", value: "%d 工具", comment: "Selected tools short count"), toolCount))
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(DesignTokens.rowFillColor, in: Capsule())
+                            }
+                            if let modelName {
+                                Text(modelName)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(DesignTokens.rowFillColor, in: Capsule())
                             }
                         }
-                        Spacer()
-                        if agent.availability != "active" {
-                            Image(systemName: "archivebox").foregroundStyle(.secondary)
-                        }
-                        if isSelected {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(DesignTokens.actionColor)
-                                .accessibilityHidden(true)
-                        }
-                    }.frame(minHeight: 44).contentShape(Rectangle())
+                        .padding(.top, 2)
+                    }
                 }
-                .listRowBackground(isSelected ? DesignTokens.accentSubtleColor : DesignTokens.surfaceColor)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                .accessibilityIdentifier("experts.edit." + agent.id)
+
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
-            if editing != nil {
-                Button("room.create_agent") { requestEditorAction(.edit(nil)) }
-                    .accessibilityIdentifier("experts.create")
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
+                    .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("experts.edit." + agent.id)
+    }
+
+    private var expertEditorSheet: some View {
+        NavigationStack {
+            List {
+                Group {
+                    if let error {
+                        Text(error).foregroundStyle(DesignTokens.dangerColor)
+                    }
+                    Section {
+                        liveIdentityPreviewCard
+                    }
+                    Section(NSLocalizedString("experts.section.identity", value: "身份与职责", comment: "Identity section")) {
+                        identityFields
+                    }
+                    Section(NSLocalizedString("experts.section.model", value: "模型与推理", comment: "Model and reasoning section")) {
+                        modelPicker
+                        if let editing, configuration.hasSelectedModelOverride(in: editing.defaults),
+                           !removedModelOverrides.contains(configuration.modelID) {
+                            Button("experts.useModelDefaults") { removedModelOverrides.insert(configuration.modelID) }
+                                .accessibilityIdentifier("experts.model.restoreDefaults")
+                        }
+                        reasoningControl
+                    }
+                    Section(NSLocalizedString("experts.section.role", value: "模板与系统提示词", comment: "Role and prompt section")) {
+                        if !roles.isEmpty {
+                            quickRoleChipsRow
+                        }
+                        templateControl
+                        editablePromptControl
+                        Button { showingTemplateLibrary = true } label: {
+                            HStack {
+                                Label(String(localized: "experts.manageTemplates"), systemImage: "doc.text")
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }.frame(minHeight: 40).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("experts.templates.manage")
+                    }
+                    Section(NSLocalizedString("experts.section.tools", value: "工具套件与 Subagent", comment: "Tools and subagent section")) {
+                        toolSuitePickerControl
+                        Toggle(isOn: $configuration.subagentCallable) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(NSLocalizedString("experts.subagent.toggle", value: "允许作为 Subagent 直接调用", comment: "Callable as subagent toggle"))
+                                    .font(.subheadline.weight(.medium))
+                                Text(NSLocalizedString("experts.subagent.caption", value: "主助手可在复杂任务中直接委派此专家并继承其提示词与工具套件。", comment: "Callable as subagent caption"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .accessibilityIdentifier("experts.subagent.callable")
+                    }
+                    Section {
+                        editorActionButtons
+                    }
+                }
+                .listRowBackground(DesignTokens.surfaceColor)
+                .listRowSeparatorTint(DesignTokens.borderColor)
+            }
+            .nolaGroupedSurface()
+            .scrollDismissesKeyboard(.immediately)
+            .navigationTitle(String(localized: editing == nil ? "room.create_agent" : "experts.edit.title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.cancel) { requestEditorAction(.close) }
+                        .accessibilityIdentifier("experts.editor.cancel")
+                }
+                if focusedField != nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(L10n.done) { focusedField = nil }
+                            .accessibilityIdentifier("experts.keyboard.done")
+                    }
+                }
+            }
+            .sheet(isPresented: $showingTemplateLibrary, onDismiss: {
+                perform { try container.promptTemplates?.reloadFromPersistence() }
+            }) {
+                NavigationStack {
+                    PromptTemplatesView()
+                        .toolbar { ToolbarItem(placement: .cancellationAction) {
+                            Button(L10n.done) { showingTemplateLibrary = false }
+                                .accessibilityIdentifier("experts.templates.done")
+                        } }
+                }.environmentObject(container)
+            }
+            .onChange(of: configuration.modelID) { _, _ in
+                refreshReasoningEfforts()
+            }
+            .interactiveDismissDisabled(editorIsDirty)
+            .alert(NSLocalizedString("common.discard_changes", value: "Discard Changes?", comment: "Discard expert edit"),
+                isPresented: $showDiscardConfirmation) {
+                Button(NSLocalizedString("common.discard", value: "Discard", comment: "Discard expert edit"), role: .destructive) {
+                    if let action = pendingEditorAction { performEditorAction(action) }
+                    pendingEditorAction = nil
+                }.accessibilityIdentifier("experts.discard")
+                Button(L10n.cancel, role: .cancel) { pendingEditorAction = nil }.accessibilityIdentifier("experts.keepEditing")
             }
         }
     }
 
-    private var expertEditorSection: some View {
-        Section(String(localized: editing == nil ? "room.create_agent" : "experts.edit.title")) {
-            identityFields
-            modelPicker
-            if let editing, configuration.hasSelectedModelOverride(in: editing.defaults),
-               !removedModelOverrides.contains(configuration.modelID) {
-                Button("experts.useModelDefaults") { removedModelOverrides.insert(configuration.modelID) }
-                    .accessibilityIdentifier("experts.model.restoreDefaults")
+    private var liveIdentityPreviewCard: some View {
+        let previewName = agentName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle = previewName.isEmpty
+            ? NSLocalizedString("experts.preview.untitled", value: "新专家", comment: "Untitled expert preview")
+            : previewName
+        let initial = String(displayTitle.prefix(1)).uppercased()
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
+                Text(initial)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 48, height: 48)
+                    .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+                    )
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(displayTitle)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(agentDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                         ? (selectedRole?.localizedDescription(locale: locale)
+                            ?? NSLocalizedString("experts.preview.placeholder_desc", value: "将在群聊与对话中以专属身份气泡回复", comment: "Preview description"))
+                         : agentDescription)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
-            reasoningControl
-            templateControl
-            selectedRoleDetails
-            editorActionButtons
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                    .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+            )
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(NSLocalizedString("experts.bubble_color.title", value: "气泡主题色", comment: "Bubble tint color picker"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    ForEach(AppleExpertBubbleColor.allCases) { swatch in
+                        let isSelected = draftBubbleColor == swatch
+                        Button {
+                            draftBubbleColor = swatch
+                        } label: {
+                            Circle()
+                                .fill(swatch.fill(colorScheme))
+                                .frame(width: 28, height: 28)
+                                .overlay(
+                                    Circle()
+                                        .stroke(isSelected ? DesignTokens.actionColor : DesignTokens.borderColor, lineWidth: isSelected ? 2 : 0.75)
+                                )
+                                .overlay {
+                                    if isSelected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(DesignTokens.actionColor)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(LocalizedStringKey(swatch.localizationKey)))
+                        .accessibilityIdentifier("experts.color." + swatch.rawValue)
+                    }
+                }
+            }
         }
+        .padding(.vertical, 4)
+    }
+
+    private var quickRoleChipsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(roles, id: \.id) { (role: AppleExpertRoleTemplate) in
+                    let isSelected = configuration.templateID.caseInsensitiveCompare(role.id) == .orderedSame
+                    Button {
+                        templateSelection.wrappedValue = role.id
+                    } label: {
+                        Text(role.localizedName(locale: locale))
+                            .font(.caption.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? DesignTokens.onActionColor : DesignTokens.contentColor)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(
+                                isSelected ? DesignTokens.actionColor : DesignTokens.rowFillColor,
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule()
+                                    .stroke(isSelected ? Color.clear : DesignTokens.borderColor, lineWidth: 0.75)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func openEditor(for agent: IOSPersistentAgent?) {
+        perform {
+            try installEditor(agent)
+            isShowingEditor = true
+        }
+    }
+
+    private func openEditor(fromRole role: AppleExpertRoleTemplate, suggestedColor: AppleExpertBubbleColor) {
+        perform {
+            try installEditor(nil)
+            configuration.templateID = role.id
+            configuration.systemPrompt = role.prompt
+            configuration.allowedTools = role.toolPack.tools
+            configuration.subagentCallable = true
+            agentName = role.localizedName(locale: locale)
+            agentDescription = role.localizedDescription(locale: locale)
+            draftBubbleColor = suggestedColor
+            initialBubbleColor = suggestedColor
+            isShowingEditor = true
+        }
+    }
+
+    private var editablePromptControl: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(NSLocalizedString("experts.prompt.title", value: "系统提示词（可自由编辑）", comment: "Editable system prompt title"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let role = selectedRole, configuration.systemPrompt != role.prompt {
+                    Button(NSLocalizedString("experts.prompt.reset_template", value: "恢复模板", comment: "Reset prompt to template")) {
+                        configuration.systemPrompt = role.prompt
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(DesignTokens.actionColor)
+                }
+            }
+            ZStack(alignment: .topLeading) {
+                if configuration.systemPrompt.isEmpty {
+                    Text(NSLocalizedString("experts.prompt.placeholder", value: "输入专家人设、工作规范、输出要求，或点上方角色芯片一键填入后再微调…", comment: "Editable prompt placeholder"))
+                        .font(.callout)
+                        .foregroundStyle(.tertiary)
+                        .padding(.top, 8)
+                        .padding(.leading, 4)
+                }
+                TextEditor(text: $configuration.systemPrompt)
+                    .font(.callout)
+                    .frame(minHeight: 112, maxHeight: 220)
+                    .scrollContentBackground(.hidden)
+                    .accessibilityIdentifier("experts.prompt")
+            }
+            .padding(8)
+            .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                    .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+            )
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var toolSuitePickerControl: some View {
+        let extras = (selectedRole?.toolPack.tools ?? []) + configuration.allowedTools
+        let options = AppleExpertToolCatalog.mergedOptions(including: extras)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(configuration.allowedTools.isEmpty
+                     ? NSLocalizedString("experts.tools.all_default", value: "当前：全部默认工具", comment: "All default tools")
+                     : String(format: NSLocalizedString("experts.tools.selected_count", value: "已选 %d 项工具", comment: "Selected tools count"), configuration.allowedTools.count))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !configuration.allowedTools.isEmpty {
+                    Button(NSLocalizedString("experts.tools.use_all", value: "恢复全部默认", comment: "Reset to all default tools")) {
+                        configuration.allowedTools = []
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(DesignTokens.actionColor)
+                } else if let role = selectedRole, !role.toolPack.tools.isEmpty {
+                    Button(NSLocalizedString("experts.tools.apply_role", value: "载入模板工具", comment: "Load template tools")) {
+                        configuration.allowedTools = role.toolPack.tools
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(DesignTokens.actionColor)
+                }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), alignment: .leading)], alignment: .leading, spacing: 8) {
+                ForEach(options) { item in
+                    let isSelected = configuration.allowedTools.contains(item.id)
+                    Button {
+                        configuration.toggleTool(item.id)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : item.systemImage)
+                                .font(.caption2.weight(.semibold))
+                            Text(item.displayName())
+                                .font(.caption.weight(isSelected ? .semibold : .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isSelected ? DesignTokens.onActionColor : DesignTokens.contentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            isSelected ? DesignTokens.actionColor : DesignTokens.rowFillColor,
+                            in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
+                                .stroke(isSelected ? Color.clear : DesignTokens.borderColor, lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("experts.tool." + item.id)
+                }
+            }
+            Text(NSLocalizedString("experts.tools.hint", value: "未勾选任何项时自动继承全部可用工具；勾选后该专家作为 Subagent 调用时仅开放所选工具套件。", comment: "Tool suite hint"))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
     }
 
     @ViewBuilder
@@ -220,6 +794,8 @@ struct IOSAgentRoomsView: View {
             guard let role = selectedRole else { return }
             if agentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { agentName = role.localizedName(locale: locale) }
             if agentDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { agentDescription = role.localizedDescription(locale: locale) }
+            configuration.systemPrompt = role.prompt
+            configuration.allowedTools = role.toolPack.tools
         })
     }
 
@@ -257,12 +833,6 @@ struct IOSAgentRoomsView: View {
 
     @ViewBuilder
     private var editorActionButtons: some View {
-        Button { showingTemplateLibrary = true } label: {
-            HStack {
-                Text(String(localized: "experts.manageTemplates"))
-                Spacer()
-            }.frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier("experts.templates.manage")
         Button { saveAgentAsync() } label: {
             Group {
                 if editing == nil { Text(String(localized: "room.create_agent")) }
@@ -363,7 +933,7 @@ struct IOSAgentRoomsView: View {
         case .edit(let agent):
             perform { try installEditor(agent) }
         case .close:
-            dismiss()
+            isShowingEditor = false
         case .archive:
             guard let editing else { return }
             let service = self.service
@@ -397,6 +967,9 @@ struct IOSAgentRoomsView: View {
         removedModelOverrides = []
         agentName = agent?.name ?? ""
         agentDescription = agent?.description ?? ""
+        let color = agent.map { AppleExpertAppearance.selected(appearanceData, agentID: $0.id) } ?? .blue
+        draftBubbleColor = color
+        initialBubbleColor = color
         refreshReasoningEfforts()
     }
 
@@ -457,7 +1030,14 @@ struct IOSAgentRoomsView: View {
                         ).agents
                     }.value
                     agents = updated
-                    try installEditor(editingSnapshot.flatMap { target in updated.first { $0.id == target.id } })
+                    let savedAgent = editingSnapshot.flatMap { target in updated.first { $0.id == target.id } }
+                        ?? updated.last { $0.name == trimmedName }
+                    if let savedAgent,
+                       let nextAppearance = AppleExpertAppearance.saving(draftBubbleColor, agentID: savedAgent.id, in: appearanceData) {
+                        appearanceData = nextAppearance
+                    }
+                    try installEditor(savedAgent)
+                    isShowingEditor = false
                     error = nil
                 } catch {
                     self.error = error.localizedDescription

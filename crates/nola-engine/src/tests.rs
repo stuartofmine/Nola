@@ -2089,6 +2089,12 @@ fn subagents_parallel_wait_worktree_watchdog_reconcile_inbox_and_tool_factory() 
                 ended_at_ms: None,
                 worktree_path: None,
                 branch: None,
+                parent_session_id: None,
+                parent_task_id: None,
+                prompt_summary: None,
+                model: None,
+                active_tool: None,
+                last_event_summary: None,
             },
         )
         .unwrap();
@@ -4036,4 +4042,122 @@ fn real_scenario_delegate_expert_and_list_experts_through_agent_engine() {
 
     assert!(res.final_text.contains("极致") || res.final_text.contains("核心体验"));
     assert_eq!(caller.child_system_prompts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn spawn_agent_and_delegate_expert_inherit_editable_prompt_and_tool_suite_and_filter_non_callable() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    store
+        .put_module_record(
+            "expert_peer",
+            "exp-callable",
+            &json!({
+                "id": "exp-callable",
+                "name": "Web Researcher",
+                "role": "researcher",
+                "description": "Searches public web sources",
+                "system_prompt": "Always cite primary web URLs.",
+                "allowed_tools": ["read_file", "grep"],
+                "availability": "active",
+                "defaults": { "subagentCallable": true },
+                "updated_at_ms": 100
+            }),
+        )
+        .unwrap();
+    store
+        .put_module_record(
+            "expert_peer",
+            "exp-muted",
+            &json!({
+                "id": "exp-muted",
+                "name": "Private Draft",
+                "role": "writer",
+                "description": "Opted out of subagent calls",
+                "system_prompt": "Draft only.",
+                "allowed_tools": [],
+                "availability": "active",
+                "defaults": { "subagentCallable": false },
+                "updated_at_ms": 101
+            }),
+        )
+        .unwrap();
+
+    struct RecordingCaller {
+        captured_prompts: Mutex<Vec<String>>,
+        captured_tool_names: Mutex<Vec<Vec<String>>>,
+    }
+    impl ModelCaller for RecordingCaller {
+        fn call(
+            &self,
+            _route: &ModelRouteConfig,
+            req: &StructuredModelRequest,
+            _stream: bool,
+            _on_delta: &mut dyn FnMut(ModelStreamDelta),
+        ) -> Result<NormalizedModelResponse, LlmError> {
+            let sys_joined: String = req
+                .frozen_system_prefix
+                .iter()
+                .map(|b| b.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.captured_prompts.lock().unwrap().push(sys_joined);
+            self.captured_tool_names.lock().unwrap().push(
+                req.prefix_stable_tools.iter().map(|t| t.name.clone()).collect(),
+            );
+            Ok(NormalizedModelResponse {
+                response_id: Some("exp_res".into()),
+                response_model: Some("mock".into()),
+                content: "Verified result from Web Researcher.".into(),
+                reasoning: None,
+                tool_calls: vec![],
+                stop_reason: ModelStopReason::Stop,
+                usage: TokenUsage::default(),
+                continuation: None,
+            })
+        }
+    }
+
+    let caller = Arc::new(RecordingCaller {
+        captured_prompts: Mutex::new(Vec::new()),
+        captured_tool_names: Mutex::new(Vec::new()),
+    });
+    let mgr = Arc::new(crate::SubagentManager::new(store, caller.clone()));
+    mgr.configure_parent(mock_route(ModelProtocol::OpenAiChat), EffectivePolicy::default());
+    let mut reg = ToolRegistry::with_builtin_tools();
+    crate::register_subagent_tools(&mgr, &mut reg);
+    let ctx = ToolContext::new(dir.path());
+
+    // 1. list_experts returns ONLY active + subagentCallable experts with their allowed_tools.
+    let listed = reg.get("list_experts").unwrap().execute(&ctx, json!({}));
+    assert!(!listed.is_error);
+    let listed_val = match &listed.payload {
+        nola_types::ToolModelPayload::Structured { model_data, .. } => model_data.clone(),
+        _ => panic!("expected structured payload"),
+    };
+    let experts = listed_val["experts"].as_array().unwrap();
+    assert_eq!(experts.len(), 1);
+    assert_eq!(experts[0]["name"], "Web Researcher");
+    assert_eq!(experts[0]["allowed_tools"], json!(["read_file", "grep"]));
+
+    // 2. spawn_agent(expert=...) directly invokes the saved expert with its prompt & scoped tool suite.
+    let spawned = reg.get("spawn_agent").unwrap().execute(
+        &ctx,
+        json!({ "expert": "Web Researcher", "prompt": "Check release notes" }),
+    );
+    assert!(!spawned.is_error, "spawn_agent(expert=...) failed: {:?}", spawned.payload);
+    let prompts = caller.captured_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("Always cite primary web URLs."));
+    let tools = caller.captured_tool_names.lock().unwrap();
+    assert!(tools[0].iter().all(|name| name == "read_file" || name == "grep"));
+    drop(prompts);
+    drop(tools);
+
+    // 3. Opted-out expert is cleanly rejected by delegate_expert & spawn_agent(expert=...).
+    let blocked = reg.get("delegate_expert").unwrap().execute(
+        &ctx,
+        json!({ "expert_id": "exp-muted", "task": "Write draft" }),
+    );
+    assert!(blocked.is_error);
 }

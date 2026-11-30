@@ -191,8 +191,8 @@
 
 <style>
     .mobile-brand-bar { display: none; }
-    .workspace-content:has(.loading-detail, :global(.information-back), :global(.settings-back)) .mobile-brand-bar { display:none; }
     @media(max-width:760px) {
+        .workspace-content:has(.loading-detail, :global(.information-back), :global(.settings-back)) .mobile-brand-bar { display:none; }
         .mobile-brand-bar { display:flex; align-items:center; justify-content:space-between; padding:calc(20px + env(safe-area-inset-top)) 20px 12px; min-height:80px; }
         .mobile-brand-bar a { display:flex; align-items:center; gap:14px; color:var(--content); }
         .mobile-brand-bar strong { font-size:22px; font-weight:600; letter-spacing:-.5px; }

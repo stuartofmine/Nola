@@ -119,21 +119,56 @@ final class MacAttachmentPasteTextView: NSTextView {
 /// reenter its enclosing SwiftUI layout while a proposal is being evaluated.
 @MainActor
 enum MacComposerTextMeasurement {
-    static func size(for textView: NSTextView, width: CGFloat, maxHeight: CGFloat = 132) -> CGSize {
-        let storage = NSTextStorage(attributedString: textView.attributedString())
+    private struct CacheKey: Equatable {
+        let text: String
+        let width: Int
+        let maxHeight: Int
+        let insetHeight: Int
+        let lineFragmentPadding: Int
+        let fontSize: Int
+    }
+
+    private static let sharedStorage = NSTextStorage()
+    private static let sharedManager: NSLayoutManager = {
         let manager = NSLayoutManager()
-        let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
-        container.lineFragmentPadding = textView.textContainer?.lineFragmentPadding ?? 0
-        storage.addLayoutManager(manager)
-        manager.addTextContainer(container)
-        manager.ensureLayout(for: container)
+        sharedStorage.addLayoutManager(manager)
+        manager.addTextContainer(sharedContainer)
+        return manager
+    }()
+    private static let sharedContainer = NSTextContainer(size: NSSize(width: CGFloat(400), height: CGFloat.greatestFiniteMagnitude))
+    private static var lastKey: CacheKey?
+    private static var lastSize: CGSize = .zero
+
+    static func size(for textView: NSTextView, width: CGFloat, maxHeight: CGFloat = 132) -> CGSize {
+        let padding = textView.textContainer?.lineFragmentPadding ?? 0
+        let font = textView.font ?? NSFont.systemFont(ofSize: 16)
         let insets = textView.textContainerInset.height * 2
+        let key = CacheKey(
+            text: textView.string,
+            width: Int(width.rounded()),
+            maxHeight: Int(maxHeight.rounded()),
+            insetHeight: Int(insets.rounded()),
+            lineFragmentPadding: Int(padding.rounded()),
+            fontSize: Int((font.pointSize * 10).rounded())
+        )
+        if let lastKey, lastKey == key {
+            return lastSize
+        }
+
+        let manager = sharedManager
+        sharedContainer.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        sharedContainer.lineFragmentPadding = padding
+        sharedStorage.setAttributedString(textView.attributedString())
+        manager.ensureLayout(for: sharedContainer)
         let lineHeight = max(
             textView.defaultParagraphStyle?.minimumLineHeight ?? 0,
-            manager.defaultLineHeight(for: textView.font ?? NSFont.systemFont(ofSize: 16))
+            manager.defaultLineHeight(for: font)
         )
-        let height = max(lineHeight, manager.usedRect(for: container).height) + insets
-        return CGSize(width: width, height: min(maxHeight, max(30, height)))
+        let height = max(lineHeight, manager.usedRect(for: sharedContainer).height) + insets
+        let measured = CGSize(width: width, height: min(maxHeight, max(30, height)))
+        lastKey = key
+        lastSize = measured
+        return measured
     }
 }
 

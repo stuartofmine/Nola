@@ -1508,18 +1508,21 @@ private struct MacCanonicalPartFlowView: View {
             }
             return true
         }
+        let flow = MacCanonicalPartFlow.segments(renderableParts)
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(MacCanonicalPartFlow.segments(renderableParts)) { segment in
+            ForEach(flow) { segment in
                 if segment.kind == .process {
                     let states = MacCanonicalPartFlow.states(segment.parts)
+                    let isTrailingLive = isStreaming && flow.last?.id == segment.id
+                    let delivery = isTrailingLive ? MacCanonicalPartFlow.delivery(states) : nil
                     MacJournalProcessView(partIDs: segment.parts.map(\.partID),
-                        delivery: MacCanonicalPartFlow.delivery(states),
-                        requiresAttention: states.contains(.waitingForPermission) || states.contains(.waitingForInput),
+                        delivery: delivery,
+                        requiresAttention: delivery == .running && (states.contains(.waitingForPermission) || states.contains(.waitingForInput)),
                         toolCount: segment.parts.filter { if case .tool = $0 { true } else { false } }.count,
                         attentionState: states.contains(.waitingForPermission) ? "waiting_for_permission"
                             : states.contains(.waitingForInput) ? "waiting_for_input" : nil,
                         reasoningOnly: !segment.parts.contains { if case .tool = $0 { true } else { false } },
-                        currentActivityTitle: isStreaming ? MacCanonicalPartFlow.currentActivityTitle(segment.parts) : nil) {
+                        currentActivityTitle: delivery == .running ? MacCanonicalPartFlow.currentActivityTitle(segment.parts) : nil) {
                             ForEach(segment.parts, id: \.partID) { part in partView(part) }
                         }
                 } else {

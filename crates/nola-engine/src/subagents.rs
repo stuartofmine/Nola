@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use crate::catalog::ForceToolSet;
 use crate::hooks::HookRunner;
-use crate::loop_runner::{AgentEngine, AgentRunConfig, ModelCaller};
+use crate::loop_runner::{AgentEngine, AgentEvent, AgentRunConfig, ModelCaller};
 use crate::policy::EffectivePolicy;
 
 const MAX_CONCURRENT_SUBAGENTS: usize = 8;
@@ -34,6 +34,10 @@ const DEFAULT_SUBAGENT_TIMEOUT_SECS: u64 = 600;
 /// Optional factory creating a child subagent's `ToolRegistry` for its workspace
 /// (enabling full inheritance of MCP, memory, and module tools).
 pub type SubagentToolFactory = Arc<dyn Fn(&Path) -> ToolRegistry + Send + Sync>;
+
+/// Optional live observer invoked whenever a subagent spawns, advances a tool step,
+/// requests cancellation, or reaches a terminal status.
+pub type SubagentObserver = Arc<dyn Fn(SubagentTaskSnapshot) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,6 +73,18 @@ pub struct SubagentTaskSnapshot {
     pub worktree_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event_summary: Option<String>,
 }
 
 /// Optional extended options for spawning a subagent.
@@ -100,6 +116,7 @@ pub struct SubagentManager {
     parent_cancel: Mutex<Option<Arc<AtomicBool>>>,
     parent_inbox: Mutex<Option<Arc<Mutex<Vec<String>>>>>,
     tool_factory: Mutex<Option<SubagentToolFactory>>,
+    observer: Mutex<Option<SubagentObserver>>,
     tasks: Mutex<BTreeMap<String, Arc<SubagentEntry>>>,
     completion_signal: Arc<(Mutex<u64>, Condvar)>,
 }
@@ -115,6 +132,7 @@ impl SubagentManager {
             parent_cancel: Mutex::new(None),
             parent_inbox: Mutex::new(None),
             tool_factory: Mutex::new(None),
+            observer: Mutex::new(None),
             tasks: Mutex::new(BTreeMap::new()),
             completion_signal: Arc::new((Mutex::new(0), Condvar::new())),
         }
@@ -147,6 +165,18 @@ impl SubagentManager {
     /// Replace or clear the child tool registry factory on a shared `SubagentManager`.
     pub fn set_tool_factory(&self, factory: Option<SubagentToolFactory>) {
         *self.tool_factory.lock().unwrap() = factory;
+    }
+
+    /// Attach or clear a live observer receiving `SubagentTaskSnapshot` updates on spawn,
+    /// tool/step progress, cancellation, and completion.
+    pub fn set_observer(&self, observer: Option<SubagentObserver>) {
+        *self.observer.lock().unwrap() = observer;
+    }
+
+    fn emit_observer_snapshot(&self, snap: &SubagentTaskSnapshot) {
+        if let Some(obs) = self.observer.lock().unwrap().clone() {
+            obs(snap.clone());
+        }
     }
 
     /// Bind active parent route & policy before spawning child agents.
@@ -310,6 +340,31 @@ impl SubagentManager {
         let cancel = Arc::new(AtomicBool::new(false));
         let timed_out = Arc::new(AtomicBool::new(false));
         let inbox = Arc::new(Mutex::new(Vec::new()));
+        let parent_session_id = if ctx.session_id.trim().is_empty() {
+            None
+        } else {
+            Some(ctx.session_id.clone())
+        };
+        let parent_task_id = parent_session_id
+            .as_deref()
+            .and_then(|sid| sid.strip_prefix("sub_"))
+            .filter(|id| id.starts_with("task_"))
+            .map(ToOwned::to_owned);
+        let prompt_summary = {
+            let compact: String = task_prompt
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if compact.is_empty() {
+                None
+            } else {
+                let mut truncated: String = compact.chars().take(140).collect();
+                if compact.chars().count() > 140 {
+                    truncated.push('…');
+                }
+                Some(truncated)
+            }
+        };
         let initial_snap = SubagentTaskSnapshot {
             task_id: task_id.clone(),
             role: role.clone(),
@@ -323,10 +378,18 @@ impl SubagentManager {
             ended_at_ms: None,
             worktree_path: worktree_path.as_ref().map(|p| p.display().to_string()),
             branch: branch.clone(),
+            parent_session_id,
+            parent_task_id,
+            prompt_summary,
+            model: Some(route.model.clone()),
+            active_tool: None,
+            last_event_summary: Some("Starting".into()),
         };
         let _ = self
             .store
             .put_module_record("durable_task", &task_id, &initial_snap);
+        self.emit_observer_snapshot(&initial_snap);
+        let live_observer = self.observer.lock().unwrap().clone();
         let entry = Arc::new(SubagentEntry {
             snapshot: Mutex::new(initial_snap),
             cancel: Arc::clone(&cancel),
@@ -422,6 +485,7 @@ impl SubagentManager {
         let notify_parent_inbox = if background { parent_inbox } else { None };
         let allowed_tools = options.allowed_tools;
         let run_child = move || {
+            let done_observer = live_observer.clone();
             let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                 let mut reg = match &tool_factory {
                     Some(factory) => factory(&child_ctx.workspace_root),
@@ -478,43 +542,101 @@ impl SubagentManager {
                 };
                 let parent_c = parent_cancel.clone();
                 let child_c = Arc::clone(&cancel);
-                let run_res = engine.run(&child_ctx, &task_prompt, cfg, |_| {
+                let ev_entry = Arc::clone(&child_entry);
+                let ev_observer = live_observer.clone();
+                let run_res = engine.run(&child_ctx, &task_prompt, cfg, |event| {
                     if parent_c.as_ref().is_some_and(|p| p.load(Ordering::Relaxed)) {
                         child_c.store(true, Ordering::SeqCst);
+                    }
+                    let mut updated_snap: Option<SubagentTaskSnapshot> = None;
+                    match event {
+                        AgentEvent::SessionStarted { model, .. } => {
+                            if let Ok(mut snap) = ev_entry.snapshot.lock() {
+                                if !model.is_empty() {
+                                    snap.model = Some(model);
+                                }
+                                snap.last_event_summary = Some("Thinking".into());
+                                updated_snap = Some(snap.clone());
+                            }
+                        }
+                        AgentEvent::ToolStarted { name, .. } => {
+                            if let Ok(mut snap) = ev_entry.snapshot.lock() {
+                                snap.steps = snap.steps.saturating_add(1);
+                                snap.active_tool = Some(name.clone());
+                                snap.last_event_summary = Some(format!("Running {name}"));
+                                updated_snap = Some(snap.clone());
+                            }
+                        }
+                        AgentEvent::ToolFinished {
+                            name,
+                            is_error,
+                            summary,
+                            ..
+                        } => {
+                            if let Ok(mut snap) = ev_entry.snapshot.lock() {
+                                snap.active_tool = None;
+                                let brief: String = summary
+                                    .split_whitespace()
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                                    .chars()
+                                    .take(72)
+                                    .collect();
+                                let mark = if is_error { "✗" } else { "✓" };
+                                snap.last_event_summary = Some(if brief.is_empty() {
+                                    format!("{mark} {name}")
+                                } else {
+                                    format!("{mark} {name}: {brief}")
+                                });
+                                updated_snap = Some(snap.clone());
+                            }
+                        }
+                        _ => {}
+                    }
+                    if let (Some(obs), Some(snap)) = (ev_observer.as_ref(), updated_snap) {
+                        obs(snap);
                     }
                 });
                 let final_snap = match run_res {
                     Ok(res) => {
                         let mut snap = child_entry.snapshot.lock().unwrap();
                         snap.output = res.final_text;
-                        snap.steps = res.steps;
+                        snap.steps = res.steps.max(snap.steps);
+                        snap.active_tool = None;
                         snap.cancelling = false;
                         if timed_out.load(Ordering::SeqCst) {
                             snap.status = TaskStatus::Failed;
                             snap.error = Some(format!(
                                 "subagent exceeded stall watchdog timeout ({timeout_secs}s)"
                             ));
+                            snap.last_event_summary = Some("Timed out".into());
                         } else if res.cancelled || cancel.load(Ordering::SeqCst) {
                             snap.status = TaskStatus::Stopped;
+                            snap.last_event_summary = Some("Stopped".into());
                         } else {
                             snap.status = TaskStatus::Completed;
+                            snap.last_event_summary = Some("Completed".into());
                         }
                         snap.ended_at_ms.get_or_insert_with(now_ms);
                         snap.clone()
                     }
                     Err(e) => {
                         let mut snap = child_entry.snapshot.lock().unwrap();
+                        snap.active_tool = None;
                         snap.cancelling = false;
                         if timed_out.load(Ordering::SeqCst) {
                             snap.status = TaskStatus::Failed;
                             snap.error = Some(format!(
                                 "subagent exceeded stall watchdog timeout ({timeout_secs}s)"
                             ));
+                            snap.last_event_summary = Some("Timed out".into());
                         } else if cancel.load(Ordering::SeqCst) {
                             snap.status = TaskStatus::Stopped;
+                            snap.last_event_summary = Some("Stopped".into());
                         } else {
                             snap.error = Some(e.to_string());
                             snap.status = TaskStatus::Failed;
+                            snap.last_event_summary = Some("Failed".into());
                         }
                         snap.ended_at_ms.get_or_insert_with(now_ms);
                         snap.clone()
@@ -548,6 +670,10 @@ impl SubagentManager {
                     snap_clone
                 }
             };
+
+            if let Some(ref obs) = done_observer {
+                obs(completed_snap.clone());
+            }
 
             if let Some(ref p_inbox) = notify_parent_inbox {
                 let preview: String = completed_snap.output.chars().take(400).collect();
@@ -597,7 +723,13 @@ impl SubagentManager {
         for (id, entry) in self.tasks.lock().unwrap().iter() {
             by_id.insert(id.clone(), entry.snapshot.lock().unwrap().clone());
         }
-        by_id.into_values().collect()
+        let mut items: Vec<SubagentTaskSnapshot> = by_id.into_values().collect();
+        items.sort_by(|a, b| {
+            a.started_at_ms
+                .cmp(&b.started_at_ms)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        items
     }
 
     pub fn read(&self, task_id: &str) -> Result<SubagentTaskSnapshot, String> {
@@ -684,6 +816,12 @@ impl SubagentManager {
                             ended_at_ms: Some(now_ms()),
                             worktree_path: None,
                             branch: None,
+                            parent_session_id: None,
+                            parent_task_id: None,
+                            prompt_summary: None,
+                            model: None,
+                            active_tool: None,
+                            last_event_summary: None,
                         }),
                 })
                 .collect();
@@ -710,14 +848,21 @@ impl SubagentManager {
             .cloned()
             .ok_or_else(|| format!("unknown task '{task_id}'"))?;
         entry.cancel.store(true, Ordering::SeqCst);
-        {
+        let cancelling_snap = {
             let mut snap = entry.snapshot.lock().unwrap();
             if snap.status == TaskStatus::Running && snap.ended_at_ms.is_none() {
                 snap.cancelling = true;
+                snap.last_event_summary = Some("Stopping…".into());
                 let _ = self
                     .store
                     .put_module_record("durable_task", task_id, &*snap);
+                Some(snap.clone())
+            } else {
+                None
             }
+        };
+        if let Some(ref snap) = cancelling_snap {
+            self.emit_observer_snapshot(snap);
         }
         // Wait briefly (up to 300ms) on the Condvar for the worker thread to observe cancellation
         // and seal TaskStatus::Stopped without prematurely overwriting status while still running.
@@ -843,6 +988,96 @@ pub fn register_subagent_tools(mgr: &Arc<SubagentManager>, registry: &mut ToolRe
     }));
 }
 
+fn is_callable_expert_record(v: &Value) -> bool {
+    let avail_ok = v
+        .get("availability")
+        .and_then(|a| a.as_str())
+        .is_none_or(|a| {
+            !a.eq_ignore_ascii_case("disabled") && !a.eq_ignore_ascii_case("archived")
+        });
+    let callable_ok = v
+        .pointer("/defaults/subagentCallable")
+        .or_else(|| v.get("subagent_callable"))
+        .and_then(|b| b.as_bool())
+        .unwrap_or(true);
+    avail_ok && callable_ok
+}
+
+fn resolve_effective_expert_prompt(expert: &ExpertPeer, raw: &Value) -> String {
+    let from_defaults = raw
+        .pointer("/defaults/systemPrompt")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let description = raw
+        .get("description")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if !expert.system_prompt.trim().is_empty() {
+        expert.system_prompt.clone()
+    } else if let Some(dp) = from_defaults {
+        dp.to_string()
+    } else if !description.is_empty() {
+        format!(
+            "You are the saved Nola expert persona '{}' (role: {}).\nResponsibilities & persona:\n{}\nRespond directly in this expert's voice and area of expertise.",
+            expert.name, expert.role, description
+        )
+    } else {
+        format!(
+            "You are the saved Nola expert persona '{}' (role: {}).\nRespond directly, helpfully, and authentically from the perspective and expertise of '{}'.",
+            expert.name, expert.role, expert.name
+        )
+    }
+}
+
+fn resolve_effective_expert_tools(expert: &ExpertPeer, raw: &Value) -> Option<Vec<String>> {
+    if !expert.allowed_tools.is_empty() {
+        return Some(expert.allowed_tools.clone());
+    }
+    let from_defaults: Vec<String> = raw
+        .pointer("/defaults/allowedTools")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if from_defaults.is_empty() {
+        None
+    } else {
+        Some(from_defaults)
+    }
+}
+
+fn find_callable_expert(store: &Store, target: &str) -> Result<Option<(ExpertPeer, Value)>, String> {
+    let normalized = target.trim().trim_start_matches('@');
+    if normalized.is_empty() {
+        return Ok(None);
+    }
+    let raw_records = store
+        .list_module_records::<Value>("expert_peer")
+        .unwrap_or_default();
+    let found_raw = raw_records.iter().find(|v| {
+        let ename = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
+        let eid = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+        ename.eq_ignore_ascii_case(normalized) || ename == normalized || eid == normalized
+    });
+    let Some(raw) = found_raw else {
+        return Ok(None);
+    };
+    if !is_callable_expert_record(raw) {
+        let ename = raw.get("name").and_then(|v| v.as_str()).unwrap_or(normalized);
+        return Err(format!(
+            "expert '{ename}' is archived, disabled, or opted out of subagent delegation"
+        ));
+    }
+    let expert = serde_json::from_value::<ExpertPeer>(raw.clone())
+        .map_err(|_| format!("expert peer '{normalized}' record is malformed"))?;
+    Ok(Some((expert, raw.clone())))
+}
+
 struct SpawnAgentTool {
     mgr: Arc<SubagentManager>,
 }
@@ -852,19 +1087,21 @@ impl ToolHandler for SpawnAgentTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "spawn_agent".into(),
-                description: "Spawn a real child subagent (foreground or background=true) to execute an independent subtask, optionally inside an isolated git worktree.".into(),
+                description: "Spawn a real child subagent (foreground or background=true) to execute an independent subtask, optionally targeting a saved Expert persona (inheriting its editable prompt, tool suite, and model) or running inside an isolated git worktree.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "role": { "type": "string", "description": "Subagent role (e.g. 'Code Researcher', 'Test Fixer')" },
+                        "expert": { "type": "string", "description": "Optional saved Expert name or ID to invoke directly as this subagent (inherits its system prompt, tool suite, and model)" },
+                        "role": { "type": "string", "description": "Subagent role (e.g. 'Code Researcher', 'Test Fixer'); optional when 'expert' is provided" },
                         "prompt": { "type": "string", "description": "Actionable task instructions" },
-                        "system_prompt": { "type": "string", "description": "Optional custom system instructions" },
+                        "system_prompt": { "type": "string", "description": "Optional custom system instructions (overrides saved expert prompt if provided)" },
+                        "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit tool allowlist for this subagent" },
                         "background": { "type": "boolean", "description": "Run asynchronously (default false)" },
                         "max_steps": { "type": "integer", "description": "Step cap (default 24)" },
                         "worktree": { "type": "boolean", "description": "Isolate execution in a dedicated git worktree (default false)" },
                         "timeout_secs": { "type": "integer", "description": "Watchdog timeout in seconds (default 600)" }
                     },
-                    "required": ["role", "prompt"]
+                    "required": ["prompt"]
                 }),
             },
             tier: ToolTier::Deferred,
@@ -874,17 +1111,84 @@ impl ToolHandler for SpawnAgentTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(role) = args.get("role").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'role'", None);
-        };
+        let explicit_expert = args
+            .get("expert")
+            .or_else(|| args.get("expert_id"))
+            .or_else(|| args.get("expert_name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let role_arg = args
+            .get("role")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if explicit_expert.is_none() && role_arg.is_none() {
+            return ToolExecutionResult::err_structured(
+                "missing_param",
+                "missing 'role' or 'expert'",
+                None,
+            );
+        }
         let Some(prompt) = args.get("prompt").and_then(|v| v.as_str()) else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'prompt'", None);
         };
-        let sys = args
+        let explicit_sys = args
             .get("system_prompt")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let explicit_tools: Option<Vec<String>> = args
+            .get("allowed_tools")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|list| !list.is_empty());
+
+        // Resolve a saved Expert either explicitly (`expert=...`) or implicitly when `role` matches a saved callable expert.
+        let resolved_expert = if let Some(target) = explicit_expert {
+            match find_callable_expert(&self.mgr.store, target) {
+                Ok(Some(pair)) => Some(pair),
+                Ok(None) => {
+                    return ToolExecutionResult::err_structured(
+                        "expert_not_found",
+                        format!("expert '{target}' not found"),
+                        None,
+                    );
+                }
+                Err(msg) => {
+                    return ToolExecutionResult::err_structured("expert_unavailable", msg, None);
+                }
+            }
+        } else if let Some(role_name) = role_arg {
+            find_callable_expert(&self.mgr.store, role_name).ok().flatten()
+        } else {
+            None
+        };
+
+        let (role, sys, model_override, allowed_tools) = if let Some((expert, raw)) = resolved_expert {
+            let eff_sys = explicit_sys.unwrap_or_else(|| resolve_effective_expert_prompt(&expert, &raw));
+            let eff_tools = explicit_tools.or_else(|| resolve_effective_expert_tools(&expert, &raw));
+            let eff_model = expert.model_override.or_else(|| {
+                raw.pointer("/defaults/modelSelectionID")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            });
+            (expert.name, eff_sys, eff_model, eff_tools)
+        } else {
+            (
+                role_arg.unwrap_or("Subagent").to_string(),
+                explicit_sys.unwrap_or_default(),
+                None,
+                explicit_tools,
+            )
+        };
         let bg = args
             .get("background")
             .and_then(|v| v.as_bool())
@@ -897,14 +1201,14 @@ impl ToolHandler for SpawnAgentTool {
         let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64());
         match self.mgr.spawn_with_full_options(
             ctx,
-            role.to_string(),
+            role,
             sys,
             prompt.to_string(),
             bg,
             max_steps,
             SubagentSpawnOptions {
-                model_override: None,
-                allowed_tools: None,
+                model_override,
+                allowed_tools,
                 worktree,
                 timeout_secs,
             },
@@ -927,7 +1231,7 @@ impl ToolHandler for ListExpertsTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "list_experts".into(),
-                description: "List all saved ExpertPeer personas stored in Nola (name, id, role, description, and whether a custom system prompt is configured).".into(),
+                description: "List all active, subagent-callable Expert personas stored in Nola (name, id, role, description, configured tool suite, and model override).".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {},
@@ -948,24 +1252,36 @@ impl ToolHandler for ListExpertsTool {
             .unwrap_or_default();
         let experts: Vec<Value> = raw_records
             .into_iter()
-            .filter(|v| {
-                v.get("availability")
-                    .and_then(|a| a.as_str())
-                    .is_none_or(|a| !a.eq_ignore_ascii_case("disabled"))
-            })
+            .filter(is_callable_expert_record)
             .map(|v| {
                 let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
                 let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
                 let role = v.get("role").and_then(|x| x.as_str()).unwrap_or("specialist");
                 let description = v.get("description").and_then(|x| x.as_str()).unwrap_or("");
-                let system_prompt = v.get("system_prompt").and_then(|x| x.as_str()).unwrap_or("");
+                let system_prompt = v
+                    .get("system_prompt")
+                    .or_else(|| v.pointer("/defaults/systemPrompt"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                let allowed_tools = v
+                    .get("allowed_tools")
+                    .and_then(|x| x.as_array())
+                    .filter(|arr| !arr.is_empty())
+                    .or_else(|| v.pointer("/defaults/allowedTools").and_then(|x| x.as_array()))
+                    .cloned()
+                    .unwrap_or_default();
                 json!({
                     "id": id,
                     "name": name,
                     "role": role,
                     "description": description,
                     "has_system_prompt": !system_prompt.trim().is_empty(),
-                    "model_override": v.get("model_override").cloned().unwrap_or(Value::Null),
+                    "allowed_tools": allowed_tools,
+                    "subagent_callable": true,
+                    "model_override": v.get("model_override")
+                        .or_else(|| v.pointer("/defaults/modelSelectionID"))
+                        .cloned()
+                        .unwrap_or(Value::Null),
                 })
             })
             .collect();
@@ -994,13 +1310,15 @@ impl ToolHandler for DelegateExpertTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "delegate_expert".into(),
-                description: "Delegate a task to a saved ExpertPeer persona stored in Nola, optionally in an isolated git worktree. Call list_experts first if you need to discover saved expert names.".into(),
+                description: "Invoke a saved Expert persona directly as a subagent with its configured system prompt, selected tool suite, and model override. Call list_experts first if you need to discover saved experts.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "expert_name": { "type": "string" },
-                        "prompt": { "type": "string" },
-                        "background": { "type": "boolean" },
+                        "expert_name": { "type": "string", "description": "Saved expert name or ID" },
+                        "expert_id": { "type": "string", "description": "Optional alias for expert_name (expert ID)" },
+                        "prompt": { "type": "string", "description": "Actionable subtask prompt for the expert" },
+                        "task": { "type": "string", "description": "Optional alias for prompt" },
+                        "background": { "type": "boolean", "description": "Run asynchronously (default false)" },
                         "worktree": { "type": "boolean", "description": "Isolate execution in a dedicated git worktree (default false)" },
                         "timeout_secs": { "type": "integer", "description": "Watchdog timeout in seconds (default 600)" }
                     },
@@ -1014,71 +1332,62 @@ impl ToolHandler for DelegateExpertTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(name) = args.get("expert_name").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'expert_name'", None);
-        };
-        let Some(prompt) = args.get("prompt").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'prompt'", None);
-        };
-        let raw_records = self
-            .mgr
-            .store
-            .list_module_records::<Value>("expert_peer")
-            .unwrap_or_default();
-        let normalized_target = name.trim().trim_start_matches('@');
-        let found_raw = raw_records.iter().find(|v| {
-            let ename = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
-            let eid = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
-            ename.eq_ignore_ascii_case(normalized_target)
-                || ename == normalized_target
-                || eid == normalized_target
-        });
-        let Some(raw) = found_raw else {
-            let available: Vec<&str> = raw_records
-                .iter()
-                .filter_map(|v| v.get("name").and_then(|x| x.as_str()))
-                .filter(|s| !s.is_empty())
-                .collect();
-            let detail = if available.is_empty() {
-                format!("expert peer '{name}' not found (no saved experts exist)")
-            } else {
-                format!(
-                    "expert peer '{name}' not found; available experts: {}",
-                    available.join(", ")
-                )
-            };
-            return ToolExecutionResult::err_structured("expert_not_found", detail, None);
-        };
-        let Ok(expert) = serde_json::from_value::<ExpertPeer>(raw.clone()) else {
-            return ToolExecutionResult::err_structured(
-                "expert_invalid",
-                format!("expert peer '{name}' record is malformed"),
-                None,
-            );
-        };
-        let description = raw
-            .get("description")
+        let Some(name) = args
+            .get("expert_name")
+            .or_else(|| args.get("expert_id"))
+            .or_else(|| args.get("expert"))
             .and_then(|v| v.as_str())
             .map(str::trim)
-            .unwrap_or("");
-        let effective_system_prompt = if !expert.system_prompt.trim().is_empty() {
-            expert.system_prompt.clone()
-        } else if !description.is_empty() {
-            format!(
-                "You are the saved Nola expert persona '{}' (role: {}).\nResponsibilities & persona:\n{}\nRespond directly in this expert's voice and area of expertise.",
-                expert.name, expert.role, description
-            )
-        } else {
-            format!(
-                "You are the saved Nola expert persona '{}' (role: {}).\nRespond directly, helpfully, and authentically from the perspective and expertise of '{}'.",
-                expert.name, expert.role, expert.name
-            )
+            .filter(|s| !s.is_empty())
+        else {
+            return ToolExecutionResult::err_structured("missing_param", "missing 'expert_name'", None);
         };
-        let allowed_tools = if expert.allowed_tools.is_empty() {
-            None
-        } else {
-            Some(expert.allowed_tools)
+        let Some(prompt) = args
+            .get("prompt")
+            .or_else(|| args.get("task"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return ToolExecutionResult::err_structured("missing_param", "missing 'prompt'", None);
         };
+        let (expert, raw) = match find_callable_expert(&self.mgr.store, name) {
+            Ok(Some(pair)) => pair,
+            Ok(None) => {
+                let raw_records = self
+                    .mgr
+                    .store
+                    .list_module_records::<Value>("expert_peer")
+                    .unwrap_or_default();
+                let available: Vec<&str> = raw_records
+                    .iter()
+                    .filter(|v| is_callable_expert_record(v))
+                    .filter_map(|v| v.get("name").and_then(|x| x.as_str()))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let detail = if available.is_empty() {
+                    format!("expert peer '{name}' not found (no saved experts exist)")
+                } else {
+                    format!(
+                        "expert peer '{name}' not found; available experts: {}",
+                        available.join(", ")
+                    )
+                };
+                return ToolExecutionResult::err_structured("expert_not_found", detail, None);
+            }
+            Err(msg) => {
+                return ToolExecutionResult::err_structured("expert_unavailable", msg, None);
+            }
+        };
+        let effective_system_prompt = resolve_effective_expert_prompt(&expert, &raw);
+        let allowed_tools = resolve_effective_expert_tools(&expert, &raw);
+        let model_override = expert.model_override.or_else(|| {
+            raw.pointer("/defaults/modelSelectionID")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        });
         let bg = args
             .get("background")
             .and_then(|v| v.as_bool())
@@ -1096,7 +1405,7 @@ impl ToolHandler for DelegateExpertTool {
             bg,
             24,
             SubagentSpawnOptions {
-                model_override: expert.model_override,
+                model_override,
                 allowed_tools,
                 worktree,
                 timeout_secs,

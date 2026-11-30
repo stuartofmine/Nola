@@ -194,14 +194,9 @@ struct MainTabView: View {
                     .padding(.vertical, 3)
                     .background {
                         if isSelected {
-                            let pillFill = colorScheme == .dark ? Color.white.opacity(0.09) : DesignTokens.surfaceColor
-                            let pillStroke = colorScheme == .dark ? Color.white.opacity(0.11) : DesignTokens.borderColor
-                            let pill = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            let pillFill = colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
+                            let pill = Capsule(style: .continuous)
                                 .fill(pillFill)
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(pillStroke, lineWidth: 0.75)
-                                }
                             if reduceMotion {
                                 pill
                             } else {
@@ -216,13 +211,17 @@ struct MainTabView: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: selectedTab)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: selectedTab)
         .buttonStyle(.plain)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 5)
-        .background(DesignTokens.chromeColor.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) { Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.75) }
+        .background(.ultraThinMaterial, ignoresSafeAreaEdges: .bottom)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                .frame(height: 0.5)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
     }
