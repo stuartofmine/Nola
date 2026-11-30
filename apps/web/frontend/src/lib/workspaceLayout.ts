@@ -15,10 +15,28 @@ export function loadWorkspaceWidths(storage: Pick<Storage, 'getItem'>): void {
         workspaceWidths.set({sidebar: panelWidth('sidebar', value?.sidebar), inspector: panelWidth('inspector', value?.inspector)});
     } catch { workspaceWidths.set({...layoutDefaults}); }
 }
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let latestWidths: PanelWidths = {...layoutDefaults};
+
+function schedulePersistWidths(next: PanelWidths): void {
+    latestWidths = next;
+    if (persistTimer !== null) clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => {
+        persistTimer = null;
+        try {
+            localStorage.setItem(layoutStorageKey, JSON.stringify(latestWidths));
+        } catch {
+            /* Layout still works when storage is unavailable. */
+        }
+    }, 180);
+}
+
 export function setWorkspaceWidth(panel: keyof PanelWidths, width: number): void {
+    const clamped = panelWidth(panel, width);
     workspaceWidths.update(current => {
-        const next = {...current, [panel]: panelWidth(panel, width)};
-        try { localStorage.setItem(layoutStorageKey, JSON.stringify(next)); } catch { /* Layout still works when storage is unavailable. */ }
+        if (current[panel] === clamped) return current;
+        const next = {...current, [panel]: clamped};
+        schedulePersistWidths(next);
         return next;
     });
 }

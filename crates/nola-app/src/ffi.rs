@@ -2266,6 +2266,18 @@ fn canonical_registered_tool_metadata(tool: &Value) -> Option<(&'static str, &'s
         ("android.skills.install", _) | (_, "device_github_skill_install") => {
             Some(("network", "agent_approval", "external_write"))
         }
+        ("android.web.search" | "device.web.search" | "web_search", _) | (_, "web_search") => {
+            Some(("network", "none", "read_only"))
+        }
+        ("android.web.fetch" | "device.web.fetch" | "web_fetch", _) | (_, "web_fetch") => {
+            Some(("network", "none", "read_only"))
+        }
+        ("android.experts.list" | "device.experts.list" | "list_experts", _) | (_, "list_experts") => {
+            Some(("none", "none", "read_only"))
+        }
+        ("android.experts.delegate" | "device.experts.delegate" | "delegate_expert", _) | (_, "delegate_expert") => {
+            Some(("none", "none", "read_only"))
+        }
         ("android.core.ui.publish" | "render_ui", _) | (_, "render_ui") => {
             Some(("none", "none", "read_only"))
         }

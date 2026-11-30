@@ -148,7 +148,25 @@ struct MacChatExpertPicker: View {
             }
             Text("chat.experts.description")
                 .font(.callout).foregroundStyle(.secondary)
-            TextField("chat.experts.search", text: $query)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                TextField("chat.experts.search", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
             if visibleAgents.isEmpty {
                 Text("chat.experts.empty")
                     .foregroundStyle(.secondary)
@@ -449,7 +467,10 @@ struct MacExpertDirectoryManagementView: View {
     var showsCloseButton: Bool = true
     var onUnsavedChangesChanged: ((Bool) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(AppleExpertAppearance.storageKey) private var appearanceData = Data()
     @State private var builtinPreview: AppleExpertRoleTemplate?
+    @State private var draftBubbleColor: AppleExpertBubbleColor = .blue
     @State private var hasChosenEditor = false
     @State private var selected: MacPersistentAgent?
     @State private var name = ""
@@ -587,6 +608,9 @@ struct MacExpertDirectoryManagementView: View {
                 } else {
                     VStack(spacing: 0) {
                         Form {
+                            Section {
+                                expertLiveIdentityBanner
+                            }
                             Section(String(localized: "Identity", table: "ExpertLibrary")) {
                                 TextField("Expert name", text: $name)
                                     .accessibilityIdentifier("mac-expert-name")
@@ -624,6 +648,20 @@ struct MacExpertDirectoryManagementView: View {
                             Section(String(localized: "Role & Prompt", table: "ExpertLibrary")) {
                                 roleControls
                                 templateControls
+                                editablePromptControls
+                            }
+                            Section(String(localized: "Tool Suite & Subagent", table: "ExpertLibrary")) {
+                                toolSuiteControls
+                                Toggle(isOn: $configuration.subagentCallable) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Callable as Subagent")
+                                        Text("Allow the main assistant to directly invoke this expert with its prompt and tool suite via delegate_expert / spawn_agent.")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .toggleStyle(.macSwitch)
+                                .accessibilityIdentifier("mac-expert-subagent-callable")
                             }
                         }
                         .formStyle(.grouped)
@@ -764,25 +802,143 @@ struct MacExpertDirectoryManagementView: View {
             }
     }
 
-    private func builtinDetail(_ role: AppleExpertRoleTemplate) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(role.localizedName(locale: locale)).font(.title2.weight(.semibold))
-                Text(role.localizedDescription(locale: locale)).foregroundStyle(.secondary)
-                Button(String(localized: "Customize a copy", table: "ExpertLibrary")) {
-                    edit(nil)
-                    previewRoleID = role.id
-                    applyPreviewRole()
-                }.buttonStyle(MacActionButtonStyle()).accessibilityIdentifier("mac-expert-customize-builtin")
-                Text(String(localized: "Prompt", table: "ExpertLibrary")).font(.headline)
-                Text(role.prompt).textSelection(.enabled)
-                Text("Tools").font(.headline)
-                ForEach(role.toolPack.tools, id: \.self) { tool in
-                    Text(MacToolPresentationPolicy.displayTitle(for: tool)).font(.callout)
+    private var expertLiveIdentityBanner: some View {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleText = trimmed.isEmpty ? String(localized: "New expert") : trimmed
+        let descText = responsibilities.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                Text(String(titleText.prefix(1)).uppercased())
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 1))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(titleText)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(descText.isEmpty ? String(localized: "Responsibilities and strengths") : descText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
+                Spacer()
+            }
+            .padding(12)
+            .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+
+            HStack(spacing: 8) {
+                Text(String(localized: "Bubble color"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                ForEach(AppleExpertBubbleColor.allCases) { swatch in
+                    let isSelected = draftBubbleColor == swatch
+                    Button {
+                        draftBubbleColor = swatch
+                        if let currentID = selected?.id,
+                           let updated = AppleExpertAppearance.saving(swatch, agentID: currentID, in: appearanceData) {
+                            appearanceData = updated
+                        }
+                    } label: {
+                        Circle()
+                            .fill(swatch.fill(colorScheme))
+                            .frame(width: 22, height: 22)
+                            .overlay(
+                                Circle()
+                                    .stroke(isSelected ? Color.accentColor : MacDesignColor.controlOutline, lineWidth: isSelected ? 2 : 0.75)
+                            )
+                            .overlay {
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(LocalizedStringKey(swatch.localizationKey)))
+                }
+            }
+        }
+    }
+
+    private func builtinDetail(_ role: AppleExpertRoleTemplate) -> some View {
+        let roleName = role.localizedName(locale: locale)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(alignment: .top, spacing: 14) {
+                    AppleExpertAvatar(name: roleName, size: 46)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(roleName).font(.title2.weight(.semibold))
+                        Text(role.localizedDescription(locale: locale))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Button(String(localized: "Customize a copy", table: "ExpertLibrary")) {
+                        edit(nil)
+                        previewRoleID = role.id
+                        applyPreviewRole()
+                    }
+                    .buttonStyle(.nolaProminent)
+                    .accessibilityIdentifier("mac-expert-customize-builtin")
+                }
+                .padding(16)
+                .background(MacDesignColor.chrome.opacity(0.72), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(String(localized: "Prompt", table: "ExpertLibrary"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(role.prompt)
+                        .font(.body)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                }
+
+                if !role.toolPack.tools.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Tools")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), alignment: .leading)], alignment: .leading, spacing: 8) {
+                            ForEach(role.toolPack.tools, id: \.self) { tool in
+                                Text(MacToolPresentationPolicy.displayTitle(for: tool))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                                    .help(tool)
+                            }
+                        }
+                    }
+                }
+
                 ForEach(role.skills) { skill in
-                    Text(skill.localizedName(locale: locale)).font(.headline)
-                    Text(skill.instructions).textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(skill.localizedName(locale: locale))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(skill.instructions)
+                            .font(.callout)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                    }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
         }.frame(minWidth: 320).accessibilityIdentifier("mac-expert-builtin-preview")
@@ -866,9 +1022,99 @@ struct MacExpertDirectoryManagementView: View {
         }
     }
 
+    @ViewBuilder private var editablePromptControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("System prompt (editable)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let role = roleTemplates.first(where: { $0.id == previewRoleID }),
+                   configuration.systemPrompt != role.prompt {
+                    Button("Reset from role") {
+                        configuration.systemPrompt = role.prompt
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                }
+            }
+            TextEditor(text: $configuration.systemPrompt)
+                .font(.system(size: 12.5))
+                .frame(minHeight: 110, maxHeight: 200)
+                .padding(6)
+                .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                .accessibilityIdentifier("mac-expert-prompt")
+        }
+    }
+
+    @ViewBuilder private var toolSuiteControls: some View {
+        let roleTools = roleTemplates.first(where: { $0.id == previewRoleID })?.toolPack.tools ?? []
+        let options = AppleExpertToolCatalog.mergedOptions(including: roleTools + configuration.allowedTools)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(configuration.allowedTools.isEmpty
+                     ? "Using all default tools"
+                     : "\(configuration.allowedTools.count) tool(s) selected")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !configuration.allowedTools.isEmpty {
+                    Button("Use all defaults") {
+                        configuration.allowedTools = []
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                } else if !roleTools.isEmpty {
+                    Button("Load role tools") {
+                        configuration.allowedTools = roleTools
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), alignment: .leading)], alignment: .leading, spacing: 6) {
+                ForEach(options) { item in
+                    let isSelected = configuration.allowedTools.contains(item.id)
+                    Button {
+                        configuration.toggleTool(item.id)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : item.systemImage)
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(MacToolPresentationPolicy.displayTitle(for: item.id))
+                                .font(.caption.weight(isSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isSelected ? MacDesignColor.onPrimaryAction : .primary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            isSelected ? MacDesignColor.primaryAction : MacDesignColor.subtleFill,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(isSelected ? Color.clear : MacDesignColor.controlOutline, lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(item.id)
+                    .accessibilityIdentifier("mac-expert-tool-" + item.id)
+                }
+            }
+            Text("Leave unselected to inherit all tools. Selecting tools scopes this expert's tool suite when invoked as a subagent.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private func applyPreviewRole() {
         guard let role = roleTemplates.first(where: { $0.id == previewRoleID }) else { return }
         configuration.templateID = role.id
+        configuration.systemPrompt = role.prompt
+        configuration.allowedTools = role.toolPack.tools
         showsTemplateOverride = false
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = role.localizedName(locale: locale) }
         if responsibilities.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -885,6 +1131,7 @@ struct MacExpertDirectoryManagementView: View {
         hasChosenEditor = true
         builtinPreview = nil
         selected = agent; name = agent?.name ?? ""; responsibilities = agent?.description ?? ""
+        draftBubbleColor = agent.map { AppleExpertAppearance.selected(appearanceData, agentID: $0.id) } ?? .blue
         showsTemplateOverride = false
         isEnabled = agent?.availability == "active" || agent == nil
         do {
@@ -955,6 +1202,10 @@ struct MacExpertDirectoryManagementView: View {
             }
             isSaving = false
             if workspace.directoryError == nil {
+                if let savedID,
+                   let updated = AppleExpertAppearance.saving(draftBubbleColor, agentID: savedID, in: appearanceData) {
+                    appearanceData = updated
+                }
                 edit(workspace.directory.first { $0.id == savedID })
             }
         }

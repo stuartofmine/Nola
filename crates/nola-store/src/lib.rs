@@ -8,8 +8,8 @@ pub mod vault;
 
 pub use db::{
     CodeEdgeRow, CodeFileRow, CodeIndexStats, CodeSymbolRow, DocChunkHit, DocChunkRecord,
-    EventPage, HistoryBoundary, Store, StoreError, StoredEvent, SyncChangeRecord, DEFAULT_MAX_EVENTS_PER_SCOPE,
-    NOLA_SQLITE_APPLICATION_ID, NOLA_SQLITE_USER_VERSION,
+    EventPage, HistoryBoundary, Store, StoreError, StoreTx, StoredEvent, SyncChangeRecord,
+    DEFAULT_MAX_EVENTS_PER_SCOPE, NOLA_SQLITE_APPLICATION_ID, NOLA_SQLITE_USER_VERSION,
 };
 pub use service_lock::{
     database_identity_hash, default_socket_path, discovery_path, read_discovery, ServiceDiscovery,

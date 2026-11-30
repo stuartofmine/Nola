@@ -709,10 +709,10 @@ struct ChatComposer<ModelControl: View>: View {
 
             Group {
                 if showsModelControl {
-                    VStack(spacing: 0) {
+                    VStack(spacing: 2) {
                         messageEditor
                             .padding(.horizontal, 12)
-                            .padding(.top, 4)
+                            .padding(.top, 5)
                         HStack(spacing: 4) {
                             attachmentButton
                             modelControl
@@ -720,41 +720,43 @@ struct ChatComposer<ModelControl: View>: View {
                             sendButton
                         }
                     }
-                    .padding(6)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 5)
                     .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
                             .fill(DesignTokens.surfaceColor)
                             .overlay {
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .strokeBorder(composerBorderColor, lineWidth: focus.wrappedValue ? 1.25 : 0.75)
+                                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                    .strokeBorder(composerBorderColor, lineWidth: focus.wrappedValue ? 1.0 : 0.5)
                             }
                             .shadow(
                                 color: focus.wrappedValue
-                                    ? Color.black.opacity(colorScheme == .dark ? 0.44 : 0.08)
-                                    : Color.black.opacity(colorScheme == .dark ? 0.34 : 0.05),
-                                radius: focus.wrappedValue ? (colorScheme == .dark ? 16 : 12) : (colorScheme == .dark ? 14 : 8),
-                                y: focus.wrappedValue ? (colorScheme == .dark ? 6 : 3) : (colorScheme == .dark ? 5 : 2)
+                                    ? Color.black.opacity(colorScheme == .dark ? 0.42 : 0.09)
+                                    : Color.black.opacity(colorScheme == .dark ? 0.30 : 0.05),
+                                radius: focus.wrappedValue ? (colorScheme == .dark ? 18 : 14) : (colorScheme == .dark ? 14 : 10),
+                                y: focus.wrappedValue ? 5 : 3
                             )
-                            .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: focus.wrappedValue)
+                            .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: focus.wrappedValue)
                     )
                 } else {
-                    HStack(alignment: .bottom, spacing: 4) {
+                    HStack(alignment: .bottom, spacing: 6) {
                         attachmentButton
                         messageEditor
                             .padding(.horizontal, 14)
+                            .padding(.vertical, 2)
                             .background(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                RoundedRectangle(cornerRadius: 24, style: .continuous)
                                     .fill(DesignTokens.surfaceColor)
                                     .overlay {
-                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                            .strokeBorder(composerBorderColor, lineWidth: focus.wrappedValue ? 1.25 : 0.75)
+                                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                            .strokeBorder(composerBorderColor, lineWidth: focus.wrappedValue ? 1.0 : 0.5)
                                     }
                                     .shadow(
                                         color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.05),
-                                        radius: colorScheme == .dark ? 10 : 6,
+                                        radius: colorScheme == .dark ? 12 : 8,
                                         y: 2
                                     )
-                                    .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: focus.wrappedValue)
+                                    .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: focus.wrappedValue)
                             )
                         sendButton
                     }
@@ -860,6 +862,7 @@ struct ChatComposer<ModelControl: View>: View {
 
     private var sendButton: some View {
         Button {
+            NolaHaptics.selection()
             if isGenerating {
                 onStop()
             } else {
@@ -868,10 +871,10 @@ struct ChatComposer<ModelControl: View>: View {
         } label: {
             Image(isGenerating ? "nola-stop" : "nola-arrow")
                 .renderingMode(.template).resizable().scaledToFit()
-                .frame(width: isGenerating ? 14 : 17, height: isGenerating ? 14 : 17)
+                .frame(width: isGenerating ? 13 : 16, height: isGenerating ? 13 : 16)
                 .contentTransition(reduceMotion ? .identity : .opacity)
                 .foregroundColor(isGenerating ? Color.white : (canSend ? DesignTokens.onActionColor : disabledSendForeground))
-                .frame(width: 36, height: 36)
+                .frame(width: 34, height: 34)
                 .background(
                     Circle()
                         .fill(isGenerating ? DesignTokens.dangerColor : (canSend ? DesignTokens.actionColor : disabledSendFill))
@@ -1009,8 +1012,7 @@ struct ChatComposer<ModelControl: View>: View {
                             HStack(spacing: 7) {
                                 if attachment.isImage,
                                    let base64 = attachment.imageBase64Data,
-                                   let data = Data(base64Encoded: base64),
-                                   let thumb = UIImage(data: data) {
+                                   let thumb = ChatAttachmentThumbnailCache.image(id: attachment.id.uuidString, base64: base64) {
                                     Image(uiImage: thumb)
                                         .resizable()
                                         .scaledToFill()
@@ -1081,6 +1083,27 @@ struct ChatComposer<ModelControl: View>: View {
             }
             .padding(.horizontal, 2)
         }
+    }
+}
+
+private enum ChatAttachmentThumbnailCache {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let storage = NSCache<NSString, UIImage>()
+        storage.countLimit = 48
+        return storage
+    }()
+
+    static func image(id: String, base64: String) -> UIImage? {
+        let key = "\(id):\(base64.count)" as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        guard let data = Data(base64Encoded: base64),
+              let decoded = UIImage(data: data) else {
+            return nil
+        }
+        cache.setObject(decoded, forKey: key)
+        return decoded
     }
 }
 

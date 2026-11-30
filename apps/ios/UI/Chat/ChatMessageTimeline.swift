@@ -499,9 +499,9 @@ struct ChatMessageTimeline: View {
                     scheduleSmoothFollow(with: proxy)
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: .bottom) {
                 latestMessageButton(with: proxy)
-                    .animation(reduceMotion ? nil : DesignTokens.responsiveAnimation, value: showsLatestButton)
+                    .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: showsLatestButton)
             }
             .onDisappear {
                 if let conversationID, restoredReadingPosition {
@@ -569,9 +569,9 @@ struct ChatMessageTimeline: View {
                     onPrimaryAction: onPrimaryAction
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.top, 40)
+                .containerRelativeFrame(.vertical, alignment: .center)
                 .padding(.horizontal, 16)
-                .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
+                .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.98)))
             }
         } else {
             LazyVStack(alignment: .leading, spacing: 20) {
@@ -635,21 +635,21 @@ struct ChatMessageTimeline: View {
                 isAtLatest = true
                 scrollToLatestMessage(with: proxy, duration: 0.24)
             } label: {
-                Image(systemName: "chevron.down")
+                Image(systemName: "arrow.down")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
+                    .shadow(color: Color.black.opacity(0.12), radius: 10, y: 4)
                     .frame(width: 44, height: 44)
-                    .background(.regularMaterial, in: Circle())
-                    .overlay(Circle().stroke(DesignTokens.borderColor, lineWidth: 0.5))
                     .contentShape(Circle())
             }
-            .buttonStyle(NolaPressableButtonStyle())
-            .clipShape(Circle())
-            .padding(.horizontal, 10)
-            .padding(.bottom, 6)
+            .buttonStyle(.plain)
+            .padding(.bottom, 8)
             .accessibilityLabel(NSLocalizedString("chat.scroll.latest", value: "Jump to latest message", comment: "Jump to latest chat message"))
             .accessibilityIdentifier("chat.scroll.latest")
-            .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
+            .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.88)))
         }
     }
 

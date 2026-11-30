@@ -1677,4 +1677,162 @@ final class IOSCoreContractsTests: XCTestCase {
             _ = try assertUIImageHasVisibleInk(tabImg.image, context: "MainTabView(\(tab.rawValue)) iPhone dark mount")
         }
     }
+
+    func testReasoningProcessStopsSpinningOnceBodyTextFollowsOrCompletes() {
+        let runningReasoning = IOSConversationProjectionV1.Part.reasoning(.init(
+            partID: "m1:reasoning",
+            revision: 1,
+            state: .running,
+            title: "Thinking",
+            summary: "Analyzing the request..."
+        ))
+        let completedReasoning = IOSConversationProjectionV1.Part.reasoning(.init(
+            partID: "m1:reasoning",
+            revision: 2,
+            state: .completed,
+            title: "Thinking",
+            summary: "Analyzing the request..."
+        ))
+        let bodyText = IOSConversationProjectionV1.Part.text(.init(
+            partID: "m1:text",
+            revision: 2,
+            markdown: "Final answer body.",
+            isFinal: false,
+            review: nil
+        ))
+
+        // While reasoning is the trailing running segment, the spinner is live.
+        let reasoningOnly = ChatExecutionProcessPolicy.segments([runningReasoning])
+        XCTAssertTrue(ChatExecutionProcessPolicy.isSegmentLive(reasoningOnly[0], in: reasoningOnly, runActive: true))
+
+        // Once body text arrives after reasoning (even if the run is still active or reasoning state lagged),
+        // the thinking process must stop spinning immediately.
+        let withTrailingText = ChatExecutionProcessPolicy.segments([runningReasoning, bodyText])
+        XCTAssertEqual(withTrailingText.count, 2)
+        XCTAssertFalse(ChatExecutionProcessPolicy.isSegmentLive(withTrailingText[0], in: withTrailingText, runActive: true))
+
+        // Once reasoning itself is completed, it must not spin even if no text segment exists yet.
+        let completedOnly = ChatExecutionProcessPolicy.segments([completedReasoning])
+        XCTAssertFalse(ChatExecutionProcessPolicy.isSegmentLive(completedOnly[0], in: completedOnly, runActive: true))
+    }
+
+    func testMobileWebSearchAndWebFetchCatalogSSRFGuardAndParsers() throws {
+        // 1. Catalog exposes web_search, web_fetch, list_experts, and delegate_expert under deviceLocal mode.
+        let plan = try AgentCoreToolCatalog.resolvePlan(for: .deviceLocal, isForeground: true)
+        let enabledNames = Set(plan.enabledTools.map(\.toolId))
+        XCTAssertTrue(enabledNames.contains("web_search"), "web_search must be enabled in deviceLocal mode")
+        XCTAssertTrue(enabledNames.contains("web_fetch"), "web_fetch must be enabled in deviceLocal mode")
+        XCTAssertTrue(enabledNames.contains("list_experts"), "list_experts must be enabled in deviceLocal mode")
+        XCTAssertTrue(enabledNames.contains("delegate_expert"), "delegate_expert must be enabled in deviceLocal mode")
+
+        // Editable expert draft round-trips systemPrompt, allowedTools, and subagentCallable.
+        var draft = AppleExpertConfigurationDraft()
+        draft.systemPrompt = "Always cite sources."
+        draft.toggleTool("web_search")
+        draft.toggleTool("web_fetch")
+        draft.subagentCallable = true
+        let encoded = try draft.applying(to: .object([:]))
+        let decoded = try AppleExpertConfigurationDraft(defaults: encoded)
+        XCTAssertEqual(decoded.systemPrompt, "Always cite sources.")
+        XCTAssertEqual(decoded.allowedTools, ["web_search", "web_fetch"])
+        XCTAssertTrue(decoded.subagentCallable)
+
+        // 2. SSRF guard blocks local, private, link-local, CGNAT, and non-HTTP URLs.
+        let blocked = [
+            "http://localhost/admin",
+            "http://127.0.0.1:8080/secret",
+            "http://10.0.0.1/internal",
+            "http://192.168.1.1/router",
+            "http://172.16.0.5/cluster",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.64.0.1/cgnat",
+            "http://[::1]/loopback",
+            "http://[fc00::1]/ula",
+            "http://[fe80::1]/linklocal",
+            "http://printer.local/",
+            "file:///etc/passwd",
+        ]
+        for raw in blocked {
+            XCTAssertThrowsError(try IOSMobileWebGuard.validatePublicURL(raw), "Expected SSRF block for \(raw)")
+        }
+        XCTAssertEqual(try IOSMobileWebGuard.validatePublicURL("https://example.com/news").host, "example.com")
+
+        // 3. DuckDuckGo HTML & Bing RSS parsers extract clean titles, unwrapped URLs, and snippets.
+        let ddgHTML = """
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fswift.org%2Fblog%2F">Swift &amp; News</a>
+        <a class="result__snippet">Official Swift updates.</a>
+        """
+        let ddgHits = IOSMobileWebGuard.parseDuckDuckGoHTML(ddgHTML, limit: 5)
+        XCTAssertEqual(ddgHits.count, 1)
+        XCTAssertEqual(ddgHits[0].title, "Swift & News")
+        XCTAssertEqual(ddgHits[0].url, "https://swift.org/blog/")
+        XCTAssertEqual(ddgHits[0].snippet, "Official Swift updates.")
+
+        let bingXML = """
+        <rss><channel><item><title>Nola Release</title><link>https://example.org/nola</link><description>Fast local AI.</description></item></channel></rss>
+        """
+        let bingHits = IOSMobileWebGuard.parseBingRSS(bingXML, limit: 5)
+        XCTAssertEqual(bingHits.count, 1)
+        XCTAssertEqual(bingHits[0].url, "https://example.org/nola")
+
+        // 4. HTML extractor strips script/style and bounds output length.
+        let page = IOSMobileWebGuard.extractReadableText(
+            fromHTML: "<html><head><title>Hello &amp; World</title><style>.x{color:red}</style></head><body><script>evil()</script><p>Main content here.</p></body></html>",
+            maxChars: 500
+        )
+        XCTAssertEqual(page.title, "Hello & World")
+        XCTAssertEqual(page.text, "Main content here.")
+        XCTAssertFalse(page.truncated)
+    }
+
+    func testStreamingDeltaCoalescingAndMarkdownBlockCache() async throws {
+        // 1. Coalescer flushes first token immediately, batches burst tokens, preserves order & channel switches.
+        let upstream = AsyncThrowingStream<AgentModelEvent, Error> { continuation in
+            continuation.yield(.reasoningDelta("Step "))
+            continuation.yield(.reasoningDelta("1: "))
+            continuation.yield(.reasoningDelta("think"))
+            continuation.yield(.textDelta("Hello"))
+            continuation.yield(.textDelta(" "))
+            continuation.yield(.textDelta("world"))
+            continuation.yield(.textDelta("!"))
+            continuation.yield(.completed(AgentModelCompletion(
+                content: "Hello world!",
+                reasoning: "Step 1: think",
+                toolCalls: [],
+                finishReason: "stop"
+            )))
+            continuation.finish()
+        }
+        let coalesced = coalesceStreamingAgentModelEvents(upstream, windowNanoseconds: 65_000_000)
+        var reasoning = ""
+        var text = ""
+        var deltaEvents = 0
+        var sawCompleted = false
+        for try await event in coalesced {
+            switch event {
+            case .reasoningDelta(let d):
+                reasoning += d
+                deltaEvents += 1
+            case .textDelta(let d):
+                text += d
+                deltaEvents += 1
+            case .completed:
+                sawCompleted = true
+            case .toolCallDelta:
+                break
+            }
+        }
+        XCTAssertEqual(reasoning, "Step 1: think")
+        XCTAssertEqual(text, "Hello world!")
+        XCTAssertTrue(sawCompleted)
+        XCTAssertLessThan(deltaEvents, 7, "Burst deltas should coalesce into fewer FFI commits")
+
+        // 2. ChatMarkdownBlockCache caches parsed blocks cleanly.
+        ChatMarkdownBlockCache.shared.removeAll()
+        let sample = "# Title\n\nParagraph with **bold** text."
+        let first = ChatMarkdownBlockCache.shared.cachedBlockIDs(for: sample)
+        let second = ChatMarkdownBlockCache.shared.cachedBlockIDs(for: sample)
+        XCTAssertEqual(first, second)
+        XCTAssertFalse(first.isEmpty)
+    }
 }

@@ -636,10 +636,12 @@ private fun RichMarkdownRenderer(
             }
         },
         update = { textView ->
-            textView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, bodyTextSizePx)
-            textView.setLineSpacing((bodyLineHeightPx - textView.paint.fontSpacing).coerceAtLeast(0f), 1f)
-            textView.setTextColor(textColor)
-            textView.setLinkTextColor(linkColor)
+            textView.applyTypographyIfNeeded(
+                textSizePx = bodyTextSizePx,
+                lineHeightPx = bodyLineHeightPx,
+                textColor = textColor,
+                linkColor = linkColor,
+            )
             textView.renderMarkdown(
                 markwon = markwon,
                 markdown = normalizedText,
@@ -655,6 +657,33 @@ private class MeasuredMarkdownTextView(
     context: Context,
     private val onContentHeightChanged: (Int) -> Unit,
 ) : TextView(context) {
+    private var appliedTextSizePx = Float.NaN
+    private var appliedLineHeightPx = Float.NaN
+    private var appliedTextColor = Int.MIN_VALUE
+    private var appliedLinkColor = Int.MIN_VALUE
+
+    fun applyTypographyIfNeeded(
+        textSizePx: Float,
+        lineHeightPx: Float,
+        textColor: Int,
+        linkColor: Int,
+    ) {
+        if (appliedTextSizePx != textSizePx || appliedLineHeightPx != lineHeightPx) {
+            appliedTextSizePx = textSizePx
+            appliedLineHeightPx = lineHeightPx
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, textSizePx)
+            setLineSpacing((lineHeightPx - paint.fontSpacing).coerceAtLeast(0f), 1f)
+        }
+        if (appliedTextColor != textColor) {
+            appliedTextColor = textColor
+            setTextColor(textColor)
+        }
+        if (appliedLinkColor != linkColor) {
+            appliedLinkColor = linkColor
+            setLinkTextColor(linkColor)
+        }
+    }
+
     private var currentRenderKey: Any? = null
     private var reportedContentHeight = 0
     private var acceptedText = ""
@@ -1331,16 +1360,17 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
+            .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
     ) {
         Column {
             // Header bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(

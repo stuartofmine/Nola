@@ -126,9 +126,11 @@
     });
 
     function stickReasoningToBottom(node: HTMLElement, value: string) {
+        let rafId = 0;
         const scroll = (v: string) => {
-            if (!v) return;
-            queueMicrotask(() => {
+            if (!v || rafId) return;
+            rafId = requestAnimationFrame(() => {
+                rafId = 0;
                 node.scrollTop = node.scrollHeight;
             });
         };
@@ -136,6 +138,12 @@
         return {
             update(next: string) {
                 scroll(next);
+            },
+            destroy() {
+                if (rafId) {
+                    cancelAnimationFrame(rafId);
+                    rafId = 0;
+                }
             },
         };
     }
@@ -387,6 +395,9 @@
         window.history.replaceState(window.history.state, '', url);
     }
 
+    let scrollRafId = 0;
+    let pendingForceScroll = false;
+
     function handleTranscriptScroll() {
         if (!transcriptEl) return;
         isPinnedToBottom = transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight < 80;
@@ -394,9 +405,19 @@
 
     async function scrollToBottom(force = false) {
         if (!force && !isPinnedToBottom) return;
-        if (force) isPinnedToBottom = true;
-        await tick();
-        if (transcriptEl) transcriptEl.scrollTop = transcriptEl.scrollHeight;
+        if (force) {
+            isPinnedToBottom = true;
+            pendingForceScroll = true;
+        }
+        if (scrollRafId) return;
+        scrollRafId = requestAnimationFrame(() => {
+            scrollRafId = 0;
+            const shouldScroll = pendingForceScroll || isPinnedToBottom;
+            pendingForceScroll = false;
+            if (shouldScroll && transcriptEl) {
+                transcriptEl.scrollTop = transcriptEl.scrollHeight;
+            }
+        });
     }
 
     /** Detaches only the browser SSE reader without cancelling the Host run. */
@@ -580,6 +601,31 @@
             const updateObserved = (fn: (m: V2Message) => V2Message) => {
                 messages = messages.map(m => (m.id === targetId ? fn(m) : m));
             };
+            let obsPendingText = '';
+            let obsPendingReasoning = '';
+            let obsFlushRaf = 0;
+            const flushObservedDeltas = () => {
+                if (obsFlushRaf) {
+                    cancelAnimationFrame(obsFlushRaf);
+                    obsFlushRaf = 0;
+                }
+                if (!obsPendingText && !obsPendingReasoning) return;
+                const textChunk = obsPendingText;
+                const reasoningChunk = obsPendingReasoning;
+                obsPendingText = '';
+                obsPendingReasoning = '';
+                if (serial !== generation) return;
+                const target = messages.find(m => m.id === targetId);
+                if (!target) return;
+                if (textChunk) target.content += textChunk;
+                if (reasoningChunk) target.reasoning = (target.reasoning ?? '') + reasoningChunk;
+                void scrollToBottom(false);
+            };
+            const scheduleObservedFlush = () => {
+                if (!obsFlushRaf) {
+                    obsFlushRaf = requestAnimationFrame(flushObservedDeltas);
+                }
+            };
 
             try {
                 await streamV2ConversationObserve(
@@ -587,6 +633,7 @@
                     {
                         onSnapshot: snap => {
                             if (serial !== generation) return;
+                            flushObservedDeltas();
                             updateObserved(m => ({
                                 ...m,
                                 content: snap.text !== undefined ? snap.text : m.content,
@@ -598,16 +645,18 @@
                             void scrollToBottom(false);
                         },
                         onTextDelta: delta => {
-                            if (serial !== generation) return;
-                            updateObserved(m => ({ ...m, content: m.content + delta }));
-                            void scrollToBottom(false);
+                            if (serial !== generation || !delta) return;
+                            obsPendingText += delta;
+                            scheduleObservedFlush();
                         },
                         onReasoningDelta: delta => {
-                            if (serial !== generation) return;
-                            updateObserved(m => ({ ...m, reasoning: (m.reasoning ?? '') + delta }));
+                            if (serial !== generation || !delta) return;
+                            obsPendingReasoning += delta;
+                            scheduleObservedFlush();
                         },
                         onToolStarted: (callId, name, args) => {
                             if (serial !== generation) return;
+                            flushObservedDeltas();
                             updateObserved(m => ({
                                 ...m,
                                 toolCalls: [...(m.toolCalls ?? []), { callId, name, arguments: args, status: 'running' }],
@@ -615,6 +664,7 @@
                         },
                         onToolFinished: (callId, name, ok, summary) => {
                             if (serial !== generation) return;
+                            flushObservedDeltas();
                             updateObserved(m => {
                                 const list = m.toolCalls ?? [];
                                 const idx = list.findIndex(tc => tc.callId === callId);
@@ -642,19 +692,23 @@
                         },
                         onTurnCompleted: (_finalText, turnUsage) => {
                             if (serial !== generation) return;
+                            flushObservedDeltas();
                             if (turnUsage) sessionUsage = mergeV2TokenUsage(sessionUsage, turnUsage);
                         },
                         onError: msg => {
                             if (serial !== generation) return;
+                            flushObservedDeltas();
                             error = msg;
                         },
                     },
                     controller.signal,
                 );
+                flushObservedDeltas();
                 if (serial === generation && active?.conversationId === convId) {
                     await reloadActiveConversation(convId, serial).catch(() => {});
                 }
             } finally {
+                flushObservedDeltas();
                 if (streamController === controller) streamController = null;
                 if (serial === generation) {
                     streaming = false;
@@ -671,7 +725,16 @@
     function detectExpertMentionTrigger() {
         if (!composerEl) return;
         const cursor = composerEl.selectionStart ?? draft.length;
-        const before = draft.slice(0, cursor);
+        const windowStart = Math.max(0, cursor - 45);
+        const before = draft.slice(windowStart, cursor);
+        if (!before.includes('@')) {
+            if (expertTriggerRange !== null) {
+                expertPickerOpen = false;
+                expertTriggerRange = null;
+                expertQuery = '';
+            }
+            return;
+        }
         const match = before.match(/(?:^|\s)@([^\s@]{0,40})$/);
         if (match) {
             const query = match[1];
@@ -1144,14 +1207,16 @@
             return;
         }
 
-        try {
-            const modelReady = await hasConfiguredChatModel();
-            if (!modelReady) {
-                needsModelConfig = true;
-                return;
+        if (modelChoices.length === 0) {
+            try {
+                const modelReady = await hasConfiguredChatModel();
+                if (!modelReady) {
+                    needsModelConfig = true;
+                    return;
+                }
+            } catch {
+                // Let the host decide if model catalog check fails transiently.
             }
-        } catch {
-            // Let the host decide if model catalog check fails transiently.
         }
 
         let conv: ChatConversation;
@@ -1204,6 +1269,43 @@
         };
 
         let needsTextBreakAfterTool = false;
+        let pendingTextDelta = '';
+        let pendingReasoningDelta = '';
+        let deltaFlushRaf = 0;
+
+        const flushStreamDeltas = () => {
+            if (deltaFlushRaf) {
+                cancelAnimationFrame(deltaFlushRaf);
+                deltaFlushRaf = 0;
+            }
+            if (!pendingTextDelta && !pendingReasoningDelta) return;
+            const textChunk = pendingTextDelta;
+            const reasoningChunk = pendingReasoningDelta;
+            pendingTextDelta = '';
+            pendingReasoningDelta = '';
+            if (serial !== generation) return;
+            const target = messages.find(m => m.id === assistantId);
+            if (!target) return;
+            if (textChunk) {
+                let prefix = '';
+                if (needsTextBreakAfterTool) {
+                    needsTextBreakAfterTool = false;
+                    if (target.content.trim().length > 0 && !target.content.endsWith('\n\n') && !textChunk.startsWith('\n')) {
+                        prefix = target.content.endsWith('\n') ? '\n' : '\n\n';
+                    }
+                }
+                target.content += prefix + textChunk;
+            }
+            if (reasoningChunk) {
+                target.reasoning = (target.reasoning ?? '') + reasoningChunk;
+            }
+            void scrollToBottom(false);
+        };
+        const scheduleDeltaFlush = () => {
+            if (!deltaFlushRaf) {
+                deltaFlushRaf = requestAnimationFrame(flushStreamDeltas);
+            }
+        };
 
         try {
             await streamV2ChatMessage(
@@ -1212,25 +1314,17 @@
                 {
                     onTextDelta: delta => {
                         if (serial !== generation || !delta) return;
-                        updateAssistant(m => {
-                            let prefix = '';
-                            if (needsTextBreakAfterTool) {
-                                needsTextBreakAfterTool = false;
-                                if (m.content.trim().length > 0 && !m.content.endsWith('\n\n') && !delta.startsWith('\n')) {
-                                    prefix = m.content.endsWith('\n') ? '\n' : '\n\n';
-                                }
-                            }
-                            return { ...m, content: m.content + prefix + delta };
-                        });
-                        void scrollToBottom(false);
+                        pendingTextDelta += delta;
+                        scheduleDeltaFlush();
                     },
                     onReasoningDelta: delta => {
-                        if (serial !== generation) return;
-                        updateAssistant(m => ({ ...m, reasoning: (m.reasoning ?? '') + delta }));
-                        void scrollToBottom(false);
+                        if (serial !== generation || !delta) return;
+                        pendingReasoningDelta += delta;
+                        scheduleDeltaFlush();
                     },
                     onToolStarted: (callId, name, args) => {
                         if (serial !== generation) return;
+                        flushStreamDeltas();
                         needsTextBreakAfterTool = true;
                         updateAssistant(m => ({
                             ...m,
@@ -1243,6 +1337,7 @@
                     },
                     onToolFinished: (callId, name, ok, summary) => {
                         if (serial !== generation) return;
+                        flushStreamDeltas();
                         updateAssistant(m => {
                             const list = m.toolCalls ?? [];
                             const idx = list.findIndex(tc => tc.callId === callId);
@@ -1262,6 +1357,7 @@
                     },
                     onUiSurface: snapshot => {
                         if (serial !== generation) return;
+                        flushStreamDeltas();
                         updateAssistant(m => {
                             const existing = m.uiSurfaces ?? [];
                             const idx = existing.findIndex(
@@ -1276,12 +1372,14 @@
                     },
                     onPermissionRequested: prompt => {
                         if (serial !== generation) return;
+                        flushStreamDeltas();
                         pendingPermission = prompt;
                         permissionSubmitting = false;
                         void scrollToBottom(false);
                     },
                     onUserQuestion: question => {
                         if (serial !== generation) return;
+                        flushStreamDeltas();
                         pendingQuestion = question;
                         questionAnswerDraft = '';
                         void scrollToBottom(false);
@@ -1292,6 +1390,7 @@
                     },
                     onExpertReply: reply => {
                         if (serial !== generation) return;
+                        flushStreamDeltas();
                         updateAssistant(m => ({
                             ...m,
                             expertReplies: [...(m.expertReplies ?? []), reply],
@@ -1300,6 +1399,7 @@
                     },
                     onTurnCompleted: (finalText, turnUsage) => {
                         if (serial !== generation) return;
+                        flushStreamDeltas();
                         if (finalText) {
                             updateAssistant(m => {
                                 if (!m.content) return { ...m, content: finalText };
@@ -1317,6 +1417,7 @@
                     },
                     onError: msg => {
                         if (serial !== generation) return;
+                        flushStreamDeltas();
                         if (msg.includes('model_not_configured') || msg.includes('no_model_configured')) {
                             needsModelConfig = true;
                         }
@@ -1334,6 +1435,7 @@
                     uiAction,
                 },
             );
+            flushStreamDeltas();
             if (serial === generation) {
                 void conversationManager?.refresh();
                 // Await canonical messages so persisted seq numbers and session usage are ready before Edit/Regenerate.
@@ -2777,9 +2879,7 @@
         border-radius: 999px;
         font-size: 12px;
         font-weight: 550;
-        background: color-mix(in srgb, var(--surface-elevated) 88%, transparent);
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
+        background: var(--surface-elevated);
         border: 1px solid var(--border);
         color: var(--content);
         box-shadow: 0 4px 14px rgb(0 0 0 / 0.14);
@@ -2827,6 +2927,10 @@
         flex-direction: column;
         gap: 10px;
         min-width: 0;
+    }
+    .message:not(:last-child) {
+        content-visibility: auto;
+        contain-intrinsic-size: auto 120px;
     }
     .message.user {
         align-self: flex-end;
@@ -2891,8 +2995,7 @@
         padding: 2px;
         border-radius: 8px;
         border: 1px solid var(--border);
-        background: color-mix(in srgb, var(--surface-elevated) 92%, transparent);
-        backdrop-filter: blur(8px);
+        background: var(--surface-elevated);
         box-shadow: 0 2px 10px rgb(0 0 0 / 0.08);
         opacity: 0;
         transition: opacity 130ms ease;

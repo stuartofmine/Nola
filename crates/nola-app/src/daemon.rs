@@ -4951,16 +4951,100 @@ pub fn dispatch_command(
                 .as_ref()
                 .and_then(|r| r.get("checkpoint_event_cursor").and_then(|v| v.as_str()))
                 .unwrap_or("1");
+            let mut proj_tasks = serde_json::Map::new();
+            let mut proj_order: Vec<Value> = Vec::new();
+            let mut raw_tasks: Vec<Value> = Vec::new();
+            if let Ok(rt) = suite.list_records::<Value>("runtime_task") {
+                raw_tasks.extend(rt);
+            }
+            if let Ok(st) = suite.list_records::<Value>("subagent_task") {
+                raw_tasks.extend(st);
+            }
+            raw_tasks.sort_by_key(|t| {
+                t.get("created_at_ms")
+                    .or_else(|| t.get("started_at_ms"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+            });
+            for task in raw_tasks {
+                let owner = task
+                    .get("owner_session_id")
+                    .or_else(|| task.get("parent_conversation_id"))
+                    .or_else(|| task.get("conversation_id"))
+                    .or_else(|| task.get("session_id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if owner != conv_id && owner != core_session_id {
+                    continue;
+                }
+                let tid = task
+                    .get("id")
+                    .or_else(|| task.get("task_id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if tid.is_empty() || proj_tasks.contains_key(&tid) {
+                    continue;
+                }
+                let state_str = task
+                    .get("state")
+                    .or_else(|| task.get("status"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("queued");
+                let title_str = task
+                    .get("title")
+                    .or_else(|| task.get("expert_name"))
+                    .or_else(|| task.get("role"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Subagent Task");
+                let current_step = task
+                    .get("current_step")
+                    .or_else(|| task.get("prompt"))
+                    .or_else(|| task.get("summary"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.chars().take(180).collect::<String>());
+                let parent_task_id = task
+                    .get("parent_task_id")
+                    .or_else(|| task.pointer("/lineage/parent_task_id"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let child_session_id = task
+                    .get("child_session_id")
+                    .or_else(|| task.pointer("/lineage/child_session_id"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let handle = json!({
+                    "id": tid,
+                    "owner_session_id": conv_id,
+                    "owner_turn_id": task.get("owner_turn_id").or_else(|| task.get("parent_run_id")).cloned().unwrap_or_else(|| json!("")),
+                    "kind": task.get("kind").and_then(|v| v.as_str()).unwrap_or("agent"),
+                    "state": state_str,
+                    "title": title_str,
+                    "expert_id": task.get("expert_id").cloned().unwrap_or(Value::Null),
+                    "expert_name": task.get("expert_name").or_else(|| task.get("role")).cloned().unwrap_or(Value::Null),
+                    "progress": task.get("progress").cloned().unwrap_or(Value::Null),
+                    "current_step": current_step,
+                    "cancel_requested": task.get("cancel_requested").and_then(|v| v.as_bool()).unwrap_or(false),
+                    "lineage": {
+                        "parent_task_id": parent_task_id,
+                        "child_session_id": child_session_id
+                    }
+                });
+                proj_order.push(json!(tid));
+                proj_tasks.insert(tid, handle);
+            }
+            let proj_rev = proj_order.len() as u64;
             Ok(json!({
                 "conversation_id": conv_id,
                 "core_session_id": core_session_id,
                 "checkpoint_revision": checkpoint_rev,
                 "checkpoint_event_cursor": checkpoint_cursor,
                 "task_projection": {
-                    "revision": 0,
-                    "tasks": {},
+                    "revision": proj_rev,
+                    "tasks": proj_tasks,
                     "guidance": {},
-                    "order": []
+                    "order": proj_order
                 },
                 "todos": todos,
                 "tasks": todos,
@@ -8732,11 +8816,53 @@ pub fn dispatch_command(
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                let requested_expert = tool_input
+                    .get("expert")
+                    .or_else(|| tool_input.get("expert_id"))
+                    .or_else(|| tool_input.get("expert_name"))
+                    .or_else(|| tool_input.get("agent"))
+                    .or_else(|| tool_input.get("role"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .map(|s| s.trim_start_matches('@'))
+                    .filter(|s| !s.is_empty());
+                let matched_expert: Option<Value> = requested_expert.and_then(|target| {
+                    suite
+                        .list_records::<Value>("expert_peer")
+                        .ok()?
+                        .into_iter()
+                        .find(|exp| {
+                            let avail = exp
+                                .get("availability")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("active");
+                            let callable = exp
+                                .pointer("/defaults/subagentCallable")
+                                .or_else(|| exp.get("subagent_callable"))
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(true);
+                            if avail.eq_ignore_ascii_case("disabled")
+                                || avail.eq_ignore_ascii_case("archived")
+                                || !callable
+                            {
+                                return false;
+                            }
+                            let eid = exp.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            let ename = exp.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                            eid == target || ename.eq_ignore_ascii_case(target)
+                        })
+                });
                 let title = tool_input
                     .get("title")
                     .or_else(|| tool_input.get("name"))
-                    .or_else(|| tool_input.get("agent"))
                     .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        matched_expert
+                            .as_ref()
+                            .and_then(|e| e.get("name").and_then(|v| v.as_str()))
+                    })
+                    .or_else(|| tool_input.get("agent").and_then(|v| v.as_str()))
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("Delegated Task")
                     .to_string();
@@ -8764,6 +8890,77 @@ pub fn dispatch_command(
                             "turn_identity": {}
                         })
                     });
+                let mut expert_id_val: Option<String> = None;
+                let mut expert_name_val: Option<String> = None;
+                if let Some(exp) = matched_expert.as_ref() {
+                    let eid = exp.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let ename = exp.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let eprompt = exp
+                        .get("system_prompt")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| exp.pointer("/defaults/systemPrompt").and_then(|v| v.as_str()))
+                        .or_else(|| exp.get("description").and_then(|v| v.as_str()))
+                        .unwrap_or("")
+                        .to_string();
+                    let etools: Vec<String> = exp
+                        .get("allowed_tools")
+                        .and_then(|v| v.as_array())
+                        .filter(|a| !a.is_empty())
+                        .or_else(|| exp.pointer("/defaults/allowedTools").and_then(|v| v.as_array()))
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let emodel = exp
+                        .get("model_override")
+                        .or_else(|| exp.pointer("/defaults/modelSelectionID"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    if !eprompt.trim().is_empty() {
+                        let _ = store.set_kv(
+                            &format!("child_instructions:{child_session_id}"),
+                            &json!({
+                                "expert_id": eid,
+                                "expert_name": ename,
+                                "system_prompt": eprompt
+                            }),
+                        );
+                    }
+                    if let Some(cfg_obj) = child_config.as_object_mut() {
+                        cfg_obj.insert("expert_id".into(), json!(eid));
+                        cfg_obj.insert("expert_name".into(), json!(ename));
+                        if !eprompt.trim().is_empty() {
+                            cfg_obj.insert("expert_system_prompt".into(), json!(eprompt));
+                        }
+                        if let Some(m) = emodel {
+                            cfg_obj.insert("model_override".into(), json!(m));
+                        }
+                        if !etools.is_empty() {
+                            cfg_obj.insert("allowed_tools".into(), json!(etools));
+                            if let Some(existing_tools) = cfg_obj.get("tools").and_then(|v| v.as_array()).cloned() {
+                                let filtered: Vec<Value> = existing_tools
+                                    .into_iter()
+                                    .filter(|t| {
+                                        let tname = t
+                                            .pointer("/function/name")
+                                            .or_else(|| t.get("name"))
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("");
+                                        etools.iter().any(|allowed| allowed == tname)
+                                    })
+                                    .collect();
+                                cfg_obj.insert("tools".into(), Value::Array(filtered));
+                            }
+                        }
+                    }
+                    expert_id_val = Some(eid);
+                    expert_name_val = Some(ename);
+                }
                 if let Some(cfg_obj) = child_config.as_object_mut() {
                     cfg_obj.insert("session_id".into(), json!(child_session_id));
                 }
@@ -8785,6 +8982,8 @@ pub fn dispatch_command(
                     "status": "queued",
                     "title": title,
                     "prompt": prompt,
+                    "expert_id": expert_id_val,
+                    "expert_name": expert_name_val,
                     "owner_session_id": parent_session_id,
                     "parent_conversation_id": parent_session_id,
                     "parent_run_id": req.get("run_id").or_else(|| input.get("parent_run_id"))

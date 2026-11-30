@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use nola_modules::ModulesSuite;
-use nola_store::Store;
+use nola_store::{Store, StoreTx};
 use nola_types::{new_id, now_ms, sha256_hex, Session};
 use serde_json::{json, Value};
 
@@ -180,7 +180,44 @@ pub(crate) fn publish_journal_part(
     let identity = run
         .get("journal_identity")
         .cloned()
-        .unwrap_or_else(|| journal_identity_value(store, &conv_id, &run_id, &assistant_msg_id));
+        .unwrap_or_else(|| {
+            let id = journal_identity_value(store, &conv_id, &run_id, &assistant_msg_id);
+            run["journal_identity"] = id.clone();
+            id
+        });
+    store
+        .with_write_tx(|tx| {
+            Ok(publish_journal_part_in_tx(
+                tx,
+                identity,
+                run,
+                part_id,
+                position,
+                kind,
+                metadata_data,
+                bodies,
+            ))
+        })
+        .unwrap_or_else(|_| Value::Null)
+}
+
+fn publish_journal_part_in_tx(
+    tx: &StoreTx<'_>,
+    identity: Value,
+    run: &mut Value,
+    part_id: &str,
+    position: u64,
+    kind: &str,
+    metadata_data: Value,
+    bodies: &[(&str, String)],
+) -> Value {
+    let conv_id = run.get("conversation_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let run_id = run.get("run_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let assistant_msg_id = run
+        .get("assistant_message_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let jseq = run.get("journal_seq").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
     run["journal_seq"] = json!(jseq);
 
@@ -203,8 +240,8 @@ pub(crate) fn publish_journal_part(
             "assistant_journal_content_by_root:{conv_id}:{run_id}:{part_id}:{field}:{digest}"
         );
         let payload_val = json!({"text": text});
-        let _ = store.set_kv(&content_key, &payload_val);
-        let _ = store.set_kv(&root_key, &payload_val);
+        let _ = tx.set_kv(&content_key, &payload_val);
+        let _ = tx.set_kv(&root_key, &payload_val);
 
         // Keep at most 2 rolling intermediate root snapshots during streaming (so any 1-tick-behind
         // UI read still resolves byte-for-byte), and purge stale interim roots when this part finishes.
@@ -226,7 +263,7 @@ pub(crate) fn publish_journal_part(
         while tracked_roots.len() > max_keep {
             let old_key = tracked_roots.remove(0);
             if old_key != root_key {
-                let _ = store.delete_kv(&old_key);
+                let _ = tx.delete_kv(&old_key);
             }
         }
         if !run.get("journal_recent_roots").is_some_and(|v| v.is_object()) {
@@ -261,7 +298,7 @@ pub(crate) fn publish_journal_part(
         "bodies": body_refs
     });
     let part_key = format!("{conv_id}:{run_id}:{part_id}");
-    let _ = store.put_module_record("assistant_journal_part", &part_key, &head);
+    let _ = tx.put_module_record("assistant_journal_part", &part_key, &head);
 
     let prev_digest = run
         .get("journal_last_digest")
@@ -296,16 +333,16 @@ pub(crate) fn publish_journal_part(
     // During streaming deltas, reuse the active per-part slot so DB size stays O(parts), not O(ticks).
     let record_id = if is_final_part {
         let interim_id = format!("{conv_id}:{run_id}:live:{part_id}");
-        let _ = store.delete_module_record("assistant_journal_record", &interim_id);
+        let _ = tx.delete_module_record("assistant_journal_record", &interim_id);
         format!("{conv_id}:{run_id}:{jseq:010}")
     } else {
         format!("{conv_id}:{run_id}:live:{part_id}")
     };
-    let _ = store.put_module_record("assistant_journal_record", &record_id, &record);
-    let _ = store.set_kv(&format!("journal_head:{conv_id}:{run_id}"), &cursor);
+    let _ = tx.put_module_record("assistant_journal_record", &record_id, &record);
+    let _ = tx.set_kv(&format!("journal_head:{conv_id}:{run_id}"), &cursor);
     if !conv_id.is_empty() {
         let idx_key = format!("journal_heads_by_conv:{conv_id}");
-        let mut heads = store
+        let mut heads = tx
             .get_kv(&idx_key)
             .ok()
             .flatten()
@@ -321,7 +358,7 @@ pub(crate) fn publish_journal_part(
         } else {
             heads.push(cursor.clone());
         }
-        let _ = store.set_kv(&idx_key, &Value::Array(heads));
+        let _ = tx.set_kv(&idx_key, &Value::Array(heads));
     }
     cursor
 }
@@ -1291,6 +1328,7 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
     };
     run["sequence"] = json!(seq);
     let mut is_terminal = false;
+    let mut run_persisted = false;
     let mut publications: Vec<Value> = Vec::new();
     match ev_type {
         "model_attempt_started" => {
@@ -1319,6 +1357,38 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                     arr.push(json!(req_id_str));
                 }
             }
+            if run.get("journal_reasoning_sealed").and_then(|v| v.as_bool()) != Some(true) {
+                if let Some(r_pid) = run
+                    .get("journal_reasoning_part_id")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+                {
+                    let r_text = run
+                        .get("journal_reasoning_text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let r_state = match ev_type {
+                        "failed" => "failed",
+                        "cancelled" => "cancelled",
+                        _ => "completed",
+                    };
+                    let cursor = publish_journal_part(
+                        store,
+                        &mut run,
+                        &r_pid,
+                        0,
+                        "reasoning",
+                        json!({
+                            "state": r_state,
+                            "title": {"kind": "inline", "value": "Thinking"}
+                        }),
+                        &[("reasoning_summary", r_text)],
+                    );
+                    run["journal_reasoning_sealed"] = json!(true);
+                    publications.push(cursor);
+                }
+            }
         }
         "text_delta" | "output_text_delta" | "model_committed_delta" | "model_delta" => {
             let channel = payload.get("channel").and_then(|v| v.as_str()).unwrap_or("text");
@@ -1327,61 +1397,112 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                 .or_else(|| payload.get("text"))
                 .and_then(|v| v.as_str())
             {
-                if channel == "reasoning" {
-                    let mut r_acc = run
-                        .get("journal_reasoning_text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    r_acc.push_str(delta);
-                    run["journal_reasoning_text"] = json!(r_acc);
-                    let r_part_id = payload
-                        .get("part_id")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| format!("{assistant_msg_id}:reasoning"));
-                    run["journal_reasoning_part_id"] = json!(r_part_id);
-                    let cursor = publish_journal_part(
-                        store,
-                        &mut run,
-                        &r_part_id,
-                        0,
-                        "reasoning",
-                        json!({
-                            "state": "running",
-                            "title": {"kind": "inline", "value": "Thinking"}
-                        }),
-                        &[("reasoning_summary", r_acc)],
-                    );
-                    publications.push(cursor);
-                } else {
-                    let mut acc = run
-                        .get("assistant_text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    acc.push_str(delta);
-                    run["assistant_text"] = json!(acc);
-                    let t_part_id = payload
-                        .get("part_id")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| format!("{assistant_msg_id}:text"));
-                    run["journal_text_part_id"] = json!(t_part_id);
-                    let cursor = publish_journal_part(
-                        store,
-                        &mut run,
-                        &t_part_id,
-                        2,
-                        "text",
-                        json!({
-                            "visibility": "public",
-                            "is_final": false
-                        }),
-                        &[("markdown", acc)],
-                    );
-                    publications.push(cursor);
-                }
+                // Resolve journal_identity once outside the write tx, then atomically commit
+                // all journal part writes + committed_run state in a SINGLE SQLite transaction
+                // (1 F_FULLFSYNC instead of 8-15 per streaming delta).
+                let identity = run
+                    .get("journal_identity")
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let id = journal_identity_value(store, &eff_conv, run_id, &assistant_msg_id);
+                        run["journal_identity"] = id.clone();
+                        id
+                    });
+                store
+                    .with_write_tx(|tx| {
+                        if channel == "reasoning" {
+                            let mut r_acc = run
+                                .get("journal_reasoning_text")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            r_acc.push_str(delta);
+                            run["journal_reasoning_text"] = json!(r_acc);
+                            let r_part_id = payload
+                                .get("part_id")
+                                .and_then(|v| v.as_str())
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| format!("{assistant_msg_id}:reasoning"));
+                            run["journal_reasoning_part_id"] = json!(r_part_id);
+                            run["journal_reasoning_sealed"] = json!(false);
+                            let cursor = publish_journal_part_in_tx(
+                                tx,
+                                identity,
+                                &mut run,
+                                &r_part_id,
+                                0,
+                                "reasoning",
+                                json!({
+                                    "state": "running",
+                                    "title": {"kind": "inline", "value": "Thinking"}
+                                }),
+                                &[("reasoning_summary", r_acc)],
+                            );
+                            publications.push(cursor);
+                        } else {
+                            // Seal any active reasoning part as soon as body text starts streaming so
+                            // clients stop showing a "Thinking" spinner while the answer is being written.
+                            if run.get("journal_reasoning_sealed").and_then(|v| v.as_bool()) != Some(true) {
+                                if let Some(r_pid) = run
+                                    .get("journal_reasoning_part_id")
+                                    .and_then(|v| v.as_str())
+                                    .map(ToString::to_string)
+                                {
+                                    let r_text = run
+                                        .get("journal_reasoning_text")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let r_cursor = publish_journal_part_in_tx(
+                                        tx,
+                                        identity.clone(),
+                                        &mut run,
+                                        &r_pid,
+                                        0,
+                                        "reasoning",
+                                        json!({
+                                            "state": "completed",
+                                            "title": {"kind": "inline", "value": "Thinking"}
+                                        }),
+                                        &[("reasoning_summary", r_text)],
+                                    );
+                                    run["journal_reasoning_sealed"] = json!(true);
+                                    publications.push(r_cursor);
+                                }
+                            }
+                            let mut acc = run
+                                .get("assistant_text")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            acc.push_str(delta);
+                            run["assistant_text"] = json!(acc);
+                            let t_part_id = payload
+                                .get("part_id")
+                                .and_then(|v| v.as_str())
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| format!("{assistant_msg_id}:text"));
+                            run["journal_text_part_id"] = json!(t_part_id);
+                            let cursor = publish_journal_part_in_tx(
+                                tx,
+                                identity,
+                                &mut run,
+                                &t_part_id,
+                                2,
+                                "text",
+                                json!({
+                                    "visibility": "public",
+                                    "is_final": false
+                                }),
+                                &[("markdown", acc)],
+                            );
+                            publications.push(cursor);
+                        }
+                        tx.set_kv(&key, &run)?;
+                        Ok(())
+                    })
+                    .map_err(|e| ("storage_error", e.to_string()))?;
+                run_persisted = true;
             }
         }
         "tool_progress" => {
@@ -1596,18 +1717,21 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                         .unwrap_or("")
                         .to_string();
                     final_reasoning = r_text.clone();
-                    let _ = publish_journal_part(
-                        store,
-                        &mut run,
-                        &r_pid,
-                        0,
-                        "reasoning",
-                        json!({
-                            "state": "completed",
-                            "title": {"kind": "inline", "value": "Thinking"}
-                        }),
-                        &[("reasoning_summary", r_text)],
-                    );
+                    if run.get("journal_reasoning_sealed").and_then(|v| v.as_bool()) != Some(true) {
+                        let _ = publish_journal_part(
+                            store,
+                            &mut run,
+                            &r_pid,
+                            0,
+                            "reasoning",
+                            json!({
+                                "state": "completed",
+                                "title": {"kind": "inline", "value": "Thinking"}
+                            }),
+                            &[("reasoning_summary", r_text)],
+                        );
+                        run["journal_reasoning_sealed"] = json!(true);
+                    }
                 }
                 let final_text = run
                     .get("assistant_text")
@@ -1636,6 +1760,34 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                 }
                 publications.push(cursor);
             } else {
+                // Seal preceding reasoning round before tool calls begin.
+                if run.get("journal_reasoning_sealed").and_then(|v| v.as_bool()) != Some(true) {
+                    if let Some(r_pid) = run
+                        .get("journal_reasoning_part_id")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                    {
+                        let r_text = run
+                            .get("journal_reasoning_text")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let r_cursor = publish_journal_part(
+                            store,
+                            &mut run,
+                            &r_pid,
+                            0,
+                            "reasoning",
+                            json!({
+                                "state": "completed",
+                                "title": {"kind": "inline", "value": "Thinking"}
+                            }),
+                            &[("reasoning_summary", r_text)],
+                        );
+                        run["journal_reasoning_sealed"] = json!(true);
+                        publications.push(r_cursor);
+                    }
+                }
                 // Enqueue either request_permission or execute_tool for each tool call.
                 let caps = run
                     .pointer("/core_config/host_catalog/capabilities")
@@ -1991,9 +2143,11 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
             }),
         );
     }
-    store
-        .set_kv(&key, &run)
-        .map_err(|e| ("storage_error", e.to_string()))?;
+    if !run_persisted {
+        store
+            .set_kv(&key, &run)
+            .map_err(|e| ("storage_error", e.to_string()))?;
+    }
     let perm_rev = run
         .get("permission_projection_revision")
         .and_then(|v| v.as_u64())

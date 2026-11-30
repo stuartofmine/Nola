@@ -4554,6 +4554,7 @@ public final class ChatManager: ObservableObject {
                         channel: "assistant"
                     )
                     if !responseDelta.isEmpty {
+                        self.thinkingFinished = true
                         currentResponse += responseDelta
                     }
                     if !firstResponseLogged, !cleanedLeading.isEmpty {
@@ -4627,7 +4628,9 @@ public final class ChatManager: ObservableObject {
                             if sourceAdmitted {
                                 submissionCommitted?()
                                 if let owner = generationConversationId {
-                                    await autoNameConversationIfNeeded(conversationId: owner)
+                                    Task { @MainActor [weak self] in
+                                        await self?.autoNameConversationIfNeeded(conversationId: owner)
+                                    }
                                 }
                                 permissionOwnerProjectionRunID = nil
                                 if let owner = generationConversationId { refreshPermissionOwnerProjection(conversationID: owner) }
@@ -5413,7 +5416,9 @@ public final class ChatManager: ObservableObject {
         wakeLocalGoal()
         if let conversationId {
             refreshPermissionOwnerProjection(conversationID: conversationId)
-            await autoNameConversationIfNeeded(conversationId: conversationId)
+            Task { @MainActor [weak self] in
+                await self?.autoNameConversationIfNeeded(conversationId: conversationId)
+            }
         }
         refreshCommittedAssistant()
         let memoryWorker = IOSCanonicalMemoryWorkerService(store: applicationStore)

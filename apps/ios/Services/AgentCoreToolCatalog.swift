@@ -160,6 +160,67 @@ public enum AgentCoreToolCatalog {
     }
 
     static let deviceTools: [AgentCoreJSONValue] = [
+        tool(
+            id: "device.web.search",
+            name: "web_search",
+            description: "Search the public web for up-to-date information, news, documentation, or factual verification. Returns ranked web results with titles, URLs, and snippets.",
+            capability: "network",
+            effect: "read",
+            risk: "safe",
+            permissionRisk: "ordinary_read",
+            properties: [
+                "query": stringProperty("Focused web search query"),
+                "max_results": .object([
+                    "type": .string("integer"),
+                    "minimum": .number(1),
+                    "maximum": .number(10),
+                    "description": .string("Maximum number of search results to return (default 6, max 10)")
+                ])
+            ],
+            required: ["query"]
+        ),
+        tool(
+            id: "device.web.fetch",
+            name: "web_fetch",
+            description: "Fetch a public HTTP(S) web page and extract its readable text content. Use after web_search or when the user provides a URL to inspect.",
+            capability: "network",
+            effect: "read",
+            risk: "safe",
+            permissionRisk: "ordinary_read",
+            properties: [
+                "url": stringProperty("Public HTTP or HTTPS URL to fetch"),
+                "max_chars": .object([
+                    "type": .string("integer"),
+                    "minimum": .number(500),
+                    "maximum": .number(40000),
+                    "description": .string("Maximum readable characters to return (default 12000, max 40000)")
+                ])
+            ],
+            required: ["url"]
+        ),
+        tool(
+            id: "device.experts.list",
+            name: "list_experts",
+            description: "List active saved Expert personas stored on this device (id, name, description, configured tool suite) that can be directly invoked as subagents via delegate_expert.",
+            capability: "none",
+            effect: "read",
+            risk: "safe",
+            permissionRisk: "ordinary_read"
+        ),
+        tool(
+            id: "device.experts.delegate",
+            name: "delegate_expert",
+            description: "Directly invoke a saved Expert persona as a child subagent with its custom system prompt, selected tool suite, and model configuration.",
+            capability: "none",
+            effect: "read",
+            risk: "safe",
+            permissionRisk: "ordinary_read",
+            properties: [
+                "expert_name": stringProperty("Saved expert name or ID"),
+                "prompt": stringProperty("Actionable task instructions for the expert subagent")
+            ],
+            required: ["expert_name", "prompt"]
+        ),
         tool(id: "device.skills.find_github", name: "device_github_skill_find",
              description: "Search public GitHub repositories by Skill name, or inspect a GitHub URL for installable Skill packages on this device. If more than one matches, ask which the user wants.",
              capability: "network", effect: "read", risk: "safe", permissionRisk: "ordinary_read",

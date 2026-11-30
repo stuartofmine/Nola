@@ -59,6 +59,18 @@ internal enum class ExpertBubbleColor(val key: String, val label: Int, private v
 
 private fun preferenceKey(agentId: String) = "agent.$agentId.bubble-color"
 
+internal fun saveExpertBubbleColor(
+    context: android.content.Context,
+    agentId: String,
+    color: ExpertBubbleColor,
+) {
+    if (agentId.isBlank()) return
+    context.getSharedPreferences("nola.expert-presentation", android.content.Context.MODE_PRIVATE)
+        .edit()
+        .putString(preferenceKey(agentId), color.key)
+        .apply()
+}
+
 @Composable
 internal fun rememberExpertBubbleColor(agentId: String): ExpertBubbleColor {
     val context = LocalContext.current

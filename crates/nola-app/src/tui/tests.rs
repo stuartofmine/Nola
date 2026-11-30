@@ -322,3 +322,115 @@ fn markdown_table_links_hr_ordered_list_path_ellipsis_and_composer_shortcuts() {
     c.kill_to_end();
     assert_eq!(c.buffer, "hello");
 }
+
+#[test]
+fn mission_control_sidebar_renders_focus_card_delegation_tree_and_nested_children() {
+    let parent = SubagentTaskSnapshot {
+        task_id: "task_arch0001".into(),
+        role: "架构师".into(),
+        session_id: "sub_task_arch0001".into(),
+        status: TaskStatus::Running,
+        cancelling: false,
+        output: String::new(),
+        error: None,
+        steps: 3,
+        started_at_ms: now_ms() - 4_200,
+        ended_at_ms: None,
+        worktree_path: None,
+        branch: Some("nola/arch-audit".into()),
+        parent_session_id: Some("sess_main".into()),
+        parent_task_id: None,
+        prompt_summary: Some("审查 CLI 架构并输出优化建议".into()),
+        model: Some("gpt-5".into()),
+        active_tool: Some("grep".into()),
+        last_event_summary: Some("Running grep".into()),
+    };
+    let child = SubagentTaskSnapshot {
+        task_id: "task_test0002".into(),
+        role: "Verifier".into(),
+        session_id: "sub_task_test0002".into(),
+        status: TaskStatus::Completed,
+        cancelling: false,
+        output: "All 12 tests passed".into(),
+        error: None,
+        steps: 2,
+        started_at_ms: now_ms() - 3_000,
+        ended_at_ms: Some(now_ms() - 500),
+        worktree_path: None,
+        branch: None,
+        parent_session_id: Some("sub_task_arch0001".into()),
+        parent_task_id: Some("task_arch0001".into()),
+        prompt_summary: Some("Run unit tests".into()),
+        model: Some("gpt-5".into()),
+        active_tool: None,
+        last_event_summary: Some("Completed".into()),
+    };
+
+    let ctx = MissionControlContext {
+        locale: TuiLocale::ZhHans,
+        main_model: "gpt-5".into(),
+        main_running: true,
+        main_elapsed_secs: Some(6.4),
+        main_active_tool: Some("delegate_expert".into()),
+        active_expert_role: None,
+        focused_task_id: Some("task_arch0001".into()),
+        spinner: "⠋",
+        tasks: vec![parent, child],
+        todos: vec![
+            TodoItem {
+                id: "t1".into(),
+                title: "升级侧边栏委派树".into(),
+                status: "completed".into(),
+            },
+            TodoItem {
+                id: "t2".into(),
+                title: "验证单测".into(),
+                status: "in_progress".into(),
+            },
+        ],
+    };
+
+    let lines = render_mission_control_sidebar(&ctx, 38, 28);
+    assert_eq!(lines.len(), 28);
+    let joined = lines.join("\n");
+    assert!(joined.contains("当前专注"));
+    assert!(joined.contains("委派关系"));
+    assert!(joined.contains("@架构师"));
+    assert!(joined.contains("主会话 · Nola"));
+    assert!(joined.contains("协调中"));
+    assert!(joined.contains("└─"));
+    assert!(joined.contains("@Verifier"));
+    assert!(joined.contains("1/2"));
+    assert!(joined.contains("^J/^P 切换"));
+    // Verify clean box-free sidebar layout (no nested rounded box clutter)
+    assert!(!joined.contains('╭') && !joined.contains('╰'));
+    // Every padded sidebar line fits cleanly within the sidebar column budget
+    for row in &lines {
+        let padded = pad_ansi_to_width(row, 38);
+        assert_eq!(str_display_width(&padded), 38, "misaligned sidebar row: {row}");
+    }
+}
+
+#[test]
+fn subagent_tool_summarizer_and_new_slash_completions_work() {
+    let s1 = summarize_tool_args(
+        "delegate_expert",
+        &json!({"expert": "architect", "prompt": "Review TUI render loop performance"}),
+    );
+    assert!(s1.starts_with("@architect: Review TUI"));
+
+    let s2 = summarize_tool_args(
+        "task_control",
+        &json!({"action": "wait", "task_id": "task_12345678"}),
+    );
+    assert_eq!(s2, "wait task_12345678");
+
+    let c1 = complete_composer_input("/side", 5, &[]);
+    assert_eq!(c1.candidates, vec!["/sidebar"]);
+
+    let c2 = complete_composer_input("/del", 4, &[]);
+    assert_eq!(c2.candidates, vec!["/delegate"]);
+
+    let c3 = complete_composer_input("/exp", 4, &[]);
+    assert!(c3.candidates.contains(&"/experts".to_string()));
+}

@@ -146,6 +146,66 @@ pub enum EventPage {
     },
 }
 
+/// Scoped handle for executing multiple `Store` operations inside a single
+/// `BEGIN IMMEDIATE ... COMMIT` transaction.
+pub struct StoreTx<'a> {
+    tx: &'a rusqlite::Transaction<'a>,
+}
+
+impl StoreTx<'_> {
+    pub fn set_kv(&self, key: &str, value: &Value) -> Result<(), StoreError> {
+        let raw = serde_json::to_string(value)?;
+        let ts = now_ms();
+        let mut stmt = self.tx.prepare_cached(
+            "INSERT INTO kv (key, value_json, updated_at_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
+        )?;
+        stmt.execute(params![key, raw, ts])?;
+        Ok(())
+    }
+
+    pub fn get_kv(&self, key: &str) -> Result<Option<Value>, StoreError> {
+        let mut stmt = self
+            .tx
+            .prepare_cached("SELECT value_json FROM kv WHERE key = ?1")?;
+        let raw: Option<String> = stmt.query_row(params![key], |r| r.get(0)).optional()?;
+        match raw {
+            Some(s) => Ok(Some(serde_json::from_str(&s)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn delete_kv(&self, key: &str) -> Result<bool, StoreError> {
+        let mut stmt = self.tx.prepare_cached("DELETE FROM kv WHERE key = ?1")?;
+        let affected = stmt.execute(params![key])?;
+        Ok(affected > 0)
+    }
+
+    pub fn put_module_record<T: Serialize>(
+        &self,
+        kind: &str,
+        id: &str,
+        record: &T,
+    ) -> Result<(), StoreError> {
+        let raw = serde_json::to_string(record)?;
+        let ts = now_ms();
+        let mut stmt = self.tx.prepare_cached(
+            "INSERT INTO module_records (kind, id, json, updated_at_ms) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(kind, id) DO UPDATE SET json = excluded.json, updated_at_ms = excluded.updated_at_ms",
+        )?;
+        stmt.execute(params![kind, id, raw, ts])?;
+        Ok(())
+    }
+
+    pub fn delete_module_record(&self, kind: &str, id: &str) -> Result<bool, StoreError> {
+        let mut stmt = self
+            .tx
+            .prepare_cached("DELETE FROM module_records WHERE kind = ?1 AND id = ?2")?;
+        let affected = stmt.execute(params![kind, id])?;
+        Ok(affected > 0)
+    }
+}
+
 /// Thread-safe handle to Nola v2's SQLite WAL store.
 #[derive(Clone)]
 pub struct Store {
@@ -228,6 +288,9 @@ impl Store {
              PRAGMA journal_mode = WAL;
              PRAGMA synchronous = FULL;
              PRAGMA foreign_keys = ON;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -16000;
+             PRAGMA mmap_size = 67108864;
              BEGIN IMMEDIATE;
              PRAGMA application_id = {NOLA_SQLITE_APPLICATION_ID};
              PRAGMA user_version = {NOLA_SQLITE_USER_VERSION};
@@ -460,6 +523,19 @@ impl Store {
                 return Err(StoreError::Sqlite(e));
             }
             Ok(out)
+        })
+    }
+
+    /// Execute multiple KV and module-record mutations inside a single atomic
+    /// `BEGIN IMMEDIATE ... COMMIT` SQLite transaction so callers incur at most
+    /// one WAL flush/fsync per logical commit instead of one per statement.
+    pub fn with_write_tx<T>(
+        &self,
+        f: impl FnOnce(&StoreTx<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.run_write_tx(|tx| {
+            let handle = StoreTx { tx };
+            f(&handle)
         })
     }
 
@@ -2780,5 +2856,32 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(store.code_index_stats(ws).unwrap().file_count, 1);
+    }
+
+    #[test]
+    fn with_write_tx_commits_atomically_and_rolls_back_on_error() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .with_write_tx(|tx| {
+                tx.set_kv("tx:k1", &serde_json::json!({"v": 1}))?;
+                tx.put_module_record("tx_kind", "id1", &serde_json::json!({"name": "ok"}))?;
+                assert_eq!(tx.get_kv("tx:k1")?, Some(serde_json::json!({"v": 1})));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.get_kv("tx:k1").unwrap(), Some(serde_json::json!({"v": 1})));
+        assert_eq!(
+            store.get_module_record::<Value>("tx_kind", "id1").unwrap(),
+            Some(serde_json::json!({"name": "ok"}))
+        );
+
+        let err: Result<(), StoreError> = store.with_write_tx(|tx| {
+            tx.set_kv("tx:k2", &serde_json::json!({"v": 2}))?;
+            tx.delete_kv("tx:k1")?;
+            Err(StoreError::Other("abort".into()))
+        });
+        assert!(err.is_err());
+        assert_eq!(store.get_kv("tx:k1").unwrap(), Some(serde_json::json!({"v": 1})));
+        assert_eq!(store.get_kv("tx:k2").unwrap(), None);
     }
 }

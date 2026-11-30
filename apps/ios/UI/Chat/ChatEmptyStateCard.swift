@@ -28,10 +28,26 @@ struct ChatEmptyStateCard: View {
     }
 
     var body: some View {
-        VStack(spacing: 22) {
-            VStack(spacing: 8) {
+        VStack(spacing: 28) {
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(DesignTokens.surfaceColor)
+                        .frame(width: 48, height: 48)
+                        .overlay {
+                            Circle()
+                                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), lineWidth: 0.5)
+                        }
+                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.06), radius: 12, y: 4)
+                    Text("n")
+                        .font(.system(size: 24, weight: .bold, design: .serif))
+                        .foregroundStyle(DesignTokens.contentColor)
+                }
+                .accessibilityHidden(true)
+
                 Text(NSLocalizedString("chat.empty.greeting", value: "Where shall we start?", comment: "Chat empty greeting"))
-                    .font(.system(size: 24, weight: .semibold))
+                    .font(.system(size: 26, weight: .semibold, design: .default))
+                    .tracking(-0.3)
                     .foregroundStyle(DesignTokens.contentColor)
                     .multilineTextAlignment(.center)
 
@@ -40,46 +56,19 @@ struct ChatEmptyStateCard: View {
                         .font(.subheadline)
                         .foregroundStyle(DesignTokens.secondaryContentColor)
                         .multilineTextAlignment(.center)
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, 20)
                         .accessibilityIdentifier("chat.empty.description")
                 }
             }
 
             if hasModels && modelIsReady {
                 let items = suggestions
-                if horizontalSizeClass == .compact {
-                    VStack(spacing: 0) {
-                        ForEach(items, id: \.0) { item in
-                            suggestionButton(item)
-                            if item.0 != items.last?.0 {
-                                Rectangle()
-                                    .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
-                                    .frame(height: 0.5)
-                                    .padding(.leading, 56)
-                            }
-                        }
-                    }
-                    .background(
-                        NolaSurfaceBackground(
-                            fill: DesignTokens.surfaceColor,
-                            border: DesignTokens.hairlineBorderColor(for: colorScheme),
-                            cornerRadius: 14
-                        )
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 10)], spacing: 10) {
-                        ForEach(items, id: \.0) { item in
-                            suggestionButton(item)
-                                .background(
-                                    NolaSurfaceBackground(
-                                        fill: DesignTokens.surfaceColor,
-                                        border: DesignTokens.hairlineBorderColor(for: colorScheme),
-                                        cornerRadius: 14
-                                    )
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
+                let columns = horizontalSizeClass == .compact
+                    ? [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                    : [GridItem(.adaptive(minimum: 200), spacing: 12)]
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(items, id: \.0) { item in
+                        suggestionButton(item)
                     }
                 }
             } else if selectedModel?.isWebBackend == true,
@@ -97,58 +86,57 @@ struct ChatEmptyStateCard: View {
                 Button(action: onPrimaryAction) {
                     Text(primaryActionTitle)
                         .font(.callout.weight(.semibold))
-                        .padding(.horizontal, 22)
+                        .padding(.horizontal, 24)
                         .padding(.vertical, 12)
                 }
-                .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_md))
+                .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill))
             }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 32)
+        .padding(.vertical, 24)
         .frame(maxWidth: 600)
     }
 
     private func suggestionButton(_ item: (String, String)) -> some View {
-        Button { onSuggestion(item.1) } label: {
-            suggestionLabel(icon: item.0, title: item.1)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                .contentShape(Rectangle())
+        Button {
+            NolaHaptics.selection()
+            onSuggestion(item.1)
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                suggestionIcon(item.0)
+                suggestionText(item.1)
+                Spacer(minLength: 0)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.05) : DesignTokens.surfaceColor)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07), lineWidth: 0.5)
+                    }
+                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.03), radius: 8, y: 2)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(NolaPressableStyle())
     }
 
-    @ViewBuilder
-    private func suggestionLabel(icon: String, title: String) -> some View {
-        if horizontalSizeClass == .compact {
-            HStack(spacing: 12) {
-                suggestionIcon(icon)
-                suggestionText(title)
-                Spacer(minLength: 4)
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                suggestionIcon(icon)
-                suggestionText(title)
-            }
-        }
-    }
-
     private func suggestionIcon(_ icon: String) -> some View {
         Image(systemName: icon)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(DesignTokens.primaryColor)
-            .frame(width: 30, height: 30)
-            .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(DesignTokens.secondaryContentColor)
             .accessibilityHidden(true)
     }
 
     private func suggestionText(_ title: String) -> some View {
         Text(title)
-            .font(.subheadline.weight(.medium))
-            .foregroundColor(.primary)
+            .font(.system(size: 13.5, weight: .medium))
+            .lineSpacing(2)
+            .foregroundStyle(DesignTokens.contentColor)
             .multilineTextAlignment(.leading)
+            .lineLimit(3)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }

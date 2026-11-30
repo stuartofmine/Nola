@@ -311,6 +311,10 @@ internal object AndroidAgentToolRegistry {
         "device_github_skill_find" to "android.skills.find",
         "device_github_skill_install" to "android.skills.install",
         "device_skill_read_resource" to "android.skills.read_resource",
+        "web_search" to "android.web.search",
+        "web_fetch" to "android.web.fetch",
+        "list_experts" to "android.experts.list",
+        "delegate_expert" to "android.experts.delegate",
         "render_ui" to "android.core.ui.publish"
     )
 
@@ -366,6 +370,41 @@ internal object AndroidAgentToolRegistry {
                 "limit" to integer("Maximum number of memory records to return, from 1 to 20."),
             ),
             listOf("query"),
+        ),
+        candidate(
+            "web_search",
+            "Search the public web for up-to-date information, news, documentation, or factual verification. Returns ranked web results with titles, URLs, and snippets.",
+            "ordinary_read",
+            mapOf(
+                "query" to string("Focused web search query."),
+                "max_results" to integer("Maximum number of search results to return (default 6, max 10)."),
+            ),
+            listOf("query"),
+        ),
+        candidate(
+            "web_fetch",
+            "Fetch a public HTTP(S) web page and extract its readable text content. Use after web_search or when the user provides a URL to inspect.",
+            "ordinary_read",
+            mapOf(
+                "url" to string("Public HTTP or HTTPS URL to fetch."),
+                "max_chars" to integer("Maximum readable characters to return (default 12000, max 40000)."),
+            ),
+            listOf("url"),
+        ),
+        candidate(
+            "list_experts",
+            "List active saved Expert personas stored on this device (id, name, description, configured tool suite) that can be directly invoked as subagents via delegate_expert.",
+            "ordinary_read",
+        ),
+        candidate(
+            "delegate_expert",
+            "Directly invoke a saved Expert persona as a child subagent with its custom system prompt, selected tool suite, and model configuration.",
+            "ordinary_read",
+            mapOf(
+                "expert_name" to string("Saved expert name or ID."),
+                "prompt" to string("Actionable task instructions for the expert subagent."),
+            ),
+            listOf("expert_name", "prompt"),
         ),
         candidate(
             "device_github_skill_find",

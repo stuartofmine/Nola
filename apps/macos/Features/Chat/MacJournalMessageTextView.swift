@@ -605,6 +605,25 @@ nonisolated enum MacJournalPartFlow {
         guard run == .running else { return run }
         return isLatest ? .running : nil
     }
+    static func segmentHasActiveWork(_ parts: [MacAssistantJournalPart]) -> Bool {
+        parts.contains { part in
+            switch part.metadata {
+            case .reasoning(let value): return value.isRunning
+            case .tool(let value): return ["running", "pending", "waiting_for_permission", "waiting_for_input"].contains(value.state)
+            case .task(let value): return !["completed", "sealed", "cancelled", "failed"].contains(value.state)
+            default: return false
+            }
+        }
+    }
+    static func processDelivery(
+        run: MacChatMessage.DeliveryState?,
+        segment: AppleMessagePartFlowSegment<MacAssistantJournalPart>,
+        in flow: [AppleMessagePartFlowSegment<MacAssistantJournalPart>]
+    ) -> MacChatMessage.DeliveryState? {
+        guard run == .running else { return run }
+        guard flow.last?.id == segment.id, segmentHasActiveWork(segment.parts) else { return nil }
+        return .running
+    }
     static func delivery(_ parts: [MacAssistantJournalPart]) -> MacChatMessage.DeliveryState? {
         let states = parts.compactMap { part -> String? in
             switch part.metadata { case .reasoning(let value): value.state; case .tool(let value): value.state; default: nil }
@@ -1115,12 +1134,11 @@ struct MacJournalMessageTextView: View {
                     return true
                 }
                 let flow = MacJournalPartFlow.segments(renderable)
-                let latestProcessID = flow.last(where: { $0.kind == .process })?.id
                 ForEach(flow) { segment in
                     if segment.kind == .process {
                         let process = MacJournalProcessProjection(segment.parts)
                         let processDelivery = MacJournalPartFlow.processDelivery(run: effectiveDelivery,
-                            isLatest: segment.id == latestProcessID)
+                            segment: segment, in: flow)
                         MacJournalProcessView(partIDs: segment.parts.map(\.part_id), delivery: processDelivery,
                             requiresAttention: processDelivery == .running && process.requiresAttention,
                             toolCount: process.toolCount, attentionState: process.attentionState,
