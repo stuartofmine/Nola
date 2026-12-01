@@ -128,6 +128,14 @@ import com.nola.ui.theme.nolaSurface
 import java.text.NumberFormat
 import java.time.Instant
 
+internal fun dataWorkspacePageTitle(page: Int): Int = when (page) {
+    1 -> R.string.workspace_memory
+    2 -> R.string.workspace_plans
+    3 -> R.string.workspace_records
+    4 -> R.string.workspace_knowledge
+    else -> R.string.data_sources_screen_title
+}
+
 @Composable
 fun DataWorkspaceScreen(onCreateInChat: () -> Unit = {}, initialPage: Int = 0, onBack: (() -> Unit)? = null,
     onOpenConversation: (String) -> Unit = {}, showSwitcher: Boolean = true,
@@ -141,9 +149,10 @@ fun DataWorkspaceScreen(onCreateInChat: () -> Unit = {}, initialPage: Int = 0, o
             .background(MaterialTheme.colorScheme.background)
             .testTag("data.workspace")
     ) {
-        if (onBack != null) {
+        // Plans and knowledge own their header actions.
+        if (onBack != null && page != 2 && page != 4) {
             NolaTopAppBar(
-                title = stringResource(if (backToInformation) R.string.tab_information else R.string.data_sources_screen_title),
+                title = stringResource(dataWorkspacePageTitle(page)),
                 onBack = onBack,
             )
         }
@@ -169,9 +178,9 @@ fun DataWorkspaceScreen(onCreateInChat: () -> Unit = {}, initialPage: Int = 0, o
         ) { selected ->
             when (selected) {
                 1 -> com.nola.ui.screen.intelligence.IntelligenceScreen(section = com.nola.ui.screen.intelligence.IntelligenceSection.MEMORY)
-                2 -> com.nola.ui.screen.scheduled.ScheduledActionsScreen(onCreateInChat = onCreateInChat, onOpenConversation = onOpenConversation)
+                2 -> com.nola.ui.screen.scheduled.ScheduledActionsScreen(onBack = onBack, onCreateInChat = onCreateInChat, onOpenConversation = onOpenConversation)
                 3 -> com.nola.ui.screen.activity.ActivityScreen(onOpenConversation = onOpenConversation)
-                4 -> ConversationKnowledgeScreen(onOpenConversation = onOpenConversation)
+                4 -> ConversationKnowledgeScreen(onOpenConversation = onOpenConversation, onBack = onBack)
                 else -> DataSourcesScreen()
             }
         }
@@ -338,9 +347,10 @@ internal fun DataSourcesContent(
     onSetEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onClearError: () -> Unit = {}
 ) {
-    var editingSource by remember { mutableStateOf<CustomDataSourceConfig?>(null) }
-    var showEditor by remember { mutableStateOf(false) }
-    var showValidationSuccess by remember { mutableStateOf(false) }
+    var editingSourceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showEditor by rememberSaveable { mutableStateOf(false) }
+    var showValidationSuccess by rememberSaveable { mutableStateOf(false) }
+    val editingSource = editingSourceId?.let { id -> state.customSources.firstOrNull { it.id == id } }
     val healthState = remember(state.health, state.isRefreshing) { healthVisualState(state) }
     val readyCount = listOf(
         healthState == SourceVisualState.Ready || healthState == SourceVisualState.Partial,
@@ -390,7 +400,8 @@ internal fun DataSourcesContent(
                     }
                     Button(
                         onClick = {
-                            editingSource = null
+                            onClearError()
+                            editingSourceId = null
                             showEditor = true
                         },
                         modifier = Modifier.testTag("data.sources.add").heightIn(min = 48.dp),
@@ -494,7 +505,8 @@ internal fun DataSourcesContent(
             item {
                 EmptyCustomSourcesCard(
                     onAdd = {
-                        editingSource = null
+                        onClearError()
+                        editingSourceId = null
                         showEditor = true
                     }
                 )
@@ -512,7 +524,8 @@ internal fun DataSourcesContent(
                             validating = state.validatingSourceId == source.id,
                             busy = source.id in state.busySourceIds,
                             onOpen = {
-                                editingSource = source
+                                onClearError()
+                                editingSourceId = source.id
                                 showEditor = true
                             },
                             onEnabledChange = { onSetEnabled(source.id, it) }
@@ -574,17 +587,25 @@ internal fun DataSourcesContent(
         DataSourceEditorDialog(
             source = editingSource,
             validating = state.validatingSourceId != null,
-            onDismiss = { showEditor = false },
+            errorMessage = state.operationError,
+            onClearError = onClearError,
+            onDismiss = {
+                onClearError()
+                showEditor = false
+                editingSourceId = null
+            },
             onDelete = editingSource?.let { source ->
                 {
                     onDelete(source.id)
                     showEditor = false
+                    editingSourceId = null
                 }
             },
             onTestAndSave = { draft ->
                 onValidateAndSave(draft) { success ->
                     if (success) {
                         showEditor = false
+                        editingSourceId = null
                         showValidationSuccess = true
                     }
                 }
@@ -957,17 +978,19 @@ private fun DataSourceUsageRow(record: DataSourceUsageRecord) {
 private fun DataSourceEditorDialog(
     source: CustomDataSourceConfig?,
     validating: Boolean,
+    errorMessage: String? = null,
+    onClearError: () -> Unit = {},
     onDismiss: () -> Unit,
     onDelete: (() -> Unit)?,
     onTestAndSave: (CustomDataSourceConfig) -> Unit
 ) {
-    var name by remember(source?.id) { mutableStateOf(source?.name.orEmpty()) }
-    var location by remember(source?.id) { mutableStateOf(source?.location.orEmpty()) }
-    var policy by remember(source?.id) { mutableStateOf(source?.accessPolicy ?: DataSourceAccessPolicy.ConversationOptIn) }
-    var allowCloud by remember(source?.id) { mutableStateOf(source?.allowCloudContext ?: false) }
-    var maxAge by remember(source?.id) { mutableStateOf((source?.maximumAgeMinutes ?: 60).toString()) }
-    var showDeleteConfirmation by remember(source?.id) { mutableStateOf(false) }
-    var showDiscardConfirmation by remember(source?.id) { mutableStateOf(false) }
+    var name by rememberSaveable(source?.id) { mutableStateOf(source?.name.orEmpty()) }
+    var location by rememberSaveable(source?.id) { mutableStateOf(source?.location.orEmpty()) }
+    var policy by rememberSaveable(source?.id) { mutableStateOf(source?.accessPolicy ?: DataSourceAccessPolicy.ConversationOptIn) }
+    var allowCloud by rememberSaveable(source?.id) { mutableStateOf(source?.allowCloudContext ?: false) }
+    var maxAge by rememberSaveable(source?.id) { mutableStateOf((source?.maximumAgeMinutes ?: 60).toString()) }
+    var showDeleteConfirmation by rememberSaveable(source?.id) { mutableStateOf(false) }
+    var showDiscardConfirmation by rememberSaveable(source?.id) { mutableStateOf(false) }
     val valid = name.isNotBlank() && location.isNotBlank() && (maxAge.toIntOrNull() ?: 0) > 0
     val isDirty = name != source?.name.orEmpty()
         || location != source?.location.orEmpty()
@@ -1067,7 +1090,10 @@ private fun DataSourceEditorDialog(
                 item {
                     OutlinedTextField(
                         value = name,
-                        onValueChange = { name = it },
+                        onValueChange = {
+                            name = it
+                            if (errorMessage != null) onClearError()
+                        },
                         modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.name"),
                         label = { Text(stringResource(R.string.data_sources_editor_name)) },
                         singleLine = true
@@ -1076,7 +1102,10 @@ private fun DataSourceEditorDialog(
                 item {
                     OutlinedTextField(
                         value = location,
-                        onValueChange = { location = it },
+                        onValueChange = {
+                            location = it
+                            if (errorMessage != null) onClearError()
+                        },
                         modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.location"),
                         label = { Text(stringResource(R.string.data_sources_editor_location)) },
                         supportingText = { Text(stringResource(R.string.data_sources_editor_location_hint)) },
@@ -1094,7 +1123,10 @@ private fun DataSourceEditorDialog(
                                 .clip(RoundedCornerShape(8.dp))
                                 .selectable(
                                     selected = policy == candidate,
-                                    onClick = { policy = candidate },
+                                    onClick = {
+                                        policy = candidate
+                                        if (errorMessage != null) onClearError()
+                                    },
                                     role = Role.RadioButton
                                 )
                                 .padding(vertical = 4.dp)
@@ -1116,7 +1148,10 @@ private fun DataSourceEditorDialog(
                             .toggleable(
                                 value = allowCloud,
                                 role = Role.Switch,
-                                onValueChange = { allowCloud = it }
+                                onValueChange = {
+                                    allowCloud = it
+                                    if (errorMessage != null) onClearError()
+                                }
                             )
                             .heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1131,7 +1166,10 @@ private fun DataSourceEditorDialog(
                 item {
                     OutlinedTextField(
                         value = maxAge,
-                        onValueChange = { maxAge = it.filter(Char::isDigit).take(5) },
+                        onValueChange = {
+                            maxAge = it.filter(Char::isDigit).take(5)
+                            if (errorMessage != null) onClearError()
+                        },
                         modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.max_age"),
                         label = { Text(stringResource(R.string.data_sources_editor_max_age)) },
                         supportingText = { Text(stringResource(R.string.data_sources_editor_max_age_hint)) },
@@ -1153,6 +1191,33 @@ private fun DataSourceEditorDialog(
                     }
                 }
                 item { Spacer(Modifier.height(8.dp)) }
+            }
+            errorMessage?.takeIf { it.isNotBlank() }?.let { error ->
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 6.dp)
+                        .testTag("data.sources.editor.error"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.data_sources_validation_failed),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
             }
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             @OptIn(ExperimentalLayoutApi::class)

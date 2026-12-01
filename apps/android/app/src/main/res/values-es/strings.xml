@@ -450,7 +450,7 @@
     <string name="scheduled_enabled">Habilitado</string>
     <string name="scheduled_paused">Pausado</string>
     <string name="scheduled_url_prompt">URL + prompt</string>
-    <string name="scheduled_url">URL</string>
+    <string name="scheduled_url">URL (opcional)</string>
     <string name="scheduled_last_run_format">Última ejecución · %1$s</string>
     <string name="scheduled_action_default">Acción programada</string>
     <string name="scheduled_once">Una vez</string>
@@ -1091,7 +1091,7 @@
     <string name="scheduled_task_instruction">Instrucciones de la tarea</string>
     <string name="scheduled_result_needs_attention">Requiere atención</string>
     <string name="scheduled_result_cancelled">cancelado</string>
-    <string name="scheduled_task_instruction_help">Obligatorio. Describa qué debe hacer Nola con esta fuente.</string>
+    <string name="scheduled_task_instruction_help">Describe qué debe hacer Nola al ejecutar la tarea.</string>
     <string name="permission_valid_choice">Esta operación o las operaciones equivalentes de esta conversación</string>
     <string name="permission_guidance_recorded">Instrucción guardada. Los argumentos de la herramienta no cambian; aún se requiere aprobación explícita.</string>
     <string name="compaction_source_action">Mostrar contexto original (%1$d elementos)</string>
@@ -1195,7 +1195,6 @@
     <string name="models_manual_setup_summary">Guarda para habilitar este modelo y usarlo por defecto. No se requiere una solicitud de detección.</string>
     <string name="models_save_and_use">Save and use</string>
     <string name="models_service_tab">Service address</string>
-    <string name="tab_information_short">Biblioteca</string>
     <string name="chat_edit_resend">Editar y reenviar</string>
     <string name="chat_edit_text">Mensaje</string>
     <string name="chat_loading_conversation">Cargando conversación…</string>
@@ -1459,7 +1458,7 @@
     <string name="canonical_raw_details">Detalles sin procesar</string>
     <string name="chat_role_system">Sistema</string>
     <string name="activity_technical_details">Detalles técnicos</string>
-    <string name="scheduled_required_fields_hint">Completa el nombre, la instrucción, la URL y una hora válida para guardar.</string>
+    <string name="scheduled_required_fields_hint">Completa el nombre, la instrucción y una hora válida para guardar.</string>
     <string name="knowledge_search_hint">Buscar conocimiento</string>
     <string name="knowledge_search_empty">No se encontró conocimiento coincidente</string>
     <string name="expert_empty_title">Aún no hay expertos</string>
@@ -1500,4 +1499,27 @@
     <string name="chat_v2_edit_resend_failed">No se pudo truncar y reenviar el mensaje</string>
     <string name="chat_missing_host_history">Esta conversación no está disponible en el host vinculado. Ábrela en el host o inicia un chat nuevo aquí.</string>
     <string name="chat_edit_source_changed">La conversación ha cambiado. Vuelve a abrirla antes de editar este mensaje.</string>
+    <string name="inspector_focus_subagent">Foco actual · Subagente</string>
+    <string name="inspector_focus_plan_step">Foco actual · Paso del plan</string>
+    <string name="inspector_focus_goal">Foco actual · Objetivo de sesión</string>
+    <string name="inspector_focus_main_session">Foco actual · Sesión principal</string>
+    <string name="inspector_delegation_title">Sesión principal y delegaciones</string>
+    <string name="inspector_delegation_running_total">%1$d en ejecución · %2$d en total</string>
+    <string name="inspector_delegation_total">%1$d en total</string>
+    <string name="inspector_main_session_nola">Sesión principal · Nola</string>
+    <string name="inspector_status_coordinating">Coordinando</string>
+    <string name="inspector_status_ready">Listo</string>
+    <string name="inspector_delegated_from_main">Delegado desde la sesión principal</string>
+    <string name="expert_subagent_callable_title">Invocable como subagente</string>
+    <string name="models_device_fit_best">Mejor opción</string>
+    <string name="models_device_fit_light">Rápido y ligero</string>
+    <string name="models_device_fit_large">Grande</string>
+    <string name="markdown_code_block_default_label">Código</string>
+    <string name="chat_access_title">Acceso en la conversación</string>
+    <string name="chat_access_host">El anfitrión vinculado gestiona sus herramientas y datos privados.</string>
+    <string name="chat_access_prerequisites">La búsqueda web requiere un modelo con llamadas a herramientas activadas. Activa el modo agente para usar herramientas de datos privados.</string>
+    <string name="chat_access_failure">No se pudieron cargar o guardar los permisos.</string>
+    <string name="chat_access_tools">Herramientas que puede usar el modelo</string>
+    <string name="chat_access_sources">Datos para incluir en la conversación</string>
+    <string name="chat_access_source_restricted">Activa arriba la herramienta correspondiente para usar esta fuente.</string>
 </resources>

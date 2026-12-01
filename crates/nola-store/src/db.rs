@@ -19,6 +19,9 @@ use thiserror::Error;
 
 /// Default maximum retained events per scope before oldest events in that scope are pruned.
 pub const DEFAULT_MAX_EVENTS_PER_SCOPE: i64 = 10_000;
+/// Global conversations list projection event scope shared across Daemon, CLI, TUI, and Web.
+pub const CONVERSATIONS_PROJECTION_SCOPE: &str = "__proj__:__conversations__";
+const CONVERSATIONS_PROJECTION_CAP: i64 = 50_000;
 /// SQLite `PRAGMA application_id` identifying a Nola database ("NOLA" in ASCII).
 pub const NOLA_SQLITE_APPLICATION_ID: u32 = 0x4E4F_4C41;
 /// SQLite `PRAGMA user_version` for Nola v2 schema.
@@ -526,6 +529,20 @@ impl Store {
         })
     }
 
+    /// Look up related KV records against a single SQLite read snapshot.
+    pub fn with_kv_snapshot<T>(
+        &self,
+        read: impl FnOnce(&dyn Fn(&str) -> Result<Option<Value>, StoreError>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let snapshot = StoreTx { tx: &tx };
+            let value = read(&|key| snapshot.get_kv(key))?;
+            tx.commit()?;
+            Ok(value)
+        })
+    }
+
     /// Execute multiple KV and module-record mutations inside a single atomic
     /// `BEGIN IMMEDIATE ... COMMIT` SQLite transaction so callers incur at most
     /// one WAL flush/fsync per logical commit instead of one per statement.
@@ -541,9 +558,58 @@ impl Store {
 
     // --- Sessions ---
 
+    fn bump_conversations_projection_tx(
+        tx: &rusqlite::Transaction<'_>,
+        mutation_type: &str,
+        session_id: &str,
+        ts: i64,
+    ) -> Result<(), StoreError> {
+        let current_max: i64 = tx
+            .query_row(
+                "SELECT max_seq FROM event_watermarks WHERE scope = ?1",
+                params![CONVERSATIONS_PROJECTION_SCOPE],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let next_seq = current_max + 1;
+        let payload_json = serde_json::json!({
+            "conversation_id": session_id,
+            "mutation": {
+                "type": mutation_type,
+                "conversation_id": session_id,
+                "updated_at_ms": ts
+            }
+        })
+        .to_string();
+        tx.execute(
+            "INSERT INTO events (scope, seq, kind, payload_json, created_at_ms)
+             VALUES (?1, ?2, 'projection', ?3, ?4)",
+            params![CONVERSATIONS_PROJECTION_SCOPE, next_seq, payload_json, ts],
+        )?;
+        let cutoff_seq = next_seq.saturating_sub(CONVERSATIONS_PROJECTION_CAP);
+        if cutoff_seq > 0 {
+            tx.execute(
+                "DELETE FROM events WHERE scope = ?1 AND seq <= ?2",
+                params![CONVERSATIONS_PROJECTION_SCOPE, cutoff_seq],
+            )?;
+        }
+        let min_retained = (cutoff_seq + 1).max(1);
+        tx.execute(
+            "INSERT INTO event_watermarks (scope, min_retained_seq, max_seq)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(scope) DO UPDATE SET
+               min_retained_seq = MAX(event_watermarks.min_retained_seq, excluded.min_retained_seq),
+               max_seq = excluded.max_seq",
+            params![CONVERSATIONS_PROJECTION_SCOPE, min_retained, next_seq],
+        )?;
+        Ok(())
+    }
+
     pub fn upsert_session(&self, session: &Session) -> Result<(), StoreError> {
-        self.with_write_conn(|conn| {
-            conn.execute(
+        let ts = now_ms();
+        self.run_write_tx(|tx| {
+            tx.execute(
                 "INSERT INTO sessions (id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(id) DO UPDATE SET
@@ -562,6 +628,7 @@ impl Store {
                     session.updated_at_ms,
                 ],
             )?;
+            Self::bump_conversations_projection_tx(tx, "session_upserted", &session.id, ts)?;
             Ok(())
         })
     }
@@ -618,8 +685,9 @@ impl Store {
         let todos_key = format!("todos:{id}");
         let plan_key = format!("plan:{id}");
         let host_session_key = format!("product_setting:web_host_chat_session/{id}");
+        let ts = now_ms();
         self.run_write_tx(|tx| {
-            tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
+            let deleted = tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
             tx.execute("DELETE FROM events WHERE scope = ?1", params![id])?;
             tx.execute("DELETE FROM events_fts WHERE scope_id = ?1", params![id])?;
             tx.execute("DELETE FROM event_watermarks WHERE scope = ?1", params![id])?;
@@ -627,6 +695,9 @@ impl Store {
                 "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4)",
                 params![state_key, todos_key, plan_key, host_session_key],
             )?;
+            if deleted > 0 {
+                Self::bump_conversations_projection_tx(tx, "session_deleted", id, ts)?;
+            }
             Ok(())
         })
     }
@@ -687,10 +758,13 @@ impl Store {
                    max_seq = excluded.max_seq",
                 params![scope, min_retained, next_seq],
             )?;
-            tx.execute(
+            let updated_sessions = tx.execute(
                 "UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2",
                 params![ts, scope],
             )?;
+            if updated_sessions > 0 && !scope.starts_with("__proj__:") {
+                Self::bump_conversations_projection_tx(tx, "session_event", scope, ts)?;
+            }
             Ok(SessionEvent {
                 scope: scope.to_string(),
                 seq: next_seq,
@@ -1080,6 +1154,52 @@ impl Store {
 
     // --- KV Settings / Model Config ---
 
+    /// Atomically write a JSON KV value only if the stored JSON object's `"revision"` field
+    /// matches `expected_revision` (missing `"revision"` is treated as `0`).
+    ///
+    /// - `expected_revision == None`: succeeds only if no row currently exists for `key`.
+    /// - `expected_revision == Some(exp)`: succeeds if either no row exists and `exp == 0`,
+    ///   or the existing row's `"revision"` equals `exp`.
+    ///
+    /// Returns `Ok(true)` if the write was committed, or `Ok(false)` on a concurrent revision conflict.
+    pub fn set_kv_cas_json_revision(
+        &self,
+        key: &str,
+        value: &Value,
+        expected_revision: Option<u64>,
+    ) -> Result<bool, StoreError> {
+        let raw = serde_json::to_string(value)?;
+        let ts = now_ms();
+        self.run_write_tx(|tx| {
+            let existing: Option<String> = tx
+                .query_row("SELECT value_json FROM kv WHERE key = ?1", params![key], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            let allowed = match (existing, expected_revision) {
+                (None, None) | (None, Some(0)) => true,
+                (None, Some(_)) => false,
+                (Some(_), None) => false,
+                (Some(cur_raw), Some(exp)) => {
+                    let cur_rev = serde_json::from_str::<Value>(&cur_raw)
+                        .ok()
+                        .and_then(|v| v.get("revision").and_then(|r| r.as_u64()))
+                        .unwrap_or(0);
+                    cur_rev == exp
+                }
+            };
+            if !allowed {
+                return Ok(false);
+            }
+            tx.execute(
+                "INSERT INTO kv (key, value_json, updated_at_ms) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
+                params![key, raw, ts],
+            )?;
+            Ok(true)
+        })
+    }
+
     pub fn set_kv(&self, key: &str, value: &Value) -> Result<(), StoreError> {
         let raw = serde_json::to_string(value)?;
         let ts = now_ms();
@@ -1123,6 +1243,27 @@ impl Store {
         self.with_write_conn(|conn| {
             let affected = conn.execute("DELETE FROM kv WHERE key = ?1", params![key])?;
             Ok(affected > 0)
+        })
+    }
+
+    /// List all KV entries whose key begins with `prefix` (case-sensitive, ordered by key).
+    pub fn list_kv_prefix(&self, prefix: &str) -> Result<Vec<(String, Value)>, StoreError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT key, value_json FROM kv WHERE key >= ?1 AND substr(key, 1, length(?1)) = ?1 ORDER BY key ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![prefix], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut out = Vec::with_capacity(rows.len());
+            for (k, raw) in rows {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    out.push((k, v));
+                }
+            }
+            Ok(out)
         })
     }
 
@@ -1177,6 +1318,22 @@ impl Store {
                 params![kind, id, raw, ts],
             )?;
             Ok(())
+        })
+    }
+
+    /// Register a new identity without replacing another source's contents or access policy.
+    pub fn insert_module_record<T: Serialize>(
+        &self,
+        kind: &str,
+        id: &str,
+        record: &T,
+    ) -> Result<bool, StoreError> {
+        let raw = serde_json::to_string(record)?;
+        self.with_write_conn(|conn| {
+            Ok(conn.execute(
+                "INSERT INTO module_records(kind,id,json,updated_at_ms) VALUES(?1,?2,?3,?4) ON CONFLICT(kind,id) DO NOTHING",
+                params![kind,id,raw,now_ms()],
+            )? == 1)
         })
     }
 
@@ -2883,5 +3040,100 @@ mod tests {
         assert!(err.is_err());
         assert_eq!(store.get_kv("tx:k1").unwrap(), Some(serde_json::json!({"v": 1})));
         assert_eq!(store.get_kv("tx:k2").unwrap(), None);
+    }
+
+    #[test]
+    fn list_kv_prefix_matches_exact_case_sensitive_prefix_only() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_kv("current_run:b", &serde_json::json!({"id": "b"})).unwrap();
+        store.set_kv("current_run:a", &serde_json::json!({"id": "a"})).unwrap();
+        store.set_kv("CURRENT_RUN:upper", &serde_json::json!({"id": "u"})).unwrap();
+        store.set_kv("other:key", &serde_json::json!({"id": "o"})).unwrap();
+
+        let matched = store.list_kv_prefix("current_run:").unwrap();
+        let keys: Vec<String> = matched.into_iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, vec!["current_run:a", "current_run:b"]);
+    }
+
+    #[test]
+    fn p1_11_session_mutations_advance_global_conversations_projection_cursor() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(
+            store
+                .latest_event_sequence(CONVERSATIONS_PROJECTION_SCOPE)
+                .unwrap(),
+            0
+        );
+
+        store
+            .upsert_session(&Session {
+                id: "sess-sync-1".into(),
+                title: "Initial".into(),
+                workspace_root: "/tmp/ws".into(),
+                model_connection: Some("primary".into()),
+                model_id: Some("gpt-5".into()),
+                created_at_ms: 100,
+                updated_at_ms: 100,
+            })
+            .unwrap();
+        let seq_after_upsert = store
+            .latest_event_sequence(CONVERSATIONS_PROJECTION_SCOPE)
+            .unwrap();
+        assert!(seq_after_upsert >= 1);
+
+        store
+            .append_event(
+                "sess-sync-1",
+                "chat_user",
+                serde_json::json!({"content": "hello from cli"}),
+                DEFAULT_MAX_EVENTS_PER_SCOPE,
+            )
+            .unwrap();
+        let seq_after_event = store
+            .latest_event_sequence(CONVERSATIONS_PROJECTION_SCOPE)
+            .unwrap();
+        assert!(seq_after_event > seq_after_upsert);
+
+        store.delete_session("sess-sync-1").unwrap();
+        let seq_after_delete = store
+            .latest_event_sequence(CONVERSATIONS_PROJECTION_SCOPE)
+            .unwrap();
+        assert!(seq_after_delete > seq_after_event);
+    }
+
+    #[test]
+    fn p1_11_set_kv_cas_json_revision_rejects_stale_concurrent_writers() {
+        let store = Store::open_in_memory().unwrap();
+        // Initial write expecting revision 0 succeeds and stores revision 1.
+        assert!(store
+            .set_kv_cas_json_revision(
+                "session_state:s-cas",
+                &serde_json::json!({"revision": 1, "history": ["turn1"]}),
+                Some(0),
+            )
+            .unwrap());
+
+        // Concurrent writer A expects revision 1 -> succeeds and writes revision 2.
+        assert!(store
+            .set_kv_cas_json_revision(
+                "session_state:s-cas",
+                &serde_json::json!({"revision": 2, "history": ["turn1", "turn2-winner"]}),
+                Some(1),
+            )
+            .unwrap());
+
+        // Stale concurrent writer B still expecting revision 1 -> rejected cleanly!
+        assert!(!store
+            .set_kv_cas_json_revision(
+                "session_state:s-cas",
+                &serde_json::json!({"revision": 2, "history": ["turn1", "turn2-stale"]}),
+                Some(1),
+            )
+            .unwrap());
+
+        // Winner's state remains intact.
+        let stored = store.get_kv("session_state:s-cas").unwrap().unwrap();
+        assert_eq!(stored["revision"], 2);
+        assert_eq!(stored["history"], serde_json::json!(["turn1", "turn2-winner"]));
     }
 }

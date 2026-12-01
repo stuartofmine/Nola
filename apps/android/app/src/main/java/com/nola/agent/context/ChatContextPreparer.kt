@@ -21,7 +21,7 @@ import com.nola.domain.model.ConversationMessage
 import com.nola.domain.model.McpServerConfig
 import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.UploadedContent
-import com.nola.domain.model.isHealthDataSourceSelected
+import com.nola.domain.model.ANDROID_HEALTH_DATA_SOURCE_ID
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -48,6 +48,7 @@ internal data class ChatContextPreparationRequest(
     val uploadedSkills: List<UploadedContent>,
     val uploadedDocuments: List<UploadedContent>,
     val mcpServers: List<McpServerConfig>,
+    val access: com.nola.data.local.AndroidConversationAccess = com.nola.data.local.AndroidConversationAccess(),
 )
 
 internal data class ChatContextPreparationResult(
@@ -60,6 +61,7 @@ class ChatContextPreparer @Inject constructor(
     @ApplicationContext private val context: Context,
     private val intelligence: PersonalIntelligenceCore,
     private val contextRepository: ContextRepository,
+    private val applicationRuntime: com.nola.data.local.AndroidApplicationRuntime,
     private val healthDataSource: AndroidHealthDataSource,
     private val archiveWriter: ConversationArchiveWriter,
     private val usageRecorder: ChatDataSourceUsageRecorder,
@@ -76,9 +78,13 @@ class ChatContextPreparer @Inject constructor(
             compactedEntries = conversation.compactedMemoryEntries,
             selectedDataSourceIds = conversation.dataSourceIds,
             disclosesToCloud = disclosesContextToCloud(request.route),
+            access = request.access,
         )
-        val personalContext = intelligence.recallContext(request.currentUserText)
-        val healthSummary = if (isHealthDataSourceSelected(conversation.dataSourceIds)) {
+        val personalContext = if ("personal_intelligence" in request.access.blockedContextKinds) null else intelligence.recallContext(request.currentUserText)
+        val systemSources = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            applicationRuntime.allowedSystemSources(conversation.id)
+        }
+        val healthSummary = if (ANDROID_HEALTH_DATA_SOURCE_ID in systemSources) {
             runCatching { healthDataSource.readSummary(days = 7) }.getOrNull()
         } else {
             null
@@ -105,9 +111,9 @@ class ChatContextPreparer @Inject constructor(
             healthSummary = healthSummary,
             healthTitle = context.getString(R.string.data_health_connect),
             uploadedSkills = request.uploadedSkills,
-            uploadedDocuments = request.uploadedDocuments,
+            uploadedDocuments = if ("document" in request.access.blockedContextKinds) emptyList() else request.uploadedDocuments,
             attachments = payload.attachments,
-        )
+        ).filterNot { it.kind in request.access.blockedContextKinds }
         val responseBasis = deriveResponseBasis(components)
         val prepared = archiveWriter.prepare(
             conversationId = conversation.id, projectMessages = { extractConversationPayload(it).messages }, request = AndroidContextRequest(
@@ -253,6 +259,7 @@ internal fun assembleChatContextComponents(
                     },
                     maximumAgeMinutes = 180,
                 ),
+                systemSource = ANDROID_HEALTH_DATA_SOURCE_ID,
             )
         )
     }
@@ -349,4 +356,5 @@ private fun contextComponent(
     id: String,
     content: String,
     source: AgentCoreContextComponentSource? = null,
-) = AgentCoreContextComponent(kind, id, JsonPrimitive(content), source)
+    systemSource: String? = null,
+) = AgentCoreContextComponent(kind, id, JsonPrimitive(content), source, contextSystemSource = systemSource)

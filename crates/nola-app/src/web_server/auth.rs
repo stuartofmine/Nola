@@ -120,7 +120,10 @@ pub(super) fn load_or_create_web_access_token() -> (String, bool) {
 
 /// Fail-closed same-origin CSRF check for all mutating HTTP requests.
 pub fn validate_same_origin(request: &Request) -> Result<(), &'static str> {
-    if matches!(request.method(), Method::Get | Method::Head | Method::Options) {
+    if matches!(
+        request.method(),
+        Method::Get | Method::Head | Method::Options
+    ) {
         return Ok(());
     }
     let host = header_value(request, "host").map(str::trim).unwrap_or("");
@@ -165,7 +168,10 @@ pub fn validate_same_origin(request: &Request) -> Result<(), &'static str> {
     Err("missing Origin/Sec-Fetch-Site/Referer header on mutating request")
 }
 
-pub(super) fn parse_host_and_port(host: &str, default_port: Option<u16>) -> Option<(String, Option<u16>)> {
+pub(super) fn parse_host_and_port(
+    host: &str,
+    default_port: Option<u16>,
+) -> Option<(String, Option<u16>)> {
     let trimmed = host.trim();
     if trimmed.is_empty() {
         return None;
@@ -314,7 +320,8 @@ pub(super) fn validate_mobile_hmac_auth(
     let Some(nonce) = header_value(request, "x-nola-mobile-nonce").map(str::trim) else {
         return MobileHmacResult::Invalid;
     };
-    let Some(body_sha_hdr) = header_value(request, "x-nola-mobile-body-sha256").map(str::trim) else {
+    let Some(body_sha_hdr) = header_value(request, "x-nola-mobile-body-sha256").map(str::trim)
+    else {
         return MobileHmacResult::Invalid;
     };
     if nonce.is_empty() {
@@ -367,7 +374,14 @@ pub(super) fn authenticate_request(
 ) -> (bool, bool) {
     // Always validate mobile HMAC + replay if the header is present!
     // Fail closed if an explicit X-Nola-Mobile-Auth proof fails verification.
-    match validate_mobile_hmac_auth(request, method_str, full_url, raw_body, access_token, nonces) {
+    match validate_mobile_hmac_auth(
+        request,
+        method_str,
+        full_url,
+        raw_body,
+        access_token,
+        nonces,
+    ) {
         MobileHmacResult::Valid => return (true, false),
         MobileHmacResult::ReplayedNonce => return (false, true),
         MobileHmacResult::Invalid => return (false, false),
@@ -512,7 +526,10 @@ pub(super) fn wants_mobile_crypto(req: &Request) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case("aes-gcm-v1"))
 }
 
-pub(super) fn maybe_decrypt_mobile_body(raw_body: &[u8], access_token: &str) -> Result<Value, String> {
+pub(super) fn maybe_decrypt_mobile_body(
+    raw_body: &[u8],
+    access_token: &str,
+) -> Result<Value, String> {
     let val: Value = serde_json::from_slice(raw_body)
         .map_err(|e| format!("invalid JSON in encrypted mobile body: {e}"))?;
     let is_envelope = val.get("v").and_then(|v| v.as_i64()) == Some(1)
@@ -686,7 +703,6 @@ pub(super) fn issue_browser_session(sessions: &Mutex<BTreeMap<String, i64>>) -> 
     session_tok
 }
 
-
 // --- OAuth PKCE / Device-Code Flow State ---
 
 #[derive(Debug, Clone)]
@@ -714,12 +730,12 @@ pub(super) fn generate_pkce_pair() -> (String, String) {
     (verifier, challenge)
 }
 
-
 // =============================================================================
 // Self-contained RFC 4648 Base64/Base64URL + NIST AES-256-GCM (`aes-gcm-v1`)
 // =============================================================================
 
-pub(super) const B64_STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+pub(super) const B64_STD: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 pub(super) fn base64_encode(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
@@ -822,8 +838,14 @@ pub(super) fn aes256_expand_key(key: &[u8; 32]) -> [[u8; 16]; 15] {
         w[i] = u32::from_be_bytes([key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]]);
     }
     let rcon: [u32; 8] = [
-        0x0100_0000, 0x0200_0000, 0x0400_0000, 0x0800_0000,
-        0x1000_0000, 0x2000_0000, 0x4000_0000, 0x8000_0000,
+        0x0100_0000,
+        0x0200_0000,
+        0x0400_0000,
+        0x0800_0000,
+        0x1000_0000,
+        0x2000_0000,
+        0x4000_0000,
+        0x8000_0000,
     ];
     let sub_word = |x: u32| -> u32 {
         let b = x.to_be_bytes();
@@ -868,9 +890,18 @@ pub(super) fn aes256_encrypt_block(rk: &[[u8; 16]; 15], input: &[u8; 16]) -> [u8
         }
         // ShiftRows (column-major layout)
         let t = s;
-        s[1] = t[5]; s[5] = t[9]; s[9] = t[13]; s[13] = t[1];
-        s[2] = t[10]; s[6] = t[14]; s[10] = t[2]; s[14] = t[6];
-        s[3] = t[15]; s[7] = t[3]; s[11] = t[7]; s[15] = t[11];
+        s[1] = t[5];
+        s[5] = t[9];
+        s[9] = t[13];
+        s[13] = t[1];
+        s[2] = t[10];
+        s[6] = t[14];
+        s[10] = t[2];
+        s[14] = t[6];
+        s[3] = t[15];
+        s[7] = t[3];
+        s[11] = t[7];
+        s[15] = t[11];
 
         if round < 14 {
             for c in 0..4 {
@@ -1054,4 +1085,3 @@ pub(super) fn decrypt_mobile_json_envelope(envelope: &Value, token: &str) -> Res
     let pt = aes256_gcm_decrypt(&key, &nonce, MOBILE_CRYPTO_AAD, &ct, &tag)?;
     serde_json::from_slice(&pt).map_err(|e| format!("invalid decrypted JSON: {e}"))
 }
-

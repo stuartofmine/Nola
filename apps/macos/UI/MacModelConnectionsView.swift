@@ -67,6 +67,7 @@ struct MacModelConnectionsView: View {
         case imports
         case accounts
         case host
+        case siwc(String?)
 
         var id: String {
             switch self {
@@ -75,6 +76,7 @@ struct MacModelConnectionsView: View {
             case .imports: "imports"
             case .accounts: "accounts"
             case .host: "host"
+            case .siwc(let accountID): "siwc:\(accountID ?? "new")"
             }
         }
     }
@@ -159,9 +161,9 @@ struct MacModelConnectionsView: View {
     @State private var probeConfirmation: MacModelProbeConfirmation?
     @State private var probeRunning = false
     @State private var managementHost: MacRemoteHostConfiguration?
-    @State private var showingSiwc = false
     @State private var siwcAccount: MacModelAccountSnapshot?
     @State private var activeSheet: SheetTarget?
+    @State private var pendingSheetAfterDismiss: SheetTarget?
     @State private var handledFocusRevision: Int?
     @State private var handledPendingActionRevision: Int?
 
@@ -283,29 +285,48 @@ struct MacModelConnectionsView: View {
                 pendingSelectionID = nil
             }
         }
-        .sheet(item: $activeSheet) { target in
-            sheetContainer(target)
+        .sheet(item: $activeSheet, onDismiss: {
+            guard let next = pendingSheetAfterDismiss else { return }
+            pendingSheetAfterDismiss = nil
+            Task { @MainActor in
+                if activeSheet == nil {
+                    activeSheet = next
+                }
+            }
+        }) { target in
+            switch target {
+            case .siwc(let accountID):
+                MacSiwcSignInView(
+                    application: service.application,
+                    account: accountID.flatMap { id in accounts.first(where: { $0.id == id }) } ?? siwcAccount,
+                    showAccounts: {
+                        siwcAccount = nil
+                        pendingSheetAfterDismiss = .accounts
+                        reload()
+                    },
+                    saved: { connectionID in
+                        siwcAccount = nil
+                        pendingSheetAfterDismiss = nil
+                        activeSheet = nil
+                        reload()
+                        selectedConnectionID = connectionID
+                        showsCompactDetail = true
+                    }
+                )
+                .onDisappear {
+                    if case .siwc = pendingSheetAfterDismiss {
+                        // Preserve siwcAccount for an explicitly queued SIWC transition.
+                    } else {
+                        siwcAccount = nil
+                    }
+                    reload()
+                }
+            default:
+                sheetContainer(target)
+            }
         }
         .sheet(item: $probeConfirmation, onDismiss: { if !probeRunning { cancelProbe() } }) { confirmation in
             probeSheet(confirmation)
-        }
-        .sheet(isPresented: $showingSiwc, onDismiss: reload) {
-            MacSiwcSignInView(
-                application: service.application,
-                account: siwcAccount,
-                showAccounts: {
-                    showingSiwc = false
-                    activeSheet = .accounts
-                    reload()
-                },
-                saved: { connectionID in
-                    showingSiwc = false
-                    activeSheet = nil
-                    reload()
-                    selectedConnectionID = connectionID
-                    showsCompactDetail = true
-                }
-            )
         }
     }
 
@@ -339,6 +360,7 @@ struct MacModelConnectionsView: View {
                         }
                         .buttonStyle(.nolaProminent)
                         .accessibilityIdentifier("model.add.api")
+                        .disabled(isEditorBusy)
 
                         Button {
                             openSheet(.imports)
@@ -346,6 +368,7 @@ struct MacModelConnectionsView: View {
                             Label(String(localized: "Import from this Mac", table: "ModelCenter"), systemImage: "square.and.arrow.down")
                         }
                         .accessibilityIdentifier("model.add.import")
+                        .disabled(isEditorBusy)
 
                         Button {
                             openSheet(.accounts)
@@ -353,6 +376,7 @@ struct MacModelConnectionsView: View {
                             Label(String(localized: "ChatGPT authorization on this Mac", table: "ModelCenter"), systemImage: "person.crop.circle")
                         }
                         .accessibilityIdentifier("model.add.chatgpt")
+                        .disabled(isEditorBusy)
                     }
                 }
                 .padding(24)
@@ -391,6 +415,7 @@ struct MacModelConnectionsView: View {
                     in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
                 )
 
+                if busy { ProgressView().controlSize(.small) }
                 Button { reload() } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 12.5, weight: .medium))
@@ -420,6 +445,7 @@ struct MacModelConnectionsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("model.add.api")
+                        .disabled(isEditorBusy)
 
                 HStack(spacing: 6) {
                     Button {
@@ -437,6 +463,7 @@ struct MacModelConnectionsView: View {
                     .buttonStyle(.plain)
                     .help(String(localized: "Import from this Mac", table: "ModelCenter"))
                     .accessibilityIdentifier("model.add.import")
+                        .disabled(isEditorBusy)
 
                     Button {
                         openSheet(.accounts)
@@ -453,6 +480,7 @@ struct MacModelConnectionsView: View {
                     .buttonStyle(.plain)
                     .help(String(localized: "ChatGPT authorization on this Mac", table: "ModelCenter"))
                     .accessibilityIdentifier("model.add.chatgpt")
+                        .disabled(isEditorBusy)
                 }
             }
             .padding(.horizontal, 12)
@@ -572,6 +600,7 @@ struct MacModelConnectionsView: View {
                 } label: {
                     Label(String(localized: "Edit connection…", table: "ModelCenter"), systemImage: "pencil")
                 }
+                .disabled(isEditorBusy)
             }
             if connection.enabled {
                 Button {
@@ -614,7 +643,7 @@ struct MacModelConnectionsView: View {
                                         account: account,
                                         changed: reload,
                                         modelsDiscovered: { id in selectedConnectionID = id },
-                                        reauthorize: { siwcAccount = account; showingSiwc = true },
+                                        reauthorize: { openSiwcSheet(account: account) },
                                         activityChanged: { active in
                                             if active { busyAccountIDs.insert(account.id) }
                                             else { busyAccountIDs.remove(account.id) }
@@ -1128,6 +1157,8 @@ struct MacModelConnectionsView: View {
                     accountsSection
                 case .host:
                     hostManagementSection
+                case .siwc:
+                    EmptyView()
                 }
             }
             .formStyle(.grouped)
@@ -1159,6 +1190,7 @@ struct MacModelConnectionsView: View {
         case .imports: String(localized: "Import from this Mac", table: "ModelCenter")
         case .accounts: String(localized: "ChatGPT authorization on this Mac", table: "ModelCenter")
         case .host: String(localized: "Source login on a Nola Host", table: "ModelCenter")
+        case .siwc: String(localized: "Sign in with ChatGPT", table: "ModelCenter")
         }
     }
 
@@ -1353,8 +1385,7 @@ struct MacModelConnectionsView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Button(String(localized: "Sign in with ChatGPT", table: "ModelCenter")) {
-                siwcAccount = nil
-                showingSiwc = true
+                openSiwcSheet(account: nil)
             }
             .buttonStyle(.nolaProminent)
             ForEach(accounts.filter { $0.account.source == "nola_chatgpt" }) { account in
@@ -1366,7 +1397,7 @@ struct MacModelConnectionsView: View {
                         selectedConnectionID = id
                         activeSheet = nil
                     },
-                    reauthorize: { siwcAccount = account; showingSiwc = true },
+                    reauthorize: { openSiwcSheet(account: account) },
                     activityChanged: { active in
                         if active { busyAccountIDs.insert(account.id) }
                         else { busyAccountIDs.remove(account.id) }
@@ -1381,7 +1412,20 @@ struct MacModelConnectionsView: View {
     private func openSheet(_ target: SheetTarget) {
         error = nil
         status = nil
+        pendingSheetAfterDismiss = nil
         activeSheet = target
+    }
+
+    private func openSiwcSheet(account: MacModelAccountSnapshot?) {
+        siwcAccount = account
+        let target: SheetTarget = .siwc(account?.id)
+        if activeSheet != nil {
+            pendingSheetAfterDismiss = target
+            activeSheet = nil
+        } else {
+            pendingSheetAfterDismiss = nil
+            activeSheet = target
+        }
     }
 
     private func openEditSheet(for snapshot: MacModelConnectionSnapshot) {
@@ -1721,7 +1765,7 @@ struct MacModelConnectionsView: View {
                 .font(.callout).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 Button(String(localized: "Sign in with ChatGPT", table: "ModelCenter")) {
-                    cancelImport(); siwcAccount = nil; showingSiwc = true
+                    cancelImport(); openSiwcSheet(account: nil)
                 }
                 Button(String(localized: "Source login on a Nola Host", table: "ModelCenter")) {
                     cancelImport(); activeSheet = .host

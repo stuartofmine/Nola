@@ -9,7 +9,9 @@
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { api as unscopedApi } from '../lib/api';
+    import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, t } from '../lib/i18n';
+    import { pushToast } from '../lib/toast';
     import { randomId } from '../lib/randomId';
     import { loadConnections, modelSelectionCommand, type ConnectionInventory, type ConnectionSnapshot, type ImportPlan, type ImportResult } from '../lib/modelConnections';
     import type { RemoteProfile } from '../lib/modelProfiles';
@@ -72,12 +74,16 @@
     }
     async function copyGatewayToken() {
         if (!gatewayToken) return;
-        try {
-            await navigator.clipboard?.writeText(gatewayToken);
-            tokenCopied = true;
-            clearTimeout(tokenCopyTimer);
-            tokenCopyTimer = setTimeout(() => { tokenCopyTimer = undefined; if (alive) tokenCopied = false; }, 2000);
-        } catch { tokenCopied = false; }
+        const ok = await copyTextToClipboard(gatewayToken);
+        if (!alive) return;
+        if (!ok) {
+            tokenCopied = false;
+            pushToast(t($locale, 'diagnostics.copyFailed'), 'error');
+            return;
+        }
+        tokenCopied = true;
+        clearTimeout(tokenCopyTimer);
+        tokenCopyTimer = setTimeout(() => { tokenCopyTimer = undefined; if (alive) tokenCopied = false; }, 2000);
     }
     let attempts = $state<{record: {id: string; profile_id: string; outcome: string; usage: {input_tokens?: number | null; output_tokens?: number | null} | null}}[]>([]);
     let planSource = $state('');

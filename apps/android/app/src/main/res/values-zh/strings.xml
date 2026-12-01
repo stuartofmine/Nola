@@ -535,8 +535,8 @@
     <string name="scheduled_task_instruction">任务指令</string>
     <string name="scheduled_result_needs_attention">需要处理</string>
     <string name="scheduled_result_cancelled">已取消</string>
-    <string name="scheduled_task_instruction_help">必填。描述你希望 Nola 如何处理此数据源。</string>
-    <string name="scheduled_url">URL</string>
+    <string name="scheduled_task_instruction_help">描述任务运行时希望 Nola 做什么。</string>
+    <string name="scheduled_url">网址（选填）</string>
     <string name="scheduled_last_run_format">最近运行 · %1$s</string>
     <string name="scheduled_action_default">定时动作</string>
     <string name="scheduled_once">一次</string>
@@ -1458,7 +1458,7 @@
     <string name="canonical_raw_details">原始详情</string>
     <string name="chat_role_system">系统</string>
     <string name="activity_technical_details">技术详情</string>
-    <string name="scheduled_required_fields_hint">请填写名称、任务说明、URL 及有效的计划时间后保存。</string>
+    <string name="scheduled_required_fields_hint">请填写名称、任务说明及有效的计划时间后保存。</string>
     <string name="knowledge_search_hint">搜索知识点</string>
     <string name="knowledge_search_empty">未找到匹配的知识点</string>
     <string name="expert_empty_title">暂无专家</string>
@@ -1499,4 +1499,27 @@
     <string name="chat_v2_edit_resend_failed">无法截断并重新发送消息</string>
     <string name="chat_missing_host_history">当前配对的宿主机上找不到这段对话。你可以在宿主机上打开原对话，或在这里新建对话。</string>
     <string name="chat_edit_source_changed">会话已经更新。请重新打开会话，再编辑这条消息。</string>
+    <string name="inspector_focus_subagent">当前专注 · 子代理</string>
+    <string name="inspector_focus_plan_step">当前专注 · 计划步骤</string>
+    <string name="inspector_focus_goal">当前专注 · 会话目标</string>
+    <string name="inspector_focus_main_session">当前专注 · 主会话</string>
+    <string name="inspector_delegation_title">主会话与委派关系</string>
+    <string name="inspector_delegation_running_total">%1$d 运行中 · 共 %2$d</string>
+    <string name="inspector_delegation_total">共 %1$d</string>
+    <string name="inspector_main_session_nola">主会话 · Nola</string>
+    <string name="inspector_status_coordinating">协调中</string>
+    <string name="inspector_status_ready">就绪</string>
+    <string name="inspector_delegated_from_main">委派自主会话</string>
+    <string name="expert_subagent_callable_title">可作为子代理调用</string>
+    <string name="models_device_fit_best">最适合本机</string>
+    <string name="models_device_fit_light">轻量流畅</string>
+    <string name="models_device_fit_large">大参数</string>
+    <string name="markdown_code_block_default_label">代码</string>
+    <string name="chat_access_title">会话访问权限</string>
+    <string name="chat_access_host">配对宿主机管理它自己的工具和私人数据。</string>
+    <string name="chat_access_prerequisites">网页搜索需要模型支持并启用工具调用。使用设备上的私人数据工具还需开启 Agent 模式。</string>
+    <string name="chat_access_failure">无法读取或保存访问权限。</string>
+    <string name="chat_access_tools">模型可调用的工具</string>
+    <string name="chat_access_sources">可加入对话的资料</string>
+    <string name="chat_access_source_restricted">请先在上方开启这项资料所需的工具。</string>
 </resources>

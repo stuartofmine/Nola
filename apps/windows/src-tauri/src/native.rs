@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, LazyLock},
+    sync::{atomic::Ordering, LazyLock, Mutex},
 };
 use tauri::{
     menu::MenuBuilder,
@@ -49,8 +49,15 @@ static LANGUAGE: LazyLock<String> = LazyLock::new(|| {
     normalize_locale(&detected).into()
 });
 
+static LOCALE_OVERRIDE: Mutex<Option<&'static str>> = Mutex::new(None);
+
+/// In-app language (from the SPA) wins over the OS language for tray text.
+pub fn effective_language(override_lang: Option<&'static str>, detected: &'static str) -> &'static str {
+    override_lang.unwrap_or(detected)
+}
+
 pub fn language() -> &'static str {
-    LANGUAGE.as_str()
+    effective_language(*super::lock_unpoisoned(&LOCALE_OVERRIDE), LANGUAGE.as_str())
 }
 
 pub fn label(key: &str) -> &'static str {
@@ -62,7 +69,7 @@ pub fn label_for(locale: Option<&str>, key: &str) -> &'static str {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(normalize_locale)
-        .unwrap_or_else(|| LANGUAGE.as_str());
+        .unwrap_or_else(language);
     CATALOG[lang][key]
         .as_str()
         .expect("checked desktop translation key")
@@ -70,8 +77,8 @@ pub fn label_for(locale: Option<&str>, key: &str) -> &'static str {
 
 pub fn theme_background(theme: tauri::Theme) -> tauri::window::Color {
     match theme {
-        tauri::Theme::Dark => tauri::window::Color(0x0b, 0x0b, 0x0c, 0xff),
-        _ => tauri::window::Color(0xfa, 0xfa, 0xfa, 0xff),
+        tauri::Theme::Dark => tauri::window::Color(0x0b, 0x0b, 0x0d, 0xff),
+        _ => tauri::window::Color(0xfa, 0xfa, 0xfb, 0xff),
     }
 }
 
@@ -218,6 +225,7 @@ pub fn open_logs_folder(window: WebviewWindow) -> Result<(), String> {
 }
 
 pub fn show(app: &AppHandle) {
+    app.state::<super::Desktop>().hide_after_notice.store(false, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window("main") {
         let explicit_theme = match super::lock_unpoisoned(&app.state::<super::Desktop>().theme_preference).as_str() {
             "dark" => Some(tauri::Theme::Dark),
@@ -249,6 +257,16 @@ pub fn background_hint_tooltip(locale: Option<&str>) -> String {
         label_for(locale, "backgroundTitle"),
         label_for(locale, "backgroundBody")
     )
+}
+
+/// Script showing the one-time "still running in the tray" banner in the SPA.
+pub fn background_notice_dispatch_script(locale: Option<&str>) -> String {
+    let message = background_hint_tooltip(locale);
+    tray_error_dispatch_script(&TrayActionError {
+        action: "background".into(),
+        message,
+        detail: String::new(),
+    })
 }
 
 pub fn notify_background_hidden_once(app: &AppHandle) -> bool {
@@ -430,6 +448,23 @@ pub fn tray_error_dispatch_script(error: &TrayActionError) -> String {
     )
 }
 
+pub fn workspace_navigation_dispatch_script(path: &str) -> String {
+    let payload = serde_json::to_string(path)
+        .unwrap_or_else(|_| "\"/settings\"".into())
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    format!(
+        "window.dispatchEvent(new CustomEvent('nola:workspace-navigation', {{ detail: {payload}, cancelable: true }}));"
+    )
+}
+
+fn should_soft_navigate_to_host(
+    current_url: Option<&url::Url>,
+    host_origin: &url::Origin,
+) -> bool {
+    current_url.is_some_and(|url| &url.origin() == host_origin)
+}
+
 pub fn clear_tray_action_error(app: &AppHandle) {
     let state = app.state::<super::Desktop>();
     *super::lock_unpoisoned(&state.tray_error) = None;
@@ -491,8 +526,8 @@ pub fn set_tray_tooltip(app: &AppHandle, tooltip: &str) {
     }
 }
 
-pub fn tray(app: &AppHandle) -> tauri::Result<()> {
-    let menu = MenuBuilder::new(app)
+fn build_tray_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    MenuBuilder::new(app)
         .text("show", label("showNola"))
         .text("settings", label("settings"))
         .text("workspace", label("openWorkspace"))
@@ -501,7 +536,30 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
         .text("restart", label("restartEngine"))
         .separator()
         .text("quit", label("quit"))
-        .build()?;
+        .build()
+}
+
+/// Apply the SPA's in-app language to tray menu and tooltip.
+#[tauri::command]
+pub fn set_locale(window: WebviewWindow, locale: String) -> Result<(), String> {
+    require_host(&window)?;
+    let normalized = normalize_locale(&locale);
+    *super::lock_unpoisoned(&LOCALE_OVERRIDE) = Some(normalized);
+    let app = window.app_handle();
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let menu = build_tray_menu(app).map_err(|e| e.to_string())?;
+        tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+    }
+    let state = app.state::<super::Desktop>();
+    if super::lock_unpoisoned(&state.failure).is_none() {
+        let hint = state.background_notice_shown.load(Ordering::SeqCst);
+        set_tray_tooltip(app, &if hint { background_hint_tooltip(None) } else { label("appName").to_string() });
+    }
+    Ok(())
+}
+
+pub fn tray(app: &AppHandle) -> tauri::Result<()> {
+    let menu = build_tray_menu(app)?;
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(label("appName"))
         .menu(&menu)
@@ -511,13 +569,23 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
             "settings" => {
                 show(app);
                 if let Some(window) = app.get_webview_window("main") {
-                    if let Some(origin) = super::lock_unpoisoned(&app.state::<super::Desktop>().origin).clone() {
-                        if let Ok(url) = origin
-                            .ascii_serialization()
-                            .parse::<url::Url>()
-                            .and_then(|base| base.join("/settings"))
-                        {
-                            let _ = window.navigate(url);
+                    if let Some(origin) =
+                        super::lock_unpoisoned(&app.state::<super::Desktop>().origin).clone()
+                    {
+                        let on_host_origin =
+                            should_soft_navigate_to_host(window.url().ok().as_ref(), &origin);
+                        let navigated = on_host_origin
+                            && window
+                                .eval(&workspace_navigation_dispatch_script("/settings"))
+                                .is_ok();
+                        if !navigated {
+                            if let Ok(url) = origin
+                                .ascii_serialization()
+                                .parse::<url::Url>()
+                                .and_then(|base| base.join("/settings"))
+                            {
+                                let _ = window.navigate(url);
+                            }
                         }
                     }
                 }
@@ -593,6 +661,20 @@ mod tests {
         assert!(!login_item_available_for_build(true));
         assert!(login_item_available_for_build(false));
         assert_eq!(login_item_available(), !cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn effective_language_prefers_in_app_override() {
+        assert_eq!(effective_language(None, "en"), "en");
+        assert_eq!(effective_language(Some("zh-Hans"), "en"), "zh-Hans");
+        assert_eq!(normalize_locale("ja-JP"), "ja");
+    }
+
+    #[test]
+    fn background_notice_script_dispatches_localized_desktop_error() {
+        let script = background_notice_dispatch_script(Some("zh-Hans"));
+        assert!(script.contains("nola:desktop-error"));
+        assert!(script.contains(label_for(Some("zh-Hans"), "backgroundTitle")));
     }
 
     #[test]
@@ -768,5 +850,27 @@ mod tests {
         assert!(script.contains("\\\"x\\\""));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn workspace_navigation_dispatch_and_host_origin_check_preserve_spa_shell() {
+        let script = workspace_navigation_dispatch_script("/settings");
+        assert_eq!(
+            script,
+            "window.dispatchEvent(new CustomEvent('nola:workspace-navigation', { detail: \"/settings\", cancelable: true }));"
+        );
+        let escaped = workspace_navigation_dispatch_script("/settings?q=\u{2028}x");
+        assert!(!escaped.contains('\u{2028}'));
+        assert!(escaped.contains("\\u2028"));
+
+        let host_origin = url::Url::parse("http://127.0.0.1:28421").unwrap().origin();
+        let on_chat = url::Url::parse("http://127.0.0.1:28421/chat?conversation=c1").unwrap();
+        let on_startup = url::Url::parse("http://tauri.localhost/index.html").unwrap();
+        let on_other_port = url::Url::parse("http://127.0.0.1:28422/chat").unwrap();
+
+        assert!(should_soft_navigate_to_host(Some(&on_chat), &host_origin));
+        assert!(!should_soft_navigate_to_host(Some(&on_startup), &host_origin));
+        assert!(!should_soft_navigate_to_host(Some(&on_other_port), &host_origin));
+        assert!(!should_soft_navigate_to_host(None, &host_origin));
     }
 }

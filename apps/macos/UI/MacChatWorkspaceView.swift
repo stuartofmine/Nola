@@ -850,7 +850,19 @@ struct MacChatWorkspaceView: View {
                 toggleSidebar: toggleSidebar,
                 toggleInspector: toggleInspector,
                 stop: { model.stop() },
-                openConversationWindow: openSelectedConversationWindow
+                openConversationWindow: openSelectedConversationWindow,
+                findInConversation: {
+                    navigationActions.navigate(to: .chat, then: {
+                        if model.isTranscriptSearchVisible {
+                            model.isTranscriptSearchVisible = false
+                            requestComposerFocus()
+                        } else {
+                            composerFocusTask?.cancel()
+                            composerFocused = false
+                            model.isTranscriptSearchVisible = true
+                        }
+                    })
+                }
             )
         )
         .sheet(item: $expertChildPresentation) { presentation in
@@ -1222,11 +1234,14 @@ struct MacChatWorkspaceView: View {
 
     private var conversationContent: some View {
             VStack(spacing: 0) {
-                if let error = roomWorkspace.admissionError ?? roomWorkspace.directoryError {
+                let scopedAdmissionError = roomWorkspace.admissionError(for: model.selectedConversationID)
+                if let error = scopedAdmissionError ?? roomWorkspace.directoryError {
                     MacInlineNotice(
                         message: error,
                         kind: .failure,
-                        dismiss: roomWorkspace.admissionError == nil ? { roomWorkspace.directoryError = nil } : nil
+                        dismiss: scopedAdmissionError == nil
+                            ? { roomWorkspace.directoryError = nil }
+                            : { roomWorkspace.dismissAdmissionError() }
                     )
                     .padding(.horizontal, 24)
                     .padding(.top, 10)

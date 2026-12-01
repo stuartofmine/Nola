@@ -25,7 +25,12 @@ pub struct FallbackRouteConfig {
     pub connection: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[serde(default, alias = "base_url", alias = "baseURL", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "base_url",
+        alias = "baseURL",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
@@ -33,7 +38,11 @@ pub struct FallbackRouteConfig {
     pub api_key: Option<String>,
     #[serde(default, alias = "apiKeyEnv", skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
-    #[serde(default, alias = "credentialRef", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "credentialRef",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub credential_ref: Option<String>,
 }
 
@@ -44,7 +53,11 @@ pub struct FallbackRouteConfig {
 pub struct ConnectionExtras {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default, alias = "credentialRef", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "credentialRef",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub credential_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<FallbackRouteConfig>,
@@ -400,9 +413,7 @@ pub fn validate_config(cfg: &AppliedConfig) -> Result<(), String> {
                 return Err(format!("connection '{cid}' contains an empty model id"));
             }
             if !seen_models.insert(mid) {
-                return Err(format!(
-                    "duplicate model id '{mid}' in connection '{cid}'"
-                ));
+                return Err(format!("duplicate model id '{mid}' in connection '{cid}'"));
             }
         }
     }
@@ -413,12 +424,7 @@ pub fn validate_config(cfg: &AppliedConfig) -> Result<(), String> {
         if sel_conn.is_empty() || sel_model.is_empty() {
             return Err("default_model requires non-empty 'connection' and 'model'".into());
         }
-        let Some(conn) = cfg
-            .llm
-            .connections
-            .iter()
-            .find(|c| c.id.trim() == sel_conn)
-        else {
+        let Some(conn) = cfg.llm.connections.iter().find(|c| c.id.trim() == sel_conn) else {
             return Err(format!(
                 "default_model references unknown connection '{sel_conn}'"
             ));
@@ -687,7 +693,12 @@ fn hydrate_secrets_from_vault(store: &Store, cfg: &mut AppliedConfig) {
         }
     }
     for fb in &mut cfg.fallbacks {
-        if fb.api_key.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+        if fb
+            .api_key
+            .as_deref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+        {
             if let Some(cred_ref) = fb.credential_ref.as_deref() {
                 if let Some(secret) = lookup_vault_credential_ref(&vault, cred_ref) {
                     fb.api_key = Some(secret);
@@ -697,7 +708,12 @@ fn hydrate_secrets_from_vault(store: &Store, cfg: &mut AppliedConfig) {
     }
     for ex in cfg.connection_extras.values_mut() {
         for fb in &mut ex.fallbacks {
-            if fb.api_key.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+            if fb
+                .api_key
+                .as_deref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+            {
                 if let Some(cred_ref) = fb.credential_ref.as_deref() {
                     if let Some(secret) = lookup_vault_credential_ref(&vault, cred_ref) {
                         fb.api_key = Some(secret);
@@ -916,7 +932,9 @@ pub fn resolve_fallback_routes(cfg: &AppliedConfig) -> Vec<ModelRouteConfig> {
                     max_output_tokens: entry.and_then(|e| e.max_output_tokens),
                     temperature: entry.and_then(|e| e.temperature),
                     top_p: entry.and_then(|e| e.top_p),
-                    capabilities: entry.and_then(|e| e.capabilities.clone()).unwrap_or_default(),
+                    capabilities: entry
+                        .and_then(|e| e.capabilities.clone())
+                        .unwrap_or_default(),
                     reasoning_effort: entry.and_then(|e| e.reasoning_effort.clone()),
                     prompt_cache_key: Some(format!("nola-v2-{}", conn.id)),
                 });
@@ -1051,7 +1069,10 @@ fn resolve_api_key(conn: &ConnectionConfig) -> String {
 }
 
 /// Build the immutable Turn-0 frozen system prompt prefix (NEVER mutated mid-session).
-pub fn build_frozen_system_blocks(workspace_root: &Path, cfg: &AppliedConfig) -> Vec<FrozenSystemBlock> {
+pub fn build_frozen_system_blocks(
+    workspace_root: &Path,
+    cfg: &AppliedConfig,
+) -> Vec<FrozenSystemBlock> {
     frozen_system_blocks_for_run(workspace_root, cfg, true)
 }
 
@@ -1067,7 +1088,7 @@ pub(crate) fn frozen_system_blocks_for_run(
              Principles:\n\
              - For greetings, general questions, or conversation that does not reference workspace files, answer directly without running workspace exploration tools (such as list_dir, glob, or bash).\n\
              - Inspect files before editing; make surgical, verified changes when working on a codebase or files.\n\
-             - Use tool_search when you need specialized deferred tools (list_experts, delegate_expert, web_fetch, code_exec, lsp_diagnostics, skills, memory, goals, rooms, MCP).\n\
+             - Use tool_search when you need specialized deferred tools (spawn_agent, task_control, list_experts, delegate_expert, web_fetch, web_search, code_exec, lsp_diagnostics, skills, memory, goals, rooms, MCP).\n\
              - Never use bash, grep, or sqlite3 to probe Nola's own internal application data directories (~/.nola, Application Support/Nola/State, nola*.db, or vault files); use Nola's built-in tools instead.\n\
              - Verify your work with real tests/commands before concluding engineering tasks.",
             workspace_root.display()
@@ -1075,7 +1096,10 @@ pub(crate) fn frozen_system_blocks_for_run(
     } else {
         "You are Nola, a local-first personal AI assistant. Tools are disabled for this turn. Answer the user directly using the conversation. If a task requires external access, explain the limitation.".into()
     };
-    let mut blocks = vec![FrozenSystemBlock { id: "nola_core_v2".into(), text }];
+    let mut blocks = vec![FrozenSystemBlock {
+        id: "nola_core_v2".into(),
+        text,
+    }];
     if !cfg.instructions.is_empty() {
         blocks.push(FrozenSystemBlock {
             id: "host_instructions".into(),
@@ -1159,7 +1183,10 @@ mod tests {
     #[test]
     fn validate_config_rejects_duplicates_and_invalid_default_model() {
         let mut dup_conn = sample_config_with_key(None);
-        dup_conn.llm.connections.push(dup_conn.llm.connections[0].clone());
+        dup_conn
+            .llm
+            .connections
+            .push(dup_conn.llm.connections[0].clone());
         assert!(validate_config(&dup_conn).is_err());
 
         let mut dup_model = sample_config_with_key(None);
@@ -1184,7 +1211,10 @@ mod tests {
         fs::create_dir_all(repo.join(".nola")).unwrap();
         fs::create_dir_all(&sub).unwrap();
         fs::write(repo.join(".nola/config.json"), "{}").unwrap();
-        assert_eq!(discover_config_path(&sub), Some(repo.join(".nola/config.json")));
+        assert_eq!(
+            discover_config_path(&sub),
+            Some(repo.join(".nola/config.json"))
+        );
 
         fs::write(repo.join(".nola/config.jsonc"), "{}").unwrap();
         assert_eq!(
@@ -1201,7 +1231,9 @@ mod tests {
         fs::write(&target, "{}").unwrap();
         let link = dir.path().join("link.json");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert!(read_config_file_safe(&link).unwrap_err().contains("symlink"));
+        assert!(read_config_file_safe(&link)
+            .unwrap_err()
+            .contains("symlink"));
 
         let huge = dir.path().join("huge.json");
         fs::write(&huge, vec![b' '; (MAX_CONFIG_FILE_BYTES as usize) + 16]).unwrap();
@@ -1247,8 +1279,12 @@ mod tests {
 
         // Pre-populate Vault with secrets referenced via `credential_ref` and `credentialRef`
         let vault = Vault::open(vault_path).unwrap();
-        vault.set_secret("vault_primary_key", "sk-vault-primary-123").unwrap();
-        vault.set_secret("vault_backup_key", "sk-vault-backup-456").unwrap();
+        vault
+            .set_secret("vault_primary_key", "sk-vault-primary-123")
+            .unwrap();
+        vault
+            .set_secret("vault_backup_key", "sk-vault-backup-456")
+            .unwrap();
 
         let cfg_path = dir.path().join("config.jsonc");
         fs::write(
@@ -1294,13 +1330,25 @@ mod tests {
         .unwrap();
 
         let applied = apply_config_file(&store, &cfg_path).unwrap();
-        assert_eq!(applied.llm.connections[0].api_key.as_deref(), Some("sk-vault-primary-123"));
+        assert_eq!(
+            applied.llm.connections[0].api_key.as_deref(),
+            Some("sk-vault-primary-123")
+        );
 
         let loaded = load_applied_config(&store);
-        assert_eq!(loaded.llm.connections[0].api_key.as_deref(), Some("sk-vault-primary-123"));
-        assert_eq!(loaded.llm.connections[1].api_key.as_deref(), Some("sk-vault-backup-456"));
         assert_eq!(
-            loaded.connection_extras.get("primary").and_then(|e| e.name.as_deref()),
+            loaded.llm.connections[0].api_key.as_deref(),
+            Some("sk-vault-primary-123")
+        );
+        assert_eq!(
+            loaded.llm.connections[1].api_key.as_deref(),
+            Some("sk-vault-backup-456")
+        );
+        assert_eq!(
+            loaded
+                .connection_extras
+                .get("primary")
+                .and_then(|e| e.name.as_deref()),
             Some("Primary OpenAI")
         );
         assert_eq!(
@@ -1316,11 +1364,20 @@ mod tests {
         assert!(!redacted_str.contains("sk-vault-primary-123"));
         assert!(!redacted_str.contains("sk-vault-backup-456"));
         assert_eq!(redacted["connections"][0]["name"], "Primary OpenAI");
-        assert_eq!(redacted["connections"][0]["credential_ref"], "vault_primary_key");
-        assert_eq!(redacted["connections"][0]["models"][0]["name"], "GPT-4.1 Flagship");
+        assert_eq!(
+            redacted["connections"][0]["credential_ref"],
+            "vault_primary_key"
+        );
+        assert_eq!(
+            redacted["connections"][0]["models"][0]["name"],
+            "GPT-4.1 Flagship"
+        );
         assert_eq!(redacted["connections"][0]["hasApiKey"], true);
         assert_eq!(redacted["connections"][1]["name"], "Backup Anthropic");
-        assert_eq!(redacted["connections"][1]["credential_ref"], "vault_backup_key");
+        assert_eq!(
+            redacted["connections"][1]["credential_ref"],
+            "vault_backup_key"
+        );
 
         let fallbacks = resolve_fallback_routes(&loaded);
         assert_eq!(fallbacks.len(), 2);

@@ -136,11 +136,11 @@ struct MacAutomationCenterView: View {
         .background(MacPageBackground())
         .sheet(isPresented: $presentsEditor) {
             MacAutomationEditor(automation: editingAutomation, saveError: store.errorMessage) { automation in
-                Task {
-                    if await store.upsertAsync(automation) {
-                        presentsEditor = false
-                    }
+                let saved = await store.upsertAsync(automation)
+                if saved {
+                    presentsEditor = false
                 }
+                return saved
             } cancel: {
                 presentsEditor = false
             }
@@ -607,10 +607,23 @@ enum MacAutomationEditorValidation {
     }
 }
 
+@MainActor
+final class MacAutomationSaveSubmissionGate {
+    private(set) var isSaving = false
+
+    @discardableResult
+    func run(_ action: @escaping () async -> Bool) async -> Bool {
+        guard !isSaving else { return false }
+        isSaving = true
+        defer { isSaving = false }
+        return await action()
+    }
+}
+
 private struct MacAutomationEditor: View {
     let existing: MacAutomation?
     let saveError: String?
-    let save: (MacAutomation) -> Void
+    let save: (MacAutomation) async -> Bool
     let cancel: () -> Void
 
     @State private var name: String
@@ -632,13 +645,15 @@ private struct MacAutomationEditor: View {
     @State private var skillLoadError: String?
     @State private var initialEditorValues: [String]?
     @State private var showsDiscardConfirmation = false
+    @State private var isSaving = false
+    @State private var saveGate = MacAutomationSaveSubmissionGate()
     @FocusState private var nameFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         automation: MacAutomation?,
         saveError: String? = nil,
-        save: @escaping (MacAutomation) -> Void,
+        save: @escaping (MacAutomation) async -> Bool,
         cancel: @escaping () -> Void
     ) {
         existing = automation
@@ -839,14 +854,22 @@ private struct MacAutomationEditor: View {
                         .frame(maxWidth: 320, alignment: .leading)
                 }
                 Spacer()
+                if isSaving {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityIdentifier("mac-automation-saving")
+                }
                 Button(String(localized: "Cancel", table: "AutomationCenter")) {
+                    guard !isSaving else { return }
                     if hasUnsavedChanges { showsDiscardConfirmation = true }
                     else { cancel() }
                 }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(isSaving)
                 Button(String(localized: "Save", table: "AutomationCenter")) {
+                    guard canSave, !isSaving else { return }
                     let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
-                    save(MacAutomation(
+                    let payload = MacAutomation(
                         id: draftID,
                         name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                         prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -864,11 +887,18 @@ private struct MacAutomationEditor: View {
                         retryCount: Int(retryCount) ?? 0,
                         runWhenDataChanges: runWhenDataChanges,
                         skillID: selectedSkillID
-                    ))
+                    )
+                    isSaving = true
+                    Task { @MainActor in
+                        _ = await saveGate.run {
+                            await save(payload)
+                        }
+                        isSaving = false
+                    }
                 }
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(.return, modifiers: .command)
                 .buttonStyle(.nolaProminent)
-                .disabled(!canSave)
+                .disabled(!canSave || isSaving)
             }
         }
         .padding(22)
@@ -896,7 +926,7 @@ private struct MacAutomationEditor: View {
             nameFocused = true
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: validationMessage)
-        .interactiveDismissDisabled(hasUnsavedChanges)
+        .interactiveDismissDisabled(hasUnsavedChanges || isSaving)
         .confirmationDialog(String(localized: "Discard unsaved changes?"), isPresented: $showsDiscardConfirmation, titleVisibility: .visible) {
             Button(String(localized: "Discard Changes"), role: .destructive, action: cancel)
             Button(String(localized: "Continue Editing"), role: .cancel) {}

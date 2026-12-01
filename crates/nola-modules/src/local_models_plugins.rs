@@ -408,11 +408,87 @@ struct RunningLocalModel {
     binary_path: String,
     started_at_ms: i64,
     child: Child,
+    local_inference: bool,
 }
 
 /// Manages local inference server child processes (`llama-server`, `ollama`, `vllm`, `mlx_lm.server`).
 pub struct LocalModelProcessManager {
     processes: Mutex<BTreeMap<String, RunningLocalModel>>,
+}
+
+fn local_inference_launch(engine: &str, weights: &Path, args: &[String]) -> bool {
+    if !weights.exists() { return false; }
+    match engine {
+        "llama.cpp" => {
+            if std::env::var_os("LLAMA_ARG_RPC").is_some() { return false; }
+            let mut flags = args.iter();
+            while let Some(flag) = flags.next() {
+                match flag.as_str() {
+                    "--flash-attn" | "-fa" => {}
+                    "--ctx-size" | "-c" | "--n-gpu-layers" | "-ngl" | "--threads" | "-t" | "--batch-size" | "-b"
+                        if flags.next().is_some_and(|v| v.parse::<u64>().is_ok()) => {}
+                    _ => return false,
+                }
+            }
+            true
+        }
+        "vllm" => args.is_empty() && std::env::var_os("RAY_ADDRESS").is_none(),
+        "mlx" => args.is_empty(),
+        _ => false,
+    }
+}
+
+fn owns_loopback_listener(pid: u32, port: u16) -> bool {
+    #[cfg(unix)]
+    {
+        let Some(lsof) = ["/usr/sbin/lsof", "/usr/bin/lsof", "/sbin/lsof"]
+            .into_iter()
+            .find(|p| Path::new(p).is_file())
+        else {
+            return false;
+        };
+        let result = Command::new(lsof)
+            .args([
+                "-nP",
+                "-a",
+                "-p",
+                &pid.to_string(),
+                &format!("-iTCP@127.0.0.1:{port}"),
+                "-sTCP:LISTEN",
+                "-Fp",
+            ])
+            .output();
+        result.is_ok_and(|out| {
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .any(|p| p == format!("p{pid}"))
+        })
+    }
+    #[cfg(windows)]
+    {
+        let Some(root) = std::env::var_os("SystemRoot") else {
+            return false;
+        };
+        let result = Command::new(Path::new(&root).join("System32/netstat.exe"))
+            .args(["-ano", "-p", "tcp"])
+            .output();
+        result.is_ok_and(|out| {
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+                    let fields: Vec<_> = line.split_whitespace().collect();
+                    fields.len() == 5
+                        && fields[0] == "TCP"
+                        && fields[1] == format!("127.0.0.1:{port}")
+                        && fields[3] == "LISTENING"
+                        && fields[4] == pid.to_string()
+                })
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
 }
 
 impl Default for LocalModelProcessManager {
@@ -432,6 +508,42 @@ impl LocalModelProcessManager {
     pub fn global() -> &'static Self {
         static GLOBAL: OnceLock<LocalModelProcessManager> = OnceLock::new();
         GLOBAL.get_or_init(LocalModelProcessManager::new)
+    }
+
+    /// Only attest an inference process Nola started, still listening on the requested socket.
+    /// A localhost relay, externally managed service, or cloud-capable Ollama route stays external.
+    pub fn verifies_local_route(route: &nola_types::ModelRouteConfig) -> bool {
+        if !matches!(
+            route.protocol,
+            nola_types::ModelProtocol::OpenAiChat | nola_types::ModelProtocol::OpenAiResponses
+        ) {
+            return false;
+        }
+        let Ok(url) = Url::parse(&route.endpoint) else {
+            return false;
+        };
+        if url.scheme() != "http"
+            || url.host_str() != Some("127.0.0.1")
+            || !matches!(url.path().trim_end_matches('/'), "" | "/v1")
+            || url.query().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return false;
+        }
+        let Some(port) = url.port_or_known_default() else {
+            return false;
+        };
+        let manager = Self::global();
+        let Ok(mut processes) = manager.processes.lock() else {
+            return false;
+        };
+        processes.values_mut().any(|entry| {
+            entry.port == port
+                && entry.local_inference
+                && matches!(entry.child.try_wait(), Ok(None))
+                && owns_loopback_listener(entry.child.id(), port)
+        })
     }
 
     /// Build `llama-server` CLI flags from persisted local model `parameters`
@@ -652,6 +764,7 @@ impl LocalModelProcessManager {
                 binary_path: binary_path.clone(),
                 started_at_ms,
                 child,
+                local_inference: local_inference_launch(canonical_engine, Path::new(model_trimmed), extra_args),
             },
         );
 
@@ -3228,6 +3341,19 @@ mod tests {
             assert!(hw["memoryBytes"].as_u64().unwrap() > 0);
             assert!(hw["freeDiskBytes"].as_u64().unwrap() > 0);
         }
+
+        #[cfg(target_os = "macos")]
+        {
+            // Exercise actual socket ownership; a relay on a different pid cannot attest.
+            let socket = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = socket.local_addr().unwrap().port();
+            assert!(owns_loopback_listener(std::process::id(), port));
+            assert!(!owns_loopback_listener(1, port));
+        }
+        let weights = tempfile::NamedTempFile::new().unwrap();
+        assert!(!local_inference_launch("ollama",weights.path(),&[]));
+        assert!(!local_inference_launch("llama.cpp",weights.path(),&["--rpc".into(),"otherhost:50052".into()]));
+        assert!(local_inference_launch("mlx",weights.path(),&[]));
 
         // Unknown engine is never faked as ready
         let bogus = probe_engine_status("nonexistent-engine-xyz");

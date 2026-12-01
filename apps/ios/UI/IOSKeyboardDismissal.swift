@@ -59,7 +59,7 @@ struct IOSKeyboardDismissal: UIViewRepresentable {
             }
             if let window = observedWindow, let hitView = touch.view {
                 let pointInWindow = touch.location(in: window)
-                let screenPoint = window.convert(pointInWindow, to: nil)
+                let screenPoint = window.screen.coordinateSpace.convert(pointInWindow, from: window.coordinateSpace)
                 if containsInteractiveAccessibilityElement(in: hitView, at: screenPoint, depth: 0) {
                     return false
                 }

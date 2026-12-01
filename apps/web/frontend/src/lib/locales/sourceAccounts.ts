@@ -1,35 +1,35 @@
 import type { Locale } from '../i18n';
-const languages: Locale[] = ['zh-Hans', 'en', 'de', 'es', 'fr', 'ja', 'ru'];
+const languages: Locale[] = ['zh-Hans', 'en', 'de', 'es', 'fr', 'ja', 'ru', 'zh-Hant', 'ko'];
 const entries: Record<string, string[]> = {
-    manageOnHost: ['请在运行 Nola 的电脑上打开本地工作区，管理模型来源账户。', 'Open the local workspace on the computer running Nola to manage model source accounts.', 'Öffne den lokalen Arbeitsbereich auf dem Computer mit Nola, um Modellquellkonten zu verwalten.', 'Abre el espacio de trabajo local en el equipo que ejecuta Nola para gestionar las cuentas de origen de los modelos.', 'Ouvrez l’espace de travail local sur l’ordinateur qui exécute Nola pour gérer les comptes des fournisseurs de modèles.', 'モデル提供元のアカウントは、Nola を実行しているコンピュータのローカルワークスペースで管理できます。', 'Чтобы управлять учётными записями источников моделей, откройте локальное рабочее пространство на компьютере с Nola.'],
-    'state.stopped_locally': ['已停止本机管理', 'Local management stopped', 'Lokale Verwaltung beendet', 'Gestión local detenida', 'Gestion locale arrêtée', 'ローカル管理を停止', 'Локальное управление остановлено'],
-    'state.source_callback_completed': ['来源回调已完成', 'Source callback completed', 'Quell-Callback abgeschlossen', 'Devolución del origen completada', 'Retour source terminé', 'ソースのコールバック完了', 'Callback источника завершён'],
-"openCodeTitle": ["OpenCode 提供方 OAuth","OpenCode provider OAuth","OpenCode-Provider-OAuth","OAuth de proveedores OpenCode","OAuth fournisseur OpenCode","OpenCode プロバイダー OAuth","OAuth провайдера OpenCode"],
-"openCodeLimits": ["仅限本机 Host。插件凭据归 OpenCode。本操作不启用 Nola 推理，也不导入订阅令牌。请使用有密码保护且支持公开 provider OAuth API 的 OpenCode 服务。","Local Host only. OpenCode owns plugin credentials. This does not enable Nola inference or import subscription tokens. Use a password-protected OpenCode server with the published provider OAuth API.","Nur lokaler Host. Plugin-Zugangsdaten gehören OpenCode. Keine Nola-Inferenz oder Übernahme von Abo-Tokens. Passwortgeschützten OpenCode-Server mit öffentlicher Provider-OAuth-API verwenden.","Solo Host local. OpenCode posee las credenciales de plugins. No habilita inferencia Nola ni importa tokens de suscripción. Usa un servidor OpenCode protegido por contraseña con la API OAuth pública.","Host local uniquement. OpenCode gère les identifiants des plugins. Aucune inférence Nola ni importation de jetons d’abonnement. Utilisez un serveur OpenCode protégé par mot de passe avec l’API OAuth publique.","ローカル Host 限定。プラグイン認証情報は OpenCode が管理します。Nola 推論の有効化やサブスクトークンの取込みは行いません。公開 OAuth API 対応のパスワード保護された OpenCode サーバーを使用してください。","Только локальный Host. Данные плагинов принадлежат OpenCode. Инференс Nola не включается, токены подписки не импортируются. Используйте защищённый паролем сервер OpenCode с публичным OAuth API."],
-"selectOwner": ["选择 owner","Select an owner","Owner wählen","Elegir propietario","Choisir un propriétaire","owner を選択","Выберите владельца"],
-"inspectOwner": ["检查所选 owner","Inspect selected owner","Gewählten Owner prüfen","Inspeccionar propietario","Inspecter le propriétaire","選択した owner を確認","Проверить выбранного владельца"],
-"connectOwner": ["连接明确指定的本机 owner","Connect explicit local owner","Expliziten lokalen Owner verbinden","Conectar propietario local explícito","Connecter un propriétaire local explicite","明示したローカル owner に接続","Подключить явно выбранного локального владельца"],
-"directory": ["OpenCode 目录（绝对路径）","Absolute OpenCode directory","Absolutes OpenCode-Verzeichnis","Directorio absoluto de OpenCode","Dossier OpenCode absolu","OpenCode ディレクトリ（絶対パス）","Каталог OpenCode (абсолютный путь)"],
-"username": ["服务用户名","Server username","Server-Benutzername","Usuario del servidor","Utilisateur du serveur","サーバーユーザー名","Имя пользователя сервера"],
-"password": ["服务密码","Server password","Server-Passwort","Contraseña del servidor","Mot de passe du serveur","サーバーパスワード","Пароль сервера"],
-"openCodeConsent": ["允许此 Host 访问明确选择的本机 OpenCode 服务与目录。","Allow this Host to access the selected local OpenCode service and directory.","Diesem Host Zugriff auf gewählten lokalen OpenCode-Dienst und Verzeichnis erlauben.","Permitir a este Host acceder al servicio OpenCode local y directorio elegidos.","Autoriser ce Host à accéder au service OpenCode local et au dossier choisis.","この Host が選択したローカル OpenCode サービスとディレクトリにアクセスすることを許可します。","Разрешить этому Host доступ к выбранной локальной службе и каталогу OpenCode."],
-"providerMethod": ["Provider / 方法","Provider / method","Provider / Methode","Proveedor / método","Fournisseur / méthode","プロバイダー / 方法","Провайдер / метод"],
-"selectMethod": ["选择 OAuth 方法","Select OAuth method","OAuth-Methode wählen","Elegir método OAuth","Choisir la méthode OAuth","OAuth 方法を選択","Выберите метод OAuth"],
-"select": ["选择","Select","Auswählen","Seleccionar","Choisir","選択","Выбрать"],
-"openCodeLoginConsent": ["在所选 owner 中授权此 provider。其他客户端可替换其待登录流程；OpenCode 不提供按 flow 取消。","Authorize this provider in the selected owner. Another client can replace its pending login; OpenCode has no flow-bound cancellation.","Provider im gewählten Owner autorisieren. Ein anderer Client kann die ausstehende Anmeldung ersetzen; OpenCode bietet keinen Flow-gebundenen Abbruch.","Autorizar este proveedor en el propietario elegido. Otro cliente puede reemplazar el acceso pendiente; OpenCode no permite cancelar por flujo.","Autoriser ce fournisseur dans le propriétaire choisi. Un autre client peut remplacer la connexion en attente ; OpenCode n’offre pas d’annulation liée au flux.","選択した owner でこのプロバイダーを認証します。他のクライアントが保留中のログインを置換できます。OpenCode にフロー単位の取消はありません。","Авторизовать провайдера у выбранного владельца. Другой клиент может заменить ожидающий вход; OpenCode не поддерживает отмену конкретного потока."],
-"startSelected": ["开始所选登录","Start selected login","Gewählte Anmeldung starten","Iniciar acceso seleccionado","Démarrer la connexion choisie","選択したログインを開始","Начать выбранный вход"],
-"providerStatus": ["Provider：{provider} · 状态：{state}","Provider: {provider} · State: {state}","Provider: {provider} · Status: {state}","Proveedor: {provider} · Estado: {state}","Fournisseur : {provider} · État : {state}","プロバイダー：{provider} · 状態：{state}","Провайдер: {provider} · Состояние: {state}"],
-"openAuthorization": ["打开授权：{host}","Open authorization: {host}","Autorisierung öffnen: {host}","Abrir autorización: {host}","Ouvrir l’autorisation : {host}","認証を開く：{host}","Открыть авторизацию: {host}"],
-"code": ["授权码","Authorization code","Autorisierungscode","Código de autorización","Code d’autorisation","認証コード","Код авторизации"],
-"callbackConsent": ["完成所选 provider 当前待登录流程。请确认未被其他客户端改变；OpenCode 无法将此回调与 flow 原子绑定。","Complete the selected provider’s current pending login. Ensure no other client changed it; OpenCode cannot atomically bind this callback to a flow.","Aktuell ausstehende Anmeldung des gewählten Providers abschließen. Änderungen anderer Clients ausschließen; OpenCode kann den Callback nicht atomar an einen Flow binden.","Completar el acceso pendiente actual del proveedor elegido. Comprueba que ningún cliente lo cambió; OpenCode no puede vincular atómicamente la devolución a un flujo.","Terminer la connexion actuellement en attente du fournisseur choisi. Vérifiez qu’aucun client ne l’a modifiée ; OpenCode ne peut pas lier atomiquement ce retour à un flux.","選択したプロバイダーの現在の保留ログインを完了します。他のクライアントが変更していないことを確認してください。OpenCode はコールバックをフローに原子的に紐付けられません。","Завершить текущий ожидающий вход провайдера. Убедитесь, что другой клиент его не изменил: OpenCode не может атомарно связать callback с потоком."],
-"confirmCallback": ["确认回调","Confirm callback","Callback bestätigen","Confirmar devolución","Confirmer le retour","コールバックを確認","Подтвердить callback"],
-"forgetHandle": ["忘记本机句柄（不取消来源登录）","Forget local handle — does not cancel source login","Lokalen Handle vergessen — Quellanmeldung bleibt aktiv","Olvidar identificador local — no cancela el acceso de origen","Oublier l’identifiant local — sans annuler la connexion source","ローカルハンドルを破棄（ソースログインは取消しません）","Забыть локальный дескриптор — вход источника не отменяется"],
-"openCodeError": ["owner 或登录待确认，未自动重试。开始新登录前请检查所选 OpenCode owner。","Owner or login unconfirmed. No automatic retry was sent. Inspect the selected OpenCode owner before another login.","Owner oder Anmeldung unbestätigt. Kein automatischer Neuversuch. Gewählten OpenCode-Owner vor neuer Anmeldung prüfen.","Propietario o acceso sin confirmar. Sin reintento automático. Inspecciona el propietario OpenCode antes de otro acceso.","Propriétaire ou connexion non confirmé. Aucun nouvel essai automatique. Inspectez le propriétaire OpenCode avant une autre connexion.","owner またはログインを確認できません。自動再試行はしていません。新しいログイン前に選択した OpenCode owner を確認してください。","Владелец или вход не подтверждены. Автоповтор не отправлен. Перед новым входом проверьте выбранного владельца OpenCode."],
-"state.authenticated_source_only": ["来源已登录（仅来源）","Signed in to source only","Nur an Quelle angemeldet","Acceso solo al origen","Connecté à la source uniquement","ソースのみログイン済み","Вход выполнен только в источнике"],
-"action.login_in_codex_then_refresh": ["请在 Codex 登录，再重新读取状态。","Sign in to Codex, then read status again.","Bei Codex anmelden, dann Status erneut lesen.","Inicia sesión en Codex y vuelve a leer el estado.","Connectez-vous à Codex, puis relisez l’état.","Codex にログインしてから状態を再取得してください。","Войдите в Codex и снова прочитайте состояние."],
-"action.login_in_kimi_code_then_refresh": ["请在 Kimi Code 登录，再重新读取状态。","Sign in to Kimi Code, then read status again.","Bei Kimi Code anmelden, dann Status erneut lesen.","Inicia sesión en Kimi Code y vuelve a leer el estado.","Connectez-vous à Kimi Code, puis relisez l’état.","Kimi Code にログインしてから状態を再取得してください。","Войдите в Kimi Code и снова прочитайте состояние."],
-"action.use_explicit_api_key_connection_for_inference": ["推理请使用明确配置的 API key 连接；来源登录不提供推理授权。","Use an explicit API key connection for inference; source sign-in does not authorize inference.","Für Inferenz eine explizite API-Key-Verbindung verwenden; Quellanmeldung autorisiert keine Inferenz.","Usa una conexión explícita con clave API para inferencia; el acceso al origen no la autoriza.","Utilisez une connexion explicite par clé API pour l’inférence ; la connexion source ne l’autorise pas.","推論には明示的な API キー接続を使ってください。ソースへのログインは推論を許可しません。","Для инференса используйте явно настроенное подключение с API-ключом; вход в источник не даёт такого разрешения."],
-"action.check_explicit_source_credential_file": ["请核对明确选择的来源凭据文件。","Check the explicitly selected source credential file.","Explizit gewählte Quelldatei für Zugangsdaten prüfen.","Comprueba el archivo de credenciales de origen elegido.","Vérifiez le fichier d’identifiants source explicitement choisi.","明示的に選択したソース認証ファイルを確認してください。","Проверьте явно выбранный файл учётных данных источника."],
+    manageOnHost: ['请在运行 Nola 的电脑上打开本地工作区，管理模型来源账户。', 'Open the local workspace on the computer running Nola to manage model source accounts.', 'Öffne den lokalen Arbeitsbereich auf dem Computer mit Nola, um Modellquellkonten zu verwalten.', 'Abre el espacio de trabajo local en el equipo que ejecuta Nola para gestionar las cuentas de origen de los modelos.', 'Ouvrez l’espace de travail local sur l’ordinateur qui exécute Nola pour gérer les comptes des fournisseurs de modèles.', 'モデル提供元のアカウントは、Nola を実行しているコンピュータのローカルワークスペースで管理できます。', 'Чтобы управлять учётными записями источников моделей, откройте локальное рабочее пространство на компьютере с Nola.', '請在執行 Nola 的電腦上開啟本機工作區，以管理模型來源帳號。', '모델 소스 계정을 관리하려면 Nola가 실행 중인 컴퓨터에서 로컬 작업 공간을 여세요.'],
+    'state.stopped_locally': ['已停止本机管理', 'Local management stopped', 'Lokale Verwaltung beendet', 'Gestión local detenida', 'Gestion locale arrêtée', 'ローカル管理を停止', 'Локальное управление остановлено', '已停止本機管理', '로컬 관리 중지됨'],
+    'state.source_callback_completed': ['来源回调已完成', 'Source callback completed', 'Quell-Callback abgeschlossen', 'Devolución del origen completada', 'Retour source terminé', 'ソースのコールバック完了', 'Callback источника завершён', '來源回呼已完成', '소스 콜백 완료됨'],
+"openCodeTitle": ["OpenCode 提供方 OAuth","OpenCode provider OAuth","OpenCode-Provider-OAuth","OAuth de proveedores OpenCode","OAuth fournisseur OpenCode","OpenCode プロバイダー OAuth","OAuth провайдера OpenCode","OpenCode 提供者 OAuth","OpenCode 제공자 OAuth"],
+"openCodeLimits": ["仅限本机 Host。插件凭据归 OpenCode。本操作不启用 Nola 推理，也不导入订阅令牌。请使用有密码保护且支持公开 provider OAuth API 的 OpenCode 服务。","Local Host only. OpenCode owns plugin credentials. This does not enable Nola inference or import subscription tokens. Use a password-protected OpenCode server with the published provider OAuth API.","Nur lokaler Host. Plugin-Zugangsdaten gehören OpenCode. Keine Nola-Inferenz oder Übernahme von Abo-Tokens. Passwortgeschützten OpenCode-Server mit öffentlicher Provider-OAuth-API verwenden.","Solo Host local. OpenCode posee las credenciales de plugins. No habilita inferencia Nola ni importa tokens de suscripción. Usa un servidor OpenCode protegido por contraseña con la API OAuth pública.","Host local uniquement. OpenCode gère les identifiants des plugins. Aucune inférence Nola ni importation de jetons d’abonnement. Utilisez un serveur OpenCode protégé par mot de passe avec l’API OAuth publique.","ローカル Host 限定。プラグイン認証情報は OpenCode が管理します。Nola 推論の有効化やサブスクトークンの取込みは行いません。公開 OAuth API 対応のパスワード保護された OpenCode サーバーを使用してください。","Только локальный Host. Данные плагинов принадлежат OpenCode. Инференс Nola не включается, токены подписки не импортируются. Используйте защищённый паролем сервер OpenCode с публичным OAuth API.","僅限本機 Host。外掛憑證由 OpenCode 管理。此操作不會啟用 Nola 推理，也不會匯入訂閱權杖。請使用受密碼保護且支援公開 provider OAuth API 的 OpenCode 伺服器。","로컬 Host 전용입니다. 플러그인 자격 증명은 OpenCode가 관리합니다. 이 작업은 Nola 추론을 활성화하거나 구독 토큰을 가져오지 않습니다. 공개 provider OAuth API를 지원하고 비밀번호로 보호된 OpenCode 서버를 사용하세요."],
+"selectOwner": ["选择 owner","Select an owner","Owner wählen","Elegir propietario","Choisir un propriétaire","owner を選択","Выберите владельца","選擇 owner","소유자 선택"],
+"inspectOwner": ["检查所选 owner","Inspect selected owner","Gewählten Owner prüfen","Inspeccionar propietario","Inspecter le propriétaire","選択した owner を確認","Проверить выбранного владельца","檢查所選 owner","선택한 소유자 확인"],
+"connectOwner": ["连接明确指定的本机 owner","Connect explicit local owner","Expliziten lokalen Owner verbinden","Conectar propietario local explícito","Connecter un propriétaire local explicite","明示したローカル owner に接続","Подключить явно выбранного локального владельца","連線明確指定的本機 owner","명시적 로컬 소유자 연결"],
+"directory": ["OpenCode 目录（绝对路径）","Absolute OpenCode directory","Absolutes OpenCode-Verzeichnis","Directorio absoluto de OpenCode","Dossier OpenCode absolu","OpenCode ディレクトリ（絶対パス）","Каталог OpenCode (абсолютный путь)","OpenCode 目錄（絕對路徑）","OpenCode 디렉터리(절대 경로)"],
+"username": ["服务用户名","Server username","Server-Benutzername","Usuario del servidor","Utilisateur du serveur","サーバーユーザー名","Имя пользователя сервера","伺服器使用者名稱","서버 사용자 이름"],
+"password": ["服务密码","Server password","Server-Passwort","Contraseña del servidor","Mot de passe du serveur","サーバーパスワード","Пароль сервера","伺服器密碼","서버 비밀번호"],
+"openCodeConsent": ["允许此 Host 访问明确选择的本机 OpenCode 服务与目录。","Allow this Host to access the selected local OpenCode service and directory.","Diesem Host Zugriff auf gewählten lokalen OpenCode-Dienst und Verzeichnis erlauben.","Permitir a este Host acceder al servicio OpenCode local y directorio elegidos.","Autoriser ce Host à accéder au service OpenCode local et au dossier choisis.","この Host が選択したローカル OpenCode サービスとディレクトリにアクセスすることを許可します。","Разрешить этому Host доступ к выбранной локальной службе и каталогу OpenCode.","允許此 Host 存取明確選擇的本機 OpenCode 服務與目錄。","이 Host가 선택한 로컬 OpenCode 서비스 및 디렉터리에 접근하도록 허용합니다."],
+"providerMethod": ["Provider / 方法","Provider / method","Provider / Methode","Proveedor / método","Fournisseur / méthode","プロバイダー / 方法","Провайдер / метод","Provider / 方法","제공자 / 방식"],
+"selectMethod": ["选择 OAuth 方法","Select OAuth method","OAuth-Methode wählen","Elegir método OAuth","Choisir la méthode OAuth","OAuth 方法を選択","Выберите метод OAuth","選擇 OAuth 方法","OAuth 방식 선택"],
+"select": ["选择","Select","Auswählen","Seleccionar","Choisir","選択","Выбрать","選擇","선택"],
+"openCodeLoginConsent": ["在所选 owner 中授权此 provider。其他客户端可替换其待登录流程；OpenCode 不提供按 flow 取消。","Authorize this provider in the selected owner. Another client can replace its pending login; OpenCode has no flow-bound cancellation.","Provider im gewählten Owner autorisieren. Ein anderer Client kann die ausstehende Anmeldung ersetzen; OpenCode bietet keinen Flow-gebundenen Abbruch.","Autorizar este proveedor en el propietario elegido. Otro cliente puede reemplazar el acceso pendiente; OpenCode no permite cancelar por flujo.","Autoriser ce fournisseur dans le propriétaire choisi. Un autre client peut remplacer la connexion en attente ; OpenCode n’offre pas d’annulation liée au flux.","選択した owner でこのプロバイダーを認証します。他のクライアントが保留中のログインを置換できます。OpenCode にフロー単位の取消はありません。","Авторизовать провайдера у выбранного владельца. Другой клиент может заменить ожидающий вход; OpenCode не поддерживает отмену конкретного потока.","在所選 owner 中授權此 provider。其他用戶端可能會取代待登入流程；OpenCode 不提供依流程取消。","선택한 소유자에서 이 제공자를 승인합니다. 다른 클라이언트가 대기 중인 로그인을 대체할 수 있으며, OpenCode는 흐름별 취소를 지원하지 않습니다."],
+"startSelected": ["开始所选登录","Start selected login","Gewählte Anmeldung starten","Iniciar acceso seleccionado","Démarrer la connexion choisie","選択したログインを開始","Начать выбранный вход","開始所選登入","선택한 로그인 시작"],
+"providerStatus": ["Provider：{provider} · 状态：{state}","Provider: {provider} · State: {state}","Provider: {provider} · Status: {state}","Proveedor: {provider} · Estado: {state}","Fournisseur : {provider} · État : {state}","プロバイダー：{provider} · 状態：{state}","Провайдер: {provider} · Состояние: {state}","Provider：{provider} · 狀態：{state}","제공자: {provider} · 상태: {state}"],
+"openAuthorization": ["打开授权：{host}","Open authorization: {host}","Autorisierung öffnen: {host}","Abrir autorización: {host}","Ouvrir l’autorisation : {host}","認証を開く：{host}","Открыть авторизацию: {host}","開啟授權：{host}","승인 페이지 열기: {host}"],
+"code": ["授权码","Authorization code","Autorisierungscode","Código de autorización","Code d’autorisation","認証コード","Код авторизации","授權碼","인증 코드"],
+"callbackConsent": ["完成所选 provider 当前待登录流程。请确认未被其他客户端改变；OpenCode 无法将此回调与 flow 原子绑定。","Complete the selected provider’s current pending login. Ensure no other client changed it; OpenCode cannot atomically bind this callback to a flow.","Aktuell ausstehende Anmeldung des gewählten Providers abschließen. Änderungen anderer Clients ausschließen; OpenCode kann den Callback nicht atomar an einen Flow binden.","Completar el acceso pendiente actual del proveedor elegido. Comprueba que ningún cliente lo cambió; OpenCode no puede vincular atómicamente la devolución a un flujo.","Terminer la connexion actuellement en attente du fournisseur choisi. Vérifiez qu’aucun client ne l’a modifiée ; OpenCode ne peut pas lier atomiquement ce retour à un flux.","選択したプロバイダーの現在の保留ログインを完了します。他のクライアントが変更していないことを確認してください。OpenCode はコールバックをフローに原子的に紐付けられません。","Завершить текущий ожидающий вход провайдера. Убедитесь, что другой клиент его не изменил: OpenCode не может атомарно связать callback с потоком.","完成所選 provider 目前的待登入流程。請確認未被其他用戶端變更；OpenCode 無法將此回呼與流程原子繫結。","선택한 제공자의 현재 대기 중인 로그인을 완료합니다. 다른 클라이언트가 변경하지 않았는지 확인하세요. OpenCode는 이 콜백을 특정 흐름에 원자적으로 연결할 수 없습니다."],
+"confirmCallback": ["确认回调","Confirm callback","Callback bestätigen","Confirmar devolución","Confirmer le retour","コールバックを確認","Подтвердить callback","確認回呼","콜백 확인"],
+"forgetHandle": ["忘记本机句柄（不取消来源登录）","Forget local handle — does not cancel source login","Lokalen Handle vergessen — Quellanmeldung bleibt aktiv","Olvidar identificador local — no cancela el acceso de origen","Oublier l’identifiant local — sans annuler la connexion source","ローカルハンドルを破棄（ソースログインは取消しません）","Забыть локальный дескриптор — вход источника не отменяется","清除本機控制碼（不取消來源登入）","로컬 핸들 삭제(소스 로그인은 취소되지 않음)"],
+"openCodeError": ["owner 或登录待确认，未自动重试。开始新登录前请检查所选 OpenCode owner。","Owner or login unconfirmed. No automatic retry was sent. Inspect the selected OpenCode owner before another login.","Owner oder Anmeldung unbestätigt. Kein automatischer Neuversuch. Gewählten OpenCode-Owner vor neuer Anmeldung prüfen.","Propietario o acceso sin confirmar. Sin reintento automático. Inspecciona el propietario OpenCode antes de otro acceso.","Propriétaire ou connexion non confirmé. Aucun nouvel essai automatique. Inspectez le propriétaire OpenCode avant une autre connexion.","owner またはログインを確認できません。自動再試行はしていません。新しいログイン前に選択した OpenCode owner を確認してください。","Владелец или вход не подтверждены. Автоповтор не отправлен. Перед новым входом проверьте выбранного владельца OpenCode.","owner 或登入狀態尚未確認，未自動重試。開始新登入前，請先檢查所選的 OpenCode owner。","소유자 또는 로그인이 확인되지 않아 자동 재시도하지 않았습니다. 새 로그인을 시작하기 전에 선택한 OpenCode 소유자를 확인하세요."],
+"state.authenticated_source_only": ["来源已登录（仅来源）","Signed in to source only","Nur an Quelle angemeldet","Acceso solo al origen","Connecté à la source uniquement","ソースのみログイン済み","Вход выполнен только в источнике","僅於來源登入","소스에만 로그인됨"],
+"action.login_in_codex_then_refresh": ["请在 Codex 登录，再重新读取状态。","Sign in to Codex, then read status again.","Bei Codex anmelden, dann Status erneut lesen.","Inicia sesión en Codex y vuelve a leer el estado.","Connectez-vous à Codex, puis relisez l’état.","Codex にログインしてから状態を再取得してください。","Войдите в Codex и снова прочитайте состояние.","請先登入 Codex，再重新讀取狀態。","Codex에 로그인한 후 상태를 다시 읽어 오세요."],
+"action.login_in_kimi_code_then_refresh": ["请在 Kimi Code 登录，再重新读取状态。","Sign in to Kimi Code, then read status again.","Bei Kimi Code anmelden, dann Status erneut lesen.","Inicia sesión en Kimi Code y vuelve a leer el estado.","Connectez-vous à Kimi Code, puis relisez l’état.","Kimi Code にログインしてから状態を再取得してください。","Войдите в Kimi Code и снова прочитайте состояние.","請先登入 Kimi Code，再重新讀取狀態。","Kimi Code에 로그인한 후 상태를 다시 읽어 오세요."],
+"action.use_explicit_api_key_connection_for_inference": ["推理请使用明确配置的 API key 连接；来源登录不提供推理授权。","Use an explicit API key connection for inference; source sign-in does not authorize inference.","Für Inferenz eine explizite API-Key-Verbindung verwenden; Quellanmeldung autorisiert keine Inferenz.","Usa una conexión explícita con clave API para inferencia; el acceso al origen no la autoriza.","Utilisez une connexion explicite par clé API pour l’inférence ; la connexion source ne l’autorise pas.","推論には明示的な API キー接続を使ってください。ソースへのログインは推論を許可しません。","Для инференса используйте явно настроенное подключение с API-ключом; вход в источник не даёт такого разрешения.","推理請使用明確設定的 API 金鑰連線；來源登入不提供推理授權。","추론에는 명시적으로 설정된 API 키 연결을 사용하세요. 소스 로그인은 추론 권한을 부여하지 않습니다."],
+"action.check_explicit_source_credential_file": ["请核对明确选择的来源凭据文件。","Check the explicitly selected source credential file.","Explizit gewählte Quelldatei für Zugangsdaten prüfen.","Comprueba el archivo de credenciales de origen elegido.","Vérifiez le fichier d’identifiants source explicitement choisi.","明示的に選択したソース認証ファイルを確認してください。","Проверьте явно выбранный файл учётных данных источника.","請核對明確選擇的來源憑證檔案。","명시적으로 선택한 소스 자격 증명 파일을 확인하세요."],
     "codexTitle": [
         "Codex 本机登录",
         "Codex local sign-in",
@@ -37,7 +37,9 @@ const entries: Record<string, string[]> = {
         "Inicio local de Codex",
         "Connexion locale Codex",
         "Codex のローカルログイン",
-        "Локальный вход Codex"
+        "Локальный вход Codex",
+        "Codex 本機登入",
+        "Codex 로컬 로그인"
     ],
     "codexLimits": [
         "仅限本机 Host。选择 Codex 程序和现有主目录。登录与令牌刷新归 Codex；Nola 不接收令牌，也不启用订阅 HTTP 推理。",
@@ -46,7 +48,9 @@ const entries: Record<string, string[]> = {
         "Solo Host local. Elige Codex y su directorio existente. Codex gestiona el acceso y renueva tokens; Nola no los recibe ni habilita inferencia HTTP de suscripción.",
         "Host local uniquement. Choisissez Codex et son dossier existant. Codex gère la connexion et les jetons ; Nola ne reçoit aucun jeton et n’active pas l’inférence HTTP par abonnement.",
         "ローカル Host 限定。Codex と既存ホームを選択します。ログインとトークン更新は Codex が管理します。Nola はトークンを受け取らず、サブスク HTTP 推論も有効にしません。",
-        "Только локальный Host. Выберите Codex и существующий каталог. Входом и обновлением токенов управляет Codex; Nola не получает токены и не включает HTTP-инференс по подписке."
+        "Только локальный Host. Выберите Codex и существующий каталог. Входом и обновлением токенов управляет Codex; Nola не получает токены и не включает HTTP-инференс по подписке.",
+        "僅限本機 Host。請選擇 Codex 執行檔與現有主目錄。登入與權杖更新由 Codex 管理；Nola 不接收權杖，也不會啟用訂閱 HTTP 推理。",
+        "로컬 Host 전용입니다. Codex 실행 파일과 기존 홈 디렉터리를 선택하세요. 로그인과 토큰 갱신은 Codex가 관리하며, Nola는 토큰을 수신하지 않고 구독 HTTP 추론도 활성화하지 않습니다."
     ],
     "account": [
         "Nola 来源账户",
@@ -55,7 +59,9 @@ const entries: Record<string, string[]> = {
         "Cuenta de origen de Nola",
         "Compte source Nola",
         "Nola ソースアカウント",
-        "Учётная запись источника Nola"
+        "Учётная запись источника Nola",
+        "Nola 來源帳號",
+        "Nola 소스 계정"
     ],
     "newAccount": [
         "创建来源账户",
@@ -64,7 +70,9 @@ const entries: Record<string, string[]> = {
         "Crear cuenta de origen",
         "Créer un compte source",
         "ソースアカウントを作成",
-        "Создать учётную запись источника"
+        "Создать учётную запись источника",
+        "建立來源帳號",
+        "소스 계정 만들기"
     ],
     "label": [
         "账户名称",
@@ -73,7 +81,9 @@ const entries: Record<string, string[]> = {
         "Nombre de cuenta",
         "Nom du compte",
         "アカウント名",
-        "Название учётной записи"
+        "Название учётной записи",
+        "帳號名稱",
+        "계정 이름"
     ],
     "executable": [
         "Codex 程序（绝对路径）",
@@ -82,7 +92,9 @@ const entries: Record<string, string[]> = {
         "Ejecutable Codex (ruta absoluta)",
         "Exécutable Codex (chemin absolu)",
         "Codex 実行ファイル（絶対パス）",
-        "Программа Codex (абсолютный путь)"
+        "Программа Codex (абсолютный путь)",
+        "Codex 執行檔（絕對路徑）",
+        "Codex 실행 파일(절대 경로)"
     ],
     "home": [
         "CODEX_HOME（绝对路径）",
@@ -91,7 +103,9 @@ const entries: Record<string, string[]> = {
         "CODEX_HOME (ruta absoluta)",
         "CODEX_HOME (chemin absolu)",
         "CODEX_HOME（絶対パス）",
-        "CODEX_HOME (абсолютный путь)"
+        "CODEX_HOME (абсолютный путь)",
+        "CODEX_HOME（絕對路徑）",
+        "CODEX_HOME(절대 경로)"
     ],
     "codexConsent": [
         "允许所选本机 Codex 管理登录。新登录可能替换该主目录的当前账户。",
@@ -100,7 +114,9 @@ const entries: Record<string, string[]> = {
         "Permitir que el Codex local elegido gestione el acceso. Un nuevo inicio puede reemplazar la cuenta activa de ese directorio.",
         "Autoriser le Codex local choisi à gérer la connexion. Une nouvelle connexion peut remplacer le compte actif de ce dossier.",
         "選択したローカル Codex にログイン管理を許可します。新しいログインでそのホームの現在のアカウントが置き換わる場合があります。",
-        "Разрешить выбранному локальному Codex управлять входом. Новый вход может заменить активную запись этого каталога."
+        "Разрешить выбранному локальному Codex управлять входом. Новый вход может заменить активную запись этого каталога.",
+        "允許所選的本機 Codex 管理登入。新登入可能會取代該主目錄目前的作用中帳號。",
+        "선택한 로컬 Codex가 로그인을 관리하도록 허용합니다. 새 로그인은 해당 홈의 현재 활성 계정을 대체할 수 있습니다."
     ],
     "startCodex": [
         "开始 Codex 登录",
@@ -109,7 +125,9 @@ const entries: Record<string, string[]> = {
         "Iniciar acceso a Codex",
         "Démarrer la connexion Codex",
         "Codex ログインを開始",
-        "Начать вход Codex"
+        "Начать вход Codex",
+        "開始 Codex 登入",
+        "Codex 로그인 시작"
     ],
     "refreshCodex": [
         "刷新 Codex 管理的令牌",
@@ -118,7 +136,9 @@ const entries: Record<string, string[]> = {
         "Renovar token de Codex",
         "Renouveler le jeton géré par Codex",
         "Codex 管理トークンを更新",
-        "Обновить токен Codex"
+        "Обновить токен Codex",
+        "更新 Codex 管理的權杖",
+        "Codex 관리 토큰 갱신"
     ],
     "cancelCodex": [
         "取消本机登录",
@@ -127,7 +147,9 @@ const entries: Record<string, string[]> = {
         "Cancelar inicio local",
         "Annuler la connexion locale",
         "ローカルログインを取消",
-        "Отменить локальный вход"
+        "Отменить локальный вход",
+        "取消本機登入",
+        "로컬 로그인 취소"
     ],
     "checkCodex": [
         "核对此次登录",
@@ -136,7 +158,9 @@ const entries: Record<string, string[]> = {
         "Comprobar este inicio",
         "Vérifier cette connexion",
         "このログインを確認",
-        "Проверить этот вход"
+        "Проверить этот вход",
+        "核對此次登入",
+        "이 로그인 확인"
     ],
     "disabled": [
         "订阅推理未启用",
@@ -145,7 +169,9 @@ const entries: Record<string, string[]> = {
         "Inferencia de suscripción desactivada",
         "Inférence par abonnement désactivée",
         "サブスク推論は無効",
-        "Инференс по подписке отключён"
+        "Инференс по подписке отключён",
+        "訂閱推理已停用",
+        "구독 추론 비활성화됨"
     ],
     "continueCodex": [
         "继续 OpenAI 登录",
@@ -154,7 +180,9 @@ const entries: Record<string, string[]> = {
         "Continuar en OpenAI",
         "Continuer chez OpenAI",
         "OpenAI ログインに進む",
-        "Продолжить вход OpenAI"
+        "Продолжить вход OpenAI",
+        "繼續 OpenAI 登入",
+        "OpenAI 로그인 계속하기"
     ],
     "codexError": [
         "无法确认登录。重试前请检查已保存账户。",
@@ -163,7 +191,9 @@ const entries: Record<string, string[]> = {
         "No se confirmó el acceso. Comprueba la cuenta guardada antes de reintentar.",
         "Connexion non confirmée. Vérifiez le compte enregistré avant de réessayer.",
         "ログインを確認できません。再試行前に保存済みアカウントを確認してください。",
-        "Вход не подтверждён. Перед повтором проверьте сохранённую запись."
+        "Вход не подтверждён. Перед повтором проверьте сохранённую запись.",
+        "無法確認登入。重試前請先檢查已儲存的帳號。",
+        "로그인을 확인할 수 없습니다. 다시 시도하기 전에 저장된 계정을 확인하세요."
     ],
     "codexCancelLimits": [
         "取消只停止本次 Nola 操作，不撤销 Codex 已完成的登录。此面板不管理 OpenCode、Kimi 或 Nola 独立 ChatGPT 授权。",
@@ -172,7 +202,9 @@ const entries: Record<string, string[]> = {
         "Cancelar detiene esta operación de Nola, no un acceso ya completado por Codex. Este panel no gestiona OpenCode, Kimi ni autorización ChatGPT independiente de Nola.",
         "L’annulation arrête cette opération Nola, sans annuler une connexion Codex terminée. Ce panneau ne gère pas OpenCode, Kimi ni l’autorisation ChatGPT indépendante de Nola.",
         "取消は今回の Nola 操作だけを停止し、Codex の完了済みログインは元に戻しません。このパネルは OpenCode、Kimi、Nola 独自の ChatGPT 認証を管理しません。",
-        "Отмена останавливает только эту операцию Nola, но не отменяет завершённый вход Codex. Панель не управляет OpenCode, Kimi или отдельной авторизацией ChatGPT для Nola."
+        "Отмена останавливает только эту операцию Nola, но не отменяет завершённый вход Codex. Панель не управляет OpenCode, Kimi или отдельной авторизацией ChatGPT для Nola.",
+        "取消僅會停止本次 Nola 操作，不會撤銷 Codex 已完成的登入。此面板不管理 OpenCode、Kimi 或 Nola 獨立的 ChatGPT 授權。",
+        "취소는 이번 Nola 작업만 중지하며 Codex에서 이미 완료된 로그인은 취소하지 않습니다. 이 패널은 OpenCode, Kimi 또는 Nola의 독립적인 ChatGPT 승인을 관리하지 않습니다."
     ],
     "kimiTitle": [
         "Kimi Code 本机服务登录",
@@ -181,7 +213,9 @@ const entries: Record<string, string[]> = {
         "Acceso al servicio local Kimi Code",
         "Connexion au service local Kimi Code",
         "Kimi Code ローカルサービスへのログイン",
-        "Вход в локальную службу Kimi Code"
+        "Вход в локальную службу Kimi Code",
+        "Kimi Code 本機服務登入",
+        "Kimi Code 로컬 서비스 로그인"
     ],
     "kimiLimits": [
         "连接此 Host 上已运行且需认证的 Kimi 服务。使用本机服务 bearer，而非 OAuth 令牌。Nola 不扫描文件、不刷新 OAuth 令牌，也不运行 Kimi Agent 会话。",
@@ -190,7 +224,9 @@ const entries: Record<string, string[]> = {
         "Conecta un servicio Kimi autenticado ya activo en este Host. Usa el bearer local, no un token OAuth. Nola no busca archivos, renueva tokens OAuth ni ejecuta sesiones de Kimi Agent.",
         "Connectez un service Kimi authentifié déjà actif sur ce Host. Utilisez son bearer local, pas un jeton OAuth. Nola ne parcourt pas les fichiers, ne renouvelle pas OAuth et n’exécute pas de sessions Kimi Agent.",
         "この Host で稼働中の認証付き Kimi サービスに接続します。OAuth トークンではなくローカルサーバー bearer を使います。Nola はファイル検索、OAuth 更新、Kimi Agent セッション実行を行いません。",
-        "Подключите уже работающую службу Kimi с аутентификацией на этом Host. Используйте локальный server bearer, не OAuth-токен. Nola не сканирует файлы, не обновляет OAuth и не запускает сеансы Kimi Agent."
+        "Подключите уже работающую службу Kimi с аутентификацией на этом Host. Используйте локальный server bearer, не OAuth-токен. Nola не сканирует файлы, не обновляет OAuth и не запускает сеансы Kimi Agent.",
+        "連線至此 Host 上已執行且需驗證的 Kimi 服務。請使用本機服務 bearer，而非 OAuth 權杖。Nola 不會掃描檔案、更新 OAuth 權杖，也不會執行 Kimi Agent 對話。",
+        "이 Host에서 이미 실행 중인 인증된 Kimi 서비스에 연결합니다. OAuth 토큰이 아닌 로컬 서버 bearer를 사용하세요. Nola는 파일을 스캔하거나 OAuth 토큰을 갱신하거나 Kimi Agent 세션을 실행하지 않습니다."
     ],
     "savedOwner": [
         "已保存的本机 owner",
@@ -199,7 +235,9 @@ const entries: Record<string, string[]> = {
         "Propietario local guardado",
         "Propriétaire local enregistré",
         "保存済みローカル owner",
-        "Сохранённый локальный владелец"
+        "Сохранённый локальный владелец",
+        "已儲存的本機 owner",
+        "저장된 로컬 소유자"
     ],
     "newKimi": [
         "新建 Kimi owner",
@@ -208,7 +246,9 @@ const entries: Record<string, string[]> = {
         "Nuevo propietario Kimi",
         "Nouveau propriétaire Kimi",
         "新しい Kimi owner",
-        "Новый владелец Kimi"
+        "Новый владелец Kimi",
+        "新增 Kimi owner",
+        "새 Kimi 소유자"
     ],
     "refreshOwners": [
         "刷新已保存 owner",
@@ -217,7 +257,9 @@ const entries: Record<string, string[]> = {
         "Actualizar propietarios",
         "Actualiser les propriétaires",
         "保存済み owner を更新",
-        "Обновить владельцев"
+        "Обновить владельцев",
+        "重新整理已儲存的 owner",
+        "저장된 소유자 새로고침"
     ],
     "origin": [
         "Loopback 服务地址",
@@ -226,7 +268,9 @@ const entries: Record<string, string[]> = {
         "Origen del servicio loopback",
         "Origine du service loopback",
         "ループバックサービスのオリジン",
-        "Адрес службы loopback"
+        "Адрес службы loopback",
+        "Loopback 服務來源位址",
+        "루프백 서비스 주소"
     ],
     "bearer": [
         "本机服务 bearer",
@@ -235,7 +279,9 @@ const entries: Record<string, string[]> = {
         "Bearer del servicio local",
         "Bearer du service local",
         "ローカルサービス bearer",
-        "Bearer локальной службы"
+        "Bearer локальной службы",
+        "本機服務 bearer",
+        "로컬 서비스 bearer"
     ],
     "inspectConsent": [
         "允许对所选本机服务进行认证状态与协议检查。",
@@ -244,7 +290,9 @@ const entries: Record<string, string[]> = {
         "Permitir inspección autenticada del estado y protocolo de este servicio local.",
         "Autoriser l’inspection authentifiée de l’état et du protocole de ce service local.",
         "選択したローカルサービスの認証付き状態・プロトコル確認を許可します。",
-        "Разрешить проверку состояния и протокола выбранной локальной службы с аутентификацией."
+        "Разрешить проверку состояния и протокола выбранной локальной службы с аутентификацией.",
+        "允許對所選的本機服務進行驗證狀態與通訊協定檢查。",
+        "선택한 로컬 서비스의 인증 상태 및 프로토콜 검사를 허용합니다."
     ],
     "connectKimi": [
         "连接本机 Kimi owner",
@@ -253,7 +301,9 @@ const entries: Record<string, string[]> = {
         "Conectar propietario Kimi local",
         "Connecter le propriétaire Kimi local",
         "ローカル Kimi owner に接続",
-        "Подключить локального владельца Kimi"
+        "Подключить локального владельца Kimi",
+        "連線本機 Kimi owner",
+        "로컬 Kimi 소유자 연결"
     ],
     "ownerStatus": [
         "管理地址 {origin} · 服务 {server}",
@@ -262,7 +312,9 @@ const entries: Record<string, string[]> = {
         "Origen gestionado {origin} · Servidor {server}",
         "Origine gérée {origin} · Serveur {server}",
         "管理オリジン {origin} · サーバー {server}",
-        "Управляемый адрес {origin} · Сервер {server}"
+        "Управляемый адрес {origin} · Сервер {server}",
+        "管理位址 {origin} · 伺服器 {server}",
+        "관리 주소 {origin} · 서버 {server}"
     ],
     "region": [
         "登录区域",
@@ -271,7 +323,9 @@ const entries: Record<string, string[]> = {
         "Región de acceso",
         "Région de connexion",
         "ログイン地域",
-        "Регион входа"
+        "Регион входа",
+        "登入區域",
+        "로그인 지역"
     ],
     "serviceRegion": [
         "使用 Kimi 服务设置",
@@ -280,7 +334,9 @@ const entries: Record<string, string[]> = {
         "Usar ajuste del servicio Kimi",
         "Utiliser le réglage Kimi",
         "Kimi サービス設定を使用",
-        "Использовать настройку Kimi"
+        "Использовать настройку Kimi",
+        "使用 Kimi 服務設定",
+        "Kimi 서비스 설정 사용"
     ],
     "china": [
         "中国大陆",
@@ -289,7 +345,9 @@ const entries: Record<string, string[]> = {
         "China continental",
         "Chine continentale",
         "中国本土",
-        "Материковый Китай"
+        "Материковый Китай",
+        "中國大陸",
+        "중국 본토"
     ],
     "global": [
         "全球",
@@ -298,7 +356,9 @@ const entries: Record<string, string[]> = {
         "Global",
         "Monde",
         "グローバル",
-        "Глобальный"
+        "Глобальный",
+        "全球",
+        "글로벌"
     ],
     "loginConsent": [
         "允许此 Kimi owner 开始其托管 provider 登录。",
@@ -307,7 +367,9 @@ const entries: Record<string, string[]> = {
         "Permitir a este propietario Kimi iniciar el acceso a su proveedor gestionado.",
         "Autoriser ce propriétaire Kimi à lancer la connexion de son fournisseur géré.",
         "この Kimi owner に管理対象プロバイダーのログイン開始を許可します。",
-        "Разрешить этому владельцу Kimi начать вход управляемого провайдера."
+        "Разрешить этому владельцу Kimi начать вход управляемого провайдера.",
+        "允許此 Kimi owner 開始其託管 provider 的登入流程。",
+        "이 Kimi 소유자가 관리 대상 제공자 로그인을 시작하도록 허용합니다."
     ],
     "startKimi": [
         "开始 Kimi 登录",
@@ -316,7 +378,9 @@ const entries: Record<string, string[]> = {
         "Iniciar acceso a Kimi",
         "Démarrer la connexion Kimi",
         "Kimi ログインを開始",
-        "Начать вход Kimi"
+        "Начать вход Kimi",
+        "開始 Kimi 登入",
+        "Kimi 로그인 시작"
     ],
     "readState": [
         "读取登录状态",
@@ -325,7 +389,9 @@ const entries: Record<string, string[]> = {
         "Leer estado de acceso",
         "Lire l’état de connexion",
         "ログイン状態を取得",
-        "Прочитать состояние входа"
+        "Прочитать состояние входа",
+        "讀取登入狀態",
+        "로그인 상태 읽기"
     ],
     "continueKimi": [
         "继续 Kimi 登录",
@@ -334,7 +400,9 @@ const entries: Record<string, string[]> = {
         "Continuar en Kimi",
         "Continuer chez Kimi",
         "Kimi ログインに進む",
-        "Продолжить вход Kimi"
+        "Продолжить вход Kimi",
+        "繼續 Kimi 登入",
+        "Kimi 로그인 계속하기"
     ],
     "userCode": [
         "用户代码：{code}",
@@ -343,7 +411,9 @@ const entries: Record<string, string[]> = {
         "Código de usuario: {code}",
         "Code utilisateur : {code}",
         "ユーザーコード：{code}",
-        "Код пользователя: {code}"
+        "Код пользователя: {code}",
+        "使用者代碼：{code}",
+        "사용자 코드: {code}"
     ],
     "stopObservation": [
         "停止 Nola 观察",
@@ -352,7 +422,9 @@ const entries: Record<string, string[]> = {
         "Detener observación de Nola",
         "Arrêter l’observation Nola",
         "Nola の監視を停止",
-        "Остановить наблюдение Nola"
+        "Остановить наблюдение Nola",
+        "停止 Nola 觀察",
+        "Nola 관찰 중지"
     ],
     "cancelConsent": [
         "取消此 Kimi provider 当前的登录。Kimi 不支持原子按 flow 取消；请求到达前，其他客户端可能已替换登录流程。",
@@ -361,7 +433,9 @@ const entries: Record<string, string[]> = {
         "Cancelar el acceso actual de este proveedor Kimi. No hay cancelación atómica por flujo; otro cliente puede reemplazarlo antes de que llegue la cancelación.",
         "Annuler la connexion actuelle de ce fournisseur Kimi. Pas d’annulation atomique par flux : un autre client peut le remplacer avant l’arrivée de la demande.",
         "この Kimi プロバイダーの現在のログインを取消します。フロー単位の原子的な取消はなく、要求到着前に他のクライアントがフローを置き換える場合があります。",
-        "Отменить текущий вход этого провайдера Kimi. Атомарной отмены конкретного потока нет: другой клиент может заменить поток до получения отмены."
+        "Отменить текущий вход этого провайдера Kimi. Атомарной отмены конкретного потока нет: другой клиент может заменить поток до получения отмены.",
+        "取消此 Kimi provider 目前的登入。Kimi 不支援依流程原子取消；取消請求送達前，其他用戶端可能已取代登入流程。",
+        "이 Kimi 제공자의 현재 로그인을 취소합니다. Kimi는 흐름별 원자적 취소를 지원하지 않으므로 취소 요청이 도착하기 전에 다른 클라이언트가 흐름을 대체할 수 있습니다."
     ],
     "cancelProvider": [
         "取消来源 provider 登录",
@@ -370,7 +444,9 @@ const entries: Record<string, string[]> = {
         "Cancelar acceso del proveedor de origen",
         "Annuler la connexion du fournisseur source",
         "ソースプロバイダーのログインを取消",
-        "Отменить вход провайдера источника"
+        "Отменить вход провайдера источника",
+        "取消來源 provider 登入",
+        "소스 제공자 로그인 취소"
     ],
     "cancelResult": [
         "来源取消已确认：{answer}。不会撤销已完成的登录。",
@@ -379,7 +455,9 @@ const entries: Record<string, string[]> = {
         "Cancelación del origen confirmada: {answer}. No revierte un acceso completado.",
         "Annulation source confirmée : {answer}. Une connexion terminée reste inchangée.",
         "ソースの取消確認：{answer}。完了済みログインは元に戻りません。",
-        "Отмена источника подтверждена: {answer}. Завершённый вход не отменяется."
+        "Отмена источника подтверждена: {answer}. Завершённый вход не отменяется.",
+        "來源取消已確認：{answer}。不會撤銷已完成的登入。",
+        "소스 취소가 확인되었습니다: {answer}. 완료된 로그인은 취소되지 않습니다."
     ],
     "yes": [
         "是",
@@ -388,7 +466,9 @@ const entries: Record<string, string[]> = {
         "Sí",
         "Oui",
         "はい",
-        "Да"
+        "Да",
+        "是",
+        "예"
     ],
     "no": [
         "否",
@@ -397,7 +477,9 @@ const entries: Record<string, string[]> = {
         "No",
         "Non",
         "いいえ",
-        "Нет"
+        "Нет",
+        "否",
+        "아니요"
     ],
     "kimiError": [
         "无法确认所选服务或流程。未自动重试或发送取消。开始新登录前请先检查 Kimi。",
@@ -406,7 +488,9 @@ const entries: Record<string, string[]> = {
         "No se confirmó el servicio o flujo. No se reintentó ni canceló automáticamente. Revisa Kimi antes de iniciar otro acceso.",
         "Service ou flux non confirmé. Aucun nouvel essai ni annulation automatique. Vérifiez Kimi avant une autre connexion.",
         "選択したサービスまたはフローを確認できません。自動再試行・取消はしていません。次のログイン前に Kimi を確認してください。",
-        "Служба или поток не подтверждены. Автоповтор и отмена не отправлялись. Проверьте Kimi перед новым входом."
+        "Служба или поток не подтверждены. Автоповтор и отмена не отправлялись. Проверьте Kimi перед новым входом.",
+        "無法確認所選服務或流程。未自動重試或傳送取消。開始新登入前請先檢查 Kimi。",
+        "선택한 서비스 또는 흐름을 확인할 수 없어 자동 재시도나 취소를 전송하지 않았습니다. 새 로그인을 시작하기 전에 Kimi를 확인하세요."
     ],
     "readAction": [
         "请在来源应用中检查登录；重新读取状态不会刷新令牌或启用推理。",
@@ -415,7 +499,9 @@ const entries: Record<string, string[]> = {
         "Comprueba el acceso en la app de origen. Leer el estado no renueva tokens ni habilita inferencia.",
         "Vérifiez la connexion dans l’app source. Lire l’état ne renouvelle pas les jetons et n’active pas l’inférence.",
         "ソースアプリでログインを確認してください。状態取得はトークン更新や推論有効化を行いません。",
-        "Проверьте вход в исходном приложении. Чтение состояния не обновляет токены и не включает инференс."
+        "Проверьте вход в исходном приложении. Чтение состояния не обновляет токены и не включает инференс.",
+        "請在來源應用程式中檢查登入；重新讀取狀態不會更新權杖或啟用推理。",
+        "소스 앱에서 로그인을 확인하세요. 상태 읽기는 토큰을 갱신하거나 추론을 활성화하지 않습니다."
     ],
     "state.starting": [
         "正在开始",
@@ -424,7 +510,9 @@ const entries: Record<string, string[]> = {
         "Iniciando",
         "Démarrage",
         "開始中",
-        "Запуск"
+        "Запуск",
+        "正在開始",
+        "시작 중"
     ],
     "state.pending": [
         "等待登录",
@@ -433,7 +521,9 @@ const entries: Record<string, string[]> = {
         "Esperando acceso",
         "Connexion en attente",
         "ログイン待ち",
-        "Ожидание входа"
+        "Ожидание входа",
+        "等待登入",
+        "로그인 대기 중"
     ],
     "state.authenticated": [
         "来源已认证",
@@ -442,7 +532,9 @@ const entries: Record<string, string[]> = {
         "Origen autenticado",
         "Source authentifiée",
         "ソース認証済み",
-        "Источник аутентифицирован"
+        "Источник аутентифицирован",
+        "來源已驗證",
+        "소스 인증됨"
     ],
     "state.cancelled": [
         "已取消",
@@ -451,7 +543,9 @@ const entries: Record<string, string[]> = {
         "Cancelado",
         "Annulé",
         "取消済み",
-        "Отменено"
+        "Отменено",
+        "已取消",
+        "취소됨"
     ],
     "state.failed": [
         "失败",
@@ -460,7 +554,9 @@ const entries: Record<string, string[]> = {
         "Error",
         "Échec",
         "失敗",
-        "Ошибка"
+        "Ошибка",
+        "失敗",
+        "실패"
     ],
     "state.expired": [
         "已过期",
@@ -469,7 +565,9 @@ const entries: Record<string, string[]> = {
         "Caducado",
         "Expiré",
         "期限切れ",
-        "Срок истёк"
+        "Срок истёк",
+        "已過期",
+        "만료됨"
     ],
     "state.revoked": [
         "已撤销",
@@ -478,7 +576,9 @@ const entries: Record<string, string[]> = {
         "Revocado",
         "Révoqué",
         "失効済み",
-        "Отозвано"
+        "Отозвано",
+        "已撤銷",
+        "철회됨"
     ],
     "state.unauthenticated": [
         "尚未认证",
@@ -487,7 +587,9 @@ const entries: Record<string, string[]> = {
         "Sin autenticar",
         "Non authentifié",
         "未認証",
-        "Не аутентифицировано"
+        "Не аутентифицировано",
+        "尚未驗證",
+        "인증되지 않음"
     ],
     "state.denied": [
         "已拒绝",
@@ -496,7 +598,9 @@ const entries: Record<string, string[]> = {
         "Denegado",
         "Refusé",
         "拒否済み",
-        "Отклонено"
+        "Отклонено",
+        "已拒絕",
+        "거부됨"
     ],
     "state.unconfirmed": [
         "结果待确认",
@@ -505,7 +609,9 @@ const entries: Record<string, string[]> = {
         "Sin confirmar",
         "Non confirmé",
         "未確認",
-        "Не подтверждено"
+        "Не подтверждено",
+        "結果待確認",
+        "미확인"
     ],
     "state.unknown": [
         "状态未知",
@@ -514,7 +620,9 @@ const entries: Record<string, string[]> = {
         "Estado desconocido",
         "État inconnu",
         "状態不明",
-        "Неизвестное состояние"
+        "Неизвестное состояние",
+        "狀態未知",
+        "알 수 없는 상태"
     ],
     "state.login_required": [
         "需要登录",
@@ -523,7 +631,9 @@ const entries: Record<string, string[]> = {
         "Acceso necesario",
         "Connexion requise",
         "ログインが必要",
-        "Требуется вход"
+        "Требуется вход",
+        "需要登入",
+        "로그인 필요"
     ],
     "state.present_but_unsupported": [
         "存在登录，推理不支持",
@@ -532,7 +642,9 @@ const entries: Record<string, string[]> = {
         "Acceso presente; inferencia no compatible",
         "Connexion présente ; inférence non prise en charge",
         "ログインあり・推論非対応",
-        "Вход есть; инференс не поддерживается"
+        "Вход есть; инференс не поддерживается",
+        "已有登入，不支援推理",
+        "로그인됨(추론 미지원)"
     ],
     "state.invalid": [
         "状态无效",
@@ -541,7 +653,9 @@ const entries: Record<string, string[]> = {
         "Estado inválido",
         "État invalide",
         "無効な状態",
-        "Недопустимое состояние"
+        "Недопустимое состояние",
+        "狀態無效",
+        "잘못된 상태"
     ],
     "state.unavailable": [
         "不可用",
@@ -550,7 +664,9 @@ const entries: Record<string, string[]> = {
         "No disponible",
         "Indisponible",
         "利用不可",
-        "Недоступно"
+        "Недоступно",
+        "無法使用",
+        "사용 불가"
     ],
     "state.disconnected": [
         "已断开",
@@ -559,7 +675,9 @@ const entries: Record<string, string[]> = {
         "Desconectado",
         "Déconnecté",
         "切断済み",
-        "Отключено"
+        "Отключено",
+        "已中斷連線",
+        "연결 끊김"
     ]
 };
 export const sourceAccountMessages = Object.fromEntries(languages.map((language, index) => [language,

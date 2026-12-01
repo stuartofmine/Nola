@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+// File Overview:
+// - Purpose: Shared Swift representation of Rust `nola_engine::ConversationSnapshot` and
+//   `ConversationControlState` (`schema_version = 1`) for macOS and iOS thin clients.
+
+import Foundation
+
+nonisolated enum AppleConversationPhase: String, Codable, Equatable, Sendable {
+    case idle
+    case running
+    case waitingInteraction = "waiting_interaction"
+    case cancelling
+    case failed
+}
+
+nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
+    var draftText: String
+    var permissionProfile: String
+    var planMode: Bool
+    var projectionCursor: UInt64
+    var modelOverride: String?
+    var reasoningEffort: String?
+    var updatedAtMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case draftText = "draft_text"
+        case permissionProfile = "permission_profile"
+        case planMode = "plan_mode"
+        case projectionCursor = "projection_cursor"
+        case modelOverride = "model_override"
+        case reasoningEffort = "reasoning_effort"
+        case updatedAtMs = "updated_at_ms"
+    }
+
+    init(
+        draftText: String = "",
+        permissionProfile: String = "cautious",
+        planMode: Bool = false,
+        projectionCursor: UInt64 = 0,
+        modelOverride: String? = nil,
+        reasoningEffort: String? = nil,
+        updatedAtMs: Int64 = 0
+    ) {
+        self.draftText = draftText
+        self.permissionProfile = permissionProfile
+        self.planMode = planMode
+        self.projectionCursor = projectionCursor
+        self.modelOverride = modelOverride
+        self.reasoningEffort = reasoningEffort
+        self.updatedAtMs = updatedAtMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.draftText = try c.decodeIfPresent(String.self, forKey: .draftText) ?? ""
+        self.permissionProfile = try c.decodeIfPresent(String.self, forKey: .permissionProfile) ?? "cautious"
+        self.planMode = try c.decodeIfPresent(Bool.self, forKey: .planMode) ?? false
+        self.projectionCursor = try c.decodeIfPresent(UInt64.self, forKey: .projectionCursor) ?? 0
+        self.modelOverride = try c.decodeIfPresent(String.self, forKey: .modelOverride)
+        self.reasoningEffort = try c.decodeIfPresent(String.self, forKey: .reasoningEffort)
+        self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+    }
+}
+
+nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable {
+    var draftText: String?
+    var permissionProfile: String?
+    var planMode: Bool?
+    var projectionCursor: UInt64?
+    var modelOverride: String?
+    var reasoningEffort: String?
+
+    enum CodingKeys: String, CodingKey {
+        case draftText = "draft_text"
+        case permissionProfile = "permission_profile"
+        case planMode = "plan_mode"
+        case projectionCursor = "projection_cursor"
+        case modelOverride = "model_override"
+        case reasoningEffort = "reasoning_effort"
+    }
+
+    init(
+        draftText: String? = nil,
+        permissionProfile: String? = nil,
+        planMode: Bool? = nil,
+        projectionCursor: UInt64? = nil,
+        modelOverride: String? = nil,
+        reasoningEffort: String? = nil
+    ) {
+        self.draftText = draftText
+        self.permissionProfile = permissionProfile
+        self.planMode = planMode
+        self.projectionCursor = projectionCursor
+        self.modelOverride = modelOverride
+        self.reasoningEffort = reasoningEffort
+    }
+}
+
+nonisolated struct AppleRuntimePendingInteraction: Codable, Equatable, Identifiable, Sendable {
+    let kind: String
+    let requestID: String
+    let conversationID: String
+    let toolName: String?
+    let reason: String?
+    let question: String?
+    let options: [String]?
+    let expiresAtMs: Int64?
+
+    var id: String { requestID }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case requestID = "request_id"
+        case conversationID = "conversation_id"
+        case toolName = "tool_name"
+        case reason
+        case question
+        case options
+        case expiresAtMs = "expires_at_ms"
+    }
+}
+
+nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
+    let runID: String
+    let model: String
+    let text: String
+    let reasoning: String
+    let startedAtMs: Int64
+    let updatedAtMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case runID = "run_id"
+        case model
+        case text
+        case reasoning
+        case startedAtMs = "started_at_ms"
+        case updatedAtMs = "updated_at_ms"
+    }
+}
+
+nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendable {
+    let schemaVersion: UInt32
+    let conversationID: String
+    let revision: UInt64
+    let phase: AppleConversationPhase
+    let activeRunID: String?
+    let liveTurn: AppleLiveTurnSnapshot?
+    let pendingInteractions: [AppleRuntimePendingInteraction]
+    let control: AppleConversationControlState
+    let lastError: String?
+    let updatedAtMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case conversationID = "conversation_id"
+        case revision
+        case phase
+        case activeRunID = "active_run_id"
+        case liveTurn = "live_turn"
+        case pendingInteractions = "pending_interactions"
+        case control
+        case lastError = "last_error"
+        case updatedAtMs = "updated_at_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(UInt32.self, forKey: .schemaVersion) ?? 1
+        self.conversationID = try c.decode(String.self, forKey: .conversationID)
+        self.revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
+        self.phase = try c.decodeIfPresent(AppleConversationPhase.self, forKey: .phase) ?? .idle
+        self.activeRunID = try c.decodeIfPresent(String.self, forKey: .activeRunID)
+        self.liveTurn = try c.decodeIfPresent(AppleLiveTurnSnapshot.self, forKey: .liveTurn)
+        self.pendingInteractions = try c.decodeIfPresent([AppleRuntimePendingInteraction].self, forKey: .pendingInteractions) ?? []
+        self.control = try c.decodeIfPresent(AppleConversationControlState.self, forKey: .control) ?? AppleConversationControlState()
+        self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+    }
+
+    /// FIFO-ordered pending permission approvals owned by this conversation.
+    var pendingApprovals: [AppleRuntimePendingInteraction] {
+        pendingInteractions.filter { $0.kind == "approval" }
+    }
+
+    /// FIFO-ordered pending user questions owned by this conversation.
+    var pendingQuestions: [AppleRuntimePendingInteraction] {
+        pendingInteractions.filter { $0.kind == "user_question" }
+    }
+}

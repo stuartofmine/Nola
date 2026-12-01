@@ -462,8 +462,11 @@ impl EffectivePolicy {
                 args.get("action").and_then(|v| v.as_str()).unwrap_or(""),
                 "worktree_create" | "worktree_remove"
             );
+        let is_safe_subagent_delegation = matches!(tool_name, "spawn_agent" | "delegate_expert")
+            && !args.get("worktree").and_then(|v| v.as_bool()).unwrap_or(false);
         let is_plan_mode_allowed = spec.read_only
             || is_git_read_only
+            || is_safe_subagent_delegation
             || matches!(
                 tool_name,
                 "propose_agent_plan"
@@ -623,9 +626,12 @@ impl EffectivePolicy {
             };
         }
 
-        // Default profile behavior
+        // Default profile behavior: read-only, internal coordination, and non-worktree subagent
+        // delegation (child subagents strictly inherit this EffectivePolicy, including plan_mode
+        // and cautious restrictions on any mutating tool).
         if spec.read_only
             || is_git_read_only
+            || is_safe_subagent_delegation
             || matches!(
                 tool_name,
                 "update_agent_todos"
@@ -699,10 +705,47 @@ fn tool_matches(pattern: &str, tool_name: &str, domain: CapabilityDomain) -> boo
     if p.to_ascii_lowercase() == domain_str {
         return true;
     }
+    // Enforce strict MCP server-name boundaries so `mcp__a*` never over-matches `mcp__admin__delete`
+    // (must explicitly write `mcp__<server>__*` or `mcp__*`), and similarly for `mcp_<server>_*`.
+    if let Some(rest_p) = p.strip_prefix("mcp__") {
+        if rest_p != "*" && !rest_p.contains("__") {
+            return false;
+        }
+        if let Some((pat_srv, pat_tool)) = rest_p.split_once("__") {
+            let Some(rest_t) = tool_name.strip_prefix("mcp__") else {
+                return false;
+            };
+            let Some((tool_srv, tool_fn)) = rest_t.split_once("__") else {
+                return false;
+            };
+            return glob_matches(pat_srv, tool_srv) && glob_matches(pat_tool, tool_fn);
+        }
+    } else if let Some(rest_p) = p.strip_prefix("mcp_") {
+        if rest_p != "*" && !rest_p.contains('_') {
+            return false;
+        }
+        if let Some((pat_srv, pat_tool)) = rest_p.split_once('_') {
+            let Some(rest_t) = tool_name.strip_prefix("mcp_") else {
+                return false;
+            };
+            let Some((tool_srv, tool_fn)) = rest_t.split_once('_') else {
+                return false;
+            };
+            return glob_matches(pat_srv, tool_srv) && glob_matches(pat_tool, tool_fn);
+        }
+    }
     glob_matches(p, tool_name)
 }
 
+const MAX_GLOB_PATTERN_BYTES: usize = 512;
+const MAX_GLOB_WILDCARDS: usize = 8;
+
 fn glob_matches(pattern: &str, candidate: &str) -> bool {
+    if pattern.len() > MAX_GLOB_PATTERN_BYTES
+        || pattern.bytes().filter(|&b| b == b'*').count() > MAX_GLOB_WILDCARDS
+    {
+        return pattern == candidate;
+    }
     Glob::new(pattern)
         .map(|g| g.compile_matcher().is_match(candidate))
         .unwrap_or_else(|_| pattern == candidate)
@@ -892,6 +935,23 @@ fn extract_file_paths(tool_name: &str, args: &Value, workspace_root: &Path) -> V
     if matches!(tool_name, "bash" | "pty_exec") {
         if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
             for tok in tokenize_shell_command(cmd) {
+                if !tok.starts_with('-') && !tok.contains("://") {
+                    let candidate = {
+                        let p = Path::new(&tok);
+                        if p.is_absolute() {
+                            p.to_path_buf()
+                        } else {
+                            workspace_root.join(p)
+                        }
+                    };
+                    if candidate.symlink_metadata().is_ok() {
+                        out.push(
+                            resolve_canonical_path(workspace_root, &tok)
+                                .display()
+                                .to_string(),
+                        );
+                    }
+                }
                 out.push(tok);
             }
         }

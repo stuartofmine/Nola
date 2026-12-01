@@ -970,10 +970,28 @@ struct MacComposerView: View {
         )
     }
 
+    nonisolated static func isSlashCommandDraft(_ draft: String) -> Bool {
+        ComposerCommand.parse(draft) != nil
+    }
+
+    nonisolated static func shouldShowStopAction(isVisiblyRunning: Bool, draft: String) -> Bool {
+        isVisiblyRunning && !isSlashCommandDraft(draft)
+    }
+
+    nonisolated static func isPrimaryButtonDisabled(
+        draft: String,
+        isVisiblyRunning: Bool,
+        isPrimaryActionDisabled: Bool,
+        isModelConfigured: Bool
+    ) -> Bool {
+        !isSlashCommandDraft(draft) && (isPrimaryActionDisabled || (!isModelConfigured && !isVisiblyRunning))
+    }
+
     @ViewBuilder
     private var sendOrStopButton: some View {
-        let showsStopAction = state.isVisiblyRunning && !state.draft.hasPrefix("/")
-        let isActiveSend = state.canSend && isModelConfigured
+        let isSlashCommand = Self.isSlashCommandDraft(state.draft)
+        let showsStopAction = Self.shouldShowStopAction(isVisiblyRunning: state.isVisiblyRunning, draft: state.draft)
+        let isActiveSend = isSlashCommand || (state.canSend && isModelConfigured)
         let buttonFill: Color = showsStopAction
             ? MacDesignColor.danger
             : (isActiveSend ? MacDesignColor.primaryAction : Color.primary.opacity(0.08))
@@ -997,7 +1015,12 @@ struct MacComposerView: View {
                 .foregroundStyle(buttonForeground)
         }
         .buttonStyle(MacCircularComposerButtonStyle(baseFill: buttonFill))
-        .disabled(!state.draft.hasPrefix("/") && (state.isPrimaryActionDisabled || (!isModelConfigured && !state.isVisiblyRunning)))
+        .disabled(Self.isPrimaryButtonDisabled(
+            draft: state.draft,
+            isVisiblyRunning: state.isVisiblyRunning,
+            isPrimaryActionDisabled: state.isPrimaryActionDisabled,
+            isModelConfigured: isModelConfigured
+        ))
         .accessibilityIdentifier(showsStopAction ? "mac-composer-stop" : "mac-composer-send")
         .help(
             showsStopAction
@@ -1018,7 +1041,7 @@ struct MacComposerView: View {
             HStack(spacing: 5) {
                 Image(systemName: state.isPlanMode ? "map.fill" : "hammer")
                     .font(.system(size: 11, weight: .semibold))
-                Text(verbatim: state.isPlanMode ? "PLAN" : "Build")
+                Text(state.isPlanMode ? String(localized: "Plan") : String(localized: "Build"))
                     .font(.system(size: 11, weight: state.isPlanMode ? .bold : .medium, design: state.isPlanMode ? .rounded : .default))
                     .tracking(state.isPlanMode ? 0.4 : 0)
             }
@@ -1032,11 +1055,11 @@ struct MacComposerView: View {
         .disabled(state.isRunning || state.isSubmissionBlocked)
         .help(
             state.isPlanMode
-                ? "Plan mode (read-only): inspects files and designs a plan without modifying your workspace. Click to switch to Build mode."
-                : "Build mode: full editing and execution tools enabled with automatic turn checkpoints. Click to switch to read-only Plan mode."
+                ? String(localized: "Plan mode (read-only): inspects files and designs a plan without modifying your workspace. Click to switch to Build mode.")
+                : String(localized: "Build mode: full editing and execution tools enabled with automatic turn checkpoints. Click to switch to read-only Plan mode.")
         )
-        .accessibilityLabel(state.isPlanMode ? "Plan Mode (Read-Only)" : "Build Mode")
-        .accessibilityValue(state.isPlanMode ? "Plan" : "Build")
+        .accessibilityLabel(state.isPlanMode ? String(localized: "Plan Mode (Read-Only)") : String(localized: "Build Mode"))
+        .accessibilityValue(state.isPlanMode ? String(localized: "Plan") : String(localized: "Build"))
         .accessibilityIdentifier("mac-composer-plan-mode")
     }
 

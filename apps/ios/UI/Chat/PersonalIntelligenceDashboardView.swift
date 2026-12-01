@@ -650,6 +650,7 @@ struct PersonalCapabilitiesLibraryView: View {
     @State private var skillEditorSnapshot: IOSCanonicalSkillEditor?
     @State private var mcpEditorSnapshot: IOSCanonicalMCPServer?
     @State private var showSkillImporter = false
+    @State private var skillImportTask: Task<Void, Never>?
     @State private var deleteTarget: PersonalCapabilityDeleteTarget?
     @State private var notice: String?
     @State private var errorMessage: String?
@@ -691,18 +692,6 @@ struct PersonalCapabilitiesLibraryView: View {
                     }
                     .accessibilityIdentifier("intelligence.capabilities.importSkill")
                     .disabled(!libraryLoaded || libraryReadFailed)
-                    .fileImporter(isPresented: $showSkillImporter, allowedContentTypes: [.data]) { result in
-                        do {
-                            let url = try result.get()
-                            let text = try IOSContextFileImportPolicy.readText(from: url, maximumCharacters: 48_000)
-                            errorMessage = nil
-                            skillEditorSnapshot = nil
-                            mcpEditorSnapshot = nil
-                            activeSheet = .editor(.skill(nil, UserUploadedContextItem(name: url.lastPathComponent, content: text)))
-                        } catch {
-                            if !IOSContextFileImportPolicy.isCancellation(error) { errorMessage = error.localizedDescription }
-                        }
-                    }
 
                     if let onUseSkill {
                         ForEach(profile.uploadedSkills.filter(\.enabled)) { skill in
@@ -752,6 +741,37 @@ struct PersonalCapabilitiesLibraryView: View {
         .onChange(of: selectedKind) { _, kind in
             query = ""
             if kind == .plugins { refreshPluginHosts() }
+        }
+        .onDisappear {
+            skillImportTask?.cancel()
+            skillImportTask = nil
+        }
+        .fileImporter(isPresented: $showSkillImporter, allowedContentTypes: [.data]) { result in
+            skillImportTask?.cancel()
+            skillImportTask = Task { @MainActor in
+                do {
+                    let url = try result.get()
+                    let text = try await Task.detached(priority: .userInitiated) {
+                        try IOSContextFileImportPolicy.readText(from: url, maximumCharacters: 48_000)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    // Allow UIDocumentPickerViewController dismissal to settle
+                    // before presenting the editor sheet.
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled, !showSkillImporter else { return }
+                    errorMessage = nil
+                    skillEditorSnapshot = nil
+                    mcpEditorSnapshot = nil
+                    activeSheet = .editor(.skill(nil, UserUploadedContextItem(name: url.lastPathComponent, content: text)))
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if !IOSContextFileImportPolicy.isCancellation(error) {
+                        try? await Task.sleep(for: .milliseconds(350))
+                        guard !Task.isCancelled else { return }
+                        errorMessage = error.localizedDescription
+                    }
+                }
+            }
         }
         .sheet(item: $activeSheet, onDismiss: {
             errorMessage = nil

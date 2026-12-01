@@ -488,7 +488,7 @@ struct MacRemoteModelManagerView: View {
                 .hidden()
                 .disabled(!hasUnsavedChanges || isSaving || loadError != nil || needsReload || draftValidationMessage != nil)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .macDefaultChatModelDidChange)) { _ in preference.reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .macDefaultChatModelDidChange)) { _ in preference.scheduleReload() }
         .sheet(item: $addModelRequest) { request in
             MacAddRemoteModelSheet(request: request) { result in
                 addModel(result, endpointID: request.endpointID)
@@ -1771,7 +1771,7 @@ struct MacRemoteModelManagerView: View {
                 message: String(localized: "Routing order, permissions, and request parameters are now active.", table: "ModelCenter"),
                 kind: .success
             )
-            preference.reload()
+            preference.scheduleReload()
             return true
         } catch {
             let conflict = MacRemoteModelSaveFailure.isCatalogConflict(error)

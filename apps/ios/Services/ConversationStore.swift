@@ -261,6 +261,14 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private let queue: DispatchQueue
+    func conversationAccess(for owner: UUID) throws -> IOSConversationAccess.Policy {
+        try IOSConversationAccess.policy(owner.uuidString, runtime: applicationRuntime)
+    }
+
+    func allowedSystemSources(for owner: UUID) throws -> Set<String> {
+        try IOSConversationAccess.systemSources(owner.uuidString, runtime: applicationRuntime).allowed
+    }
+
     private let applicationRuntime: IOSApplicationRuntime
 
     init(
@@ -513,8 +521,11 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
             let source = try applicationRuntime.conversationTitleSource(id: id)
             guard source == "automatic" || source == "first_message" || (source == nil && page.title.isEmpty) else { return nil }
             var offset = 0
-            while let first = page.messages.first {
-                if first.role == .user, let message = domainMessage(first, conversationID: conversationId) {
+            var seen = Set<String>()
+            while !page.messages.isEmpty {
+                for first in page.messages {
+                    guard seen.insert(first.messageID).inserted else { return nil }
+                    guard first.role == .user, let message = domainMessage(first, conversationID: conversationId) else { continue }
                     let title = ChatTextPolicy.normalizedConversationTitle(from: message.text)
                     if !title.isEmpty {
                         guard page.title != title || source != "first_message" else { return nil }
@@ -523,7 +534,8 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
                         return title
                     }
                 }
-                offset += 1
+                guard page.messages.count == 32 else { return nil }
+                offset += page.messages.count
                 page = try applicationRuntime.loadConversationTitlePage(id: id, offset: offset)
                 guard page.revision == revision else { return nil }
             }
@@ -544,6 +556,22 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
         }
     }
 
+    func setSourceSelection(owner: UUID, source: String, allowed: Bool) throws {
+        try queue.sync {
+            guard let stored = try applicationRuntime.loadConversation(id: owner.uuidString) else {
+                throw IOSApplicationRuntimeError.invalidResponse
+            }
+            if UUID(uuidString: source) != nil {
+                try applicationRuntime.setDataSourceOverride(conversationID: stored.id, sourceID: source,
+                    value: allowed ? .enabled : .disabled, updatedAtMs: Date().millisecondsSince1970)
+            } else {
+                guard DataSourceType.systemSources.contains(where: { $0.conversationSourceKey == source }) else { throw IOSApplicationRuntimeError.invalidResponse }
+                let patch = try JSONSerialization.data(withJSONObject: ["dataSourceOverrides": [source: allowed]])
+                try patchConfiguration(stored: stored, patchJSON: String(decoding: patch, as: UTF8.self))
+            }
+        }
+    }
+
     public func updateConversationMetadata(conversationId: UUID, language: String?, selectedPromptTemplateID: UUID?, dataSourceOverrides: [String: Bool]?) throws {
         try queue.sync {
             guard let stored = try applicationRuntime.loadConversation(id: conversationId.uuidString) else {
@@ -555,7 +583,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
             }
             if let tid = selectedPromptTemplateID {
                 conv.selectedPromptTemplateID = tid
-            } else if dataSourceOverrides != nil {
+            } else if dataSourceOverrides != nil || language == nil {
                 conv.selectedPromptTemplateID = nil
             }
             if let dataSourceOverrides {

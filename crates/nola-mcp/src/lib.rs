@@ -22,8 +22,8 @@ use thiserror::Error;
 pub use oauth::{
     discover_oauth_metadata, exchange_authorization_code, register_dynamic_client,
     run_interactive_oauth_flow, run_interactive_oauth_flow_with_options,
-    DynamicClientRegistration, McpOAuthManager, OAuthMetadata, OAuthTokenSet, PkceChallenge,
-    DEFAULT_OAUTH_CALLBACK_TIMEOUT,
+    validate_browser_launch_url, DynamicClientRegistration, McpOAuthManager, OAuthMetadata,
+    OAuthTokenSet, PkceChallenge, DEFAULT_OAUTH_CALLBACK_TIMEOUT,
 };
 pub use transport::{
     McpConnection, McpPrompt, McpPromptArgument, McpPromptMessage, McpResource,

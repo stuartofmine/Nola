@@ -42,6 +42,7 @@ struct ModelsView: View {
     @State private var statusMessage: String?
     @State private var statusIsError = false
     @State private var hostAgentSettings: WebAgentProvider.HostAgentSettings?
+    @State private var hostPairingRevision = 0
     @State private var isOpeningHostManagement = false
 
     private var localModels: [ModelInfo] {
@@ -103,14 +104,13 @@ struct ModelsView: View {
                 WebHostConfigurationView(
                     existingModel: hostModels.first, embedded: true, presentsPasteControl: sourceTab == 2,
                     onDraftChanged: { hostHasDraft = $0 },
-                    onVerificationChanged: { hostVerificationTask = $0 }
+                    onVerificationChanged: { hostVerificationTask = $0 },
+                    onPairingForgotten: { hostAgentSettings = nil; hostPairingRevision += 1 }
                 ) { configured, _ in
-                    if onConfigured != nil {
-                        select(configured)
-                    } else {
-                        ModelSelectionManager.addModel(configured)
-                        reloadModels()
-                    }
+                    hostAgentSettings = nil
+                    hostPairingRevision += 1
+                    select(configured)
+                    reloadModels()
                 }.tag(2)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -155,6 +155,10 @@ struct ModelsView: View {
                 .accessibilityIdentifier("model.setup.discard")
             Button(NSLocalizedString("model.setup.keep_editing", value: "Keep editing", comment: "Keep model setup draft"), role: .cancel) {}
                 .accessibilityIdentifier("model.setup.keep_editing")
+        }
+        .task { await reloadModelsAsync() }
+        .task(id: [hostModels.first?.baseURL ?? "", String(hostPairingRevision)]) {
+            await refreshHostAgentSettings()
         }
     }
 
@@ -212,10 +216,6 @@ struct ModelsView: View {
 
             }
             .navigationTitle(L10n.modelsTitle)
-            .task {
-                await reloadModelsAsync()
-                await refreshHostAgentSettings()
-            }
             .onReceive(container.chatManager.$selectedModelInfo) { info in
                 selectedModel = info
             }
@@ -310,7 +310,7 @@ struct ModelsView: View {
                         Text(NSLocalizedString("model.host.messaging.title", value: "Messaging channels", comment: "Host messaging channels title"))
                             .font(.subheadline.weight(.semibold))
                         if let model = hostModels.first,
-                           let connection = resolvedHostConnection(for: model) {
+                           let connection = model.pairedHostConnection {
                             iosTransportModeBadge(for: connection.baseURL)
                         }
                     }
@@ -333,7 +333,7 @@ struct ModelsView: View {
                 }
                 Spacer(minLength: 0)
                 if let model = hostModels.first,
-                   resolvedHostConnection(for: model) != nil,
+                   model.pairedHostConnection != nil,
                    messaging.management_path != nil {
                     Button(NSLocalizedString("model.host.messaging.manage", value: "Manage on Host", comment: "Manage messaging channels on Host")) {
                         Task { await openHostMessagingManagement(messaging, model: model) }
@@ -354,7 +354,7 @@ struct ModelsView: View {
         _ messaging: WebAgentProvider.HostAgentSettings.Messaging,
         model: ModelInfo
     ) async {
-        guard let connection = resolvedHostConnection(for: model) else { return }
+        guard let connection = model.pairedHostConnection else { return }
         isOpeningHostManagement = true
         defer { isOpeningHostManagement = false }
         do {
@@ -373,17 +373,16 @@ struct ModelsView: View {
 
     @MainActor
     private func refreshHostAgentSettings() async {
+        hostAgentSettings = nil
         guard let model = hostModels.first,
-              let connection = resolvedHostConnection(for: model) else {
-            hostAgentSettings = nil
-            return
-        }
+              let connection = model.pairedHostConnection else { return }
         do {
             let settings = try await WebAgentProvider.fetchHostAgentSettings(
                 baseURL: connection.baseURL,
                 token: connection.token,
                 pinnedCertificateSHA256: model.tlsCertificateSHA256
             )
+            guard !Task.isCancelled else { return }
             guard settings.host_identity?.id == connection.hostID else {
                 hostAgentSettings = nil
                 statusIsError = true
@@ -396,21 +395,9 @@ struct ModelsView: View {
             }
             hostAgentSettings = settings
         } catch {
+            guard !Task.isCancelled else { return }
             hostAgentSettings = nil
         }
-    }
-
-    private func resolvedHostConnection(for model: ModelInfo) -> (baseURL: URL, token: String, hostID: String)? {
-        let baseURLText = (model.baseURL ?? container.baseURLString)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let token = (model.resolvedAPIKey ?? container.apiKey)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty,
-              let baseURL = URL(string: baseURLText),
-              let hostID = ModelSelectionManager.pairedWebHostIdentity(for: baseURL) else {
-            return nil
-        }
-        return (baseURL, token, hostID)
     }
 
     private func modelListSection(title: String, items: [ModelInfo]) -> some View {
@@ -654,15 +641,31 @@ struct ModelsView: View {
     private func deleteConfiguredModel(_ model: ModelInfo) {
         let wasSelected = isSelected(model)
         ModelSelectionManager.removeModel(model)
-        reloadModels()
+        let remaining = models.filter { !($0.id == model.id && $0.isLocal == model.isLocal) }
+        models = remaining
         if wasSelected {
-            if let fallback = models.first {
+            if let fallback = remaining.first {
                 ModelSelectionManager.saveSelectedModel(fallback)
                 container.chatManager.selectModel(fallback)
                 selectedModel = fallback
             } else {
                 container.chatManager.selectedModelInfo = nil
                 selectedModel = nil
+            }
+        }
+        Task {
+            await reloadModelsAsync()
+            if wasSelected,
+               selectedModel == nil || (selectedModel?.id == model.id && selectedModel?.isLocal == model.isLocal) {
+                let fallback = models.first { !($0.id == model.id && $0.isLocal == model.isLocal) }
+                if let fallback {
+                    ModelSelectionManager.saveSelectedModel(fallback)
+                    container.chatManager.selectModel(fallback)
+                    selectedModel = fallback
+                } else {
+                    container.chatManager.selectedModelInfo = nil
+                    selectedModel = nil
+                }
             }
         }
     }
@@ -855,9 +858,11 @@ struct WebHostConfigurationView: View {
     let presentsPasteControl: Bool
     let onDraftChanged: (Bool) -> Void
     let onVerificationChanged: (Task<Void, Never>?) -> Void
+    let onPairingForgotten: () -> Void
     let onConnected: (ModelInfo, String) -> Void
 
     @State private var hostURL: String
+    @State private var hasEditedHostURL = false
     @State private var accessToken: String
     @State private var isConnecting = false
     @State private var verifiedAddress: String?
@@ -879,12 +884,14 @@ struct WebHostConfigurationView: View {
         existingModel: ModelInfo?, embedded: Bool = false, presentsPasteControl: Bool = true,
         onDraftChanged: @escaping (Bool) -> Void = { _ in },
         onVerificationChanged: @escaping (Task<Void, Never>?) -> Void = { _ in },
+        onPairingForgotten: @escaping () -> Void = {},
         onConnected: @escaping (ModelInfo, String) -> Void
     ) {
         self.existingModel = existingModel
         self.embedded = embedded
         self.presentsPasteControl = presentsPasteControl
         self.onConnected = onConnected
+        self.onPairingForgotten = onPairingForgotten
         self.onDraftChanged = onDraftChanged
         self.onVerificationChanged = onVerificationChanged
         _hostURL = State(initialValue: existingModel?.baseURL ?? "")
@@ -909,6 +916,7 @@ struct WebHostConfigurationView: View {
                             }
                             connectionField = nil
                             importedSetup = setup
+                            hasEditedHostURL = true
                             hostURL = setup.origin.absoluteString
                             accessToken = setup.accessToken
                             errorMessage = nil
@@ -951,6 +959,7 @@ struct WebHostConfigurationView: View {
                         NSLocalizedString("model.web_host.url", value: "Host URL", comment: "Web Host URL field"),
                         text: Binding(get: { hostURL }, set: { value in
                             guard hostURL != value else { return }
+                            hasEditedHostURL = true
                             accessToken = ""
                             importedSetup = nil
                             hostURL = value
@@ -1109,14 +1118,26 @@ struct WebHostConfigurationView: View {
             get: { pairingToForget != nil }, set: { if !$0 { pairingToForget = nil } }
         ), presenting: pairingToForget) { url in
             Button("chat.host_pairing.forget.confirm.action", role: .destructive) {
-                ModelSelectionManager.forgetWebHostIdentity(for: url)
+                guard ModelSelectionManager.forgetWebHostIdentity(for: url) else {
+                    errorMessage = String(localized: "model.web_host.error.forget")
+                    return
+                }
+                onPairingForgotten()
                 pairedHost = nil
                 verifiedAddress = nil
                 errorMessage = nil
             }
+            .accessibilityIdentifier("chat.host_pairing.forget.confirm.action")
             Button("common.cancel", role: .cancel) {}
         } message: { _ in
             Text("model.web_host.forget_pairing.footer")
+        }
+        .onChange(of: existingModel?.baseURL) { oldValue, newValue in
+            let previousBaseline = oldValue ?? ""
+            if !hasEditedHostURL || hostURL == previousBaseline {
+                hostURL = newValue ?? ""
+                hasEditedHostURL = false
+            }
         }
         .onChange(of: hostURL) { _, _ in
             verifiedAddress = nil
@@ -1253,6 +1274,7 @@ struct WebHostConfigurationView: View {
                 // does not offer to save this pairing secret as a login.
                 accessToken = ""
                 connectionField = nil
+                hasEditedHostURL = false
                 verifiedAddress = hostURL
                 onConnected(model, identity)
                 if !embedded { dismiss() }

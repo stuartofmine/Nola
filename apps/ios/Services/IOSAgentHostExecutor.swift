@@ -134,6 +134,12 @@ public actor IOSAgentHostExecutor {
         do {
             try request.executionPermit?.checkAdmission()
             let toolName = request.toolName
+            if let owner = request.sessionId {
+                let runtime = try packageRuntime ?? IOSApplicationRuntime.requireShared()
+                if try IOSConversationAccess.policy(owner, runtime: runtime).blockedTools.contains(toolName) {
+                    throw HostExecutorError.conversationAccessDenied
+                }
+            }
             guard !toolName.hasPrefix("host.") && !toolName.hasPrefix("host_") else {
                 throw HostExecutorError.unsupported("host")
             }
@@ -447,11 +453,20 @@ public actor IOSAgentHostExecutor {
             }
             return 6
         }()
-        let encodedQuery = rawQuery.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? rawQuery
+        func searchURL(_ endpoint: String, extra: [URLQueryItem] = []) -> URL? {
+            var parts = URLComponents(string: endpoint)
+            parts?.queryItems = extra + [URLQueryItem(name: "q", value: rawQuery)]
+            // HTML form decoders interpret a literal plus as a space.
+            if let query = parts?.percentEncodedQuery {
+                parts?.percentEncodedQuery = query.replacingOccurrences(of: "+", with: "%2B")
+            }
+            return parts?.url
+        }
+        var confirmedEmpty = false
         var hits: [(title: String, url: String, snippet: String)] = []
         var provider = "duckduckgo_html"
 
-        if let ddgURL = URL(string: "https://html.duckduckgo.com/html/?q=\(encodedQuery)") {
+        if let ddgURL = searchURL("https://html.duckduckgo.com/html/") {
             var urlReq = URLRequest(url: ddgURL)
             urlReq.timeoutInterval = 12
             urlReq.setValue(
@@ -465,11 +480,12 @@ public actor IOSAgentHostExecutor {
                data.count <= Self.maxNetworkBytes {
                 let html = String(decoding: data, as: UTF8.self)
                 hits = IOSMobileWebGuard.parseDuckDuckGoHTML(html, limit: maxResults)
+                confirmedEmpty = html.contains("no-results__message")
             }
         }
 
         if hits.isEmpty,
-           let bingURL = URL(string: "https://www.bing.com/search?format=rss&q=\(encodedQuery)") {
+           let bingURL = searchURL("https://www.bing.com/search", extra: [.init(name: "format", value: "rss")]) {
             provider = "bing_rss"
             var urlReq = URLRequest(url: bingURL)
             urlReq.timeoutInterval = 12
@@ -480,9 +496,16 @@ public actor IOSAgentHostExecutor {
                data.count <= Self.maxNetworkBytes {
                 let xml = String(decoding: data, as: UTF8.self)
                 hits = IOSMobileWebGuard.parseBingRSS(xml, limit: maxResults)
+                if xml.contains("<channel>") && xml.contains("</rss>") && !xml.contains("<item>") {
+                    confirmedEmpty = true
+                }
             }
         }
 
+        try Task.checkCancellation()
+        guard !hits.isEmpty || confirmedEmpty else {
+            throw HostExecutorError.searchUnavailable
+        }
         let items: [AgentCoreJSONValue] = hits.map { hit in
             .object([
                 "title": .string(hit.title),
@@ -711,6 +734,8 @@ nonisolated private extension String {
 
 nonisolated private enum HostExecutorError: LocalizedError {
     case missingGrant
+    case conversationAccessDenied
+    case searchUnavailable
     case invalidGrant
     case missingArgument(String)
     case outputTooLarge
@@ -723,6 +748,8 @@ nonisolated private enum HostExecutorError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .conversationAccessDenied: return String(localized: "chat.access.denied")
+        case .searchUnavailable: return String(localized: "chat.access.search_error")
         case .missingGrant: return "The host call has no scoped resource grant"
         case .invalidGrant: return "The scoped resource grant is invalid"
         case .missingArgument(let name): return "The host call requires \(name)"
@@ -817,7 +844,7 @@ nonisolated public enum IOSMobileWebGuard {
     private static let whitespaceRegex = try! NSRegularExpression(pattern: #"[ \t\r\f\v]+"#)
     private static let multiNewlineRegex = try! NSRegularExpression(pattern: #"\n{3,}"#)
     private static let ddgAnchorRegex = try! NSRegularExpression(
-        pattern: #"(?is)<a\b[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#
+        pattern: #"(?is)<a\b(?=[^>]*\bclass="[^"]*\bresult__a\b[^"]*")[^>]*\bhref="([^"]+)"[^>]*>(.*?)</a>"#
     )
     private static let ddgSnippetRegex = try! NSRegularExpression(
         pattern: #"(?is)class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div|span)>"#

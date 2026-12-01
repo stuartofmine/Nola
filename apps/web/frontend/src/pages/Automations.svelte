@@ -5,6 +5,7 @@
     import { workspaceUnloadScope } from '../lib/workspacePageLocation';
     const acceptsWorkspaceUnload = workspaceUnloadScope();
     import { workspacePageLocation, workspaceDialog } from '../lib/workspacePageLocation';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const pageLocation = workspacePageLocation();
     const ownDialog = workspaceDialog();
     import { pushToast } from '../lib/toast';
@@ -201,7 +202,7 @@
     {#if error && !creating}<p role="alert" class="error">{t($locale, error)}</p>{/if}
     {#if notice}<p role="status">{t($locale, notice)}</p>{/if}
     {#if runConversationHref}<a class="button" href={runConversationHref}>{t($locale, 'modelTest.openConversation')}</a>{/if}
-    <dialog use:ownDialog bind:this={editorDialog} class="automation-dialog" oncancel={closeEditor} onclick={event => { if (event.target === editorDialog && !busy) void closeEditor(); }} aria-label={t($locale, editing ? 'automation.edit' : 'automation.createTitle')}>
+    <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeEditor(); }} bind:this={editorDialog} class="automation-dialog" oncancel={closeEditor} aria-label={t($locale, editing ? 'automation.edit' : 'automation.createTitle')}>
         {#if creating}
         <form bind:this={formElement} onsubmit={event => { event.preventDefault(); void create(); }}>
             <h2>{t($locale, editing ? 'automation.edit' : 'automation.createTitle')}</h2>

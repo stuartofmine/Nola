@@ -1,6 +1,6 @@
 # 全业务场景与状态目录
 
-更新：2026-11-22。主入口：[可操作场景原型](../scenarios.html)；原有完整交互原型：[index.html](../index.html)。
+更新：2026-12-01。主入口：[可操作场景原型](../scenarios.html)；原有完整交互原型：[index.html](../index.html)。
 
 ## 范围与使用方法
 
@@ -27,8 +27,8 @@
 | --- | --- | --- | ---: | --- |
 | [welcome](../scenarios.html?scene=welcome&platform=mac) | 开始与账户 / 首次使用与跳过引导 | 首次启动 | 3 | macOS / iOS / iPadOS / Android |
 | [web-login](../scenarios.html?scene=web-login&platform=web) | 开始与账户 / 浏览器登录与退出宿主机 | Host 受保护页面或设置 → 连接 | 6 | Web / Windows |
-| [account-browser](../scenarios.html?scene=account-browser&platform=mac) | 开始与账户 / ChatGPT 授权与网页回跳 | 模型 → 添加 ChatGPT 账户 | 4 | macOS / CLI |
-| [account-reauth](../scenarios.html?scene=account-reauth&platform=mac) | 开始与账户 / 账户失效、重新授权与退出 | 模型 → 账户详情 | 3 | macOS / CLI |
+| [account-browser](../scenarios.html?scene=account-browser&platform=mac) | 开始与账户 / ChatGPT 授权与网页回跳 | 模型 → 添加 ChatGPT 账户 | 4 | macOS |
+| [account-reauth](../scenarios.html?scene=account-reauth&platform=mac) | 开始与账户 / 账户失效、重新授权与退出 | 模型 → 账户详情 | 3 | macOS |
 | [conversation-list](../scenarios.html?scene=conversation-list&platform=mac) | 对话与输入 / 会话列表、搜索与草稿 | 对话 | 3 | macOS / iOS / iPadOS / Android / Web / Windows / CLI |
 | [compose](../scenarios.html?scene=compose&platform=mac) | 对话与输入 / 普通消息与流式阅读 | 对话 → 输入 | 3 | macOS / iOS / iPadOS / Android / Web / Windows / CLI |
 | [stream-reader](../scenarios.html?scene=stream-reader&platform=mac) | 对话与输入 / 长回复、代码表格与阅读跟随 | 会话 → 长回复 | 3 | macOS / iOS / iPadOS / Android / Web / Windows |
@@ -51,7 +51,7 @@
 | [model-empty](../scenarios.html?scene=model-empty&platform=mac) | 模型与账户配置 / 没有模型与添加来源 | 设置 → 模型与账户 | 3 | macOS / iOS / iPadOS / Android / Web / Windows |
 | [api-config](../scenarios.html?scene=api-config&platform=mac) | 模型与账户配置 / API 连接、验证与保存失败 | 模型 → 添加 API 服务 | 3 | macOS / iOS / iPadOS / Android / Web / Windows / CLI |
 | [catalog-select](../scenarios.html?scene=catalog-select&platform=mac) | 模型与账户配置 / 目录发现、启用与默认模型 | 模型 → 连接详情 | 3 | macOS / iOS / iPadOS / Android / Web / Windows / CLI |
-| [config-default](../scenarios.html?scene=config-default&platform=mac) | 模型与账户配置 / 配置导入与默认引用错误 | 模型 → 导入配置 / apply-config | 3 | macOS / iOS / iPadOS / Android / Web / Windows / CLI |
+| [config-default](../scenarios.html?scene=config-default&platform=mac) | 模型与账户配置 / 配置导入与默认引用错误 | 模型配置；CLI 启动时读取配置文件 | 3 | macOS / iOS / iPadOS / Android / Web / Windows / CLI |
 | [reasoning](../scenarios.html?scene=reasoning&platform=mac) | 模型与账户配置 / 实际推理档位、继承与未知能力 | 模型选项 → 推理档位 | 3 | macOS / iOS / iPadOS / Android / Web / Windows |
 | [prompt-template](../scenarios.html?scene=prompt-template&platform=mac) | 模型与账户配置 / 预设提示词与作用范围 | 模型配置 → 提示词 | 3 | macOS / iOS / iPadOS / Android / Web / Windows |
 | [model-probe](../scenarios.html?scene=model-probe&platform=mac) | 模型与账户配置 / 付费探测与用户能力覆盖 | 模型详情 → 测试能力 | 3 | macOS / iOS / iPadOS / Android / Web / Windows / CLI |

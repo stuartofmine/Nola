@@ -77,10 +77,7 @@ pub fn normalize_permission_profile(raw: Option<&str>) -> &'static str {
 /// returning a valid schema-complete object (never missing/null) so `InformationKnowledge.svelte`
 /// (`chatKnowledge.ts`) never throws `Missing knowledge document`.
 pub fn load_conversation_knowledge(store: &Store, id: &str) -> Value {
-    let raw = store
-        .get_kv(&conversation_knowledge_key(id))
-        .ok()
-        .flatten();
+    let raw = store.get_kv(&conversation_knowledge_key(id)).ok().flatten();
     let obj = raw.as_ref().and_then(|v| v.as_object());
     let key_points = obj
         .and_then(|m| m.get("keyPointsMarkdown"))
@@ -117,9 +114,7 @@ pub fn load_conversation_knowledge(store: &Store, id: &str) -> Value {
 /// Project real persisted `TokenUsage` from `session_state:{session_id}`.
 pub fn session_usage_json(store: &Store, session_id: &str) -> Value {
     let usage = load_session_usage(store, session_id);
-    let total_tokens = usage
-        .input_tokens
-        .saturating_add(usage.output_tokens);
+    let total_tokens = usage.input_tokens.saturating_add(usage.output_tokens);
     json!({
         "inputTokens": usage.input_tokens,
         "outputTokens": usage.output_tokens,
@@ -182,7 +177,8 @@ pub fn infer_model_capabilities(
         image_input,
         native_pdf_input: false,
         reasoning,
-        sampling_parameters: true,
+        // Optional sampling controls require an explicit capability declaration.
+        sampling_parameters: false,
         stream_reasoning: reasoning,
         supported_reasoning_levels: if reasoning {
             vec!["low".into(), "medium".into(), "high".into()]
@@ -203,7 +199,11 @@ pub fn session_to_conversation_json(store: &Store, s: &Session) -> Value {
         .get("isPinned")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let revision = meta.get("revision").and_then(|v| v.as_i64()).unwrap_or(1).max(1);
+    let revision = meta
+        .get("revision")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1)
+        .max(1);
     let config_rev = meta
         .get("configurationRevision")
         .and_then(|v| v.as_i64())
@@ -335,7 +335,9 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     .as_ref()
                     .and_then(|v| v.as_array())
                     .is_some_and(|a| !a.is_empty());
-                if !text.is_empty()
+                let failed = ev.payload["status"] == "failed";
+                if failed
+                    || !text.is_empty()
                     || !reasoning.is_empty()
                     || has_surfaces
                     || has_tools
@@ -359,6 +361,14 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                         "uiSurfaces": ui_surfaces,
                         "createdAtMs": ev.created_at_ms
                     });
+                    if failed {
+                        entry["status"] = json!("failed");
+                        for field in ["error", "error_code"] {
+                            if let Some(value) = ev.payload[field].as_str() {
+                                entry[field] = json!(value);
+                            }
+                        }
+                    }
                     if let Some(er) = expert_replies.filter(|v| !v.is_null()) {
                         entry["expertReplies"] = er;
                     }
@@ -405,13 +415,22 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                 }
             }
             "run_error" => {
-                let Some(run) = ev.payload["run_id"].as_str() else { continue };
-                let id = ev.payload["assistant_message_id"].as_str()
+                let Some(run) = ev.payload["run_id"].as_str() else {
+                    continue;
+                };
+                let id = ev.payload["assistant_message_id"]
+                    .as_str()
                     .map(ToOwned::to_owned)
                     .unwrap_or_else(|| format!("{run}:assistant"));
                 let detail = ev.payload["error"].as_str().unwrap_or_default();
-                let state = if ev.payload["status"] == "cancelled" { "cancelled" } else { "failed" };
-                let existing = messages.iter_mut().rev()
+                let state = if ev.payload["status"] == "cancelled" {
+                    "cancelled"
+                } else {
+                    "failed"
+                };
+                let existing = messages
+                    .iter_mut()
+                    .rev()
                     .take_while(|message| message["role"] != "user")
                     .find(|message| message["id"] == id);
                 if let Some(message) = existing {
@@ -447,17 +466,14 @@ pub fn memory_item_to_record(item: &MemoryItem) -> Value {
 fn memory_item_to_record_with_meta(item: &MemoryItem, meta: Option<&Value>) -> Value {
     let created = ms_to_rfc3339(item.created_at_ms);
     let updated = ms_to_rfc3339(item.updated_at_ms);
-    let (scope, kind) = item
-        .namespace
-        .split_once(':')
-        .unwrap_or((
-            "global",
-            if item.namespace.is_empty() {
-                "preference"
-            } else {
-                &item.namespace
-            },
-        ));
+    let (scope, kind) = item.namespace.split_once(':').unwrap_or((
+        "global",
+        if item.namespace.is_empty() {
+            "preference"
+        } else {
+            &item.namespace
+        },
+    ));
     let source = meta
         .and_then(|m| m.get("source"))
         .and_then(|v| v.as_str())
@@ -478,7 +494,12 @@ fn memory_item_to_record_with_meta(item: &MemoryItem, meta: Option<&Value>) -> V
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                .filter_map(|x| {
+                    x.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -538,9 +559,7 @@ fn builtin_skill_category_id(name: &str) -> &'static str {
 pub fn project_skill_descriptor(s: &nola_types::SkillDescriptor, store: &Store) -> Value {
     let name = s.name.trim();
     let builtins = nola_modules::skills::builtin_skills();
-    let builtin_match = builtins
-        .iter()
-        .find(|b| b.name.eq_ignore_ascii_case(name));
+    let builtin_match = builtins.iter().find(|b| b.name.eq_ignore_ascii_case(name));
     let is_builtin = s.path.starts_with("builtin://") || builtin_match.is_some();
     let enabled = nola_modules::skills::is_skill_enabled(store, name);
     let category_id = if is_builtin {
@@ -587,17 +606,9 @@ fn normalize_saved_skill_entry(
         .map(str::trim)
         .unwrap_or("")
         .to_string();
-    let path = map
-        .get("path")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let existing_source = map
-        .get("source")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let builtin_match = builtins
-        .iter()
-        .find(|b| b.name.eq_ignore_ascii_case(&name));
+    let path = map.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let existing_source = map.get("source").and_then(|v| v.as_str()).unwrap_or("");
+    let builtin_match = builtins.iter().find(|b| b.name.eq_ignore_ascii_case(&name));
     let is_builtin = builtin_match.is_some()
         || path.starts_with("builtin://")
         || map.get("built_in").and_then(|v| v.as_bool()) == Some(true)
@@ -613,7 +624,10 @@ fn normalize_saved_skill_entry(
             .and_then(|v| v.as_str())
             .is_some_and(|c| BUILTIN_SKILL_CATEGORIES.contains(&c));
         if !valid_cat {
-            map.insert("category_id".into(), json!(builtin_skill_category_id(&name)));
+            map.insert(
+                "category_id".into(),
+                json!(builtin_skill_category_id(&name)),
+            );
         }
         if !map.contains_key("default_content") {
             if let Some(b) = builtin_match {
@@ -621,8 +635,10 @@ fn normalize_saved_skill_entry(
             }
         }
     } else {
-        map.entry("built_in".to_string()).or_insert_with(|| json!(false));
-        map.entry("category_id".to_string()).or_insert_with(|| json!("custom"));
+        map.entry("built_in".to_string())
+            .or_insert_with(|| json!(false));
+        map.entry("category_id".to_string())
+            .or_insert_with(|| json!("custom"));
     }
     if !name.is_empty() && !map.contains_key("enabled") {
         map.insert(
@@ -698,57 +714,56 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
     };
 
     let store_mcp_servers = store.list_mcp_servers().unwrap_or_default();
-    let mcp_servers: Vec<Value> = if let Some(arr) =
-        saved.get("mcp_servers").and_then(|v| v.as_array())
-    {
-        let mut merged: Vec<Value> = Vec::new();
-        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let saved_by_id: std::collections::BTreeMap<String, Value> = arr
-            .iter()
-            .filter_map(|item| {
+    let mcp_servers: Vec<Value> =
+        if let Some(arr) = saved.get("mcp_servers").and_then(|v| v.as_array()) {
+            let mut merged: Vec<Value> = Vec::new();
+            let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let saved_by_id: std::collections::BTreeMap<String, Value> = arr
+                .iter()
+                .filter_map(|item| {
+                    let id = item
+                        .get("server_id")
+                        .or_else(|| item.get("id"))
+                        .and_then(|v| v.as_str())?
+                        .to_string();
+                    Some((id, item.clone()))
+                })
+                .collect();
+            for srv in &store_mcp_servers {
+                seen_ids.insert(srv.id.clone());
+                merged.push(project_store_mcp_server(srv, saved_by_id.get(&srv.id)));
+            }
+            for item in arr {
                 let id = item
                     .get("server_id")
                     .or_else(|| item.get("id"))
-                    .and_then(|v| v.as_str())?
-                    .to_string();
-                Some((id, item.clone()))
-            })
-            .collect();
-        for srv in &store_mcp_servers {
-            seen_ids.insert(srv.id.clone());
-            merged.push(project_store_mcp_server(srv, saved_by_id.get(&srv.id)));
-        }
-        for item in arr {
-            let id = item
-                .get("server_id")
-                .or_else(|| item.get("id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if !id.is_empty() && seen_ids.contains(id) {
-                continue;
-            }
-            let mut normalized = item.clone();
-            if let Some(map) = normalized.as_object_mut() {
-                let ep = map.get("endpoint").cloned();
-                let u = map.get("url").cloned();
-                if ep.is_some() && u.is_none() {
-                    map.insert("url".into(), ep.unwrap_or(Value::Null));
-                } else if u.is_some() && ep.is_none() {
-                    map.insert("endpoint".into(), u.unwrap_or(Value::Null));
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !id.is_empty() && seen_ids.contains(id) {
+                    continue;
                 }
+                let mut normalized = item.clone();
+                if let Some(map) = normalized.as_object_mut() {
+                    let ep = map.get("endpoint").cloned();
+                    let u = map.get("url").cloned();
+                    if ep.is_some() && u.is_none() {
+                        map.insert("url".into(), ep.unwrap_or(Value::Null));
+                    } else if u.is_some() && ep.is_none() {
+                        map.insert("endpoint".into(), u.unwrap_or(Value::Null));
+                    }
+                }
+                if !id.is_empty() {
+                    seen_ids.insert(id.to_string());
+                }
+                merged.push(normalized);
             }
-            if !id.is_empty() {
-                seen_ids.insert(id.to_string());
-            }
-            merged.push(normalized);
-        }
-        merged
-    } else {
-        store_mcp_servers
-            .iter()
-            .map(|srv| project_store_mcp_server(srv, None))
-            .collect()
-    };
+            merged
+        } else {
+            store_mcp_servers
+                .iter()
+                .map(|srv| project_store_mcp_server(srv, None))
+                .collect()
+        };
 
     let uploaded_documents = saved
         .get("uploaded_documents")
@@ -798,7 +813,8 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
                         .get("modelName")
                         .or_else(|| p.get("model_name"))
                         .and_then(|v| v.as_str());
-                    if ep_id == Some(sel.connection.as_str()) && m_name == Some(sel.model.as_str()) {
+                    if ep_id == Some(sel.connection.as_str()) && m_name == Some(sel.model.as_str())
+                    {
                         p.get("id")
                             .or_else(|| p.get("profile_id"))
                             .and_then(|v| v.as_str())
@@ -810,7 +826,8 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
             })
             .unwrap_or_else(|| format!("{}:{}", sel.connection, sel.model))
     });
-    let default_chat_model_resolution = match (cfg.llm.default_model.as_ref(), resolved_profile_id) {
+    let default_chat_model_resolution = match (cfg.llm.default_model.as_ref(), resolved_profile_id)
+    {
         (Some(sel), Some(pid)) => json!({
             "kind": "resolved",
             "origin": "default",
@@ -978,7 +995,10 @@ fn normalize_wire_protocol(raw: Option<&str>) -> &'static str {
     }
 }
 
-fn load_enabled_selection_set(store: &Store, conn_id: &str) -> Option<std::collections::HashSet<String>> {
+fn load_enabled_selection_set(
+    store: &Store,
+    conn_id: &str,
+) -> Option<std::collections::HashSet<String>> {
     store
         .get_kv(&format!("model_conn_selections:{conn_id}"))
         .ok()
@@ -1116,7 +1136,11 @@ fn project_connection_model_profile(
     })
 }
 
-fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed: bool) -> Vec<Value> {
+fn build_merged_model_profiles(
+    store: &Store,
+    cfg: &AppliedConfig,
+    prune_removed: bool,
+) -> Vec<Value> {
     let default_sel = cfg.llm.default_model.as_ref();
     let conn_records: std::collections::BTreeMap<String, Value> = store
         .list_module_records::<Value>("model_connection")
@@ -1175,7 +1199,8 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
     }
 
     let mut out: Vec<Value> = Vec::new();
-    let mut seen_pairs: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    let mut seen_pairs: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
 
     for mut p in stored_profiles {
         let ep_id = p
@@ -1375,7 +1400,8 @@ fn ensure_profile_snake_case_aliases(p: &mut Value) {
         .unwrap_or(&model_name)
         .to_string();
     if !id.is_empty() {
-        obj.entry("profile_id".to_string()).or_insert_with(|| json!(id));
+        obj.entry("profile_id".to_string())
+            .or_insert_with(|| json!(id));
         obj.entry("id".to_string()).or_insert_with(|| json!(id));
     }
     if !model_name.is_empty() {
@@ -1667,10 +1693,7 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("local");
-    let enabled = raw
-        .get("enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let enabled = raw.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
     let updated_at = raw
         .get("updatedAt")
         .and_then(|v| v.as_str())
@@ -1845,7 +1868,10 @@ fn run_git_bounded(
         return Err(msg);
     }
 
-    Ok((String::from_utf8_lossy(&stdout_bytes).into_owned(), truncated))
+    Ok((
+        String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        truncated,
+    ))
 }
 
 pub fn build_workspace_review(host_id: &str, conversation_id: &str, root: &Path) -> Value {
@@ -2026,14 +2052,20 @@ mod tests {
 
         // Known profile (`allow_all`) is preserved; removed/unknown profile normalizes to cautious
         store
-            .set_kv(&session_meta_key("conv-1"), &json!({"permissionProfile": "allow_all"}))
+            .set_kv(
+                &session_meta_key("conv-1"),
+                &json!({"permissionProfile": "allow_all"}),
+            )
             .unwrap();
         let proj2 = conversation_configuration_json(&store, &sess);
         assert_eq!(proj2["permissionProfile"], "allow_all");
 
         for rejected in ["accept_edits", "unknown_legacy_mode"] {
             store
-                .set_kv(&session_meta_key("conv-1"), &json!({"permissionProfile": rejected}))
+                .set_kv(
+                    &session_meta_key("conv-1"),
+                    &json!({"permissionProfile": rejected}),
+                )
                 .unwrap();
             let proj3 = conversation_configuration_json(&store, &sess);
             assert_eq!(proj3["permissionProfile"], "cautious");
@@ -2077,8 +2109,14 @@ mod tests {
         let raw = serde_json::to_string(&resp).unwrap();
         assert!(!raw.contains("sk-never-leak-me"));
         assert_eq!(resp["llm"]["connections"][0]["hasApiKey"], true);
-        assert_eq!(resp["profiles"][0]["executionCapabilities"]["imageInput"], false);
-        assert_eq!(resp["profiles"][0]["executionCapabilities"]["reasoning"], false);
+        assert_eq!(
+            resp["profiles"][0]["executionCapabilities"]["imageInput"],
+            false
+        );
+        assert_eq!(
+            resp["profiles"][0]["executionCapabilities"]["reasoning"],
+            false
+        );
     }
 
     #[test]
@@ -2135,7 +2173,10 @@ mod tests {
         assert_eq!(snap["host_identity"]["permission_protocol_version"], 1);
         assert_eq!(snap["uploaded_skills"], snap["skills"]);
         assert_eq!(snap["uploaded_documents"], json!([]));
-        assert_eq!(snap["messaging"]["management_path"], "/settings?section=messaging");
+        assert_eq!(
+            snap["messaging"]["management_path"],
+            "/settings?section=messaging"
+        );
         assert_eq!(snap["computer_use"]["available"], false);
         assert_eq!(snap["computer_use"]["feature_enabled"], false);
         assert_eq!(snap["computer_use"]["token_configured"], false);
@@ -2147,17 +2188,41 @@ mod tests {
         assert_eq!(snap["default_chat_model_revision"], 1);
         assert!(snap["model_profiles"].is_array());
         assert!(snap["default_chat_model_resolution"].is_object());
-        assert_eq!(snap["default_chat_model_resolution"]["kind"], "no_automatic_candidate");
+        assert_eq!(
+            snap["default_chat_model_resolution"]["kind"],
+            "no_automatic_candidate"
+        );
         assert_eq!(snap["default_chat_model_resolution"]["origin"], "default");
         assert_eq!(snap["execution_backends"][0]["id"], "nola");
         assert_eq!(snap["execution_backends"][0]["availability"], "available");
-        assert_eq!(snap["execution_backends"][0]["capabilities"]["streams_text"], true);
-        assert_eq!(snap["execution_backends"][0]["capabilities"]["streams_reasoning"], true);
-        assert_eq!(snap["execution_backends"][0]["capabilities"]["streams_tools"], true);
-        assert_eq!(snap["execution_backends"][0]["capabilities"]["supports_resume"], true);
-        assert_eq!(snap["execution_backends"][0]["capabilities"]["supports_cancel"], true);
-        assert_eq!(snap["execution_backends"][0]["capabilities"]["supports_permission_bridge"], true);
-        assert_eq!(snap["mcp_servers"][0]["endpoint"], "http://127.0.0.1:9000/mcp");
+        assert_eq!(
+            snap["execution_backends"][0]["capabilities"]["streams_text"],
+            true
+        );
+        assert_eq!(
+            snap["execution_backends"][0]["capabilities"]["streams_reasoning"],
+            true
+        );
+        assert_eq!(
+            snap["execution_backends"][0]["capabilities"]["streams_tools"],
+            true
+        );
+        assert_eq!(
+            snap["execution_backends"][0]["capabilities"]["supports_resume"],
+            true
+        );
+        assert_eq!(
+            snap["execution_backends"][0]["capabilities"]["supports_cancel"],
+            true
+        );
+        assert_eq!(
+            snap["execution_backends"][0]["capabilities"]["supports_permission_bridge"],
+            true
+        );
+        assert_eq!(
+            snap["mcp_servers"][0]["endpoint"],
+            "http://127.0.0.1:9000/mcp"
+        );
         assert_eq!(snap["mcp_servers"][0]["url"], "http://127.0.0.1:9000/mcp");
         let epoch = snap["source_store_epoch"].as_str().unwrap();
         assert!(!epoch.is_empty());
@@ -2183,7 +2248,12 @@ mod tests {
             .append_event("conv-cnt", "chat_user", json!({"content": "hi"}), 100)
             .unwrap();
         store
-            .append_event("conv-cnt", "chat_assistant", json!({"content": "hello"}), 100)
+            .append_event(
+                "conv-cnt",
+                "chat_assistant",
+                json!({"content": "hello"}),
+                100,
+            )
             .unwrap();
         let proj = session_to_conversation_json(&store, &sess);
         assert_eq!(proj["message_count"], 2);
@@ -2361,7 +2431,9 @@ mod tests {
             assert_eq!(sk["built_in"], true);
             assert_eq!(sk["source"], "built_in");
             assert_eq!(sk["category_id"], "workspace");
-            assert!(sk["default_content"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(sk["default_content"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()));
         }
 
         // Legacy persisted agent_settings with source="discovered" upgrades cleanly
@@ -2378,13 +2450,21 @@ mod tests {
             .unwrap();
         let upgraded = build_agent_settings_snapshot(&store, &suite);
         let upgraded_skills = upgraded["skills"].as_array().unwrap();
-        let cr = upgraded_skills.iter().find(|s| s["name"] == "code-review").unwrap();
+        let cr = upgraded_skills
+            .iter()
+            .find(|s| s["name"] == "code-review")
+            .unwrap();
         assert_eq!(cr["built_in"], true);
         assert_eq!(cr["source"], "built_in");
         assert_eq!(cr["category_id"], "workspace");
-        assert!(cr["default_content"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(cr["default_content"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
 
-        let custom = upgraded_skills.iter().find(|s| s["name"] == "my-custom").unwrap();
+        let custom = upgraded_skills
+            .iter()
+            .find(|s| s["name"] == "my-custom")
+            .unwrap();
         assert_eq!(custom["built_in"], false);
         assert_eq!(custom["category_id"], "custom");
     }
@@ -2406,7 +2486,12 @@ mod tests {
         // Multi-step turn_completed + chat_assistant deduplicates in-place without losing Markdown
         let store = Store::open_in_memory().unwrap();
         store
-            .append_event("conv-multi", "chat_user", json!({"content": "show table"}), 100)
+            .append_event(
+                "conv-multi",
+                "chat_user",
+                json!({"content": "show table"}),
+                100,
+            )
             .unwrap();
         store
             .append_event(
@@ -2444,11 +2529,22 @@ mod tests {
                 3000,
             )
             .unwrap();
+        store.append_event("conv-multi", "assistant_message", json!({
+            "status": "failed", "error": "Unsupported parameter", "error_code": "invalid_input",
+            "content": "", "message_id": "failed-answer"
+        }), 3000).unwrap();
         let (msgs, _) = reconstruct_v2_messages(&store, "conv-multi");
-        assert_eq!(msgs.last().unwrap()["content"], "latest");
-        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[2]["content"], "latest");
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[3]["id"], "failed-answer");
+        assert_eq!(msgs[3]["error"], "Unsupported parameter");
+        assert_eq!(msgs[3]["status"], "failed");
+        assert_eq!(msgs[3]["error_code"], "invalid_input");
         assert_eq!(msgs[1]["role"], "assistant");
-        assert_eq!(msgs[1]["content"], "| a | b |\n|---|---|\n| 1 | 2 |\n\nRendered UI.");
+        assert_eq!(
+            msgs[1]["content"],
+            "| a | b |\n|---|---|\n| 1 | 2 |\n\nRendered UI."
+        );
         assert_eq!(msgs[1]["reasoning"], "checked metrics");
         assert_eq!(msgs[1]["toolCalls"][0]["name"], "render_ui_surface");
         assert_eq!(msgs[1]["roomId"], "room-1");
@@ -2543,7 +2639,10 @@ mod tests {
         let resp = build_model_profiles_response(&store);
         let profiles = resp["profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 3);
-        let legacy = profiles.iter().find(|p| p["modelName"] == "gpt-4o").unwrap();
+        let legacy = profiles
+            .iter()
+            .find(|p| p["modelName"] == "gpt-4o")
+            .unwrap();
         assert_eq!(legacy["displayName"], "Legacy GPT-4o");
         assert_eq!(legacy["selected"], false);
         let imported = profiles

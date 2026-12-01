@@ -39,7 +39,7 @@ struct ChatEmptyStateCard: View {
                                 .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), lineWidth: 0.5)
                         }
                         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.06), radius: 12, y: 4)
-                    Text("n")
+                    Text(verbatim: "n")
                         .font(.system(size: 24, weight: .bold, design: .serif))
                         .foregroundStyle(DesignTokens.contentColor)
                 }

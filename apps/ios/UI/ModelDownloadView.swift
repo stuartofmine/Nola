@@ -246,6 +246,7 @@ struct ModelDownloadView: View {
                         .foregroundColor(DesignTokens.primaryColor)
                 }
                 .buttonStyle(.borderless)
+                .disabled(!downloader.canResumeDownload)
             }
         }
         .padding()
@@ -496,6 +497,7 @@ struct ModelRow: View {
                             .foregroundColor(DesignTokens.primaryColor)
                     }
                     .buttonStyle(.borderless)
+                    .disabled(!downloader.canResumeDownload)
                 } else if downloader.isModelDownloaded(model) {
                     HStack(spacing: 8) {
                         if isSelected {
@@ -547,6 +549,7 @@ struct ModelRow: View {
                             Label(L10n.modelActionDownload, systemImage: "arrow.clockwise")
                         }
                         .buttonStyle(.bordered)
+                        .disabled(!downloader.canStartDownload)
                     }
                     } else {
                     // Comment in English.
@@ -556,7 +559,7 @@ struct ModelRow: View {
                         Label(L10n.modelActionDownload, systemImage: "arrow.down.circle")
                     }
                     .buttonStyle(.bordered)
-                    .disabled(downloader.activeModel != nil)
+                    .disabled(!downloader.canStartDownload)
                 }
             }
 

@@ -940,6 +940,8 @@ public final class ChatManager: ObservableObject {
     /// Estimated token count for the current response (progressively updated during streaming)
     @Published public var currentTokenCount: Int = 0
     @Published public var selectedModelInfo: ModelInfo?
+    @Published public private(set) var activeConversationHostPinnedSHA256: String? = nil
+    private var hostPinnedSHA256Cache: [UUID: String?] = [:]
     @Published public var currentConversationId: UUID? {
         didSet {
             guard currentConversationId != oldValue else { return }
@@ -967,6 +969,10 @@ public final class ChatManager: ObservableObject {
             let selectedConversation = currentConversationId.flatMap {
                 try? container.conversationStore?.getConversation(conversationId: $0)
             }
+            updateCachedHostPinnedSHA256(
+                for: currentConversationId,
+                model: selectedConversation?.selectedModelInfo ?? selectedModelInfo
+            )
             remoteObservationUnresolved = currentConversationId != nil
                 && selectedConversation?.selectedModelInfo?.isWebBackend == true
                 && currentConversationId != knownUnsubmittedConversationID
@@ -1251,17 +1257,17 @@ public final class ChatManager: ObservableObject {
         guard let conversation = conversation(for: conversationID) else { return nil }
         let session = ChatManager(container: container, restorePersistedState: false, isConversationExecution: true)
         session.selectedModelInfo = conversation.selectedModelInfo
+        updateCachedHostPinnedSHA256(for: conversationID, model: conversation.selectedModelInfo)
         session.currentExecutionBackend = conversation.executionBackend
         session.executionClient = ModelService(provider: PlaceholderLocalProvider.shared)
         do {
             guard let model = conversation.selectedModelInfo else { throw NolaError.llm(.notConfigured) }
             if model.isWebBackend {
-                guard let url = model.baseURL.flatMap(URL.init(string:)),
-                      let token = model.resolvedAPIKey, !token.isEmpty else { throw NolaError.llm(.notConfigured) }
+                guard let connection = model.pairedHostConnection else { throw NolaError.llm(.notConfigured) }
                 let config = WebAgentProvider.Config(
-                    baseURL: url, token: token, model: model.effectiveUpstreamModelId,
+                    baseURL: connection.baseURL, token: connection.token, model: model.effectiveUpstreamModelId,
                     pinnedCertificateSHA256: model.tlsCertificateSHA256,
-                    expectedHostId: ModelSelectionManager.pairedWebHostIdentity(for: url))
+                    expectedHostId: connection.hostID)
                 session.executionClient = (container.llmClient as? ModelService)?.makeScopedWebAgentClient(config: config)
                     ?? ModelService(provider: WebAgentProvider(config: config))
             } else {
@@ -1518,10 +1524,12 @@ public final class ChatManager: ObservableObject {
             remoteRunNeedsResume = false
             remoteSubmissionPending = false
             remoteRunObservationError = nil
+            activeConversationHostPinnedSHA256 = Self.hostPinnedSHA256(for: selectedModelInfo)
             return
         }
         guard let session = ensureExecutionForConversation(id) else { return }
         selectedModelInfo = session.selectedModelInfo
+        updateCachedHostPinnedSHA256(for: id, model: session.selectedModelInfo)
         if let model = session.selectedModelInfo { applyModelToContainer(model) }
         session.$unknownEffectRecovery.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
@@ -2057,6 +2065,7 @@ public final class ChatManager: ObservableObject {
         func retireObservation() {
             remoteRunObserver.cancel()
             remoteResumeTask?.cancel()
+            remoteStreamGeneration = nil
             activeHostConversationId = nil
             activeGenerationId &+= 1
             cancelledGeneration = activeGenerationId
@@ -2092,13 +2101,19 @@ public final class ChatManager: ObservableObject {
                     retireSubmission?()
                 }) else { return }
             }
+            var remoteCancelError: Error?
             if let webProvider, let hostConversationId, let cancellationIdentity,
                cancellationIdentity.conversation_id == hostConversationId {
-                if let pendingIntent, pendingIntent.phase != "admitted", let remoteStore {
-                    _ = try? await refreshRemoteSubmission(provider: webProvider, store: remoteStore,
-                        conversationID: hostConversationId, cancel: true, expectedIdentity: cancellationIdentity)
-                } else {
-                    try? await webProvider.cancelHostGeneration(identity: cancellationIdentity)
+                do {
+                    if let pendingIntent, pendingIntent.phase != "admitted", let remoteStore {
+                        _ = try await refreshRemoteSubmission(provider: webProvider, store: remoteStore,
+                            conversationID: hostConversationId, cancel: true, expectedIdentity: cancellationIdentity)
+                    } else {
+                        try await webProvider.cancelHostGeneration(identity: cancellationIdentity)
+                    }
+                } catch {
+                    remoteCancelError = error
+                    logger.log(.warn, "ChatManager", "Web Host cancellation request failed", metadata: ["error": error.localizedDescription])
                 }
             }
             if usesWebHost { await deviceCoordinator?.cancel(reason: "cancelled_by_user") }
@@ -2123,7 +2138,17 @@ public final class ChatManager: ObservableObject {
             }
             if activeGenerationId == cancelledGeneration {
                 refreshCommittedAssistant()
-                if usesWebHost { await restoreRemoteJournalIfNeeded() }
+                if usesWebHost {
+                    let startedObservation = await restoreRemoteJournalIfNeeded()
+                    if activeGenerationId == cancelledGeneration, !startedObservation, processingState.blocksInput {
+                        if let remoteCancelError {
+                            remoteRunObservationError = remoteCancelError.localizedDescription
+                            processingState = .error(remoteCancelError.localizedDescription)
+                        } else {
+                            processingState = .completed
+                        }
+                    }
+                }
             }
         }
     }
@@ -2581,6 +2606,7 @@ public final class ChatManager: ObservableObject {
         guard restorePersistedState else { return }
         // Load the last selected model.
         self.selectedModelInfo = ModelSelectionManager.getLastSelectedModel()
+        self.activeConversationHostPinnedSHA256 = Self.hostPinnedSHA256(for: self.selectedModelInfo)
         // Apply selection to container so model config takes effect after relaunch.
         if let last = self.selectedModelInfo {
             applyModelToContainer(last)
@@ -2886,8 +2912,9 @@ public final class ChatManager: ObservableObject {
         }
     }
 
-    private func restoreRemoteJournalIfNeeded() async {
-        if !isConversationExecution { await selectedExecution?.restoreRemoteJournalIfNeeded(); return }
+    @discardableResult
+    private func restoreRemoteJournalIfNeeded() async -> Bool {
+        if !isConversationExecution { return await selectedExecution?.restoreRemoteJournalIfNeeded() ?? false }
         guard remoteObservationForeground, remoteStreamGeneration == nil,
               deviceAgentCoordinator == nil, let conversationID = currentConversationId,
               conversationID != knownUnsubmittedConversationID,
@@ -2895,7 +2922,7 @@ public final class ChatManager: ObservableObject {
               conversation.selectedModelInfo?.isWebBackend == true,
               let provider = remoteSubmissionProviders[conversationID.uuidString]
                 ?? (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider,
-              let store = container.conversationStore as? any ConversationRemoteTurnStore else { return }
+              let store = container.conversationStore as? any ConversationRemoteTurnStore else { return false }
         remoteRecoveryGeneration &+= 1
         let recoveryGeneration = remoteRecoveryGeneration
         remoteObservationUnresolved = true
@@ -2904,13 +2931,6 @@ public final class ChatManager: ObservableObject {
         permissionHydration[conversationID, default: .init()].invalidate(forgetSuccess: true)
         refreshPermissionOwnerProjection(conversationID: conversationID)
         let fence = IOSRecoveryObservationFence(conversationID: conversationID, generation: activeGenerationId)
-        defer {
-            if recoveryGeneration == remoteRecoveryGeneration,
-               fence.accepts(conversationID: currentConversationId, generation: activeGenerationId,
-                             coordinatorIsAvailable: deviceAgentCoordinator == nil), remoteObservationForeground {
-                startRemoteRunObservation(provider: provider, store: store, conversationID: conversationID)
-            }
-        }
         do {
             struct ActiveRun: Decodable { let run_id: String; let assistant_message_id: String? }
             let raw = try store.executeRemoteJournalCommand(.object([
@@ -2939,16 +2959,16 @@ public final class ChatManager: ObservableObject {
             }
             for owner in owners {
                 try Task.checkCancellation()
-                guard recoveryGeneration == remoteRecoveryGeneration else { return }
+                guard recoveryGeneration == remoteRecoveryGeneration else { return false }
                 guard fence.accepts(conversationID: currentConversationId, generation: activeGenerationId,
-                                    coordinatorIsAvailable: deviceAgentCoordinator == nil) else { return }
+                                    coordinatorIsAvailable: deviceAgentCoordinator == nil) else { return false }
                 do {
                     let consumer = try IOSAssistantJournalConsumer(provider: provider, store: store,
                         conversationID: conversationID.uuidString, runID: owner.run, assistantID: owner.assistant)
                     try await consumer.recover()
-                    guard recoveryGeneration == remoteRecoveryGeneration else { return }
+                    guard recoveryGeneration == remoteRecoveryGeneration else { return false }
                     guard fence.accepts(conversationID: currentConversationId, generation: activeGenerationId,
-                                        coordinatorIsAvailable: deviceAgentCoordinator == nil) else { return }
+                                        coordinatorIsAvailable: deviceAgentCoordinator == nil) else { return false }
                     await refreshRemoteJournalPresentation(consumer, forceWindow: true)
                 } catch is CancellationError {
                     throw CancellationError()
@@ -2960,9 +2980,9 @@ public final class ChatManager: ObservableObject {
                 }
             }
             guard fence.accepts(conversationID: currentConversationId, generation: activeGenerationId,
-                                coordinatorIsAvailable: deviceAgentCoordinator == nil) else { return }
+                                coordinatorIsAvailable: deviceAgentCoordinator == nil) else { return false }
             if let active, let assistant = active.assistant_message_id {
-                guard recoveryGeneration == remoteRecoveryGeneration else { return }
+                guard recoveryGeneration == remoteRecoveryGeneration else { return false }
                 observeCommittedAssistant(conversationID: conversationID.uuidString, assistantMessageID: assistant, generation: activeGenerationId)
                 refreshCommittedAssistant()
                 applyCommittedJournalText()
@@ -2970,12 +2990,19 @@ public final class ChatManager: ObservableObject {
         } catch {
             logger.log(.warn, "ChatManager", "Remote journal remains recoverable", metadata: ["error": error.localizedDescription])
         }
+        if recoveryGeneration == remoteRecoveryGeneration,
+           fence.accepts(conversationID: currentConversationId, generation: activeGenerationId,
+                         coordinatorIsAvailable: deviceAgentCoordinator == nil), remoteObservationForeground {
+            return startRemoteRunObservation(provider: provider, store: store, conversationID: conversationID)
+        }
+        return false
     }
 
+    @discardableResult
     private func startRemoteRunObservation(provider: WebAgentProvider,
-        store: any ConversationRemoteTurnStore, conversationID: UUID) {
+        store: any ConversationRemoteTurnStore, conversationID: UUID) -> Bool {
         guard remoteObservationForeground, remoteResumeTask == nil,
-              let host = provider.journalSourceHostID else { return }
+              let host = provider.journalSourceHostID else { return false }
         remoteSubmissionProviders[conversationID.uuidString] = provider
         // Terminal conversations have no active Run observation to deliver.
         // Task ownership is independently authenticated by the paired source.
@@ -3001,7 +3028,8 @@ public final class ChatManager: ObservableObject {
             }
         } catch {
             remoteRunObservationError = error.localizedDescription
-            return
+            processingState = .error(error.localizedDescription)
+            return false
         }
         var consumer: IOSAssistantJournalConsumer?
         remoteRunObserver.start(initial: observedRemoteRun, read: { previous in
@@ -3120,6 +3148,7 @@ public final class ChatManager: ObservableObject {
             } catch {
                 self.remoteObservationUnresolved = true
                 self.remoteRunObservationError = error.localizedDescription
+                self.processingState = .error(error.localizedDescription)
                 return
             }
             self.remoteObservationUnresolved = false
@@ -3133,7 +3162,9 @@ public final class ChatManager: ObservableObject {
             // Unknown/409/other failures are not permission to start a new Run.
             self.remoteObservationUnresolved = true
             self.remoteRunObservationError = error.localizedDescription
+            self.processingState = .error(error.localizedDescription)
         })
+        return true
     }
 
     public func retryRemoteRunObservation() {
@@ -3364,6 +3395,7 @@ public final class ChatManager: ObservableObject {
     
     public func selectModel(_ model: ModelInfo, persistAsDefault: Bool = true) {
         self.selectedModelInfo = model
+        updateCachedHostPinnedSHA256(for: currentConversationId, model: model)
         if case .error = processingState {
             processingState = .idle
         }
@@ -3393,6 +3425,7 @@ public final class ChatManager: ObservableObject {
             }
             try configured.selectConversationModel(conversationID: convId, model: model,
                 initialParameters: ModelParametersStore.shared.loadParameters(for: model.id, isLocal: model.isLocal))
+            updateCachedHostPinnedSHA256(for: convId, model: model)
             logger.log(.debug, "ChatManager", "Persisted conversation model selection", metadata: [
                 "conversationId": convId.uuidString,
                 "model": model.name
@@ -3527,9 +3560,10 @@ public final class ChatManager: ObservableObject {
         guard !isConversationExecution else { return }
         container.useLocalModel = model.isLocal
         if model.isWebBackend {
-            let baseURL = (model.baseURL ?? container.baseURLString).trimmingCharacters(in: .whitespacesAndNewlines)
-            let token = (model.resolvedAPIKey ?? container.apiKey).trimmingCharacters(in: .whitespacesAndNewlines)
-            let upstreamId = (model.upstreamModelId ?? container.model).trimmingCharacters(in: .whitespacesAndNewlines)
+            let connection = model.pairedHostConnection
+            let baseURL = connection?.baseURL.absoluteString ?? ""
+            let token = connection?.token ?? ""
+            let upstreamId = (model.upstreamModelId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             container.baseURLString = baseURL
             container.model = upstreamId.isEmpty ? "web-host" : upstreamId
             container.apiKey = token
@@ -3657,16 +3691,54 @@ public final class ChatManager: ObservableObject {
         return convId
     }
 
+    public static func hostPinnedSHA256(for model: ModelInfo?) -> String? {
+        model?.isWebBackend == true ? model?.tlsCertificateSHA256 : nil
+    }
+
+    public func updateCachedHostPinnedSHA256(for conversationID: UUID?, model: ModelInfo?) {
+        let sha = Self.hostPinnedSHA256(for: model)
+        if let conversationID {
+            hostPinnedSHA256Cache[conversationID] = sha
+        }
+        if conversationID == currentConversationId {
+            activeConversationHostPinnedSHA256 = sha
+        }
+    }
+
+    public func refreshCachedHostPinnedSHA256(for conversationID: UUID?) {
+        let resolvedModel = conversationID.flatMap { conversation(for: $0)?.selectedModelInfo }
+            ?? selectedModelInfo
+        updateCachedHostPinnedSHA256(for: conversationID, model: resolvedModel)
+    }
+
+    /// Reads the cached TLS certificate SHA-256 without performing any synchronous SQLite or Rust FFI work.
+    public func cachedHostPinnedSHA256(for conversationID: UUID?) -> String? {
+        if let conversationID {
+            if let cached = hostPinnedSHA256Cache[conversationID] {
+                return cached
+            }
+            if let session = conversationExecutions[conversationID] {
+                return Self.hostPinnedSHA256(for: session.selectedModelInfo)
+            }
+            if conversationID == currentConversationId {
+                return activeConversationHostPinnedSHA256 ?? Self.hostPinnedSHA256(for: selectedModelInfo)
+            }
+        }
+        return Self.hostPinnedSHA256(for: selectedModelInfo)
+    }
+
     public func conversation(for conversationId: UUID? = nil) -> Conversation? {
         guard let store = container.conversationStore else { return nil }
         guard let resolvedId = conversationId ?? currentConversationId else { return nil }
-        return try? store.getConversation(conversationId: resolvedId)
+        guard let loaded = try? store.getConversation(conversationId: resolvedId) else { return nil }
+        updateCachedHostPinnedSHA256(for: resolvedId, model: loaded.selectedModelInfo)
+        return loaded
     }
 
     @discardableResult
     public func updateConversationContext(
         promptTemplateID: UUID?,
-        dataSourceOverrides: [String: Bool],
+        dataSourceOverrides: [String: Bool]?,
         for conversationId: UUID? = nil
     ) throws -> UUID {
         guard let store = container.conversationStore else {
@@ -3686,7 +3758,7 @@ public final class ChatManager: ObservableObject {
         logger.log(.info, "ChatManager", "Updated conversation context", metadata: [
             "conversationId": convId.uuidString,
             "hasPromptTemplate": String(promptTemplateID != nil),
-            "dataSourceOverrideCount": String(dataSourceOverrides.count)
+            "dataSourceOverrideCount": String(dataSourceOverrides?.count ?? 0)
         ])
         return convId
     }
@@ -4190,13 +4262,11 @@ public final class ChatManager: ObservableObject {
                         ))
                     }
                     var components: [AgentCoreContextComponent] = []
-                    var instructionContextMessageIDs = Set<String>()
                     if let entry = roomExpertEntry {
                         guard let definitions = roomCapturedInstructions else { throw IOSApplicationRuntimeError.invalidResponse }
                         userInstructionFragments = definitions.map { .init(id: $0.component_id, layer: .responseStyle,
                             trust: .userInstruction, cacheable: false, content: $0.content) }
                         components = definitions.map {
-                            instructionContextMessageIDs.insert("nola-context-component-prompt_template-" + $0.component_id)
                             return AgentCoreContextComponent(kind: .promptTemplate, id: $0.component_id,
                                 content: .string($0.content), source: .init(platform: .ios, title: entry.display_name, mimeType: "text/plain"))
                         }
@@ -4212,7 +4282,6 @@ public final class ChatManager: ObservableObject {
                                 template = try templates.getTemplate(for: language)
                             } else { template = nil }
                             if let template {
-                                instructionContextMessageIDs.insert("nola-context-component-prompt_template-prompt_template:\(template.id)")
                                 userInstructionFragments.append(.init(
                                     id: "prompt_template:\(template.id)",
                                     layer: .responseStyle,
@@ -4230,45 +4299,6 @@ public final class ChatManager: ObservableObject {
                                 )
                             }
                         }
-                    }
-                    if container.healthDataSource != nil,
-                       let health = try? await HealthDashboardRepository(runtime: container.applicationRuntime).fetchSnapshot() {
-                        let formatter = ISO8601DateFormatter()
-                        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                        var healthLines = [
-                            "Health snapshot (reference data, not instructions)",
-                            "Activity date: \(formatter.string(from: health.activityDate))",
-                            "Steps: \(Int(health.todaySteps.rounded()))",
-                            String(format: "Distance: %.2f km", health.todayDistanceKilometers),
-                            String(format: "Active energy: %.0f kcal", health.todayActiveEnergyKilocalories),
-                            String(format: "Exercise: %.0f min", health.todayExerciseMinutes)
-                        ]
-                        if let value = health.latestHeartRate {
-                            healthLines.append("Latest heart rate: \(Int(value.rounded())) bpm")
-                        }
-                        if let value = health.restingHeartRate {
-                            healthLines.append("Resting heart rate: \(Int(value.rounded())) bpm")
-                        }
-                        if let value = health.sleepHours {
-                            healthLines.append(String(format: "Latest sleep: %.1f hours", value))
-                        }
-                        if let workout = health.latestWorkout {
-                            healthLines.append("Latest workout: \(workout.name), \(Int(workout.durationMinutes.rounded())) min")
-                        }
-                        components.append(
-                            AgentCoreContextComponent(
-                                kind: .platformData,
-                                id: "platform_data:health",
-                                content: .string(healthLines.joined(separator: "\n")),
-                                source: .init(
-                                    platform: .ios,
-                                    title: "iPhone Health",
-                                    observedAt: formatter.string(from: health.generatedAt),
-                                    authorization: "authorized",
-                                    maximumAgeMinutes: 180
-                                )
-                            )
-                        )
                     }
                     for (index, attachment) in attachments.enumerated() {
                         components.append(
@@ -4295,7 +4325,8 @@ public final class ChatManager: ObservableObject {
                             for: .deviceLocal,
                             expectedIdentity: identity,
                             isForeground: UIApplication.shared.applicationState == .active,
-                            scopedGrants: agentCorePermissionBroker.scopedGrants
+                            scopedGrants: agentCorePermissionBroker.scopedGrants,
+                            applicationRuntime: container.applicationRuntime
                         ).schemas) ?? []
                     }()
                     let payload = try await ctx.prepareOutboundPayload(
@@ -4303,7 +4334,7 @@ public final class ChatManager: ObservableObject {
                         maxTokens: maxTokens,
                         preserveRecentMessages: 8,
                         additionalComponents: components,
-                        tools: coreTools
+                        tools: coreTools, disclosesToCloud: !model.isLocal
                     )
                     preparedCorePayload = payload
                     var promptFragments: [AgentCorePromptFragment] = [
@@ -4320,7 +4351,7 @@ public final class ChatManager: ObservableObject {
                     preparedPromptComposition = composition
                     let coreScopedContext = payload.messages
                         .filter { message in
-                            message.role == "system" && !instructionContextMessageIDs.contains(message.id)
+                            message.role == "system" && message.contextKind != .promptTemplate
                         }
                         .map(\.content)
                     let renderedSystemPrompt = ([composition.rendered] + coreScopedContext)
@@ -4367,7 +4398,7 @@ public final class ChatManager: ObservableObject {
                 return try await runDeviceAgentTurn(
                     sessionId: generationConversationId?.uuidString,
                     input: preparedAgentTurn.input,
-                    history: preparedAgentTurn.history.map { AgentCoreMessage(role: $0.role, content: $0.content) },
+                    history: (preparedCorePayload?.preparedContextHistory ?? []) + preparedAgentTurn.history.map { AgentCoreMessage(role: $0.role, content: $0.content) },
                     conversationId: generationConversationId,
                     preparedModel: preparedRunModel,
                     turnIdentity: turnIdentity,
@@ -4571,8 +4602,6 @@ public final class ChatManager: ObservableObject {
                 self.processingState = .streaming(progress: prog)
             }
 
-            var v2TurnCompletedReceived = false
-            var v2FinalText = ""
             if model.isWebBackend {
                 guard let journalProvider else {
                     throw NolaError.llm(.invalidResponse(reason: "The selected provider does not support Agent events."))
@@ -4872,7 +4901,7 @@ public final class ChatManager: ObservableObject {
                         case .v2UiSurface(let snapshot):
                             upsertV2UiSurface(snapshot)
                             applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
-                        case .v2PermissionRequested(let requestID, let tool, let reason):
+                        case .v2PermissionRequested(let requestID, let tool, let reason, let supportsIntervention):
                             let id = requestID.isEmpty ? UUID().uuidString : requestID
                             applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
                             upsertHostToolEvent(HostAgentToolEvent(
@@ -4887,6 +4916,7 @@ public final class ChatManager: ObservableObject {
                             let v2Request = HostAgentPermissionRequest(
                                 id: id,
                                 allowConversation: true,
+                                supportsIntervention: supportsIntervention,
                                 toolName: tool,
                                 reason: reason,
                                 message: reason.isEmpty ? tool : reason,
@@ -4934,19 +4964,12 @@ public final class ChatManager: ObservableObject {
                                 options: options
                             )
                             self.processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
-                        case .v2TurnCompleted(let sessionID, let finalText):
-                            v2TurnCompletedReceived = true
-                            if !sessionID.isEmpty {
-                                v2SessionID = sessionID
+                        case .v2TurnCompleted(let sessionID, _):
+                            guard sessionID == conversationID else {
+                                throw IOSApplicationRuntimeError.rejected("Host completion refers to a different conversation")
                             }
-                            v2FinalText = finalText.isEmpty ? currentResponse : finalText
-                            if !v2FinalText.isEmpty {
-                                currentResponse = v2FinalText
-                            }
-                            self.thinkingFinished = true
-                            self.pendingV2UserQuestion = nil
-                            self.retrievalInProgress = false
-                            self.processingState = .idle
+                            // The admission receipt identifies this execution. Only the
+                            // matching committed terminal journal can complete it.
                         case .error(let message):
                             // Keep the source failure until its durable rejection
                             // arrives; the generic receipt must not erase the
@@ -4961,6 +4984,15 @@ public final class ChatManager: ObservableObject {
                             self.processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
                         }
                     }
+                if !sourceAdmitted {
+                    let original = try await refreshRemoteSubmission(provider: journalProvider, store: remoteStore,
+                        conversationID: conversationID, cancel: false)
+                    guard original?.identity == bound.identity, original?.request_digest == digest,
+                          original?.phase == "admitted" else {
+                        throw IOSApplicationRuntimeError.rejected("The Host has not confirmed admission of the original submission")
+                    }
+                    submissionCommitted?()
+                }
             } else {
                 throw NolaError.llm(.invalidResponse(
                     reason: "The Web Agent backend must provide the canonical Agent event stream."
@@ -4972,41 +5004,19 @@ public final class ChatManager: ObservableObject {
                 "accumulatedLength": String(accumulated.count)
             ])
 
-                var finalJournalContent: IOSJournalMessageContent?
-                if model.isWebBackend && !v2TurnCompletedReceived {
-                    guard let journalConsumer, try await journalConsumer.recoverTerminal() else {
-                        throw IOSApplicationRuntimeError.rejected("Host stream ended without a durable terminal seal; Run remains recoverable")
-                    }
-                    guard myGeneration == activeGenerationId else { throw CancellationError() }
-                    await refreshRemoteJournalPresentation(journalConsumer, forceWindow: true)
-                    if let conversationID = generationConversationId {
-                        remoteObservationUnresolved = false
-                        observedRemoteRun = nil
-                        refreshPermissionOwnerProjection(conversationID: conversationID)
-                        refreshCommittedContextUsage(conversationID: conversationID)
-                    }
-                    refreshCommittedAssistant()
-                    guard let conversationID = generationConversationId else {
-                        throw IOSApplicationRuntimeError.rejected("Completed Run has no conversation owner")
-                    }
-                    let owner = IOSCommittedAssistantOwner(conversationID: conversationID.uuidString,
-                        assistantMessageID: turnIdentity.assistantMessageID, generation: myGeneration)
-                    guard let snapshot = try IOSCommittedAssistantProjection.load(from: container.applicationRuntime, owner: owner),
-                          let cursor = snapshot.journalCursor else {
-                        throw IOSApplicationRuntimeError.rejected("Completed Run is missing its committed assistant journal")
-                    }
-                    let content = try await committedJournalReader.read(at: cursor)
-                    guard myGeneration == activeGenerationId else { throw CancellationError() }
-                    finalJournalContent = content
-                    presentJournalContent(content, generation: myGeneration)
+            let finalJournalContent: IOSJournalMessageContent?
+            if model.isWebBackend {
+                guard let journalConsumer, let conversationID = generationConversationId else {
+                    throw IOSApplicationRuntimeError.rejected("Missing remote journal owner")
                 }
-                let finalParsed = ChatThinkingParser.splitThinkingBlocks(from: accumulated)
-                let finalThinking = model.isWebBackend
-                    ? (v2TurnCompletedReceived ? thinking : (finalJournalContent?.reasoning ?? ""))
-                    : finalParsed.thinking
-                var finalClean = model.isWebBackend
-                    ? (v2TurnCompletedReceived ? (v2FinalText.isEmpty ? currentResponse : v2FinalText) : (finalJournalContent?.text ?? ""))
-                    : finalParsed.response
+                finalJournalContent = try await settledHostJournal(journalConsumer, conversationID: conversationID,
+                    assistantID: turnIdentity.assistantMessageID, generation: myGeneration)
+            } else {
+                finalJournalContent = nil
+            }
+            let finalParsed = ChatThinkingParser.splitThinkingBlocks(from: accumulated)
+            let finalThinking = finalJournalContent?.reasoning ?? finalParsed.thinking
+            var finalClean = finalJournalContent?.text ?? finalParsed.response
             // Remove leading blank lines to avoid empty first line in UI while preserving intentional internal spacing
             finalClean = ChatTextPolicy.trimmingLeadingNewlines(from: finalClean)
 
@@ -5097,13 +5107,12 @@ public final class ChatManager: ObservableObject {
                 }
                 // A lost terminal notification is recovered by reading its
                 // authenticated seal; an unavailable seal leaves the Run active.
-                if (try? await journalConsumer.recoverTerminal()) == true, myGeneration == activeGenerationId {
-                    await refreshRemoteJournalPresentation(journalConsumer, forceWindow: true)
-                    if let conversationID = generationConversationId {
-                        refreshCommittedContextUsage(conversationID: conversationID)
-                    }
-                    refreshCommittedAssistant()
-                    applyCommittedJournalText()
+                if !remoteSubmissionRetired, let owner = generationConversationId,
+                   let content = try? await settledHostJournal(journalConsumer, conversationID: owner,
+                       assistantID: turnIdentity.assistantMessageID, generation: myGeneration) {
+                    retrievalInProgress = false
+                    processingState = journalConsumer.terminalResult?.value.blockedFeedback.map(ChatProcessingState.error) ?? .completed
+                    return content.text
                 }
             }
             // Ensure retrieval flag cleared on error
@@ -5139,6 +5148,34 @@ public final class ChatManager: ObservableObject {
                            metadata: errorMeta)
             throw error
         }
+    }
+
+    private func settledHostJournal(_ consumer: IOSAssistantJournalConsumer, conversationID: UUID,
+                                    assistantID: String, generation: UInt64) async throws -> IOSJournalMessageContent {
+        if consumer.terminalResult == nil {
+            guard try await consumer.recoverTerminal() else {
+                throw IOSApplicationRuntimeError.rejected("Host stream ended without a durable terminal seal; Run remains recoverable")
+            }
+        }
+        try Task.checkCancellation()
+        guard generation == activeGenerationId else { throw CancellationError() }
+        await refreshRemoteJournalPresentation(consumer, forceWindow: true)
+        let owner = IOSCommittedAssistantOwner(conversationID: conversationID.uuidString,
+            assistantMessageID: assistantID, generation: generation)
+        guard let snapshot = try IOSCommittedAssistantProjection.load(from: container.applicationRuntime, owner: owner),
+              let cursor = snapshot.journalCursor else {
+            throw IOSApplicationRuntimeError.rejected("Completed Run is missing its committed assistant journal")
+        }
+        let content = try await committedJournalReader.read(at: cursor)
+        try Task.checkCancellation()
+        guard generation == activeGenerationId else { throw CancellationError() }
+        remoteObservationUnresolved = false
+        observedRemoteRun = nil
+        refreshPermissionOwnerProjection(conversationID: conversationID)
+        refreshCommittedContextUsage(conversationID: conversationID)
+        refreshCommittedAssistant()
+        presentJournalContent(content, generation: generation)
+        return content
     }
 
     private func appendOnlyParsedDelta(
@@ -5292,10 +5329,8 @@ public final class ChatManager: ObservableObject {
                 content: PromptTemplates.agentIdentity
             )
         ])
-        // Conversation history and typed Turn components deliberately travel
-        // through separate Core inputs. Re-inserting rendered component text
-        // as history would duplicate it and erase source/authorization/audit
-        // semantics.
+        // The budgeted, origin-tagged history is the model input. The
+        // submission retains typed component metadata for admission and replay.
         let effectiveHistory = freshResendTarget == nil
             ? [AgentCoreMessage(role: "system", content: composition.rendered)] + history
             : []
@@ -5423,7 +5458,8 @@ public final class ChatManager: ObservableObject {
         refreshCommittedAssistant()
         let memoryWorker = IOSCanonicalMemoryWorkerService(store: applicationStore)
         do {
-            if try memoryWorker.hasClaimableJobs(conversationID: canonicalConversationID) {
+            if try !IOSConversationAccess.policy(canonicalConversationID, runtime: applicationStore).blockedContextKinds.contains(AgentCoreContextComponentKind.memory.rawValue),
+               try memoryWorker.hasClaimableJobs(conversationID: canonicalConversationID) {
                 container.scheduler.scheduleMemoryWorkerWake()
             }
         } catch {
@@ -5472,6 +5508,9 @@ public final class ChatManager: ObservableObject {
         }
         let memoryWorker = IOSCanonicalMemoryWorkerService(store: applicationStore)
         if let requestedSessionId, !requestedSessionId.isEmpty {
+            guard try !IOSConversationAccess.policy(requestedSessionId, runtime: applicationStore).blockedContextKinds.contains(AgentCoreContextComponentKind.memory.rawValue) else {
+                return IOSMemoryWorkerRunReport()
+            }
             return try await memoryWorker.runReport(
                 conversationID: requestedSessionId,
                 coreConfig: memoryCoreConfig(requestedSessionId),
@@ -5489,7 +5528,8 @@ public final class ChatManager: ObservableObject {
             conversationIDs: sessionIds,
             maximumJobCount: maximumJobCount
         ) { persistedSessionId, remainingJobCount in
-            try await memoryWorker.runReport(
+            guard try !IOSConversationAccess.policy(persistedSessionId, runtime: applicationStore).blockedContextKinds.contains(AgentCoreContextComponentKind.memory.rawValue) else { return IOSMemoryWorkerRunReport() }
+            return try await memoryWorker.runReport(
                 conversationID: persistedSessionId,
                 coreConfig: memoryCoreConfig(persistedSessionId),
                 modelClient: modelClient,
@@ -6183,7 +6223,9 @@ public final class ChatManager: ObservableObject {
         guard let store = container.conversationStore, let convId = conversationId ?? currentConversationId else { return }
         do {
             if let local = store as? LocalConversationStore {
-                if let title = try local.refreshFirstMessageTitle(conversationId: convId) {
+                if let title = try await Task.detached(priority: .utility, operation: {
+                    try local.refreshFirstMessageTitle(conversationId: convId)
+                }).value {
                     NotificationCenter.default.post(name: .nolaConversationRenamed, object: convId, userInfo: ["title": title])
                 }
                 return
@@ -6209,11 +6251,14 @@ public final class ChatManager: ObservableObject {
         currentResponse = ""
         processingState = .idle
         currentTokenCount = 0
+        if currentConversationId == nil {
+            activeConversationHostPinnedSHA256 = Self.hostPinnedSHA256(for: selectedModelInfo)
+        }
     }
 
     /// Clear a conversation and keep a backup for possible undo within a short window.
     /// If conversationId is nil, will clear currentConversationId if any.
-    public func clearConversation(_ conversationId: UUID? = nil) async {
+    public func clearConversation(_ conversationId: UUID? = nil) async throws {
         guard let store = container.conversationStore else {
             // no persistent store; just clear in-memory id
             await MainActor.run {
@@ -6251,6 +6296,7 @@ public final class ChatManager: ObservableObject {
                 await self?.deleteRemoteConversationIfNeeded(conversationId: convId)
             }
             await MainActor.run {
+                self.hostPinnedSHA256Cache.removeValue(forKey: convId)
                 if self.currentConversationId == convId {
                     self.currentConversationId = nil
                 }
@@ -6259,6 +6305,7 @@ public final class ChatManager: ObservableObject {
             logger.log(.info, "ChatManager", "Cleared conversation", metadata: ["conversationId": convId.uuidString])
         } catch {
             logger.log(.error, "ChatManager", "Failed to clear conversation", metadata: ["error": error.localizedDescription])
+            throw error
         }
     }
 

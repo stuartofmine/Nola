@@ -635,7 +635,9 @@ class WebHostApiServiceImpl @Inject constructor(
         identity: RemoteSubmissionIdentity,
         pinnedCertificateSha256: String
     ) {
-        v2CancelConversation(hostBaseUrl, token, identity.conversationId, pinnedCertificateSha256)
+        identity.validate()
+        postV2Json(hostBaseUrl, token, "chat/conversations/${identity.conversationId}/cancel",
+            buildJsonObject { put("identity", identity.wire()) }, pinnedCertificateSha256)
     }
 
     override suspend fun submitAgentDeviceToolResult(
@@ -745,7 +747,7 @@ class WebHostApiServiceImpl @Inject constructor(
         submission: FrozenRemoteSubmission,
         pinnedCertificateSha256: String,
     ): Flow<SseEvent> {
-        val payload = buildBoundAgentStreamPayload(submission)
+        val payload = submission.wireRequest()
         return streamV2Payload(
             hostBaseUrl = hostBaseUrl,
             token = token,
@@ -756,8 +758,7 @@ class WebHostApiServiceImpl @Inject constructor(
     }
 }
 
-internal fun buildBoundAgentStreamPayload(submission: FrozenRemoteSubmission): JsonObject {
-    val req = submission.request
+internal fun prepareBoundAgentStreamPayload(req: JsonObject): JsonObject {
     val messages = req["messages"] as? JsonArray
     val lastUserMessage = messages
         ?.lastOrNull { (it as? JsonObject)?.get("role")?.let { r -> (r as? JsonPrimitive)?.contentOrNull } == "user" }
@@ -831,6 +832,7 @@ internal fun buildBoundAgentStreamPayload(submission: FrozenRemoteSubmission): J
     val deviceBridge = req["device_bridge"] as? JsonObject
 
     return buildJsonObject {
+        req.forEach { (key, value) -> put(key, value) }
         put("content", prompt)
         if (messages != null && messages.isNotEmpty()) put("messages", messages)
         if (mergedAttachments.isNotEmpty()) put("attachments", JsonArray(mergedAttachments))
@@ -841,38 +843,7 @@ internal fun buildBoundAgentStreamPayload(submission: FrozenRemoteSubmission): J
         if (deviceBridge != null) put("device_bridge", deviceBridge)
         if (modelIntent != null) put("model_intent", modelIntent)
 
-        put("submission_id", req["submission_id"] ?: JsonPrimitive(submission.identity.submissionId))
-        put("user_message_id", req["user_message_id"] ?: JsonPrimitive(submission.identity.userMessageId))
-        put("assistant_message_id", req["assistant_message_id"] ?: JsonPrimitive(submission.identity.assistantMessageId))
-        put("expected_host_id", req["expected_host_id"] ?: JsonPrimitive(submission.identity.sourceHostId))
-        put("client_id", req["client_id"] ?: JsonPrimitive(submission.identity.clientId))
-        put("request_digest", JsonPrimitive(submission.requestDigest))
 
-        val passthroughKeys = listOf(
-            "queued_user_command_id",
-            "tool_plan_ref",
-            "custom_system_prompt",
-            "response_style",
-            "execution_backend",
-            "external_session_id",
-            "expected_configuration_revision",
-            "expected_parent_message_id",
-            "current_user_display_text",
-            "expert_mentions",
-            "expected_source_store_epoch",
-            "allow_local_dev_tools",
-            "max_iterations",
-            "timezone",
-            "language",
-            "agent_mode",
-            "native_app_host_id",
-        )
-        for (key in passthroughKeys) {
-            val value = req[key]
-            if (value != null && value !is JsonNull) {
-                put(key, value)
-            }
-        }
     }
 }
 
@@ -974,12 +945,9 @@ internal fun normalizeWebHostBaseUrl(raw: String): String {
         .trimEnd('/')
 }
 
-internal fun isAllowedWebHostTransport(raw: String): Boolean {
+internal fun isLocalOrPrivateWebHost(raw: String): Boolean {
     val uri = runCatching { URI(normalizeWebHostBaseUrl(raw)) }.getOrNull() ?: return false
     if (uri.userInfo != null) return false
-    val scheme = uri.scheme?.lowercase() ?: return false
-    if (scheme == "https") return !uri.host.isNullOrBlank()
-    if (scheme != "http") return false
     val host = uri.host?.trim()?.trim('[', ']')?.lowercase().orEmpty()
     if (host.isEmpty()) return false
     if (host == "localhost" || host == "localhost.localdomain" || host.endsWith(".localhost") || host.endsWith(".local")) {
@@ -999,6 +967,15 @@ internal fun isAllowedWebHostTransport(raw: String): Boolean {
         (parts[0] == 172 && parts[1] in 16..31) ||
         (parts[0] == 192 && parts[1] == 168) ||
         (parts[0] == 169 && parts[1] == 254)
+}
+
+internal fun isAllowedWebHostTransport(raw: String): Boolean {
+    val uri = runCatching { URI(normalizeWebHostBaseUrl(raw)) }.getOrNull() ?: return false
+    if (uri.userInfo != null) return false
+    val scheme = uri.scheme?.lowercase() ?: return false
+    if (scheme == "https") return !uri.host.isNullOrBlank()
+    if (scheme != "http") return false
+    return isLocalOrPrivateWebHost(raw)
 }
 
 internal fun webHostV2ApiUrl(hostBaseUrl: String, path: String): String {

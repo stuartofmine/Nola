@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Native `web_search` tool supporting DuckDuckGo HTML fallback + optional
-//! Brave Search / Tavily / SearXNG backends via environment config.
+//! Public web search using configured SearXNG or Brave, then keyless DuckDuckGo and Bing RSS.
 
+use std::io::Read;
 use std::time::Duration;
+
+use serde::Deserialize;
 
 use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
 use scraper::{Html, Selector};
@@ -17,7 +19,8 @@ impl ToolHandler for WebSearchTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "web_search".into(),
-                description: "Search the public web and return ranked titles, URLs, and snippets.".into(),
+                description: "Search the public web and return ranked titles, URLs, and snippets."
+                    .into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -65,8 +68,16 @@ impl ToolHandler for WebSearchTool {
                 None,
             );
         }
-        let Some(query) = args.get("query").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing non-empty 'query'", None);
+        let Some(query) = args
+            .get("query")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return ToolExecutionResult::err_structured(
+                "missing_param",
+                "missing non-empty 'query'",
+                None,
+            );
         };
         let limit = args
             .get("max_results")
@@ -80,7 +91,9 @@ impl ToolHandler for WebSearchTool {
             .build()
         {
             Ok(c) => c,
-            Err(e) => return ToolExecutionResult::err_structured("http_error", e.to_string(), None),
+            Err(e) => {
+                return ToolExecutionResult::err_structured("http_error", e.to_string(), None)
+            }
         };
 
         // 1. Optional SearXNG endpoint if configured
@@ -109,35 +122,19 @@ impl ToolHandler for WebSearchTool {
             }
         }
 
-        // 3. Default keyless DuckDuckGo HTML search (with automatic query relaxation on 0 hits)
-        match search_duckduckgo_html(&client, query, limit) {
-            Ok(results) => {
-                if results.is_empty() {
-                    if let Some(relaxed) = relax_search_query(query) {
-                        if let Ok(fallback) = search_duckduckgo_html(&client, &relaxed, limit) {
-                            if !fallback.is_empty() {
-                                let count = fallback.len();
-                                return ToolExecutionResult::ok_structured(
-                                    json!({
-                                        "query": query,
-                                        "relaxed_query": relaxed,
-                                        "provider": "duckduckgo",
-                                        "count": count,
-                                        "results": fallback
-                                    }),
-                                    format!("Web search returned {count} result(s) for '{query}' (via relaxed query '{relaxed}')"),
-                                );
-                            }
-                        }
-                    }
-                }
+        match search_keyless(&client, query, limit) {
+            Ok((provider, effective_query, results)) => {
                 let count = results.len();
+                let mut output = json!({"query": query, "provider": provider, "count": count, "results": results});
+                if effective_query != query {
+                    output["relaxed_query"] = json!(effective_query);
+                }
                 ToolExecutionResult::ok_structured(
-                    json!({"query": query, "provider": "duckduckgo", "count": count, "results": results}),
-                    format!("Web search returned {count} result(s) for '{query}'"),
+                    output,
+                    format!("Web search returned {count} result(s) via {provider}"),
                 )
             }
-            Err(e) => ToolExecutionResult::err_structured("web_search_error", e, None),
+            Err(error) => ToolExecutionResult::err_structured("web_search_error", error, None),
         }
     }
 }
@@ -235,16 +232,26 @@ fn decode_ddg_href(href: &str) -> String {
     } else {
         href.to_string()
     };
-    if let Ok(parsed) = url::Url::parse(&normalized) {
-        if parsed.host_str().is_some_and(|h| h.contains("duckduckgo.com")) {
-            for (k, v) in parsed.query_pairs() {
-                if k == "uddg" && !v.is_empty() {
-                    return v.into_owned();
-                }
-            }
-        }
+    let raw = if normalized.starts_with("/l/") {
+        format!("https://duckduckgo.com{normalized}")
+    } else {
+        normalized
+    };
+    let Ok(parsed) = url::Url::parse(&raw) else {
+        return String::new();
+    };
+    if parsed
+        .host_str()
+        .is_some_and(|h| h == "duckduckgo.com" || h.ends_with(".duckduckgo.com"))
+        && parsed.path() == "/l/"
+    {
+        return parsed
+            .query_pairs()
+            .find(|(k, _)| k == "uddg")
+            .and_then(|(_, v)| search_result_url(&v))
+            .unwrap_or_default();
     }
-    normalized
+    search_result_url(&raw).unwrap_or_default()
 }
 
 pub(crate) fn relax_search_query(query: &str) -> Option<String> {
@@ -256,8 +263,7 @@ pub(crate) fn relax_search_query(query: &str) -> Option<String> {
         || trimmed.contains('“')
         || trimmed.contains('”')
         || trimmed.split_whitespace().any(|t| t == "OR" || t == "AND");
-    let stripped = trimmed
-        .replace(['"', '“', '”', '(', ')'], " ");
+    let stripped = trimmed.replace(['"', '“', '”', '(', ')'], " ");
     let mut terms: Vec<&str> = stripped
         .split_whitespace()
         .filter(|t| !matches!(*t, "OR" | "AND"))
@@ -281,13 +287,113 @@ fn search_duckduckgo_html(
     limit: usize,
 ) -> Result<Vec<Value>, String> {
     let resp = client
-        .post("https://html.duckduckgo.com/html/")
-        .form(&[("q", query)])
+        .get("https://html.duckduckgo.com/html/")
+        .query(&[("q", query)])
         .send()
-        .map_err(|e| format!("duckduckgo request failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("duckduckgo returned HTTP {}", resp.status()));
+        .map_err(|e| e.without_url().to_string())?;
+    let html = bounded_search_text(resp)?;
+    let hits = parse_duckduckgo_html(&html, limit);
+    if hits.is_empty()
+        && !html.contains("result--no-result")
+        && !html.contains("class=\"no-results")
+    {
+        return Err("DuckDuckGo returned an unrecognized results page".into());
     }
-    let html = resp.text().map_err(|e| e.to_string())?;
-    Ok(parse_duckduckgo_html(&html, limit))
+    Ok(hits)
+}
+
+fn search_result_url(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.to_string())
+}
+
+fn bounded_search_text(response: reqwest::blocking::Response) -> Result<String, String> {
+    const MAX_BYTES: usize = 2 * 1024 * 1024;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(format!(
+            "search provider returned HTTP {}",
+            response.status()
+        ));
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_BYTES {
+        return Err("search response exceeded 2 MiB".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "invalid UTF-8 in search response".into())
+}
+
+pub(crate) fn parse_bing_rss(xml: &str, limit: usize) -> Result<Vec<Value>, String> {
+    #[derive(Deserialize)]
+    struct Feed {
+        channel: Channel,
+    }
+    #[derive(Deserialize)]
+    struct Channel {
+        #[serde(default)]
+        item: Vec<Item>,
+    }
+    #[derive(Deserialize)]
+    struct Item {
+        title: String,
+        link: String,
+        #[serde(default)]
+        description: String,
+    }
+    let feed: Feed =
+        quick_xml::de::from_str(xml).map_err(|_| "Bing returned an invalid RSS feed")?;
+    Ok(feed
+        .channel
+        .item
+        .into_iter()
+        .filter_map(|item| {
+            let url = search_result_url(&item.link)?;
+            let title = item.title.trim();
+            (!title.is_empty())
+                .then(|| json!({"title": title, "url": url, "snippet": item.description.trim()}))
+        })
+        .take(limit)
+        .collect())
+}
+
+fn search_keyless(
+    client: &reqwest::blocking::Client,
+    query: &str,
+    limit: usize,
+) -> Result<(&'static str, String, Vec<Value>), String> {
+    let primary_error = match search_duckduckgo_html(client, query, limit) {
+        Ok(results) if !results.is_empty() => return Ok(("duckduckgo", query.into(), results)),
+        Ok(_) => {
+            if let Some(relaxed) = relax_search_query(query) {
+                if let Ok(results) = search_duckduckgo_html(client, &relaxed, limit) {
+                    if !results.is_empty() {
+                        return Ok(("duckduckgo", relaxed, results));
+                    }
+                }
+            }
+            None
+        }
+        Err(e) => Some(e),
+    };
+    let backup = client
+        .get("https://www.bing.com/search")
+        .query(&[("format", "rss"), ("q", query)])
+        .send()
+        .map_err(|e| e.without_url().to_string())
+        .and_then(bounded_search_text)
+        .and_then(|xml| parse_bing_rss(&xml, limit));
+    match (primary_error, backup) {
+        (_, Ok(results)) => Ok(("bing_rss", query.into(), results)),
+        (None, Err(_)) => Ok(("duckduckgo", query.into(), Vec::new())),
+        (Some(first), Err(second)) => Err(format!(
+            "Search providers are unavailable. DuckDuckGo: {first}. Bing: {second}."
+        )),
+    }
 }

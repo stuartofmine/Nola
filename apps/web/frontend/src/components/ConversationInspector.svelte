@@ -2,6 +2,8 @@
     import { onDestroy } from 'svelte';
     import { locale, t, type Locale } from '../lib/i18n';
     import { errorMessage } from '../lib/api';
+    import { copyTextToClipboard } from '../lib/clipboard';
+    import { pushToast } from '../lib/toast';
     import {
         clearV2ConversationGoal,
         compactV2Conversation,
@@ -34,6 +36,7 @@
     import InspectorRecallPanel from './InspectorRecallPanel.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import WorkspaceWorktreesPanel from './WorkspaceWorktreesPanel.svelte';
+    import { trapFocusTarget } from '../lib/workspaceLayout';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
 
     type InspectorTab =
@@ -52,6 +55,7 @@
         usage,
         streaming = false,
         width,
+        overlay = false,
         plan = null,
         previewItem = null,
         onclearpreview,
@@ -65,6 +69,7 @@
         usage: V2TokenUsage;
         streaming?: boolean;
         width?: number;
+        overlay?: boolean;
         plan?: V2ConversationPlan | null;
         previewItem?: InspectorPreviewItem | null;
         onclearpreview?: () => void;
@@ -126,38 +131,28 @@
     async function copyPreviewContent(item: InspectorPreviewItem) {
         const value = item.text || item.path || item.pdfUrl || item.title;
         if (!value) return;
-        try {
-            await navigator.clipboard?.writeText(value);
-            previewCopied = true;
-            setTimeout(() => {
-                previewCopied = false;
-            }, 1600);
-        } catch {
-            /* Clipboard unavailable */
+        const ok = await copyTextToClipboard(value);
+        if (!ok) {
+            previewCopied = false;
+            pushToast(t($locale, 'chatPage.copyFailed'), 'error');
+            return;
         }
+        previewCopied = true;
+        setTimeout(() => {
+            previewCopied = false;
+        }, 1600);
     }
 
-    const inspectorTabs: ReadonlyArray<{ id: InspectorTab; labelKey: string }> = [
-        { id: 'tasks', labelKey: 'chatInspector.tabTasks' },
-        { id: 'artifacts', labelKey: 'chatInspector.tabArtifacts' },
-        { id: 'recall', labelKey: 'chatInspector.tabRecall' },
-        { id: 'diff', labelKey: 'chatInspector.tabDiff' },
-        { id: 'browser', labelKey: 'chatInspector.tabBrowser' },
-        { id: 'context', labelKey: 'chatInspector.tabContext' },
-        { id: 'data-sources', labelKey: 'chatInspector.tabDataSources' },
-        { id: 'knowledge', labelKey: 'chatInspector.tabKnowledge' },
+    const inspectorTabs: ReadonlyArray<{ id: InspectorTab; labelKey: string; shortLabelKey: string }> = [
+        { id: 'tasks', labelKey: 'chatInspector.tabTasks', shortLabelKey: 'chatInspector.shortTabTasks' },
+        { id: 'artifacts', labelKey: 'chatInspector.tabArtifacts', shortLabelKey: 'chatInspector.shortTabArtifacts' },
+        { id: 'recall', labelKey: 'chatInspector.tabRecall', shortLabelKey: 'chatInspector.shortTabRecall' },
+        { id: 'diff', labelKey: 'chatInspector.tabDiff', shortLabelKey: 'chatInspector.shortTabDiff' },
+        { id: 'browser', labelKey: 'chatInspector.tabBrowser', shortLabelKey: 'chatInspector.shortTabBrowser' },
+        { id: 'context', labelKey: 'chatInspector.tabContext', shortLabelKey: 'chatInspector.shortTabContext' },
+        { id: 'data-sources', labelKey: 'chatInspector.tabDataSources', shortLabelKey: 'chatInspector.shortTabDataSources' },
+        { id: 'knowledge', labelKey: 'chatInspector.tabKnowledge', shortLabelKey: 'chatInspector.shortTabKnowledge' },
     ];
-
-    const shortTabLabels: Record<InspectorTab, Record<Locale, string>> = {
-        tasks: { 'zh-Hans': '任务', en: 'Tasks', de: 'Aufg.', es: 'Tareas', fr: 'Tâches', ja: 'タスク', ru: 'Задачи' },
-        artifacts: { 'zh-Hans': '产物', en: 'Artifacts', de: 'Artef.', es: 'Artef.', fr: 'Livr.', ja: '成果物', ru: 'Артеф.' },
-        recall: { 'zh-Hans': '召回', en: 'Recall', de: 'Suche', es: 'Buscar', fr: 'Rappel', ja: '検索', ru: 'Поиск' },
-        diff: { 'zh-Hans': '差异', en: 'Diff', de: 'Diff', es: 'Diff', fr: 'Diff', ja: '差分', ru: 'Diff' },
-        browser: { 'zh-Hans': '浏览', en: 'Browser', de: 'Browser', es: 'Web/PDF', fr: 'Web/PDF', ja: 'ブラウズ', ru: 'Веб/PDF' },
-        context: { 'zh-Hans': '上下文', en: 'Context', de: 'Kontext', es: 'Contexto', fr: 'Contexte', ja: '文脈', ru: 'Контекст' },
-        'data-sources': { 'zh-Hans': '数据源', en: 'Sources', de: 'Quellen', es: 'Fuentes', fr: 'Sources', ja: 'ソース', ru: 'Источн.' },
-        knowledge: { 'zh-Hans': '知识', en: 'Knowledge', de: 'Wissen', es: 'Saber', fr: 'Savoir', ja: '知識', ru: 'Знания' },
-    };
 
     function handleTabKeydown(event: KeyboardEvent & { currentTarget: HTMLButtonElement }, index: number) {
         const nextIndex =
@@ -271,6 +266,72 @@
     let tasksSseController: AbortController | null = null;
     let actionController: AbortController | null = null;
 
+    const actionTokens = {
+        goalLoad: 0,
+        plan: 0,
+        goalSave: 0,
+        stopTask: 0,
+        diffLoad: 0,
+        diffAction: 0,
+        compact: 0,
+        dataSourcesLoad: 0,
+        dataSourcesSave: 0,
+        knowledgeLoad: 0,
+        knowledgeSave: 0,
+    };
+
+    function resetConversationTransientState() {
+        actionController?.abort();
+        actionController = null;
+        actionTokens.goalLoad++;
+        actionTokens.plan++;
+        actionTokens.goalSave++;
+        actionTokens.stopTask++;
+        actionTokens.diffLoad++;
+        actionTokens.diffAction++;
+        actionTokens.compact++;
+        actionTokens.dataSourcesLoad++;
+        actionTokens.dataSourcesSave++;
+        actionTokens.knowledgeLoad++;
+        actionTokens.knowledgeSave++;
+        goalLoading = false;
+        planBusy = false;
+        goalSaving = false;
+        stoppingTaskId = null;
+        diffLoading = false;
+        diffBusy = false;
+        compacting = false;
+        dataSourcesLoading = false;
+        dataSourcesSaving = false;
+        knowledgeLoading = false;
+        knowledgeSaving = false;
+        goal = null;
+        goalTitleDraft = '';
+        goalDescDraft = '';
+        goalError = '';
+        showGoalEditor = false;
+        localPlan = { enabled: false, status: 'idle', steps: [] };
+        planError = '';
+        subagentTasks = [];
+        selectedFocusTaskId = null;
+        taskError = '';
+        diffSnapshot = null;
+        checkpoints = [];
+        diffNotice = '';
+        diffError = '';
+        compactNotice = '';
+        compactError = '';
+        dataSources = [];
+        dataSourcesNotice = '';
+        dataSourcesError = '';
+        savedKeyPoints = '';
+        keyPointsDraft = '';
+        savedWiki = '';
+        wikiDraft = '';
+        knowledgeNotice = '';
+        knowledgeError = '';
+    }
+
     function isAbortError(cause: unknown): boolean {
         return cause instanceof DOMException
             ? cause.name === 'AbortError'
@@ -343,6 +404,7 @@
     const knowledgeDirty = $derived(keyPointsDraft !== savedKeyPoints || wikiDraft !== savedWiki);
 
     async function loadGoalAndPlan(convId: string, signal: AbortSignal) {
+        const token = ++actionTokens.goalLoad;
         goalLoading = true;
         goalError = '';
         planError = '';
@@ -364,7 +426,7 @@
                 onplanchange?.(planRes.value);
             }
         } finally {
-            if (!disposed && !signal.aborted && conversationId === convId) goalLoading = false;
+            if (!disposed && actionTokens.goalLoad === token) goalLoading = false;
         }
     }
 
@@ -372,6 +434,8 @@
         tasksSseController?.abort();
         tasksSseController = new AbortController();
         const signal = tasksSseController.signal;
+        subagentTasks = [];
+        selectedFocusTaskId = null;
         taskError = '';
         void subscribeV2ConversationTasks(
             convId,
@@ -401,19 +465,21 @@
 
     async function handleStopTask(task: V2SubagentTask) {
         if (!conversationId || stoppingTaskId) return;
+        const convId = conversationId;
+        const token = ++actionTokens.stopTask;
         stoppingTaskId = task.id;
         taskError = '';
         try {
-            await stopV2ConversationTask(conversationId, task.id);
-            if (!disposed) {
+            await stopV2ConversationTask(convId, task.id);
+            if (!disposed && conversationId === convId) {
                 subagentTasks = subagentTasks.map(item =>
                     item.id === task.id ? { ...item, status: 'cancelled' } : item,
                 );
             }
         } catch (cause) {
-            if (!disposed) taskError = errorMessage(cause);
+            if (!disposed && conversationId === convId) taskError = errorMessage(cause);
         } finally {
-            if (!disposed) stoppingTaskId = null;
+            if (!disposed && actionTokens.stopTask === token) stoppingTaskId = null;
         }
     }
 
@@ -422,6 +488,7 @@
     ) {
         if (!conversationId || planBusy) return;
         const convId = conversationId;
+        const token = ++actionTokens.plan;
         planBusy = true;
         planError = '';
         try {
@@ -432,13 +499,14 @@
         } catch (cause) {
             if (!disposed && conversationId === convId) planError = errorMessage(cause);
         } finally {
-            if (!disposed && conversationId === convId) planBusy = false;
+            if (!disposed && actionTokens.plan === token) planBusy = false;
         }
     }
 
     async function saveGoal() {
         if (!conversationId || !goalTitleDraft.trim() || goalSaving) return;
         const convId = conversationId;
+        const token = ++actionTokens.goalSave;
         goalSaving = true;
         goalError = '';
         actionController?.abort();
@@ -459,13 +527,14 @@
                 goalError = errorMessage(cause);
             }
         } finally {
-            if (!disposed && conversationId === convId) goalSaving = false;
+            if (!disposed && actionTokens.goalSave === token) goalSaving = false;
         }
     }
 
     async function clearGoal() {
         if (!conversationId || goalSaving) return;
         const convId = conversationId;
+        const token = ++actionTokens.goalSave;
         goalSaving = true;
         goalError = '';
         actionController?.abort();
@@ -482,11 +551,12 @@
                 goalError = errorMessage(cause);
             }
         } finally {
-            if (!disposed && conversationId === convId) goalSaving = false;
+            if (!disposed && actionTokens.goalSave === token) goalSaving = false;
         }
     }
 
     async function loadDiffAndCheckpoints(convId: string, signal: AbortSignal) {
+        const token = ++actionTokens.diffLoad;
         diffLoading = true;
         diffError = '';
         try {
@@ -504,13 +574,14 @@
                 checkpoints = cpRes.value;
             }
         } finally {
-            if (!disposed && !signal.aborted && conversationId === convId) diffLoading = false;
+            if (!disposed && actionTokens.diffLoad === token) diffLoading = false;
         }
     }
 
     async function handleWorkspaceAction(kind: 'undo' | 'redo') {
         if (!conversationId || diffBusy) return;
         const convId = conversationId;
+        const token = ++actionTokens.diffAction;
         diffBusy = true;
         diffError = '';
         diffNotice = '';
@@ -529,13 +600,14 @@
                 diffError = errorMessage(cause);
             }
         } finally {
-            if (!disposed && conversationId === convId) diffBusy = false;
+            if (!disposed && actionTokens.diffAction === token) diffBusy = false;
         }
     }
 
     async function handleCompact() {
         if (!conversationId || compacting || streaming) return;
         const convId = conversationId;
+        const token = ++actionTokens.compact;
         compacting = true;
         compactError = '';
         compactNotice = '';
@@ -547,11 +619,12 @@
         } catch (cause) {
             if (!disposed && conversationId === convId) compactError = errorMessage(cause);
         } finally {
-            if (!disposed && conversationId === convId) compacting = false;
+            if (!disposed && actionTokens.compact === token) compacting = false;
         }
     }
 
     async function loadDataSources(convId: string, signal: AbortSignal) {
+        const token = ++actionTokens.dataSourcesLoad;
         dataSourcesLoading = true;
         dataSourcesError = '';
         dataSourcesNotice = '';
@@ -564,7 +637,7 @@
                 dataSourcesError = errorMessage(cause);
             }
         } finally {
-            if (!disposed && !signal.aborted && conversationId === convId) dataSourcesLoading = false;
+            if (!disposed && actionTokens.dataSourcesLoad === token) dataSourcesLoading = false;
         }
     }
 
@@ -573,6 +646,7 @@
         const target = dataSources.find(item => item.id === sourceId);
         if (!target || target.blocked || target.accessPolicy === 'blocked') return;
         const convId = conversationId;
+        const token = ++actionTokens.dataSourcesSave;
         const previous = dataSources;
         const next = dataSources.map(item => (item.id === sourceId ? { ...item, enabled: !item.enabled } : item));
         dataSources = next;
@@ -595,7 +669,7 @@
                 dataSourcesError = errorMessage(cause);
             }
         } finally {
-            if (!disposed && conversationId === convId) dataSourcesSaving = false;
+            if (!disposed && actionTokens.dataSourcesSave === token) dataSourcesSaving = false;
         }
     }
 
@@ -621,6 +695,7 @@
     }
 
     async function loadKnowledge(convId: string, signal: AbortSignal) {
+        const token = ++actionTokens.knowledgeLoad;
         knowledgeLoading = true;
         knowledgeError = '';
         knowledgeNotice = '';
@@ -636,13 +711,14 @@
                 knowledgeError = errorMessage(cause);
             }
         } finally {
-            if (!disposed && !signal.aborted && conversationId === convId) knowledgeLoading = false;
+            if (!disposed && actionTokens.knowledgeLoad === token) knowledgeLoading = false;
         }
     }
 
     async function saveKnowledge() {
         if (!conversationId || knowledgeSaving || !knowledgeDirty) return;
         const convId = conversationId;
+        const token = ++actionTokens.knowledgeSave;
         knowledgeSaving = true;
         knowledgeError = '';
         knowledgeNotice = '';
@@ -670,7 +746,7 @@
                 knowledgeError = errorMessage(cause);
             }
         } finally {
-            if (!disposed && conversationId === convId) knowledgeSaving = false;
+            if (!disposed && actionTokens.knowledgeSave === token) knowledgeSaving = false;
         }
     }
 
@@ -694,6 +770,7 @@
         conversationId;
         localPreview = null;
         previewCopied = false;
+        resetConversationTransientState();
     });
 
     $effect(() => {
@@ -738,10 +815,33 @@
             tasksSseController = null;
         };
     });
+
+    let drawerEl = $state<HTMLElement>();
+    const focusableSelector = 'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+    function trapTab(event: KeyboardEvent) {
+        if (!overlay || event.key !== 'Tab' || !drawerEl) return;
+        const items = Array.from(drawerEl.querySelectorAll<HTMLElement>(focusableSelector)).filter(el => el.offsetParent !== null || el === document.activeElement);
+        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const target = trapFocusTarget(items, active && drawerEl.contains(active) ? active : null, event.shiftKey);
+        if (target) { event.preventDefault(); target.focus(); }
+    }
+    $effect(() => {
+        if (!overlay || !drawerEl) return;
+        const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const body = document.body, priorOverflow = body.style.overflow;
+        body.style.overflow = 'hidden';
+        if (!drawerEl.contains(document.activeElement)) drawerEl.focus();
+        return () => {
+            body.style.overflow = priorOverflow;
+            if (previous?.isConnected) previous.focus();
+        };
+    });
 </script>
 
 <svelte:window
     onkeydown={event => {
+        trapTab(event);
+        if (event.defaultPrevented) return;
         if (event.key === 'Escape' && !document.querySelector('dialog:modal')) {
             event.preventDefault();
             if (activePreview) {
@@ -753,11 +853,16 @@
     }}
 />
 
-<div class="inspector-scrim" aria-hidden="true" onclick={onclose}></div>
+<div class="inspector-scrim" class:overlay aria-hidden="true" onclick={onclose}></div>
 
 <aside
     id="conversation-inspector-panel"
+    bind:this={drawerEl}
     class="inspector-drawer"
+    class:overlay
+    tabindex="-1"
+    role={overlay ? 'dialog' : undefined}
+    aria-modal={overlay ? 'true' : undefined}
     style:width={width ? `${width}px` : undefined}
     data-testid="conversation-inspector"
     aria-label={t($locale, 'chatPage.details')}
@@ -886,7 +991,7 @@
                     onclick={() => (activeTab = tab.id)}
                     onkeydown={event => handleTabKeydown(event, idx)}
                 >
-                    {shortTabLabels[tab.id][$locale]}
+                    {t($locale, tab.shortLabelKey)}
                 </button>
             {/each}
         </div>
@@ -907,18 +1012,18 @@
                     <span class="focus-dot" class:live={streaming || activeSubagentTasks.length > 0}></span>
                     <span class="focus-eyebrow">
                         {#if focusedTask}
-                            {$locale === 'zh-Hans' ? '当前专注 · SUBAGENT' : 'FOCUS · SUBAGENT'}
+                            {t($locale, 'chatInspector.focusSubagent')}
                         {:else if activePlanStep}
-                            {$locale === 'zh-Hans' ? '当前专注 · 计划步骤' : 'FOCUS · PLAN STEP'}
+                            {t($locale, 'chatInspector.focusPlanStep')}
                         {:else if goal}
-                            {$locale === 'zh-Hans' ? '当前专注 · 会话目标' : 'FOCUS · GOAL'}
+                            {t($locale, 'chatInspector.focusGoal')}
                         {:else}
-                            {$locale === 'zh-Hans' ? '当前专注 · 主会话' : 'FOCUS · MAIN SESSION'}
+                            {t($locale, 'chatInspector.focusMainSession')}
                         {/if}
                     </span>
                     <span class="status-pill" data-status={currentFocusStatus}>
                         {currentFocusStatus === 'idle'
-                            ? ($locale === 'zh-Hans' ? '待命' : 'Idle')
+                            ? t($locale, 'chatInspector.statusIdle')
                             : localizeTaskStatus(currentFocusStatus, $locale)}
                     </span>
                 </div>
@@ -928,7 +1033,7 @@
                         <span class="focus-agent-pill">@{focusedTask.agent}</span>
                         {#if selectedFocusTaskId}
                             <button type="button" class="link-mini" onclick={() => (selectedFocusTaskId = null)}>
-                                {$locale === 'zh-Hans' ? '自动跟踪' : 'Auto-follow'}
+                                {t($locale, 'chatInspector.autoFollow')}
                             </button>
                         {/if}
                     </div>
@@ -964,13 +1069,14 @@
             <!-- 2. Main Session ↔ Subagent Delegation Tree -->
             <section class="inspector-section" data-testid="inspector-delegation-tree">
                 <div class="section-row">
-                    <h3>{$locale === 'zh-Hans' ? '主会话与委派关系' : 'Main Session & Subagents'}</h3>
+                    <h3>{t($locale, 'chatInspector.delegationTitle')}</h3>
                     {#if displayedTasks.length}
                         <span class="inspector-muted">
                             {activeSubagentTasks.length > 0
-                                ? ($locale === 'zh-Hans'
-                                    ? `${activeSubagentTasks.length} 运行中 · 共 ${displayedTasks.length}`
-                                    : `${activeSubagentTasks.length} active · ${displayedTasks.length}`)
+                                ? t($locale, 'chatInspector.delegationActiveSummary', {
+                                      active: activeSubagentTasks.length,
+                                      total: displayedTasks.length,
+                                  })
                                 : `${displayedTasks.length}`}
                         </span>
                     {/if}
@@ -981,25 +1087,23 @@
                     <div class="main-session-root" class:active={streaming || activeSubagentTasks.length > 0}>
                         <span class="root-monogram" aria-hidden="true">n</span>
                         <div class="root-copy">
-                            <strong>{$locale === 'zh-Hans' ? '主会话 · Nola' : 'Main Session · Nola'}</strong>
+                            <strong>{t($locale, 'chatInspector.mainSessionNola')}</strong>
                             <small class="inspector-muted">
                                 {#if activeSubagentTasks.length > 0}
-                                    {$locale === 'zh-Hans'
-                                        ? `正在协调 ${activeSubagentTasks.length} 个委派任务`
-                                        : `Coordinating ${activeSubagentTasks.length} delegated task(s)`}
+                                    {t($locale, 'chatInspector.coordinatingTasks', { count: activeSubagentTasks.length })}
                                 {:else if streaming}
-                                    {$locale === 'zh-Hans' ? '主助手正在执行回复' : 'Main assistant responding'}
+                                    {t($locale, 'chatInspector.mainResponding')}
                                 {:else}
-                                    {$locale === 'zh-Hans' ? '主控就绪 · 可随时委派专家子任务' : 'Ready · can delegate to saved experts'}
+                                    {t($locale, 'chatInspector.mainReadyHint')}
                                 {/if}
                             </small>
                         </div>
                         <span class="status-pill" data-status={streaming || activeSubagentTasks.length > 0 ? 'running' : 'completed'}>
                             {activeSubagentTasks.length > 0
-                                ? ($locale === 'zh-Hans' ? '协调中' : 'Coordinating')
+                                ? t($locale, 'chatInspector.statusCoordinating')
                                 : streaming
                                   ? localizeTaskStatus('running', $locale)
-                                  : ($locale === 'zh-Hans' ? '就绪' : 'Ready')}
+                                  : t($locale, 'chatInspector.statusReady')}
                         </span>
                     </div>
 
@@ -1040,7 +1144,7 @@
                                                     <span class="focus-agent-pill">@{item.agent}</span>
                                                 {/if}
                                                 <span class="node-edge-tag">
-                                                    {$locale === 'zh-Hans' ? '委派自 主会话' : 'Delegated from Main'}
+                                                    {t($locale, 'chatInspector.delegatedFromMain')}
                                                 </span>
                                             </div>
                                             {#if item.detail}
@@ -2328,6 +2432,23 @@
         display: flex;
         flex-direction: column;
         gap: 6px;
+    }
+    .inspector-scrim.overlay {
+        display: block;
+        position: fixed;
+        inset: 0;
+        z-index: 49;
+        background: rgb(0 0 0 / 0.42);
+    }
+    .inspector-drawer.overlay {
+        position: fixed;
+        inset: 0 0 0 auto;
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        width: min(92vw, 380px) !important;
+        z-index: 50;
+        box-shadow: var(--dialog-shadow);
+        outline: none;
     }
     @media (max-width: 1024px) {
         .inspector-drawer {

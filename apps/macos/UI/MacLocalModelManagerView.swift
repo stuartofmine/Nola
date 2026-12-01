@@ -14,6 +14,17 @@ final class MacLocalModelEditingState: ObservableObject {
     @Published var libraryScrollID: String?
 }
 
+enum MacLocalModelDeletionPolicy {
+    static func shouldStopRuntime(
+        deletingModelID: String,
+        runningModelID: String?,
+        status: MacLocalModelRuntimeStatus
+    ) -> Bool {
+        if runningModelID == deletingModelID { return true }
+        return status.modelID == deletingModelID && (status.isStarting || status.phase == .ready)
+    }
+}
+
 struct MacLocalModelManagerView: View {
     @StateObject private var downloader: ModelDownloader
     @ObservedObject private var preference: MacDefaultChatModelPresentation
@@ -111,10 +122,10 @@ struct MacLocalModelManagerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacLocalModelRuntimeDidChange)) { _ in
             runtimeRefreshID = UUID()
-            if showsHeader { preference.reload() }
+            if showsHeader { preference.scheduleReload() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .macDefaultChatModelDidChange)) { _ in
-            if showsHeader { preference.reload() }
+            if showsHeader { preference.scheduleReload() }
         }
         .sheet(isPresented: $showsAcquisition) {
             MacModelAcquisitionSheet(acquisition: acquisition, source: $hubSource)
@@ -127,14 +138,14 @@ struct MacLocalModelManagerView: View {
             editing.searchText = ""
             showsAcquisition = false
             runtimeRefreshID = UUID()
-            preference.reload()
+            preference.scheduleReload()
         }
         .onAppear {
             downloader.preferredSource = hubSource == "modelscope" ? .modelscope : .huggingface
             Task { installedProfiles = await MacLocalModelProfile.loadInstalledAsync() }
         }
         .onChange(of: hubSource) { _, value in downloader.preferredSource = value == "modelscope" ? .modelscope : .huggingface }
-        .onChange(of: downloader.downloadedModels) { _, _ in preference.reload() }
+        .onChange(of: downloader.downloadedModels) { _, _ in preference.scheduleReload() }
         .sheet(isPresented: Binding(
             get: { parameterRoute != nil },
             set: { if !$0 { parameterRoute = nil } }
@@ -153,9 +164,21 @@ struct MacLocalModelManagerView: View {
             Button(String(localized: "Cancel", table: "ModelCenter"), role: .cancel) { deletionTarget = nil }
             Button(String(localized: "Delete", table: "ModelCenter"), role: .destructive) {
                 guard let model = deletionTarget else { return }
-                do { try downloader.deleteModel(model) }
-                catch { errorMessage = error.localizedDescription }
                 deletionTarget = nil
+                Task {
+                    let mlx = MacMLXOpenAIService.shared
+                    if MacLocalModelDeletionPolicy.shouldStopRuntime(
+                        deletingModelID: model.rawValue,
+                        runningModelID: mlx.runningModelID,
+                        status: mlx.status
+                    ) {
+                        await Task.detached(priority: .userInitiated) {
+                            MacMLXOpenAIService.shared.stop()
+                        }.value
+                    }
+                    do { try downloader.deleteModel(model) }
+                    catch { errorMessage = error.localizedDescription }
+                }
             }
         } message: {
             Text(String(localized: "The downloaded model files will be removed from this Mac.", table: "ModelCenter"))
@@ -174,9 +197,19 @@ struct MacLocalModelManagerView: View {
                         removingID = nil
                         Task { installedProfiles = await MacLocalModelProfile.loadInstalledAsync() }
                         MacLocalModelConfigurationStore.shared.invalidateReadinessCache()
-                        preference.reload()
+                        preference.scheduleReload()
                     }
                     do {
+                        let mlx = MacMLXOpenAIService.shared
+                        if mlx.isRunning(profile) || MacLocalModelDeletionPolicy.shouldStopRuntime(
+                            deletingModelID: profile.id,
+                            runningModelID: mlx.runningModelID,
+                            status: mlx.status
+                        ) {
+                            await Task.detached(priority: .userInitiated) {
+                                MacMLXOpenAIService.shared.stop()
+                            }.value
+                        }
                         try await MacModelAcquisitionClient().remove(profile.id)
                         _ = try preference.store.application.deleteModelProfile(profile.id,
                             deletedAtMs: Int64(Date().timeIntervalSince1970 * 1000))

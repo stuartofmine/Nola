@@ -257,7 +257,7 @@ struct ScheduledActionsView: View {
         }
         guard frequency == "daily" || frequency == "weekly",
               let rawTime = source.scheduledTimeISO,
-              let (hour, minute) = clockTime(from: rawTime) else {
+              let (hour, minute) = Self.clockTime(from: rawTime) else {
             return nil
         }
 
@@ -276,17 +276,51 @@ struct ScheduledActionsView: View {
         )
     }
 
-    private func clockTime(from raw: String) -> (Int, Int)? {
-        let values = raw.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
-        guard values.count >= 2 else { return nil }
-        for index in stride(from: values.count - 2, through: 0, by: -1) {
-            let hour = values[index]
-            let minute = values[index + 1]
-            if (0...23).contains(hour), (0...59).contains(minute) {
-                return (hour, minute)
+    static func clockTime(from raw: String, calendar: Calendar = .current) -> (Int, Int)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = trimmed.replacingOccurrences(of: "：", with: ":")
+
+        if normalized.contains("T") || normalized.contains("t") {
+            let isoWithFraction = ISO8601DateFormatter()
+            isoWithFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let isoStandard = ISO8601DateFormatter()
+            isoStandard.formatOptions = [.withInternetDateTime]
+            if let date = isoWithFraction.date(from: normalized) ?? isoStandard.date(from: normalized) {
+                let hour = calendar.component(.hour, from: date)
+                let minute = calendar.component(.minute, from: date)
+                if (0...23).contains(hour), (0...59).contains(minute) {
+                    return (hour, minute)
+                }
+            }
+            if let tIndex = normalized.firstIndex(where: { $0 == "T" || $0 == "t" }) {
+                let afterT = String(normalized[normalized.index(after: tIndex)...])
+                return parseLeftToRightHourMinute(afterT)
             }
         }
+
+        if let dateTimeMatch = normalized.firstMatch(of: /^\d{4}-\d{2}-\d{2}\s+(.+)$/) {
+            return parseLeftToRightHourMinute(String(dateTimeMatch.1))
+        }
+
+        if let parsed = parseLeftToRightHourMinute(normalized) {
+            return parsed
+        }
+        if let hm = ScheduledTimeParser.parseHourMinute(normalized) {
+            return (hm.hour, hm.minute)
+        }
         return nil
+    }
+
+    private static func parseLeftToRightHourMinute(_ timeText: String) -> (Int, Int)? {
+        guard let match = timeText.firstMatch(of: /^(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?$/) else {
+            return nil
+        }
+        guard let hour = Int(match.1), let minute = Int(match.2),
+              (0...23).contains(hour), (0...59).contains(minute) else {
+            return nil
+        }
+        return (hour, minute)
     }
 
     @MainActor

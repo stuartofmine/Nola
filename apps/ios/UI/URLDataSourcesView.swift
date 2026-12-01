@@ -22,17 +22,49 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct URLDataSourcesView: View {
+    private enum ActiveSheet: Identifiable {
+        case add
+        case edit(URLDataSource)
+
+        var id: String {
+            switch self {
+            case .add: return "add"
+            case .edit(let source): return "edit:\(source.id.uuidString)"
+            }
+        }
+    }
+
+    private enum ActiveAlert: Identifiable {
+        case error(String)
+        case status(AlertState)
+        case confirmDelete(URLDataSource)
+
+        var id: String {
+            switch self {
+            case .error(let message): return "error:\(message)"
+            case .status(let state): return "status:\(state.id.uuidString)"
+            case .confirmDelete(let source): return "delete:\(source.id.uuidString)"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .error: return L10n.alertTitle
+            case .status(let state): return state.title
+            case .confirmDelete: return L10n.urlSourcesDeleteTitle
+            }
+        }
+    }
+
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.scenePhase) private var scenePhase
-    @State private var showingAddSheet = false
-    @State private var editingSource: URLDataSource? = nil
-    @State private var refreshErrorMessage: String? = nil
+    @State private var activeSheet: ActiveSheet? = nil
 
     @State private var runningSourceIds: Set<UUID> = []
-    @State private var alertState: AlertState? = nil
-    @State private var pendingDeleteSource: URLDataSource? = nil
+    @State private var activeAlert: ActiveAlert? = nil
     @State private var refreshNonce: Int = 0
     @State private var runNowFeedback: RunNowFeedback? = nil
+    @State private var lastRunTexts: [UUID: String] = [:]
     
     var body: some View {
         applyAlerts(to: applySheets(to: baseView))
@@ -47,12 +79,15 @@ struct URLDataSourcesView: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        showingAddSheet = true
+                        activeSheet = .add
                     } label: {
                         Image(systemName: "plus")
                     }
                     .disabled(sources.count >= ClientConfig.shared.effectiveURLLimit())
                 }
+            }
+            .task(id: refreshNonce) {
+                await reloadLastRunTexts()
             }
             .onAppear {
                 refreshNonce += 1
@@ -71,76 +106,73 @@ struct URLDataSourcesView: View {
 
     private func applySheets<V: View>(to view: V) -> some View {
         view
-            .sheet(isPresented: $showingAddSheet, onDismiss: {
+            .sheet(item: $activeSheet, onDismiss: {
                 refreshNonce += 1
                 NotificationCenter.default.post(name: .nolaCustomSourcesUpdated, object: nil)
-            }) {
-                AddURLDataSourceSheet(existingSource: nil)
-                    .environmentObject(container)
-            }
-            .sheet(item: $editingSource, onDismiss: {
-                refreshNonce += 1
-                NotificationCenter.default.post(name: .nolaCustomSourcesUpdated, object: nil)
-            }) { source in
-                AddURLDataSourceSheet(existingSource: source)
-                    .environmentObject(container)
+            }) { sheet in
+                switch sheet {
+                case .add:
+                    AddURLDataSourceSheet(existingSource: nil)
+                        .environmentObject(container)
+                case .edit(let source):
+                    AddURLDataSourceSheet(existingSource: source)
+                        .environmentObject(container)
+                }
             }
     }
 
     private func applyAlerts<V: View>(to view: V) -> some View {
         view
-            .alert(L10n.alertTitle, isPresented: Binding(get: { refreshErrorMessage != nil }, set: { if !$0 { refreshErrorMessage = nil } })) {
-                Button(L10n.ok, role: .cancel) {}
-            } message: {
-                Text(refreshErrorMessage ?? "")
-            }
-            .alert(item: $alertState) { state in
-                if state.allowRetry, let sourceId = state.sourceId {
-                    return Alert(
-                        title: Text(state.title),
-                        message: state.message.map(Text.init),
-                        primaryButton: .default(Text(NSLocalizedString("common.retry", value: "Retry", comment: "Retry button"))) {
+            .alert(
+                activeAlert?.title ?? "",
+                isPresented: Binding(
+                    get: { activeAlert != nil },
+                    set: { if !$0 { activeAlert = nil } }
+                ),
+                presenting: activeAlert
+            ) { alert in
+                switch alert {
+                case .error:
+                    Button(L10n.ok, role: .cancel) {}
+                case .status(let state):
+                    if state.allowRetry, let sourceId = state.sourceId {
+                        Button(NSLocalizedString("common.retry", value: "Retry", comment: "Retry button")) {
                             Task { await retryRunNow(sourceId: sourceId) }
-                        },
-                        secondaryButton: .cancel(Text(L10n.cancel))
-                    )
-                }
-
-                if state.allowOpenSettings {
-                    return Alert(
-                        title: Text(state.title),
-                        message: state.message.map(Text.init),
-                        primaryButton: .default(Text(L10n.permissionGoToSettings)) {
+                        }
+                        Button(L10n.cancel, role: .cancel) {}
+                    } else if state.allowOpenSettings {
+                        Button(L10n.permissionGoToSettings) {
                             openSystemSettings()
-                        },
-                        secondaryButton: .cancel(Text(L10n.cancel))
-                    )
-                }
-
-                return Alert(
-                    title: Text(state.title),
-                    message: state.message.map(Text.init),
-                    dismissButton: .default(Text(L10n.ok))
-                )
-            }
-            .alert(L10n.urlSourcesDeleteTitle, isPresented: Binding(get: { pendingDeleteSource != nil }, set: { if !$0 { pendingDeleteSource = nil } })) {
-                Button(L10n.urlSourcesDeleteCancel, role: .cancel) {}
-                Button(L10n.urlSourcesDeleteConfirm, role: .destructive) {
-                    guard let source = pendingDeleteSource else {
-                        pendingDeleteSource = nil
-                        return
+                        }
+                        Button(L10n.cancel, role: .cancel) {}
+                    } else {
+                        Button(L10n.ok, role: .cancel) {}
                     }
-                    pendingDeleteSource = nil
-                    Task { @MainActor in
-                        do {
-                            guard let fetcher = container.urlFetcher else { throw IOSApplicationRuntimeError.applicationUnavailable }
-                            try await fetcher.removeSourceConfirmed(id: source.id, expectedRevision: source.canonicalRevision)
-                            refreshNonce += 1
-                        } catch { refreshErrorMessage = error.localizedDescription }
+                case .confirmDelete(let source):
+                    Button(L10n.urlSourcesDeleteCancel, role: .cancel) {}
+                    Button(L10n.urlSourcesDeleteConfirm, role: .destructive) {
+                        Task { @MainActor in
+                            do {
+                                guard let fetcher = container.urlFetcher else { throw IOSApplicationRuntimeError.applicationUnavailable }
+                                try await fetcher.removeSourceConfirmed(id: source.id, expectedRevision: source.canonicalRevision)
+                                refreshNonce += 1
+                            } catch {
+                                activeAlert = .error(error.localizedDescription)
+                            }
+                        }
                     }
                 }
-            } message: {
-                Text(L10n.urlSourcesDeleteMessage.localized(pendingDeleteSource?.name ?? ""))
+            } message: { alert in
+                switch alert {
+                case .error(let message):
+                    Text(message)
+                case .status(let state):
+                    if let message = state.message {
+                        Text(message)
+                    }
+                case .confirmDelete(let source):
+                    Text(L10n.urlSourcesDeleteMessage.localized(source.name))
+                }
             }
     }
 
@@ -225,10 +257,10 @@ struct URLDataSourcesView: View {
                             source: source,
                             isRunningNow: runningSourceIds.contains(source.id),
                             onToggle: { toggleSource(source) },
-                            onEdit: { editingSource = source },
+                            onEdit: { activeSheet = .edit(source) },
                             onRefresh: { refreshSource(source) },
                             onRunNow: { Task { await runNow(source) } },
-                            onDelete: { pendingDeleteSource = source },
+                            onDelete: { activeAlert = .confirmDelete(source) },
                             scheduleText: scheduleText(for: source),
                             lastRunText: lastRunText(for: source)
                         )
@@ -332,11 +364,25 @@ struct URLDataSourcesView: View {
 
     private func lastRunText(for source: URLDataSource) -> String? {
         guard isScheduled(source) else { return nil }
-        guard let storage = container.localJSONStorage else { return nil }
-        let actionId = source.id.uuidString
-        let runs = (try? storage.getScheduledActionRuns(limit: 200)) ?? []
-        guard let latest = runs.first(where: { $0.actionId == actionId }) else { return nil }
-        return ScheduledActionRunText.statusPresentation(latest.status).title
+        return lastRunTexts[source.id]
+    }
+
+    /// Loads the latest run status per source once (off the main actor) instead of reading disk in `body`.
+    private func reloadLastRunTexts() async {
+        guard let storage = container.localJSONStorage else { lastRunTexts = [:]; return }
+        let runs = await Task.detached(priority: .utility) {
+            (try? storage.getScheduledActionRuns(limit: 200)) ?? []
+        }.value
+        guard !Task.isCancelled else { return }
+        var latestByAction: [String: LocalJSONStorage.ScheduledActionRunRecord] = [:]
+        for run in runs where latestByAction[run.actionId] == nil { latestByAction[run.actionId] = run }
+        var result: [UUID: String] = [:]
+        for (actionId, run) in latestByAction {
+            if let id = UUID(uuidString: actionId) {
+                result[id] = ScheduledActionRunText.statusPresentation(run.status).title
+            }
+        }
+        lastRunTexts = result
     }
 
     private func runNow(_ source: URLDataSource) async {
@@ -553,7 +599,7 @@ struct URLDataSourcesView: View {
             } catch {
                 Logger().log(.error, "URLDataSourcesView", "Refresh failed", metadata: ["error": error.localizedDescription])
                 await MainActor.run {
-                    refreshErrorMessage = error.localizedDescription
+                    activeAlert = .error(error.localizedDescription)
                 }
             }
         }
@@ -733,8 +779,8 @@ struct AddURLDataSourceSheet: View {
     @State private var selectedFormat: URLDataFormat? = nil // User-selected format
     @State private var selectedKind: DataSourceKind
     @State private var detectedFormat: URLDataFormat? // Auto-detected format
-    @State private var showFileImporter = false
-    @State private var showFolderImporter = false
+    @State private var showLocalImporter = false
+    @State private var localImporterKind: DataSourceKind = .file
     @State private var pickedLocalURL: URL? = nil
     @State private var pickedSecurityBookmarkData: Data? = nil
     @State private var isValidating = false
@@ -812,11 +858,8 @@ struct AddURLDataSourceSheet: View {
 
                     if selectedKind == .file || selectedKind == .folder {
                         Button {
-                            if selectedKind == .folder {
-                                showFolderImporter = true
-                            } else {
-                                showFileImporter = true
-                            }
+                            localImporterKind = selectedKind == .folder ? .folder : .file
+                            showLocalImporter = true
                         } label: {
                             Label(
                                 selectedKind == .folder
@@ -1063,18 +1106,11 @@ struct AddURLDataSourceSheet: View {
             }
         }
         .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [.item],
+            isPresented: $showLocalImporter,
+            allowedContentTypes: localImporterKind == .folder ? [.folder] : [.item],
             allowsMultipleSelection: false
         ) { result in
-            importLocalSource(result, kind: .file)
-        }
-        .fileImporter(
-            isPresented: $showFolderImporter,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false
-        ) { result in
-            importLocalSource(result, kind: .folder)
+            importLocalSource(result, kind: localImporterKind)
         }
     }
 

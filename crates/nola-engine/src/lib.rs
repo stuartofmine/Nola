@@ -14,6 +14,7 @@ pub mod loop_runner;
 pub mod middleware;
 pub mod planning;
 pub mod policy;
+pub mod runtime;
 pub mod subagents;
 
 #[cfg(test)]
@@ -43,6 +44,11 @@ pub use planning::{
 pub use policy::{
     is_external_send, is_sensitive_path, load_active_permission_grants, persist_permission_grant,
     DurablePermissionGrant, EffectivePolicy,
+};
+pub use runtime::{
+    ApprovalResolution, CompletedTurnArtifact, ConversationControlState, ConversationPhase,
+    ConversationRuntime, ConversationSnapshot, InteractionHub, LiveTurnSnapshot,
+    PendingInteractionView, ToolCallRecord, ToolCallStatus, RUNTIME_SNAPSHOT_SCHEMA_VERSION,
 };
 pub use subagents::{
     register_subagent_tools, SubagentManager, SubagentObserver, SubagentSpawnOptions,

@@ -76,8 +76,15 @@ nonisolated public struct ModelInfo: Codable, Identifiable, Hashable {
     }
 
     public var resolvedAPIKey: String? {
-        guard isWebBackend, let baseURL else { return apiKey }
-        return ModelSelectionManager.webHostToken(for: baseURL) ?? apiKey
+        isWebBackend ? pairedHostConnection?.token : apiKey
+    }
+
+    var pairedHostConnection: (baseURL: URL, token: String, hostID: String)? {
+        guard isWebBackend, let baseURL, let url = URL(string: baseURL),
+              MobileHostTransportPolicy.allows(url),
+              let hostID = ModelSelectionManager.pairedWebHostIdentity(for: url),
+              let token = ModelSelectionManager.webHostToken(for: baseURL), !token.isEmpty else { return nil }
+        return (url, token, hostID)
     }
 
     public var redactedForPersistence: ModelInfo {
@@ -585,13 +592,10 @@ public final class ModelSelectionManager {
         }
     }
 
-    public static func forgetWebHostIdentity(for baseURL: URL) {
-        deleteWebHostToken(for: baseURL.absoluteString)
-        let key = webHostIdentityKey(baseURL)
-        sessionCredentialLock.lock()
-        sessionWebHostIdentities.removeValue(forKey: key)
-        sessionCredentialLock.unlock()
-        _ = activeKeychain.delete(pairedWebHostIdentityService, key)
+    @discardableResult
+    public static func forgetWebHostIdentity(for baseURL: URL) -> Bool {
+        guard deleteWebHostToken(for: baseURL.absoluteString) else { return false }
+        return removeWebHostIdentity(for: baseURL)
     }
 
     private static func removeWebHostIdentity(for baseURL: URL) -> Bool {
@@ -674,13 +678,14 @@ public final class ModelSelectionManager {
         return saved
     }
 
-    public static func deleteWebHostToken(for baseURL: String) {
+    @discardableResult
+    public static func deleteWebHostToken(for baseURL: String) -> Bool {
         if let url = URL(string: baseURL) { NolaTailcatTransport.unregister(baseURL: url) }
         let account = normalizedWebHostURL(baseURL)
         sessionCredentialLock.lock()
         sessionWebHostTokens.removeValue(forKey: account)
         sessionCredentialLock.unlock()
-        _ = activeKeychain.delete(webHostTokenService, account)
+        return activeKeychain.delete(webHostTokenService, account)
     }
 
     nonisolated static func normalizedWebHostURL(_ raw: String) -> String {

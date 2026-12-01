@@ -29,6 +29,7 @@ struct Desktop {
     theme_preference: Mutex<String>,
     pending_window_state_restore: AtomicBool,
     background_notice_shown: AtomicBool,
+    hide_after_notice: AtomicBool,
 }
 
 impl Desktop {
@@ -43,6 +44,7 @@ impl Desktop {
             theme_preference: Mutex::new("system".into()),
             pending_window_state_restore: AtomicBool::new(background),
             background_notice_shown: AtomicBool::new(false),
+            hide_after_notice: AtomicBool::new(false),
         }
     }
 }
@@ -176,6 +178,26 @@ pub(crate) fn stop_host(app: &AppHandle) {
     }
 }
 
+fn record_startup_failure(handle: &AppHandle, generation: u64, error: String) {
+    let state = handle.state::<Desktop>();
+    if state.generation.load(Ordering::SeqCst) == generation {
+        *lock_unpoisoned(&state.failure) = Some(error);
+        native::set_tray_tooltip(
+            handle,
+            &format!(
+                "{} — {}",
+                native::label("appName"),
+                native::label("failedTitle")
+            ),
+        );
+        if let Some(window) = handle.get_webview_window("main") {
+            if !window.is_visible().unwrap_or(false) {
+                native::show(handle);
+            }
+        }
+    }
+}
+
 pub(crate) fn restart_host(app: &AppHandle) {
     let state = app.state::<Desktop>();
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -200,23 +222,7 @@ pub(crate) fn restart_host(app: &AppHandle) {
             return;
         }
         if let Err(error) = start_host(&handle, startup, generation) {
-            let state = handle.state::<Desktop>();
-            if state.generation.load(Ordering::SeqCst) == generation {
-                *lock_unpoisoned(&state.failure) = Some(error);
-                native::set_tray_tooltip(
-                    &handle,
-                    &format!(
-                        "{} — {}",
-                        native::label("appName"),
-                        native::label("failedTitle")
-                    ),
-                );
-                if let Some(window) = handle.get_webview_window("main") {
-                    if !window.is_visible().unwrap_or(false) {
-                        native::show(&handle);
-                    }
-                }
-            }
+            record_startup_failure(&handle, generation, error);
         }
     });
 }
@@ -273,14 +279,31 @@ enum NewWindowAction {
     Ignore,
 }
 
-fn classify_new_window(url: &Url, allowed_origin: Option<&url::Origin>) -> NewWindowAction {
-    if local_page(url) || allowed_origin == Some(&url.origin()) {
-        return NewWindowAction::NavigateInApp;
-    }
-    if matches!(url.scheme(), "https" | "http")
+fn is_host_api_asset_path(path: &str) -> bool {
+    path == "/api" || path.starts_with("/api/")
+}
+
+fn is_safe_external_http_url(url: &Url) -> bool {
+    matches!(url.scheme(), "https" | "http")
         && url.username().is_empty()
         && url.password().is_none()
-    {
+}
+
+fn classify_new_window(url: &Url, allowed_origin: Option<&url::Origin>) -> NewWindowAction {
+    if local_page(url) {
+        return NewWindowAction::NavigateInApp;
+    }
+    if allowed_origin == Some(&url.origin()) {
+        if is_host_api_asset_path(url.path()) {
+            return if is_safe_external_http_url(url) {
+                NewWindowAction::OpenExternal
+            } else {
+                NewWindowAction::Ignore
+            };
+        }
+        return NewWindowAction::NavigateInApp;
+    }
+    if is_safe_external_http_url(url) {
         return NewWindowAction::OpenExternal;
     }
     NewWindowAction::Ignore
@@ -426,6 +449,7 @@ fn main() {
             native::login_item,
             native::set_login_item,
             native::set_theme,
+            native::set_locale,
             native::open_logs_folder
         ])
         .setup(move |app| {
@@ -530,26 +554,31 @@ fn main() {
             let startup = startup_url_for_generation(generation);
             thread::spawn(move || {
                 if let Err(error) = start_host(&handle, startup, generation) {
-                    let state = handle.state::<Desktop>();
-                    if state.generation.load(Ordering::SeqCst) == generation {
-                        *lock_unpoisoned(&state.failure) = Some(error);
-                        native::set_tray_tooltip(
-                            &handle,
-                            &format!(
-                                "{} — {}",
-                                native::label("appName"),
-                                native::label("failedTitle")
-                            ),
-                        );
-                    }
+                    record_startup_failure(&handle, generation, error);
                 }
             });
             let event_window = window.clone();
             window.on_window_event(move |event| match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    let _ = event_window.hide();
-                    native::notify_background_hidden_once(event_window.app_handle());
+                    if native::notify_background_hidden_once(event_window.app_handle()) {
+                        // First hide: keep the window up briefly so the user sees where Nola went
+                        // (Win11 folds the tray icon, so a tooltip alone is invisible).
+                        let _ = event_window.eval(&native::background_notice_dispatch_script(None));
+                        event_window.state::<Desktop>().hide_after_notice.store(true, Ordering::SeqCst);
+                        let delayed = event_window.clone();
+                        thread::spawn(move || {
+                            thread::sleep(std::time::Duration::from_millis(2500));
+                            let window = delayed.clone();
+                            let _ = delayed.run_on_main_thread(move || {
+                                if window.state::<Desktop>().hide_after_notice.swap(false, Ordering::SeqCst) {
+                                    let _ = window.hide();
+                                }
+                            });
+                        });
+                    } else {
+                        let _ = event_window.hide();
+                    }
                 }
                 tauri::WindowEvent::ThemeChanged(theme) => {
                     let follow_system =
@@ -651,6 +680,13 @@ mod tests {
     fn classify_new_window_keeps_same_origin_and_local_in_app() {
         let host_origin = Url::parse("http://127.0.0.1:28421").unwrap().origin();
         let same_origin = Url::parse("http://127.0.0.1:28421/settings").unwrap();
+        let same_origin_chat = Url::parse("http://127.0.0.1:28421/chat?conversation=c1").unwrap();
+        let same_origin_api_pdf =
+            Url::parse("http://127.0.0.1:28421/api/chat/conversations/c1/resources/r1").unwrap();
+        let same_origin_api_root = Url::parse("http://127.0.0.1:28421/api").unwrap();
+        let credentialed_same_origin_api =
+            Url::parse("http://user:pass@127.0.0.1:28421/api/chat/conversations/c1/resources/r1")
+                .unwrap();
         let external = Url::parse("https://example.com/docs").unwrap();
         let credentialed = Url::parse("https://user:pass@example.com/docs").unwrap();
         let file_url = Url::parse("file:///C:/Windows/win.ini").unwrap();
@@ -658,6 +694,22 @@ mod tests {
         assert_eq!(
             classify_new_window(&same_origin, Some(&host_origin)),
             NewWindowAction::NavigateInApp
+        );
+        assert_eq!(
+            classify_new_window(&same_origin_chat, Some(&host_origin)),
+            NewWindowAction::NavigateInApp
+        );
+        assert_eq!(
+            classify_new_window(&same_origin_api_pdf, Some(&host_origin)),
+            NewWindowAction::OpenExternal
+        );
+        assert_eq!(
+            classify_new_window(&same_origin_api_root, Some(&host_origin)),
+            NewWindowAction::OpenExternal
+        );
+        assert_eq!(
+            classify_new_window(&credentialed_same_origin_api, Some(&host_origin)),
+            NewWindowAction::Ignore
         );
         assert_eq!(
             classify_new_window(&startup_url(), Some(&host_origin)),

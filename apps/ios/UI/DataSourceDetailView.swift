@@ -45,15 +45,33 @@ struct DataSourceDetailView: View {
     let sourceType: DataSourceType
     @Environment(\.dismiss) var dismiss
     
+    private enum DetailAlert: Identifiable {
+        case permission
+        case error(String)
+
+        var id: String {
+            switch self {
+            case .permission: return "permission"
+            case .error(let message): return "error:\(message)"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .permission: return L10n.dataSourceDetailPermissionAlertTitle
+            case .error: return L10n.dataSourceDetailErrorAlertTitle
+            }
+        }
+    }
+
     @State private var isEnabled = false
     @State private var permissionStatus: AuthorizationStatus = .notDetermined
     @State private var isCheckingPermission = false
-    @State private var showPermissionAlert = false
+    @State private var activeAlert: DetailAlert?
     @State private var eventCount: Int = 0
     @State private var lastFetchTime: Date?
     @State private var isRefreshing = false
     @State private var errorMessage: String?
-    @State private var showError = false
     @State private var policySaveError: String?
     @State private var accessPolicy: URLDataSourceAccessPolicy = .conversationOptIn
     @StateObject private var healthDashboard = HealthDashboardStore.shared
@@ -207,24 +225,36 @@ struct DataSourceDetailView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaHealthDataDidChange)) { _ in
-            guard sourceType == .health else { return }
+            guard sourceType == .health, isEnabled else { return }
             Task { await fetchHealthDashboard() }
         }
         .refreshable {
             await refreshData()
         }
-        .alert(Text(L10n.dataSourceDetailPermissionAlertTitle), isPresented: $showPermissionAlert) {
-            Button(L10n.cancel, role: .cancel) {}
-            Button(L10n.permissionGoToSettings) {
-                openSettings()
+        .alert(
+            activeAlert?.title ?? "",
+            isPresented: Binding(
+                get: { activeAlert != nil },
+                set: { if !$0 { activeAlert = nil } }
+            ),
+            presenting: activeAlert
+        ) { alert in
+            switch alert {
+            case .permission:
+                Button(L10n.cancel, role: .cancel) {}
+                Button(L10n.permissionGoToSettings) {
+                    openSettings()
+                }
+            case .error:
+                Button(L10n.ok, role: .cancel) {}
             }
-        } message: {
-            Text(L10n.format("data_source_detail.permission_alert.message_format", sourceType.displayName))
-        }
-        .alert(Text(L10n.dataSourceDetailErrorAlertTitle), isPresented: $showError) {
-            Button(L10n.ok, role: .cancel) {}
-        } message: {
-            Text(errorMessage ?? L10n.dataSourceDetailUnknownError)
+        } message: { alert in
+            switch alert {
+            case .permission:
+                Text(L10n.format("data_source_detail.permission_alert.message_format", sourceType.displayName))
+            case .error(let message):
+                Text(message)
+            }
         }
     }
 
@@ -355,11 +385,11 @@ struct DataSourceDetailView: View {
             isEnabled = true // Other source types are enabled by default
         }
         
-        // HealthKit read authorization is opaque. Direct reads are the source
-        // of truth and must not be blocked by a synthetic permission state.
-        if sourceType == .health, permissionStatus != .unavailable {
+        // HealthKit read authorization is opaque. Only fetch passively when the
+        // user has enabled Health so viewing a disabled source never re-enables it.
+        if sourceType == .health, isEnabled, permissionStatus != .unavailable {
             await fetchHealthDashboard()
-        } else if permissionStatus == .authorized {
+        } else if sourceType != .health, permissionStatus == .authorized {
             await fetchEventCount()
         }
         
@@ -449,12 +479,12 @@ struct DataSourceDetailView: View {
                     await fetchEventCount()
                 }
             } else if permissionStatus == .denied {
-                showPermissionAlert = true
+                activeAlert = .permission
             }
             
         } catch {
             errorMessage = error.localizedDescription
-            showError = true
+            activeAlert = .error(error.localizedDescription)
         }
         
         isCheckingPermission = false
@@ -521,8 +551,6 @@ struct DataSourceDetailView: View {
         errorMessage = healthDashboard.errorMessage
         if healthDashboard.snapshot != nil, healthDashboard.errorMessage == nil {
             permissionStatus = .authorized
-            isEnabled = true
-            container.healthDataSourceEnabled = true
         }
     }
     

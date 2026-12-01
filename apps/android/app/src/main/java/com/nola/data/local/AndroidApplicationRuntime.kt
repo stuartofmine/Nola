@@ -33,6 +33,12 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class AndroidConversationAccess(
+    val blockedGroups: Set<String> = emptySet(),
+    val blockedTools: Set<String> = emptySet(),
+    val blockedContextKinds: Set<String> = emptySet(),
+)
+
 /** Thin Android adapter for the canonical Application command boundary. */
 @Singleton
 class AndroidApplicationRuntime(
@@ -155,6 +161,45 @@ class AndroidApplicationRuntime(
     fun executeQuery(command: JsonObject): JsonElement = synchronized(lock) {
         require(ApplicationCommandEffect.isObservation(command)) { "Command is not an explicitly classified query" }
         terminalResult(transmitEnvelope(transportEnvelope(command), readOnly = true))
+    }
+
+    fun conversationAccess(conversationId: String, group: String? = null, allowed: Boolean = false): AndroidConversationAccess {
+        val reply = execute(buildJsonObject {
+            put("type", if (group == null) "get_conversation_access" else "set_conversation_access")
+            put("conversation_id", conversationId)
+            if (group != null) { put("group", group); put("allowed", allowed) }
+        }).jsonObject
+        check(reply.getValue("conversation_id").jsonPrimitive.content == conversationId)
+        fun names(field: String) = reply.getValue(field).jsonArray.mapTo(mutableSetOf()) { it.jsonPrimitive.content }
+        return AndroidConversationAccess(names("blocked"), names("blocked_tools"), names("blocked_context_kinds"))
+    }
+
+    fun conversationRuntimeSnapshot(conversationId: String): ConversationRuntimeSnapshot {
+        val reply = execute(buildJsonObject {
+            put("type", "conversation_runtime_snapshot")
+            put("conversation_id", conversationId)
+        })
+        return ConversationRuntimeSnapshotDecoder.decode(conversationId, reply)
+    }
+
+    fun patchConversationControlState(
+        conversationId: String,
+        patch: ConversationControlPatch,
+    ): ConversationRuntimeSnapshot {
+        val reply = execute(buildJsonObject {
+            put("type", "conversation_control_patch")
+            put("conversation_id", conversationId)
+            put("patch", patch.toJsonObject())
+        })
+        return ConversationRuntimeSnapshotDecoder.decode(conversationId, reply)
+    }
+
+    fun allowedSystemSources(conversationId: String): Set<String> {
+        val reply = executeQuery(buildJsonObject {
+            put("type", "get_conversation_system_sources"); put("conversation_id", conversationId)
+        }).jsonObject
+        require(reply.getValue("conversation_id").jsonPrimitive.content == conversationId)
+        return reply.getValue("allowed").jsonArray.mapTo(mutableSetOf()) { it.jsonPrimitive.content }
     }
 
     /** Lean v2 Application queries & mutations routed directly to Rust v2 `daemon::dispatch_command`. */
@@ -673,7 +718,7 @@ class AndroidApplicationRuntime(
     fun saveDataSource(source: CustomDataSourceConfig) = dataSources.save(source)
     suspend fun refreshDataSource(source: CustomDataSourceConfig, read: suspend () -> CustomDataSourceConfig): CustomDataSourceConfig =
         dataSources.refresh(source, read)
-    fun listDataSources(): List<CustomDataSourceConfig> = dataSources.list()
+    fun listDataSources(contentIds: Set<String>? = null): List<CustomDataSourceConfig> = dataSources.list(contentIds)
     fun deleteDataSource(id: String) = dataSources.delete(id)
     fun setDataSourceEnabled(id: String, enabled: Boolean) = dataSources.setEnabled(id, enabled)
 

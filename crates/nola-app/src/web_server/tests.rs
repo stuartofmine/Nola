@@ -208,18 +208,20 @@ fn data_url_image_attachment_decodes_to_media_attachment() {
 #[test]
 fn session_scoped_permission_grant_is_narrowly_scoped() {
     let pending = PendingInteractions::default();
-    let (tx, _rx) = mpsc::channel();
-    pending.approvals.lock().unwrap().insert(
+    let _rx = pending.register_approval(
         "req-1".into(),
-        PendingApprovalEntry {
-            conversation_id: "conv-a".into(),
-            tool_name: "write_file".into(),
-            target_key: "path:src/main.rs".into(),
-            reason: "confirm write".into(),
-            arguments: json!({"path": "src/main.rs"}),
-            tx,
-        },
+        "conv-a".into(),
+        "write_file".into(),
+        "path:src/main.rs".into(),
+        "confirm write".into(),
+        json!({"path": "src/main.rs"}),
+        now_ms() + 120_000,
     );
+    let approvals = pending.pending_permissions_list("conv-a", "run-a", "host-a", "client-a");
+    assert_eq!(approvals[0]["id"], "req-1");
+    assert_eq!(approvals[0]["canonical_run_id"], "run-a");
+    assert!((1..=120).contains(&(approvals[0]["expires_at"].as_i64().unwrap() - now_ms() / 1000)));
+    assert_eq!(approvals[0]["supports_intervention"], false);
     assert!(pending.conversation_needs_response("conv-a"));
     assert!(!pending.conversation_needs_response("conv-b"));
     assert!(!pending.resolve_approval("conv-b", "req-1", true, "session"));
@@ -232,6 +234,53 @@ fn session_scoped_permission_grant_is_narrowly_scoped() {
 }
 
 #[test]
+fn pending_interactions_fifo_and_runtime_snapshot_unblock_on_cancel() {
+    let pending = PendingInteractions::default();
+    let cancel = Arc::new(AtomicBool::new(false));
+    pending.runtime.begin_turn(
+        "conv-fifo",
+        "run-1".into(),
+        "gpt-5".into(),
+        Arc::clone(&cancel),
+    );
+    // Register two approvals with out-of-alphabetical IDs to verify FIFO order (not BTreeMap order).
+    let rx_first = pending.register_approval(
+        "zzz-first".into(),
+        "conv-fifo".into(),
+        "bash".into(),
+        "cmd:ls".into(),
+        "first".into(),
+        json!({"command": "ls"}),
+        now_ms() + 60_000,
+    );
+    let rx_second = pending.register_approval(
+        "aaa-second".into(),
+        "conv-fifo".into(),
+        "bash".into(),
+        "cmd:pwd".into(),
+        "second".into(),
+        json!({"command": "pwd"}),
+        now_ms() + 60_000,
+    );
+    let list = pending.pending_permissions_list("conv-fifo", "run-1", "host-1", "client-1");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["id"], "zzz-first");
+    assert_eq!(list[1]["id"], "aaa-second");
+
+    // Snapshot reflects WaitingInteraction phase and FIFO queue.
+    let snap = pending.runtime.snapshot("conv-fifo");
+    assert_eq!(snap.phase, nola_engine::ConversationPhase::WaitingInteraction);
+    assert_eq!(snap.pending_interactions.len(), 2);
+
+    // Requesting cancel atomically sets the cancel flag and unblocks both waiters.
+    assert!(pending.runtime.request_cancel("conv-fifo"));
+    assert!(cancel.load(Ordering::SeqCst));
+    assert_eq!(rx_first.try_recv(), Ok(false));
+    assert_eq!(rx_second.try_recv(), Ok(false));
+    assert!(!pending.conversation_needs_response("conv-fifo"));
+}
+
+#[test]
 fn sec3_ssrf_and_origin_guard_block_metadata_and_cross_origin_keys() {
     assert!(validate_probe_url_ssrf("http://169.254.169.254/latest/meta-data/").is_err());
     assert!(validate_probe_url_ssrf("http://10.0.0.1:8080/v1/models").is_err());
@@ -241,9 +290,18 @@ fn sec3_ssrf_and_origin_guard_block_metadata_and_cross_origin_keys() {
     assert!(validate_probe_url_ssrf("http://localhost:8080/v1/models").is_ok());
     assert!(validate_probe_url_ssrf("http://[::1]:8080/v1/models").is_ok());
 
-    assert!(same_origin_url("https://api.example.com/v1", "https://api.example.com:443/v2"));
-    assert!(!same_origin_url("https://api.example.com/v1", "https://evil.example.com/v1"));
-    assert!(!same_origin_url("http://127.0.0.1:8080/v1", "http://127.0.0.1:9090/v1"));
+    assert!(same_origin_url(
+        "https://api.example.com/v1",
+        "https://api.example.com:443/v2"
+    ));
+    assert!(!same_origin_url(
+        "https://api.example.com/v1",
+        "https://evil.example.com/v1"
+    ));
+    assert!(!same_origin_url(
+        "http://127.0.0.1:8080/v1",
+        "http://127.0.0.1:9090/v1"
+    ));
 
     let store = Store::open_in_memory().unwrap();
     let res = run_real_model_connection_probe(
@@ -256,8 +314,12 @@ fn sec3_ssrf_and_origin_guard_block_metadata_and_cross_origin_keys() {
 
 #[test]
 fn sec7_sensitive_paths_redaction_module_allowlist_and_channel_vault() {
-    assert!(is_sensitive_local_path(Path::new("/home/alice/.ssh/id_rsa")));
-    assert!(is_sensitive_local_path(Path::new("/home/alice/.nola/vault.json.key")));
+    assert!(is_sensitive_local_path(Path::new(
+        "/home/alice/.ssh/id_rsa"
+    )));
+    assert!(is_sensitive_local_path(Path::new(
+        "/home/alice/.nola/vault.json.key"
+    )));
     assert!(is_sensitive_local_path(Path::new("/workspace/.env")));
     assert!(is_sensitive_local_path(Path::new("/workspace/cert.pem")));
     assert!(!is_sensitive_local_path(Path::new("/workspace/README.md")));
@@ -291,7 +353,10 @@ fn sec7_sensitive_paths_redaction_module_allowlist_and_channel_vault() {
     );
     assert!(norm.get("webhook_secret").is_none());
     assert_eq!(norm["has_webhook_secret"], true);
-    assert_eq!(resolve_channel_webhook_secret(&store, &norm), "whsec-very-secret");
+    assert_eq!(
+        resolve_channel_webhook_secret(&store, &norm),
+        "whsec-very-secret"
+    );
 
     // Non-NOLA_WEBHOOK_ env var must NEVER be read as webhook secret!
     let ref_only = json!({
@@ -323,11 +388,26 @@ fn mobile_crypto_fails_closed_and_url_matches_host_handles_default_ports() {
     let dec = decrypt_mobile_json_envelope(&parsed, "tok").unwrap();
     assert_eq!(dec["text"], "hi");
 
-    assert_eq!(url_matches_host("https://example.com:443", "example.com"), Ok(true));
-    assert_eq!(url_matches_host("http://127.0.0.1:80", "127.0.0.1"), Ok(true));
-    assert_eq!(url_matches_host("http://127.0.0.1:5001", "127.0.0.1:5001"), Ok(true));
-    assert_eq!(url_matches_host("http://127.0.0.1:5002", "127.0.0.1:5001"), Ok(false));
-    assert_eq!(url_matches_host("http://[::1]:5001", "[::1]:5001"), Ok(true));
+    assert_eq!(
+        url_matches_host("https://example.com:443", "example.com"),
+        Ok(true)
+    );
+    assert_eq!(
+        url_matches_host("http://127.0.0.1:80", "127.0.0.1"),
+        Ok(true)
+    );
+    assert_eq!(
+        url_matches_host("http://127.0.0.1:5001", "127.0.0.1:5001"),
+        Ok(true)
+    );
+    assert_eq!(
+        url_matches_host("http://127.0.0.1:5002", "127.0.0.1:5001"),
+        Ok(false)
+    );
+    assert_eq!(
+        url_matches_host("http://[::1]:5001", "[::1]:5001"),
+        Ok(true)
+    );
 }
 
 #[test]
@@ -342,7 +422,11 @@ fn channel_reader_drop_cancels_on_disconnect_only() {
 
     let (_paired_tx, paired_rx) = mpsc::channel();
     let paired_cancel = Arc::new(AtomicBool::new(false));
-    drop(ChannelReader::for_chat(paired_rx, Arc::clone(&paired_cancel), true));
+    drop(ChannelReader::for_chat(
+        paired_rx,
+        Arc::clone(&paired_cancel),
+        true,
+    ));
     assert!(!paired_cancel.load(Ordering::SeqCst));
 
     // Draining to EOF keeps cancel = false
@@ -440,7 +524,10 @@ fn model_selection_handles_uuid_and_colons_and_mcp_array_command_and_loopback_bi
 
     // Context blocks wire custom_system_prompt, goal, knowledge, and data sources (defaultEnabled + enabled, excluding blocked)
     store
-        .set_kv("conv_goal:c1", &json!({"title": "Ship v2", "description": "Zero warnings"}))
+        .set_kv(
+            "conv_goal:c1",
+            &json!({"title": "Ship v2", "description": "Zero warnings"}),
+        )
         .unwrap();
     store
         .set_kv(
@@ -467,14 +554,26 @@ fn model_selection_handles_uuid_and_colons_and_mcp_array_command_and_loopback_bi
         &suite,
         "c1",
         &json!({"custom_system_prompt": "Always be concise.", "enable_local_dev_tools": false}),
+        true,
     );
-    let joined: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+    let joined: String = blocks
+        .iter()
+        .map(|b| b.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(joined.contains("Always be concise."));
     assert!(joined.contains("Local development tools"));
     assert!(joined.contains("Ship v2"));
     assert!(joined.contains("Use Rust"));
     assert!(joined.contains("Default Docs"));
     assert!(!joined.contains("Blocked Secret"));
+    // Mixed native and Host bindings must never override a restriction from either layer.
+    store.set_kv("conv_data_sources:c1", &json!({"enabled":["ds-def","ds-blk"]})).unwrap();
+    store.set_kv("ds_override:c1:ds-def", &json!("disabled")).unwrap();
+    assert!(!collect_conversation_context_blocks(&store,&suite,"c1",&json!({}),true).iter().any(|b|b.conversation_source_id().is_some()));
+    store.set_kv("ds_override:c1:ds-def", &json!("enabled")).unwrap();
+    store.set_kv("conversation_access:c1", &json!(["files"])).unwrap();
+    assert!(!collect_conversation_context_blocks(&store,&suite,"c1",&json!({}),true).iter().any(|b|b.conversation_source_id().is_some()));
 }
 
 #[test]
@@ -495,7 +594,9 @@ fn data_source_probe_and_normalize_produces_valid_contract_for_created_and_liste
     let (ok, _probe) = probe_and_attach_data_source_validation(&suite, "ds-valid-1", &mut created);
     assert!(ok);
     let created = normalize_data_source_record(&created);
-    suite.upsert_record("data_source", "ds-valid-1", &created).unwrap();
+    suite
+        .upsert_record("data_source", "ds-valid-1", &created)
+        .unwrap();
 
     // Simulate a raw legacy record in SQLite without accessPolicy or name
     suite
@@ -523,16 +624,28 @@ fn data_source_probe_and_normalize_produces_valid_contract_for_created_and_liste
         }
         if let Some(vc) = ds.get("validationContract").and_then(|v| v.as_object()) {
             assert_eq!(vc["sourceId"], ds["id"]);
-            for ckey in ["readerDescription", "redactedSample", "validationState", "validatedAt"] {
+            for ckey in [
+                "readerDescription",
+                "redactedSample",
+                "validationState",
+                "validatedAt",
+            ] {
                 assert!(vc.get(ckey).and_then(|v| v.as_str()).is_some());
             }
-            assert!(vc["schemaFields"].as_array().unwrap().iter().all(|v| v.is_string()));
+            assert!(vc["schemaFields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v.is_string()));
             assert!(vc["recordCount"].as_u64().is_some());
             assert!(vc["maximumAgeMinutes"].as_i64().unwrap() >= 1);
         }
     }
     let valid_ds = listed.iter().find(|d| d["id"] == "ds-valid-1").unwrap();
-    assert_eq!(valid_ds["validationContract"]["validationState"], "verified");
+    assert_eq!(
+        valid_ds["validationContract"]["validationState"],
+        "verified"
+    );
     assert!(valid_ds.get("lastError").is_none());
 }
 
@@ -547,23 +660,39 @@ fn paired_read_post_classification_and_epoch_wrapping() {
     // Normal Web POST /api/chat/conversations with {} or {title} MUST create
     assert!(!is_conversations_list_read_post(&json!({})));
     assert!(!is_conversations_list_read_post(&json!({"title": "Hello"})));
-    assert!(!is_conversations_list_read_post(&json!({"expected_host_id": "h1", "title": "Named"})));
-    assert!(!is_conversations_list_read_post(&json!({"expected_host_id": "h1", "operation": "create"})));
+    assert!(!is_conversations_list_read_post(
+        &json!({"expected_host_id": "h1", "title": "Named"})
+    ));
+    assert!(!is_conversations_list_read_post(
+        &json!({"expected_host_id": "h1", "operation": "create"})
+    ));
 
     // Paired read or query POST /api/chat/conversations MUST NOT create
-    assert!(is_conversations_list_read_post(&json!({"expected_host_id": "h1"})));
-    assert!(is_conversations_list_read_post(&json!({"expected_host_id": "h1", "limit": 20})));
-    assert!(is_conversations_list_read_post(&json!({"operation": "list"})));
+    assert!(is_conversations_list_read_post(
+        &json!({"expected_host_id": "h1"})
+    ));
+    assert!(is_conversations_list_read_post(
+        &json!({"expected_host_id": "h1", "limit": 20})
+    ));
+    assert!(is_conversations_list_read_post(
+        &json!({"operation": "list"})
+    ));
     assert!(is_conversations_list_read_post(&json!({"journal": true})));
     assert!(is_conversations_list_read_post(&json!({"after_seq": 10})));
 
     // POST /api/chat/conversations/:id/messages read vs turn
     assert!(is_messages_read_post(&json!({"expected_host_id": "h1"})));
-    assert!(is_messages_read_post(&json!({"expected_host_id": "h1", "content": ""})));
+    assert!(is_messages_read_post(
+        &json!({"expected_host_id": "h1", "content": ""})
+    ));
     assert!(is_messages_read_post(&json!({"operation": "read"})));
     assert!(!is_messages_read_post(&json!({"content": "hi"})));
-    assert!(!is_messages_read_post(&json!({"expected_host_id": "h1", "content": "hi"})));
-    assert!(!is_messages_read_post(&json!({"parts": [{"type": "text", "text": "hi"}]})));
+    assert!(!is_messages_read_post(
+        &json!({"expected_host_id": "h1", "content": "hi"})
+    ));
+    assert!(!is_messages_read_post(
+        &json!({"parts": [{"type": "text", "text": "hi"}]})
+    ));
 
     // wrap_paired_result includes source_host_id and source_store_epoch
     let wrapped = wrap_paired_result(
@@ -604,7 +733,10 @@ fn memory_revise_deduplication_and_resources_and_worker_default() {
     store.upsert_memory(&old_item).unwrap();
     store.upsert_memory(&new_item).unwrap();
     store
-        .set_kv(&memory_meta_key("mem-new"), &json!({"supersedes": ["mem-old"]}))
+        .set_kv(
+            &memory_meta_key("mem-new"),
+            &json!({"supersedes": ["mem-old"]}),
+        )
         .unwrap();
 
     let raw = store.search_memory("", None, 100).unwrap();
@@ -976,7 +1108,10 @@ fn build_minimal_pdf(text: &str) -> Vec<u8> {
         pdf.push_str(obj);
     }
     let xref_pos = pdf.len();
-    pdf.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1));
+    pdf.push_str(&format!(
+        "xref\n0 {}\n0000000000 65535 f \n",
+        objs.len() + 1
+    ));
     for off in offsets {
         pdf.push_str(&format!("{off:010} 00000 n \n"));
     }
@@ -1014,7 +1149,9 @@ fn documents_search_queries_indexed_doc_chunks_and_goal_plan_recall_oauth_work_e
         usage_count: 0,
         updated_at_ms: now_ms(),
     };
-    suite.upsert_record("data_source", "ds-arch", &ds_rec).unwrap();
+    suite
+        .upsert_record("data_source", "ds-arch", &ds_rec)
+        .unwrap();
     let indexed = index_data_source(&store, "ds-arch").unwrap();
     assert!(indexed >= 1);
 
@@ -1117,7 +1254,10 @@ fn documents_search_queries_indexed_doc_chunks_and_goal_plan_recall_oauth_work_e
     assert_eq!(adm["receipt"]["operation"]["state"], "ready");
     assert!(adm["receipt"]["operation"]["scenario"].is_string());
     assert!(adm["receipt"]["operation"]["configuration"]["input_digest"].is_string());
-    assert_eq!(adm["receipt"]["operation"]["configuration"]["max_attempts"], 1);
+    assert_eq!(
+        adm["receipt"]["operation"]["configuration"]["max_attempts"],
+        1
+    );
     let (s3, insp) = handle_auxiliary_dispatch(
         &store,
         &suite,
@@ -1191,8 +1331,14 @@ fn second_pass_security_and_cross_client_contracts_hold() {
     ));
 
     // 1. Handoff target rejects control chars, whitespace, non-ASCII
-    assert_eq!(safe_handoff_target("/settings?tab=models"), "/settings?tab=models");
-    assert_eq!(safe_handoff_target("/settings\r\nSet-Cookie: evil=1"), "/settings");
+    assert_eq!(
+        safe_handoff_target("/settings?tab=models"),
+        "/settings?tab=models"
+    );
+    assert_eq!(
+        safe_handoff_target("/settings\r\nSet-Cookie: evil=1"),
+        "/settings"
+    );
     assert_eq!(safe_handoff_target("/settings with space"), "/settings");
     assert_eq!(safe_handoff_target("/settings/中文"), "/settings");
 
@@ -1210,9 +1356,13 @@ fn second_pass_security_and_cross_client_contracts_hold() {
     let confined = confined_local_model_dest_path(Some("/etc/cron.d/pwned.gguf"), "fallback");
     assert!(confined.starts_with(managed_local_models_dir()));
     assert_eq!(confined.file_name().unwrap(), "pwned.gguf");
-    let ms_url = build_local_model_download_url("modelscope", "Qwen/Qwen3-8B-GGUF", Some("q4.gguf")).unwrap();
+    let ms_url =
+        build_local_model_download_url("modelscope", "Qwen/Qwen3-8B-GGUF", Some("q4.gguf"))
+            .unwrap();
     assert!(ms_url.contains("modelscope.cn/models/Qwen/Qwen3-8B-GGUF/resolve/master/q4.gguf"));
-    let vllm_cands = build_vllm_recommend_candidates(&json!({"memoryBytes": 32_000_000_000u64, "unifiedMemory": true}));
+    let vllm_cands = build_vllm_recommend_candidates(
+        &json!({"memoryBytes": 32_000_000_000u64, "unifiedMemory": true}),
+    );
     assert!(!vllm_cands.is_empty());
     assert_eq!(vllm_cands[0]["plan"]["engine"], "vllm");
 
@@ -1243,7 +1393,10 @@ fn second_pass_security_and_cross_client_contracts_hold() {
     assert_eq!(oc_st, 200);
     assert_eq!(oc_auth["state"], "pending");
     let full_state = oc_auth["oauth_state"].as_str().unwrap().to_string();
-    assert_eq!(full_state, flows.lock().unwrap().get("oc-req-1").unwrap().csrf_state);
+    assert_eq!(
+        full_state,
+        flows.lock().unwrap().get("oc-req-1").unwrap().csrf_state
+    );
     // Prefix state MUST be rejected even when request_id matches!
     let (prefix_st, _) = handle_source_oauth_route(
         &store,
@@ -1334,24 +1487,30 @@ fn second_pass_security_and_cross_client_contracts_hold() {
     assert_eq!(frame["nonce"], "deadbeef");
     assert_eq!(frame["session_id"], "conv-1");
     assert!(frame["trace"].is_object());
-    assert!(device_tool_callback_is_ok(&json!({"output": "ok", "error": false})));
-    assert!(device_tool_callback_is_ok(&json!({"output": "ok", "error": null})));
+    assert!(device_tool_callback_is_ok(
+        &json!({"output": "ok", "error": false})
+    ));
+    assert!(device_tool_callback_is_ok(
+        &json!({"output": "ok", "error": null})
+    ));
     assert!(!device_tool_callback_is_ok(&json!({"error": true})));
     assert!(!device_tool_callback_is_ok(&json!({"error": "boom"})));
 
     // 8. iOS permission resolution parsing
     assert_eq!(
         parse_permission_resolution(&json!({"resolution": {"decision": "allow_once"}})),
-        (true, "once")
+        Some((true, "once"))
     );
     assert_eq!(
         parse_permission_resolution(&json!({"resolution": {"decision": "allow_conversation"}})),
-        (true, "session")
+        Some((true, "session"))
     );
     assert_eq!(
         parse_permission_resolution(&json!({"resolution": {"decision": "deny"}})),
-        (false, "once")
+        Some((false, "once"))
     );
+
+    assert!(parse_permission_resolution(&json!({"decision":"unknown"})).is_none());
 
     // 9. Goal schedule + applied_operations + plan reject/clear + recall messageId + worktree isMain
     let (gs, sched) = handle_conversation_goal_control(
@@ -1369,11 +1528,17 @@ fn second_pass_security_and_cross_client_contracts_hold() {
     assert_eq!(sched["conversationId"], "conv-sched");
     assert_eq!(sched["operationId"], "op-sched-1");
     assert_eq!(sched["authoritative"], true);
-    assert!(sched["goalProjection"]["applied_operations"]["op-sched-1"]["command_sha256"]
-        .as_str()
-        .is_some_and(|s| s.len() == 64));
+    assert!(
+        sched["goalProjection"]["applied_operations"]["op-sched-1"]["command_sha256"]
+            .as_str()
+            .is_some_and(|s| s.len() == 64)
+    );
 
-    let (rs, rej) = handle_conversation_plan(&store, "conv-p2", &json!({"action": "reject", "feedback": "revise"}));
+    let (rs, rej) = handle_conversation_plan(
+        &store,
+        "conv-p2",
+        &json!({"action": "reject", "feedback": "revise"}),
+    );
     assert_eq!(rs, 200);
     assert_eq!(rej["plan"]["status"], "rejected");
     let (cs, clr) = handle_conversation_plan(&store, "conv-p2", &json!({"action": "clear"}));
@@ -1381,7 +1546,12 @@ fn second_pass_security_and_cross_client_contracts_hold() {
     assert!(clr["plan"].is_null());
 
     store
-        .append_event("conv-rec", "chat_user", json!({"content": "needle phrase"}), 100)
+        .append_event(
+            "conv-rec",
+            "chat_user",
+            json!({"content": "needle phrase"}),
+            100,
+        )
         .unwrap();
     let rec = handle_conversation_recall(&store, "conv-rec", &json!({"q": "needle"}));
     assert!(rec["matches"][0]["messageId"]
@@ -1397,20 +1567,55 @@ fn second_pass_security_and_cross_client_contracts_hold() {
 #[test]
 fn mobile_api_and_explicit_auth_never_receive_implicit_loopback_trust() {
     // Plain local Web UI request on loopback without env token override -> trusted
-    assert!(compute_local_trust(true, false, "/api/agent/settings", false));
-    assert!(compute_local_trust(true, false, "/api/scheduled-actions", false));
+    assert!(compute_local_trust(
+        true,
+        false,
+        "/api/agent/settings",
+        false
+    ));
+    assert!(compute_local_trust(
+        true,
+        false,
+        "/api/scheduled-actions",
+        false
+    ));
 
     // `/api/mobile` and `/api/mobile/*` MUST NEVER receive implicit loopback trust
     assert!(!compute_local_trust(true, false, "/api/mobile", false));
-    assert!(!compute_local_trust(true, false, "/api/mobile/agent/settings", false));
-    assert!(!compute_local_trust(true, false, "/api/mobile/agent/settings", true));
+    assert!(!compute_local_trust(
+        true,
+        false,
+        "/api/mobile/agent/settings",
+        false
+    ));
+    assert!(!compute_local_trust(
+        true,
+        false,
+        "/api/mobile/agent/settings",
+        true
+    ));
 
     // Explicit Authorization or X-Nola-Mobile-Auth header disables loopback trust
-    assert!(!compute_local_trust(true, false, "/api/agent/settings", true));
+    assert!(!compute_local_trust(
+        true,
+        false,
+        "/api/agent/settings",
+        true
+    ));
 
     // Non-loopback or env token override disables loopback trust
-    assert!(!compute_local_trust(false, false, "/api/agent/settings", false));
-    assert!(!compute_local_trust(true, true, "/api/agent/settings", false));
+    assert!(!compute_local_trust(
+        false,
+        false,
+        "/api/agent/settings",
+        false
+    ));
+    assert!(!compute_local_trust(
+        true,
+        true,
+        "/api/agent/settings",
+        false
+    ));
 }
 
 #[test]
@@ -1470,8 +1675,7 @@ fn web_server_pdf_resources_and_remote_host_contracts_work() {
         }
     });
     assert!(is_assistant_journal_operation(&open_body));
-    let j_resp =
-        handle_assistant_journal_http(&store, &suite, "host-a", &open_body, true).unwrap();
+    let j_resp = handle_assistant_journal_http(&store, &suite, "host-a", &open_body, true).unwrap();
     assert_eq!(j_resp["source_host_id"], "host-a");
     assert!(j_resp["result"]["snapshot_id"].is_string());
 
@@ -1560,17 +1764,25 @@ fn web_server_pdf_resources_and_remote_host_contracts_work() {
         },
         "request_digest": digest
     });
-    let rec = handle_remote_submission_reconciliation(
-        &store,
-        &cancels,
-        "host-a",
-        conv_id,
-        &sub_body,
-    );
-    assert_eq!(rec["protocol_version"], 1);
-    assert_eq!(rec["phase"], "prepared");
-    assert!(rec["admission"].is_null());
-    assert!(rec["rejection_code"].is_null());
+    let rec =
+        handle_remote_submission_reconciliation(&store, &cancels, "host-a", conv_id, &sub_body);
+    assert!(rec.is_null(), "an unrelated existing conversation cannot admit a submission");
+    let mut prepare = sub_body.clone();
+    prepare["operation"] = json!("prepare");
+    prepare["request"] = json!({"content":"hello"});
+    assert_eq!(handle_remote_submission_reconciliation(&store,&cancels,"host-a",conv_id,&prepare)["error"], "submission_conflict");
+    prepare.as_object_mut().unwrap().remove("request_digest");
+    let prepared = handle_remote_submission_reconciliation(&store,&cancels,"host-a",conv_id,&prepare);
+    assert_eq!(prepared["phase"],"prepared");
+    let mut cancelled = sub_body.clone();
+    cancelled["request_digest"] = prepared["request_digest"].clone();
+    cancelled["operation"] = json!("cancel");
+    let other_worker = Arc::new(AtomicBool::new(false));
+    cancels.lock().unwrap().insert(conv_id.into(),other_worker.clone());
+    assert_eq!(handle_remote_submission_reconciliation(&store,&cancels,"host-a",conv_id,&cancelled)["phase"],"cancelled");
+    assert_eq!(handle_remote_submission_reconciliation(&store,&cancels,"host-a",conv_id,&prepare)["phase"],"cancelled");
+    assert!(!other_worker.load(Ordering::Acquire));
+
 }
 
 #[test]
@@ -1579,7 +1791,11 @@ fn web_workstream_b_inventory_import_discovery_oauth_and_llama_args_work() {
     let store = Store::open_in_memory().unwrap();
     crate::config::bind_store_vault_path(&store, &dir.path().join("vault.json")).unwrap();
     crate::config::save_applied_config(&store, &crate::config::AppliedConfig::default()).unwrap();
-    let suite = Arc::new(ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None));
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
 
     // 1. build_model_connections_inventory reads real catalog.models, capability_assessments, revision, account_id, and model_account
     suite
@@ -1634,9 +1850,24 @@ fn web_workstream_b_inventory_import_discovery_oauth_and_llama_args_work() {
         .unwrap();
     assert_eq!(m1["revision"], 4);
     assert_eq!(m1["document"]["connection"]["account_id"], "acct-1");
-    assert_eq!(m1["document"]["catalog"]["models"].as_array().unwrap().len(), 1);
-    assert_eq!(m1["document"]["catalog"]["models"][0]["model_id"], "claude-sonnet-4");
-    assert_eq!(m1["document"]["capability_assessments"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        m1["document"]["catalog"]["models"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        m1["document"]["catalog"]["models"][0]["model_id"],
+        "claude-sonnet-4"
+    );
+    assert_eq!(
+        m1["document"]["capability_assessments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(inv["accounts"]
         .as_array()
         .unwrap()
@@ -1655,9 +1886,15 @@ fn web_workstream_b_inventory_import_discovery_oauth_and_llama_args_work() {
             },
         },
     }"#;
-    let oc_cands =
-        parse_model_import_candidates("open_code", "opencode.jsonc", opencode_jsonc, None, true, false)
-            .unwrap();
+    let oc_cands = parse_model_import_candidates(
+        "open_code",
+        "opencode.jsonc",
+        opencode_jsonc,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
     assert_eq!(oc_cands.len(), 1);
     assert_eq!(oc_cands[0].protocol, "anthropic");
     assert_eq!(oc_cands[0].api_key.as_deref(), Some("sk-ant-123"));
@@ -1674,9 +1911,15 @@ wire_api = "responses"
 env_key = "OPENAI_API_KEY"
 "#;
     let cred_json = r#"{"OPENAI_API_KEY": "sk-codex-cred"}"#;
-    let codex_cands =
-        parse_model_import_candidates("codex", "config.toml", codex_toml, Some(cred_json), true, false)
-            .unwrap();
+    let codex_cands = parse_model_import_candidates(
+        "codex",
+        "config.toml",
+        codex_toml,
+        Some(cred_json),
+        true,
+        false,
+    )
+    .unwrap();
     assert_eq!(codex_cands.len(), 1);
     assert_eq!(codex_cands[0].protocol, "responses");
     assert_eq!(codex_cands[0].api_key.as_deref(), Some("sk-codex-cred"));
@@ -1702,7 +1945,8 @@ max_context_size = 131072
 
     let nola_json = r#"{"llm": {"connections": [{"id": "nola-gem", "endpoint": "https://generativelanguage.googleapis.com", "protocol": "gemini", "models": [{"id": "gemini-2.5-flash"}]}]}}"#;
     let nola_cands =
-        parse_model_import_candidates("nola", "config.json", nola_json, None, false, false).unwrap();
+        parse_model_import_candidates("nola", "config.json", nola_json, None, false, false)
+            .unwrap();
     assert_eq!(nola_cands.len(), 1);
     assert_eq!(nola_cands[0].protocol, "gemini");
     assert_eq!(nola_cands[0].models[0].model_id, "gemini-2.5-flash");
@@ -1714,18 +1958,23 @@ max_context_size = 131072
         for _ in 0..4 {
             let req = mock_server.recv().unwrap();
             let url = req.url().to_string();
-            let has_ant = req
-                .headers()
-                .iter()
-                .any(|h| h.field.as_str().as_str().eq_ignore_ascii_case("x-api-key") && h.value.as_str() == "ant-key");
-            let has_gem = req
-                .headers()
-                .iter()
-                .any(|h| h.field.as_str().as_str().eq_ignore_ascii_case("x-goog-api-key") && h.value.as_str() == "gem-key");
+            let has_ant = req.headers().iter().any(|h| {
+                h.field.as_str().as_str().eq_ignore_ascii_case("x-api-key")
+                    && h.value.as_str() == "ant-key"
+            });
+            let has_gem = req.headers().iter().any(|h| {
+                h.field
+                    .as_str()
+                    .as_str()
+                    .eq_ignore_ascii_case("x-goog-api-key")
+                    && h.value.as_str() == "gem-key"
+            });
             let resp = if url == "/v1/models" && has_ant {
-                Response::from_string(r#"{"data":[{"id":"claude-sonnet-4"}]}"#).with_status_code(200)
+                Response::from_string(r#"{"data":[{"id":"claude-sonnet-4"}]}"#)
+                    .with_status_code(200)
             } else if url == "/v1beta/models" && has_gem {
-                Response::from_string(r#"{"models":[{"name":"models/gemini-2.5-pro"}]}"#).with_status_code(200)
+                Response::from_string(r#"{"models":[{"name":"models/gemini-2.5-pro"}]}"#)
+                    .with_status_code(200)
             } else if url == "/fail/models" {
                 Response::from_string(r#"{"error":"unauthorized"}"#).with_status_code(401)
             } else {
@@ -1744,7 +1993,10 @@ max_context_size = 131072
         api_key_env: None,
         models: vec![],
     };
-    assert_eq!(discover_endpoint_models(&ant_conn).unwrap(), vec!["claude-sonnet-4"]);
+    assert_eq!(
+        discover_endpoint_models(&ant_conn).unwrap(),
+        vec!["claude-sonnet-4"]
+    );
 
     let gem_conn = ConnectionConfig {
         id: "gem".into(),
@@ -1755,7 +2007,10 @@ max_context_size = 131072
         api_key_env: None,
         models: vec![],
     };
-    assert_eq!(discover_endpoint_models(&gem_conn).unwrap(), vec!["gemini-2.5-pro"]);
+    assert_eq!(
+        discover_endpoint_models(&gem_conn).unwrap(),
+        vec!["gemini-2.5-pro"]
+    );
 
     let fail_conn = ConnectionConfig {
         id: "fail".into(),
@@ -1864,7 +2119,11 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
     let store = Store::open_in_memory().unwrap();
     let vault_path = dir.path().join("vault.json");
     crate::config::bind_store_vault_path(&store, &vault_path).unwrap();
-    let suite = Arc::new(ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None));
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
 
     // Seed one legacy editable connection + one managed imported connection + one local connection
     let init_cfg = crate::config::AppliedConfig {
@@ -1978,7 +2237,7 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
     });
 
     let srv_handle = std::thread::spawn(move || {
-        for _ in 0..10 {
+        for _ in 0..14 {
             if let Ok(req) = server.recv() {
                 handle_http_request(req, Arc::clone(&state));
             }
@@ -2031,11 +2290,22 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
         }),
     );
     let cfg_after = load_active_config(&store);
-    assert!(cfg_after.llm.connections.iter().any(|c| c.id == "managed-imp"));
-    assert!(cfg_after.llm.connections.iter().any(|c| c.id == "local:qwen3"));
+    assert!(cfg_after
+        .llm
+        .connections
+        .iter()
+        .any(|c| c.id == "managed-imp"));
+    assert!(cfg_after
+        .llm
+        .connections
+        .iter()
+        .any(|c| c.id == "local:qwen3"));
     let vault = Vault::open(vault_path).unwrap();
     assert_eq!(
-        vault.get_secret(&vault_secret_key("managed-imp")).unwrap().as_deref(),
+        vault
+            .get_secret(&vault_secret_key("managed-imp"))
+            .unwrap()
+            .as_deref(),
         Some("managed-secret")
     );
     assert!(rep_resp["profiles"].as_array().unwrap().len() >= 3);
@@ -2053,12 +2323,15 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
                 "user_message_id": "u-prep-1",
                 "assistant_message_id": "sub-prep-1:assistant"
             },
-            "request": {"content": "hello"}
+            "request":{"client_id":"ios-1","submission_id":"sub-prep-1","user_message_id":"u-prep-1","assistant_message_id":"sub-prep-1:assistant"}
         }),
     );
     assert_eq!(prep["source_host_id"], host_id);
     assert_eq!(prep["result"]["identity"]["submission_id"], "sub-prep-1");
-    let digest = prep["result"]["request_digest"].as_str().unwrap().to_string();
+    let digest = prep["result"]["request_digest"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(digest.len(), 64);
 
     // 3. POST /api/chat/conversations/{id} with operation:"observe" wraps with wrap_paired_envelope
@@ -2080,22 +2353,27 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
     assert_eq!(obs_sub["source_host_id"], host_id);
     assert_eq!(obs_sub["result"]["phase"], "prepared");
 
-    // 4. GET /api/chat/conversations/{id}/observe returns non-null admission + 16-field terminal_seal + 10-field result
-    let obs = get_json(&format!(
-        "/api/chat/conversations/{conv_id}/observe?expected_host_id={host_id}&client_id=ios-1&expected_run_id=run-1&assistant_message_id=asst-1"
-    ));
-    assert_eq!(obs["source_host_id"], host_id);
-    assert!(obs["result"]["admission"].is_object());
-    assert_eq!(obs["result"]["admission"]["sequence"], "1");
-    let seal = obs["result"]["terminal_seal"].as_object().unwrap();
-    assert_eq!(seal.len(), 16);
-    let run_res = seal["result"].as_object().unwrap();
-    assert_eq!(run_res.len(), 10);
-    assert_eq!(
-        run_res["input"]["applications_digest"],
-        "e0aeaeba0c6a61c02edcc186902f9b41dd82835d01b780eb0e479cc513ea66dd"
-    );
-    assert_eq!(run_res["value"]["kind"], "answered");
+    // Discovery must stay empty until the prepared request is actually admitted.
+    let observe_url = format!("/api/chat/conversations/{conv_id}/observe?expected_host_id={host_id}&client_id=ios-1");
+    assert!(get_json(&observe_url)["result"].is_null());
+    let submission = json!({"submission_id":"sub-prep-1","client_id":"ios-1","user_message_id":"u-prep-1",
+        "assistant_message_id":"sub-prep-1:assistant","request_digest":digest});
+    let journal = PairedTurnJournal::admit(&store,&host_id,conv_id,&submission,"hello").unwrap();
+    assert!(PairedTurnJournal::admit(&store,&host_id,conv_id,&submission,"hello").is_err());
+    let admitted = store.get_kv(&format!("run_admissions:{conv_id}:sub-prep-1")).unwrap().unwrap();
+    assert_eq!(admitted[0]["user_text"], "hello");
+    assert_eq!(admitted[0]["record_digest"], digest);
+    let unresolved = get_json(&observe_url);
+    assert_eq!(unresolved["result"]["recovery"],"inconsistent");
+    assert!(unresolved["result"]["terminal_seal"].is_null());
+    PairedTurnJournal::finish(journal,&store,"failed","");
+    let obs = get_json(&format!("{observe_url}&expected_run_id=sub-prep-1&assistant_message_id=sub-prep-1:assistant"));
+    assert_eq!(obs["result"]["terminal_seal"]["result"]["value"]["kind"],"failed");
+    let records = store.list_module_records_with_prefix::<Value>("assistant_journal_record",
+        &format!("{conv_id}:sub-prep-1:")).unwrap();
+    assert_eq!(records[0]["batch"]["head"]["metadata"]["kind"], "error");
+    assert_eq!(get_json(&observe_url)["result"]["terminal_seal"],obs["result"]["terminal_seal"]);
+    assert_eq!(client.get(format!("{base}{observe_url}&expected_run_id=other")).bearer_auth("test-access-token").send().unwrap().status(),409);
 
     // 5. POST /api/chat/conversations/{id}/compact includes compacted, checkpoint_revision, committed_at_ms, context
     let compact = post_json(
@@ -2106,10 +2384,18 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
     assert_eq!(compact["result"]["conversation_id"], conv_id);
     assert!(compact["result"]["checkpoint_revision"].as_u64().unwrap() >= 1);
     assert!(compact["result"]["committed_at_ms"].as_i64().unwrap() > 0);
-    assert!(compact["result"]["context"]["context_window_tokens"].as_u64().unwrap() > 0);
+    assert!(
+        compact["result"]["context"]["context_window_tokens"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     assert_eq!(
         compact["result"]["compacted"].as_bool().unwrap(),
-        compact["result"]["context"]["replaced_item_count"].as_u64().unwrap() > 0
+        compact["result"]["context"]["replaced_item_count"]
+            .as_u64()
+            .unwrap()
+            > 0
     );
 
     // 6. POST /api/chat/conversations/{id}/events includes head and dispatch
@@ -2187,4 +2473,213 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
     assert_eq!(retained[0].seq, anchor.seq);
 
     srv_handle.join().unwrap();
+}
+
+#[test]
+fn p0_8_sse_channel_reader_emits_keepalive_and_cancel_map_guard_survives_panic() {
+    use std::io::Read;
+
+    // 1. ChannelReader emits `: keepalive\n\n` on recv_timeout and triggers cancel on Drop before EOF
+    let (_tx, rx) = mpsc::channel::<Vec<u8>>();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut reader = ChannelReader::with_cancel(rx, Arc::clone(&cancel))
+        .with_keepalive_interval(Duration::from_millis(25));
+    let mut buf = [0u8; 64];
+    let n = reader.read(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b": keepalive\n\n");
+    assert!(!cancel.load(Ordering::SeqCst));
+    drop(reader);
+    assert!(
+        cancel.load(Ordering::SeqCst),
+        "dropping ChannelReader before EOF must immediately trigger cancellation"
+    );
+
+    // 2. CancelMapGuard releases conversation lock even when the worker panics!
+    let cancels: Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
+    let c_flag = Arc::new(AtomicBool::new(false));
+    cancels
+        .lock()
+        .unwrap()
+        .insert("conv-panic-1".to_string(), Arc::clone(&c_flag));
+    let guard = CancelMapGuard::new(
+        Arc::clone(&cancels),
+        "conv-panic-1".to_string(),
+        Arc::clone(&c_flag),
+    );
+    let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _g = guard;
+        panic!("simulated worker panic");
+    }));
+    assert!(unwind.is_err());
+    assert!(
+        !cancels.lock().unwrap().contains_key("conv-panic-1"),
+        "CancelMapGuard must remove conversation lock even after a worker panic"
+    );
+}
+
+#[test]
+fn p1_7_and_p1_8_webserver_opens_sse_immediately_and_persists_partial_and_turn_failed_on_error() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    // 1. Mock an LLM endpoint that streams partial SSE text then aborts mid-stream (IO error)
+    let llm_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let llm_addr = llm_listener.local_addr().unwrap();
+    let h_llm = std::thread::spawn(move || {
+        if let Ok((mut sock, _)) = llm_listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = sock.read(&mut req_buf);
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"partial web reply\"}}]}\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",
+                sse.len(),
+                sse
+            );
+            let _ = sock.write_all(resp.as_bytes());
+            let _ = sock.flush();
+            // Drop without chunk terminator -> mid-stream error!
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    crate::config::bind_store_vault_path(&store, &dir.path().join("vault.json")).unwrap();
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
+
+    // Configure an active model pointing at our mock LLM server
+    let applied: crate::config::AppliedConfig = serde_json::from_value(json!({
+        "llm": {
+            "default_model": { "connection": "mock", "model": "mock-1" },
+            "connections": [{
+                "id": "mock",
+                "endpoint": format!("http://{llm_addr}"),
+                "protocol": "chat_completions",
+                "models": [{ "id": "mock-1" }]
+            }]
+        }
+    }))
+    .unwrap();
+    crate::config::save_applied_config(&store, &applied).unwrap();
+
+    // Configure an enabled unreachable MCP server to verify SSE 200 headers STILL open immediately
+    // because MCP discovery now runs inside the worker thread!
+    store
+        .upsert_mcp_server(&nola_types::McpServerConfig {
+            id: "slow-mcp".into(),
+            name: "Slow MCP".into(),
+            transport: nola_types::McpTransport::StreamableHttp,
+            command: None,
+            args: Vec::new(),
+            env: std::collections::BTreeMap::new(),
+            url: Some("http://127.0.0.1:1/unreachable-mcp".into()),
+            headers: std::collections::BTreeMap::new(),
+            oauth_client_id: None,
+            oauth_scopes: Vec::new(),
+            enabled: true,
+        })
+        .unwrap();
+
+    let conv_id = "conv-p1-sse-err";
+    store
+        .upsert_session(&Session {
+            id: conv_id.into(),
+            title: "SSE Error Test".into(),
+            workspace_root: dir.path().display().to_string(),
+            model_connection: Some("mock".into()),
+            model_id: Some("mock-1".into()),
+            created_at_ms: 1000,
+            updated_at_ms: 1000,
+        })
+        .unwrap();
+
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let srv_addr = server.server_addr().to_ip().unwrap();
+    let base = format!("http://{srv_addr}");
+    let store_srv = store.clone();
+    let suite_srv = Arc::clone(&suite);
+    let cancels: Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
+    let pending = Arc::new(PendingInteractions::default());
+    let native_browser = Arc::new(NativeBrowserBridge::default());
+    let mcp_manager = Arc::new(McpManager::new(None));
+    let host_id = "test-host".to_string();
+
+    let srv_handle = std::thread::spawn(move || {
+        if let Ok(mut req) = server.recv() {
+            let mut body_str = String::new();
+            let _ = req.as_reader().read_to_string(&mut body_str);
+            let body: Value = serde_json::from_str(&body_str).unwrap_or_else(|_| json!({}));
+            handle_sse_chat_turn(
+                req,
+                store_srv,
+                suite_srv,
+                cancels,
+                pending,
+                native_browser,
+                mcp_manager,
+                host_id,
+                conv_id.to_string(),
+                body,
+                None,
+                false,
+            );
+        }
+    });
+
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let resp = client
+        .post(format!("{base}/api/chat/conversations/{conv_id}/messages"))
+        .json(&json!({"content": "stream then fail"}))
+        .send()
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .contains("text/event-stream"));
+    let sse_body = resp.text().unwrap();
+    srv_handle.join().unwrap();
+    h_llm.join().unwrap();
+
+    assert!(
+        sse_body.contains("partial web reply"),
+        "SSE must contain partial delta: {sse_body}"
+    );
+    assert!(
+        sse_body.contains("\"type\":\"error\""),
+        "SSE must contain error frame: {sse_body}"
+    );
+    assert!(
+        sse_body.contains("data: [DONE]"),
+        "SSE must terminate with [DONE]: {sse_body}"
+    );
+
+    let events = store.read_event_range(conv_id, 0, 100).unwrap();
+    let partial_assistant = events
+        .iter()
+        .find(|ev| ev.kind == "chat_assistant")
+        .expect("partial assistant output must be persisted on mid-stream error");
+    assert_eq!(partial_assistant.payload["content"], "partial web reply");
+    assert_eq!(partial_assistant.payload["partial"], true);
+
+    let failed = events
+        .iter()
+        .find(|ev| ev.kind == "turn_failed")
+        .expect("turn_failed event must be persisted on error");
+    assert!(
+        !failed.payload["message"].as_str().unwrap_or("").is_empty(),
+        "turn_failed must record error message"
+    );
 }

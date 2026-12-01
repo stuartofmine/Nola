@@ -28,10 +28,20 @@ struct MacWorkspaceReviewRoute: Codable, Hashable {
     let path: String
 }
 
+struct MacWorkspaceSnapshotToken: Equatable {
+    let generation: UInt64
+    let path: String
+
+    func isCurrent(generation currentGeneration: UInt64, activePath: String, isCancelled: Bool) -> Bool {
+        !isCancelled && generation == currentGeneration && path == activePath
+    }
+}
+
 struct MacWorkspaceReviewView: View {
     let route: MacWorkspaceReviewRoute
 
     @State private var activePath: String
+    @State private var snapshotGeneration: UInt64 = 0
     @State private var snapshot: MacGitWorkspaceSnapshot?
     @State private var worktrees: [MacGitWorktree] = []
     @State private var undoCount = 0
@@ -227,12 +237,26 @@ struct MacWorkspaceReviewView: View {
     }
 
     private func loadSnapshot() async {
+        snapshotGeneration &+= 1
+        let targetURL = activeWorkspaceURL
+        let token = MacWorkspaceSnapshotToken(generation: snapshotGeneration, path: targetURL.path)
+        let isCurrent: () -> Bool = {
+            token.isCurrent(
+                generation: snapshotGeneration,
+                activePath: activePath,
+                isCancelled: Task.isCancelled
+            )
+        }
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
-        let targetURL = activeWorkspaceURL
+        defer {
+            if snapshotGeneration == token.generation {
+                isLoading = false
+            }
+        }
         do {
             let value = try await MacWorkspaceGitService.shared.snapshot(at: targetURL)
+            guard isCurrent() else { return }
             snapshot = value
             if selectedChangeID == nil || !value.changes.contains(where: { $0.id == selectedChangeID }) {
                 self.selectedChangeID = value.changes.first?.id
@@ -241,16 +265,22 @@ struct MacWorkspaceReviewView: View {
             async let loadedCounts = MacWorkspaceGitService.shared.checkpointCounts(at: value.repositoryURL)
             async let loadedSuggestion = MacWorkspaceGitService.shared.suggestedCommitMessage(for: value)
             await loadDiff(force: true)
-            worktrees = await loadedWorktrees
+            guard isCurrent() else { return }
+            let resolvedWorktrees = await loadedWorktrees
+            guard isCurrent() else { return }
+            worktrees = resolvedWorktrees
             let counts = await loadedCounts
+            guard isCurrent() else { return }
             undoCount = counts.undo
             redoCount = counts.redo
             let suggestion = await loadedSuggestion
+            guard isCurrent() else { return }
             if commitMessage.isEmpty || commitMessage == lastSuggestedCommitMessage {
                 commitMessage = suggestion
             }
             lastSuggestedCommitMessage = suggestion
         } catch {
+            guard isCurrent() else { return }
             snapshot = nil
             worktrees = []
             undoCount = 0
@@ -262,8 +292,14 @@ struct MacWorkspaceReviewView: View {
     }
 
     private func refreshCheckpointCounts() async {
+        let token = MacWorkspaceSnapshotToken(generation: snapshotGeneration, path: activePath)
         let targetURL = snapshot?.repositoryURL ?? activeWorkspaceURL
         let counts = await MacWorkspaceGitService.shared.checkpointCounts(at: targetURL)
+        guard token.isCurrent(
+            generation: snapshotGeneration,
+            activePath: activePath,
+            isCancelled: Task.isCancelled
+        ) else { return }
         undoCount = counts.undo
         redoCount = counts.redo
     }
@@ -296,7 +332,11 @@ struct MacWorkspaceReviewView: View {
             }
             .buttonStyle(.plain)
             .disabled(operation != nil || undoCount == 0)
-            .help(undoCount > 0 ? "Undo last turn checkpoint (\(undoCount) available)" : "No turn checkpoints to undo")
+            .help(
+                undoCount > 0
+                    ? String(format: String(localized: "Undo last turn checkpoint (%lld available)"), undoCount)
+                    : String(localized: "No turn checkpoints to undo")
+            )
             .accessibilityLabel("Undo Turn Checkpoint")
             .accessibilityIdentifier("mac-git-checkpoint-undo")
 
@@ -325,7 +365,11 @@ struct MacWorkspaceReviewView: View {
             }
             .buttonStyle(.plain)
             .disabled(operation != nil || redoCount == 0)
-            .help(redoCount > 0 ? "Redo turn checkpoint (\(redoCount) available)" : "No turn checkpoints to redo")
+            .help(
+                redoCount > 0
+                    ? String(format: String(localized: "Redo turn checkpoint (%lld available)"), redoCount)
+                    : String(localized: "No turn checkpoints to redo")
+            )
             .accessibilityLabel("Redo Turn Checkpoint")
             .accessibilityIdentifier("mac-git-checkpoint-redo")
         }
@@ -536,9 +580,15 @@ struct MacWorkspaceReviewView: View {
                 Button {
                     Task {
                         guard !isSuggestingCommit else { return }
+                        let token = MacWorkspaceSnapshotToken(generation: snapshotGeneration, path: activePath)
                         isSuggestingCommit = true
                         defer { isSuggestingCommit = false }
                         let suggestion = await MacWorkspaceGitService.shared.suggestedCommitMessage(for: snapshot)
+                        guard token.isCurrent(
+                            generation: snapshotGeneration,
+                            activePath: activePath,
+                            isCancelled: Task.isCancelled
+                        ) else { return }
                         commitMessage = suggestion
                         lastSuggestedCommitMessage = suggestion
                     }
@@ -559,7 +609,6 @@ struct MacWorkspaceReviewView: View {
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...4)
                 .accessibilityIdentifier("mac-git-commit-summary")
-                .onSubmit { if canCommit(snapshot) { showsCommitConfirmation = true } }
             HStack {
                 if operation == .commit {
                     ProgressView()
@@ -577,6 +626,7 @@ struct MacWorkspaceReviewView: View {
                 Button(macWorkspaceReviewText("mac.workspace.commit.all", "Commit All Changes")) { showsCommitConfirmation = true }
                     .buttonStyle(.nolaProminent)
                     .controlSize(.small)
+                    .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!canCommit(snapshot))
                     .accessibilityIdentifier("mac-git-commit-all")
             }

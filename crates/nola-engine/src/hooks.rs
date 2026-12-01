@@ -14,7 +14,18 @@ use std::time::{Duration, Instant};
 use nola_types::{CommandHookConfig, HookDecision, HookEvent};
 use serde_json::{json, Value};
 
-const MAX_HOOK_PIPE_BYTES: u64 = 256 * 1024;
+const MAX_HOOK_PIPE_BYTES: u64 = 64 * 1024;
+const MAX_HOOK_REASON_CHARS: usize = 4 * 1024;
+
+fn truncate_hook_reason(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let count = trimmed.chars().count();
+    if count <= MAX_HOOK_REASON_CHARS {
+        return trimmed.to_string();
+    }
+    let kept: String = trimmed.chars().take(MAX_HOOK_REASON_CHARS).collect();
+    format!("{kept}... [truncated {} chars]", count - MAX_HOOK_REASON_CHARS)
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct HookRunner {
@@ -231,7 +242,7 @@ fn execute_single_hook(
     };
 
     if !status.success() {
-        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+        let stderr = truncate_hook_reason(&String::from_utf8_lossy(&stderr_bytes));
         if hook.fail_closed || status.code() == Some(2) {
             return HookDecision::Block {
                 reason: if stderr.is_empty() {
@@ -250,6 +261,9 @@ fn execute_single_hook(
         return HookDecision::Allow;
     }
     match serde_json::from_str::<HookDecision>(trimmed) {
+        Ok(HookDecision::Block { reason }) => HookDecision::Block {
+            reason: truncate_hook_reason(&reason),
+        },
         Ok(decision) => decision,
         Err(e) => {
             if hook.fail_closed {

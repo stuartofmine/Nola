@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="chat_pending_permission_review">
+        <item quantity="other">승인 대기 %1$d건 · %2$s 검토</item>
+    </plurals>
+</resources>

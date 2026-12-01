@@ -1,5 +1,6 @@
 <script lang="ts">
     import { workspaceDialog } from '../lib/workspacePageLocation';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
     import { onDestroy, tick } from 'svelte';
     import { ConfirmationGate } from '../lib/confirmation';
@@ -45,7 +46,7 @@
     onDestroy(() => gate.settle(false));
 </script>
 
-<dialog use:ownDialog use:portal bind:this={dialog} aria-label={request?.title ?? t($locale, 'shell.confirm')} oncancel={cancel} onclick={event => { if (event.target === dialog) finish(false); }}>
+<dialog use:ownDialog use:portal use:dialogBackdropDismiss={() => finish(false)} bind:this={dialog} aria-label={request?.title ?? t($locale, 'shell.confirm')} oncancel={cancel}>
     {#if request}
         <div class="confirmation">
             <h2>{request.title}</h2>

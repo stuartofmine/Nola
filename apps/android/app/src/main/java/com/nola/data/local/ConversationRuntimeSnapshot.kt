@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.nola.data.local
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+enum class ConversationPhase(val wireValue: String) {
+    IDLE("idle"),
+    RUNNING("running"),
+    WAITING_INTERACTION("waiting_interaction"),
+    CANCELLING("cancelling"),
+    FAILED("failed");
+
+    companion object {
+        fun fromWire(raw: String?): ConversationPhase =
+            entries.firstOrNull { it.wireValue == raw } ?: IDLE
+    }
+}
+
+data class ConversationControlState(
+    val draftText: String = "",
+    val permissionProfile: String = "cautious",
+    val planMode: Boolean = false,
+    val projectionCursor: Long = 0L,
+    val modelOverride: String? = null,
+    val reasoningEffort: String? = null,
+    val updatedAtMs: Long = 0L,
+)
+
+data class ConversationControlPatch(
+    val draftText: String? = null,
+    val permissionProfile: String? = null,
+    val planMode: Boolean? = null,
+    val projectionCursor: Long? = null,
+    val modelOverride: String? = null,
+    val reasoningEffort: String? = null,
+) {
+    fun toJsonObject(): JsonObject = buildJsonObject {
+        draftText?.let { put("draft_text", it) }
+        permissionProfile?.let { put("permission_profile", it) }
+        planMode?.let { put("plan_mode", it) }
+        projectionCursor?.let { put("projection_cursor", it) }
+        modelOverride?.let { put("model_override", it) }
+        reasoningEffort?.let { put("reasoning_effort", it) }
+    }
+}
+
+data class RuntimePendingInteraction(
+    val kind: String,
+    val requestId: String,
+    val conversationId: String,
+    val toolName: String? = null,
+    val reason: String? = null,
+    val question: String? = null,
+    val options: List<String> = emptyList(),
+    val expiresAtMs: Long? = null,
+)
+
+data class LiveTurnSnapshot(
+    val runId: String,
+    val model: String,
+    val text: String,
+    val reasoning: String,
+    val startedAtMs: Long,
+    val updatedAtMs: Long,
+)
+
+data class ConversationRuntimeSnapshot(
+    val schemaVersion: Int,
+    val conversationId: String,
+    val revision: Long,
+    val phase: ConversationPhase,
+    val activeRunId: String?,
+    val liveTurn: LiveTurnSnapshot?,
+    val pendingInteractions: List<RuntimePendingInteraction>,
+    val control: ConversationControlState,
+    val lastError: String?,
+    val updatedAtMs: Long,
+) {
+    /** FIFO-ordered pending permission approvals owned by this conversation. */
+    fun pendingApprovals(): List<RuntimePendingInteraction> =
+        pendingInteractions.filter { it.kind == "approval" }
+
+    /** FIFO-ordered pending user questions owned by this conversation. */
+    fun pendingQuestions(): List<RuntimePendingInteraction> =
+        pendingInteractions.filter { it.kind == "user_question" }
+}
+
+internal object ConversationRuntimeSnapshotDecoder {
+    fun decode(fallbackConversationId: String, element: JsonElement): ConversationRuntimeSnapshot {
+        val obj = element as? JsonObject ?: JsonObject(emptyMap())
+        val controlObj = obj["control"] as? JsonObject ?: JsonObject(emptyMap())
+        val control = ConversationControlState(
+            draftText = controlObj.str("draft_text").orEmpty(),
+            permissionProfile = controlObj.str("permission_profile") ?: "cautious",
+            planMode = controlObj.bool("plan_mode") ?: false,
+            projectionCursor = controlObj.long("projection_cursor") ?: 0L,
+            modelOverride = controlObj.str("model_override"),
+            reasoningEffort = controlObj.str("reasoning_effort"),
+            updatedAtMs = controlObj.long("updated_at_ms") ?: 0L,
+        )
+        val liveObj = obj["live_turn"] as? JsonObject
+        val liveTurn = liveObj?.let {
+            LiveTurnSnapshot(
+                runId = it.str("run_id").orEmpty(),
+                model = it.str("model").orEmpty(),
+                text = it.str("text").orEmpty(),
+                reasoning = it.str("reasoning").orEmpty(),
+                startedAtMs = it.long("started_at_ms") ?: 0L,
+                updatedAtMs = it.long("updated_at_ms") ?: 0L,
+            )
+        }
+        val pending = (obj["pending_interactions"] as? JsonArray)
+            .orEmpty()
+            .mapNotNull { item ->
+                val p = item as? JsonObject ?: return@mapNotNull null
+                val requestId = p.str("request_id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val kind = p.str("kind")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val options = (p["options"] as? JsonArray)
+                    .orEmpty()
+                    .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                RuntimePendingInteraction(
+                    kind = kind,
+                    requestId = requestId,
+                    conversationId = p.str("conversation_id") ?: fallbackConversationId,
+                    toolName = p.str("tool_name"),
+                    reason = p.str("reason"),
+                    question = p.str("question"),
+                    options = options,
+                    expiresAtMs = p.long("expires_at_ms"),
+                )
+            }
+        return ConversationRuntimeSnapshot(
+            schemaVersion = obj.int("schema_version") ?: 1,
+            conversationId = obj.str("conversation_id") ?: fallbackConversationId,
+            revision = obj.long("revision") ?: 0L,
+            phase = ConversationPhase.fromWire(obj.str("phase")),
+            activeRunId = obj.str("active_run_id"),
+            liveTurn = liveTurn,
+            pendingInteractions = pending,
+            control = control,
+            lastError = obj.str("last_error"),
+            updatedAtMs = obj.long("updated_at_ms") ?: 0L,
+        )
+    }
+
+    private fun JsonObject.str(key: String): String? =
+        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+    private fun JsonObject.bool(key: String): Boolean? =
+        (this[key] as? JsonPrimitive)?.booleanOrNull
+
+    private fun JsonObject.int(key: String): Int? =
+        (this[key] as? JsonPrimitive)?.intOrNull
+
+    private fun JsonObject.long(key: String): Long? =
+        (this[key] as? JsonPrimitive)?.longOrNull
+}

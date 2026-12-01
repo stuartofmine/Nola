@@ -11,7 +11,7 @@ window.sidebarNavigation = (() => {
     const icon = n => paths[n] ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[n]}"/></svg>` : svg(n);
     const sections = [
         ['chat', '对话', 'chat'],
-        ['extensions', '专家与技能', 'puzzle'],
+        ['extensions', '能力库', 'puzzle'],
         ['automations', '自动化中心', 'clock'],
         ['memory', '记忆与数据源', 'brain']
     ];

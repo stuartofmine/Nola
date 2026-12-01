@@ -34,6 +34,7 @@ nonisolated struct MacConversationDraftRecord: Codable, Sendable {
 /// Files are local-only: never write drafts through sync-enabled product settings.
 nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
     private let directory: URL
+    private weak var store: MacApplicationPort?
     private static let queue = DispatchQueue(label: "nola.conversation-drafts", qos: .utility)
     private var queue: DispatchQueue { Self.queue }
     private struct Envelope: Codable {
@@ -58,6 +59,7 @@ nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
     // an edit based on an older snapshot.
     private var revisions: [String: Int64] = [:]
     init(store: MacApplicationPort) {
+        self.store = store
         directory = store.databaseURL.standardizedFileURL.resolvingSymlinksInPath().appendingPathExtension("drafts")
     }
 
@@ -102,7 +104,18 @@ nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
             queue.async { [self] in
                 do {
                     let record: MacConversationDraftRecord? = try locked {
-                        guard let value = try read(id) else { revisions[id] = nil; return nil }
+                        guard let value = try read(id) else {
+                            revisions[id] = nil
+                            if let snap = try? store?.conversationRuntimeSnapshot(conversationID: id),
+                               !snap.control.draftText.isEmpty {
+                                return MacConversationDraftRecord(
+                                    conversationID: id,
+                                    text: snap.control.draftText,
+                                    attachments: []
+                                )
+                            }
+                            return nil
+                        }
                         guard !value.deleted else { throw MacApplicationPortError.invalidResponse }
                         revisions[id] = value.revision
                         return value.draft
@@ -141,6 +154,10 @@ nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
                     revisions[snapshot.conversationID] = revision
                 }
                 succeeded = true
+                _ = try? store?.patchConversationControlState(
+                    conversationID: snapshot.conversationID,
+                    patch: AppleConversationControlPatch(draftText: snapshot.text)
+                )
             } catch { succeeded = false }
             completions.forEach { $0(succeeded) }
         }
@@ -161,6 +178,10 @@ nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
                     try write(Envelope(conversationID: id, revision: revision + 1, deleted: true, draft: nil))
                 }
                 revisions[id] = nil
+                _ = try? store?.patchConversationControlState(
+                    conversationID: id,
+                    patch: AppleConversationControlPatch(draftText: "")
+                )
                 completion(true)
             }
             catch { completion(false) }

@@ -18,7 +18,7 @@ class ChatDataSourceUsageRecorder @Inject constructor(
     ) {
         val records = buildUsageRecordsForPrepared(
             prepared = prepared,
-            sources = dataSourceRepository.snapshot().first,
+            sources = dataSourceRepository.sourceMetadata(),
             conversationId = conversationId,
             route = route,
         )
@@ -36,7 +36,7 @@ internal fun buildUsageRecordsForPrepared(
     val usedSourceIds = prepared.output.componentMetrics
         .asSequence()
         .filter { it.kind == "platform_data" }
-        .flatMap { it.usedIds.asSequence() }
+        .flatMap { (it.usedIds + it.truncatedIds).asSequence() }
         .mapNotNull { id ->
             id.removePrefix("data_source:").takeIf { it != id && it.isNotBlank() }
         }

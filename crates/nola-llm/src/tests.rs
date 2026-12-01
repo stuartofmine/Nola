@@ -1426,3 +1426,274 @@ fn deliverable5_anthropic_ttl_1h_and_audio_media_support() {
         );
     }
 }
+
+#[test]
+fn p0_6_llm_client_separates_connect_timeout_and_caps_timeout_retries() {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    // 1. Default LlmClient separates 20s connect_timeout from 300s request_timeout
+    let default_client = LlmClient::new(300).unwrap();
+    assert_eq!(default_client.connect_timeout(), Duration::from_secs(20));
+    assert_eq!(default_client.request_timeout(), Duration::from_secs(300));
+
+    // Short request timeout clamps connect_timeout cleanly
+    let short_client = LlmClient::new(12).unwrap();
+    assert_eq!(short_client.connect_timeout(), Duration::from_secs(12));
+    assert_eq!(short_client.request_timeout(), Duration::from_secs(12));
+
+    // 2. Stalled server that accepts TCP and never replies: timeout retries are capped
+    // at `max_timeout_retries` (default 1 => at most 2 total attempts, NOT 4!)
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let stop_srv = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop_srv);
+    listener.set_nonblocking(true).unwrap();
+    let srv_handle = thread::spawn(move || {
+        let mut held_streams = Vec::new();
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    held_streams.push(stream);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        drop(held_streams);
+    });
+
+    let mut route = sample_route(ModelProtocol::OpenAiChat);
+    route.endpoint = format!("http://{addr}");
+    let client = LlmClient::new_with_timeouts(
+        Duration::from_millis(200),
+        Duration::from_millis(250),
+    )
+    .unwrap()
+    .with_max_retries(3)
+    .with_max_timeout_retries(1);
+
+    let started = Instant::now();
+    let err = client
+        .complete(&route, &sample_request(false), false, &mut |_| {})
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    stop_srv.store(true, Ordering::Relaxed);
+    srv_handle.join().unwrap();
+
+    assert!(matches!(err, LlmError::Http(_)), "expected timeout Http error, got {err:?}");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "expected 1 initial attempt + 1 capped timeout retry (not 4 attempts)"
+    );
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "capped timeout retry should finish promptly, took {elapsed:?}"
+    );
+
+    // Cancel before headers, mid-line in SSE and mid-body in non-streaming JSON.
+    // The waiting server must observe disconnect even while the client stays alive.
+    let client = LlmClient::new(20).unwrap();
+    let cases = [
+        (true, ""),
+        (true, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {"),
+        (false, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"),
+    ];
+    for (stream, prefix) in cases {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        route.endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&cancel);
+        let peer = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            read_http_request(&mut socket);
+            socket.write_all(prefix.as_bytes()).unwrap();
+            thread::sleep(Duration::from_millis(150));
+            signal.store(true, Ordering::Relaxed);
+            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let end = socket.read(&mut [0]);
+            assert!(matches!(end, Ok(0)) || matches!(end, Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset));
+        });
+        let start = Instant::now();
+        let result = client.complete_cancellable(
+            &route,
+            &sample_request(false),
+            &Default::default(),
+            Some(cancel),
+            stream,
+            &mut |_| {},
+        );
+        assert!(matches!(result, Err(LlmError::Cancelled)));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        peer.join().unwrap();
+    }
+
+    // Progress keeps a stream alive past the ordinary request timeout.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    route.endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let peer = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        read_http_request(&mut socket);
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        for _ in 0..7 {
+            socket.write_all(b": heartbeat\n\n").unwrap();
+            thread::sleep(Duration::from_millis(90));
+        }
+        socket.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"alive\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").unwrap();
+    });
+    let client =
+        LlmClient::new_with_timeouts(Duration::from_secs(1), Duration::from_millis(350)).unwrap();
+    let reply = client
+        .complete(&route, &sample_request(false), true, &mut |_| {})
+        .unwrap();
+    peer.join().unwrap();
+    assert_eq!(reply.content, "alive");
+}
+
+#[test]
+fn p1_10_friendly_provider_error_extracts_json_html_and_status_guidance() {
+    use crate::{extract_provider_error_message, format_user_friendly_llm_error};
+
+    // OpenAI / Anthropic JSON error.message + code
+    let openai_body = r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}}"#;
+    let extracted = extract_provider_error_message(openai_body);
+    assert!(extracted.contains("Incorrect API key provided"));
+    assert!(extracted.contains("invalid_api_key"));
+    let msg_401 = format_user_friendly_llm_error(&LlmError::Status {
+        status: 401,
+        body: openai_body.to_string(),
+    });
+    assert!(msg_401.contains("Authentication failed (HTTP 401)"));
+    assert!(msg_401.contains("Incorrect API key provided"));
+    assert!(!msg_401.contains("{\"error\""));
+
+    // Gemini JSON array format
+    let gemini_body = r#"[{"error":{"code":429,"message":"Resource has been exhausted","status":"RESOURCE_EXHAUSTED"}}]"#;
+    let msg_429 = format_user_friendly_llm_error(&LlmError::Status {
+        status: 429,
+        body: gemini_body.to_string(),
+    });
+    assert!(msg_429.contains("Rate limit or quota exceeded (HTTP 429)"));
+    assert!(msg_429.contains("Resource has been exhausted"));
+    assert!(!msg_429.contains("{\"error\""));
+
+    // Raw HTML gateway 502 error page must never leak raw HTML markup
+    let html_502 = "<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1><p>nginx</p></body></html>";
+    let msg_502 = format_user_friendly_llm_error(&LlmError::Status {
+        status: 502,
+        body: html_502.to_string(),
+    });
+    assert!(msg_502.contains("HTTP 502"));
+    assert!(msg_502.contains("502 Bad Gateway"));
+    assert!(!msg_502.contains("<html>"));
+    assert!(!msg_502.contains("<body>"));
+
+    // 403 / 404 actionable hints
+    let msg_403 = format_user_friendly_llm_error(&LlmError::Status {
+        status: 403,
+        body: r#"{"error":{"message":"Region blocked"}}"#.to_string(),
+    });
+    assert!(msg_403.contains("Access denied (HTTP 403)"));
+    let msg_404 = format_user_friendly_llm_error(&LlmError::Status {
+        status: 404,
+        body: r#"{"error":{"message":"Model gpt-nonexistent does not exist"}}"#.to_string(),
+    });
+    assert!(msg_404.contains("Model or endpoint not found (HTTP 404)"));
+}
+
+#[test]
+fn p1_9_fallback_after_partial_stream_invokes_on_stream_reset_and_on_retry() {
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
+
+    // Primary server sends a partial SSE chunk (streaming text) then immediately closes the socket
+    // with an incomplete chunked stream so the client receives an I/O error mid-stream.
+    let primary_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let primary_addr = primary_listener.local_addr().unwrap();
+    let h_primary = thread::spawn(move || {
+        if let Ok((mut sock, _)) = primary_listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = std::io::Read::read(&mut sock, &mut buf);
+            let sse_chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"stale partial \"}}]}\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",
+                sse_chunk.len(),
+                sse_chunk
+            );
+            let _ = sock.write_all(resp.as_bytes());
+            let _ = sock.flush();
+            // Intentionally drop without terminating `0\r\n\r\n` chunk -> mid-stream IO error!
+        }
+    });
+
+    // Fallback server responds cleanly with fresh SSE content.
+    let fb_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"clean fallback answer\"}}]}\n\ndata: [DONE]\n\n";
+    let fb_resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        fb_sse.len(),
+        fb_sse
+    );
+    let (ep_fb, _hits_fb, h_fb) = spawn_mock_server(vec![fb_resp]);
+
+    let mut primary = sample_route(ModelProtocol::OpenAiChat);
+    primary.endpoint = format!("http://{primary_addr}");
+    primary.model = "primary-model".into();
+    let mut fb = sample_route(ModelProtocol::OpenAiChat);
+    fb.endpoint = ep_fb;
+    fb.model = "fallback-model".into();
+
+    let resets = Arc::new(AtomicUsize::new(0));
+    let resets_cb = Arc::clone(&resets);
+    let notices = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let notices_cb = Arc::clone(&notices);
+
+    let mut streamed = String::new();
+    let params = CallParams::default()
+        .with_fallbacks(vec![fb])
+        .with_stream_reset(move || {
+            resets_cb.fetch_add(1, Ordering::SeqCst);
+        })
+        .with_retry_notice(move |n| {
+            notices_cb.lock().unwrap().push(n.display_message());
+        });
+
+    let client = LlmClient::new(10).unwrap().with_max_retries(0);
+    let resp = client
+        .complete_with_call_params(&primary, &sample_request(false), &params, true, &mut |d| {
+            if let ModelStreamDelta::Text(t) = d {
+                streamed.push_str(&t);
+            }
+        })
+        .unwrap();
+    h_primary.join().unwrap();
+    h_fb.join().unwrap();
+
+    assert_eq!(resp.content, "clean fallback answer");
+    assert_eq!(
+        resets.load(Ordering::SeqCst),
+        1,
+        "switching to fallback after partial stream must invoke on_stream_reset"
+    );
+    let recorded_notices = notices.lock().unwrap();
+    assert!(
+        recorded_notices
+            .iter()
+            .any(|m| m.contains("fallback-model")),
+        "expected fallback retry notice, got: {recorded_notices:?}"
+    );
+}

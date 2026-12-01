@@ -125,6 +125,14 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
     private var admissionStorageRevision: Int64?
     private var admissionOwner: String?
 
+    /// The admission error only applies to the conversation it was raised for.
+    func admissionError(for conversationID: String?) -> String? {
+        guard let conversationID, admissionOwner == conversationID || mainConversationID == conversationID else { return nil }
+        return admissionError
+    }
+
+    func dismissAdmissionError() { admissionError = nil }
+
     /// One complete native Host capture/admission; retries retain the original business intent.
     private func admitCompleteExpertIntent(_ input: AppleAdmitExpertConversationMessage) async throws -> AppleExpertMessageManifest<MacCanonicalJSONValue> {
         let service = service

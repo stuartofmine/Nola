@@ -45,6 +45,9 @@ import com.nola.ui.components.nolaTween
 import com.nola.ui.components.rememberNolaHaptics
 import com.nola.ui.components.rememberReduceMotionEnabled
 
+/** A clipboard write counts as successful when it completes without throwing. */
+internal inline fun clipboardCopySucceeded(write: () -> Unit): Boolean = runCatching(write).isSuccess
+
 /** Persistent external action; copy failures retain selectable text instead of claiming success. */
 @Composable
 internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, compact: Boolean = false) {
@@ -63,15 +66,16 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
     TextButton(onClick = {
         copyAttempt += 1
         val captured = text
-        val result = runCatching {
+        // setPrimaryClip throwing is the only failure signal; reading the clip back triggers the
+        // Android 12+ "pasted from clipboard" privacy toast and is unnecessary.
+        val success = clipboardCopySucceeded {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("Nola message", captured))
-            check(clipboard.primaryClip?.getItemAt(0)?.text?.toString() == captured)
+            clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.chat_message_actions_title), captured))
         }
-        copied = result.isSuccess
-        if (result.isSuccess) haptics.success() else manualText = captured
+        copied = success
+        if (success) haptics.success() else manualText = captured
     }, enabled = text.isNotBlank(), modifier = modifier
-        .sizeIn(minWidth = 48.dp, minHeight = 40.dp)
+        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
         .then(if (compactDescription != null) Modifier.semantics { contentDescription = compactDescription } else Modifier),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
         colors = ButtonDefaults.textButtonColors(containerColor = Color.Transparent, disabledContainerColor = Color.Transparent)) {

@@ -15,7 +15,7 @@ struct MacRunSubmissionSnapshot {
     let contextComponents: [MacCoreContextComponent]
     let platformSelection: MacPlatformContextSelection
     let webSelection: MacWebSourceContextSelection?
-    let workspaceSelection: MacSecurityScopedBookmarkStore.SubmissionSelection
+    var workspaceSelection: MacSecurityScopedBookmarkStore.SubmissionSelection
     let externalSessionID: String?
     let remoteTarget: MacRemoteSubmissionTarget?
     let expectedParentMessageID: String?

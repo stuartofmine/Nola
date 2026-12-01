@@ -5,6 +5,45 @@ pub mod cli;
 pub mod config;
 pub mod daemon;
 pub mod ffi;
+pub mod runtime_state;
 pub mod tui;
 pub mod web_api;
 pub mod web_server;
+
+pub(crate) use nola_modules::source_access::source_policy_gate;
+
+/// Process-wide authoritative Rust conversation, tool & interaction state machine shared
+/// across Daemon UDS, WebHost HTTP/SSE, FFI/JNI, and CLI/TUI.
+pub fn shared_conversation_runtime() -> std::sync::Arc<nola_engine::ConversationRuntime> {
+    static RUNTIME: std::sync::OnceLock<std::sync::Arc<nola_engine::ConversationRuntime>> =
+        std::sync::OnceLock::new();
+    std::sync::Arc::clone(
+        RUNTIME.get_or_init(|| std::sync::Arc::new(nola_engine::ConversationRuntime::new())),
+    )
+}
+
+/// Build a `SubagentToolFactory` that equips every spawned child subagent/expert with
+/// built-in tools, workspace-scoped `ModulesSuite` tools (memory, skills, goals, data sources,
+/// rooms, etc.), and already-discovered MCP tools — intentionally omitting subagent-spawning
+/// tools (`spawn_agent` / `delegate_expert`) to prevent recursive delegation loops.
+pub(crate) fn build_subagent_tool_factory(
+    suite: &std::sync::Arc<nola_modules::ModulesSuite>,
+    mcp_tools: Vec<std::sync::Arc<dyn nola_tools::ToolHandler>>,
+) -> nola_engine::SubagentToolFactory {
+    let store = suite.store.clone();
+    let user_home = suite.user_home.clone();
+    let shared_mcp_tools = std::sync::Arc::new(mcp_tools);
+    std::sync::Arc::new(move |child_workspace: &std::path::Path| {
+        let mut reg = nola_tools::ToolRegistry::with_builtin_tools();
+        let child_suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+            store.clone(),
+            child_workspace.to_path_buf(),
+            user_home.clone(),
+        ));
+        child_suite.register_tools(&mut reg);
+        for tool in shared_mcp_tools.iter() {
+            reg.register(std::sync::Arc::clone(tool));
+        }
+        reg
+    })
+}

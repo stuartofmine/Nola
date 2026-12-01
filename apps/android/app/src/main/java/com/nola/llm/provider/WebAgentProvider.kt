@@ -512,9 +512,10 @@ class WebAgentProvider @Inject constructor(
         hybridDeviceToolsEnabled: Boolean,
         hybridDeviceCapabilities: Set<String>,
         permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.Cautious,
+        configuration: Config? = config,
     ): List<JsonElement> {
         if (!hybridDeviceToolsEnabled) return emptyList()
-        val cfg = config ?: return emptyList()
+        val cfg = configuration ?: return emptyList()
         if (cfg.expectedHostId.isBlank() || cfg.clientId.isBlank() || conversationId.isNullOrBlank()) return emptyList()
         return deviceToolResolver.resolve(
             hybridDeviceCapabilities,
@@ -822,12 +823,28 @@ data class WebAgentSummaryText(
 
     companion object {
         fun forLocale(locale: Locale = Locale.getDefault()): WebAgentSummaryText {
+            if (locale.language.equals("zh", ignoreCase = true) &&
+                (locale.script.equals("Hant", ignoreCase = true) ||
+                    locale.country.uppercase(Locale.ROOT) in setOf("TW", "HK", "MO"))
+            ) {
+                return forLanguage("zh-Hant")
+            }
             return forLanguage(locale.language)
         }
 
         fun forLanguage(language: String?): WebAgentSummaryText {
             return when (language?.lowercase(Locale.ROOT)) {
-                "zh" -> WebAgentSummaryText(
+                "zh-hant", "zh-tw", "zh-hk", "zh-mo" -> WebAgentSummaryText(
+                    webHostNotConfigured = "Web 主機尚未設定。",
+                    toolRunningFormat = "\n\n🔧 %s 正在執行…\n",
+                    toolResultFormat = "\n✅ %s：%s\n",
+                    sensitiveToolResultHidden = "敏感工具結果已隱藏",
+                    done = "完成",
+                    permissionRequiredFallback = "需要權限確認",
+                    permissionRequiredFormat = "\n⚠️ %s 需要權限確認：%s\n",
+                    errorFormat = "\n錯誤：%s\n"
+                )
+                "zh", "zh-hans", "zh-cn" -> WebAgentSummaryText(
                     webHostNotConfigured = "Web 宿主机尚未配置。",
                     toolRunningFormat = "\n\n🔧 %s 正在运行…\n",
                     toolResultFormat = "\n✅ %s：%s\n",
@@ -836,6 +853,16 @@ data class WebAgentSummaryText(
                     permissionRequiredFallback = "需要权限确认",
                     permissionRequiredFormat = "\n⚠️ %s 需要权限确认：%s\n",
                     errorFormat = "\n错误：%s\n"
+                )
+                "ko" -> WebAgentSummaryText(
+                    webHostNotConfigured = "웹 호스트가 구성되지 않았습니다.",
+                    toolRunningFormat = "\n\n🔧 %s 실행 중…\n",
+                    toolResultFormat = "\n✅ %s: %s\n",
+                    sensitiveToolResultHidden = "민감한 도구 결과가 숨겨졌습니다",
+                    done = "완료",
+                    permissionRequiredFallback = "권한 확인이 필요합니다",
+                    permissionRequiredFormat = "\n⚠️ %s 권한 확인 필요: %s\n",
+                    errorFormat = "\n오류: %s\n"
                 )
                 "de" -> WebAgentSummaryText(
                     webHostNotConfigured = "Web-Host ist nicht konfiguriert.",

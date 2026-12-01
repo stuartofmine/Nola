@@ -391,10 +391,7 @@ pub unsafe extern "C" fn nola_core_application_expert_host_operation(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let client_id = req
-        .get("client_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let client_id = req.get("client_id").and_then(|v| v.as_str()).unwrap_or("");
 
     let envelope_resp = if req.get("command").is_some() {
         handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &req)
@@ -518,7 +515,10 @@ pub unsafe extern "C" fn nola_core_application_attest_resend_host_policy(
         return fail("null_application", "null application handle");
     }
     if target_ptr.is_null() || target_len == 0 || target_len > 512 {
-        return fail("invalid_argument", "target must be non-empty and <= 512 bytes");
+        return fail(
+            "invalid_argument",
+            "target must be non-empty and <= 512 bytes",
+        );
     }
     let target_slice = unsafe { std::slice::from_raw_parts(target_ptr, target_len) };
     let target_str = match std::str::from_utf8(target_slice) {
@@ -698,7 +698,11 @@ pub unsafe extern "C" fn nola_core_application_intelligence_ingest(
                 id: id.clone(),
                 namespace: "intelligence:event".into(),
                 title,
-                content: if summary.is_empty() { ev.to_string() } else { summary },
+                content: if summary.is_empty() {
+                    ev.to_string()
+                } else {
+                    summary
+                },
                 tags: vec![ev.to_string()],
                 created_at_ms: ts,
                 updated_at_ms: ts,
@@ -1093,8 +1097,8 @@ pub unsafe extern "C" fn nola_core_intelligence_recall(
         // Fallback: broader token search over all stored memories
         if let Ok(all_mem) = store.search_memory("", None, 200) {
             for m in all_mem {
-                let hay = format!("{} {} {}", m.title, m.content, m.tags.join(" "))
-                    .to_ascii_lowercase();
+                let hay =
+                    format!("{} {} {}", m.title, m.content, m.tags.join(" ")).to_ascii_lowercase();
                 let hits = query_tokens
                     .iter()
                     .filter(|tok| hay.contains(tok.as_str()))
@@ -1390,7 +1394,9 @@ fn oldest_removable_group_indices(messages: &[Value]) -> Option<Vec<usize>> {
         .iter()
         .position(|m| m.get("role").and_then(|r| r.as_str()) != Some("system"))?;
     let mut group = vec![start];
-    let call_ids: BTreeSet<String> = message_tool_call_ids(&messages[start]).into_iter().collect();
+    let call_ids: BTreeSet<String> = message_tool_call_ids(&messages[start])
+        .into_iter()
+        .collect();
     if !call_ids.is_empty() {
         for (idx, msg) in messages.iter().enumerate().skip(start + 1) {
             if msg.get("role").and_then(|r| r.as_str()) == Some("tool") {
@@ -1483,7 +1489,9 @@ pub unsafe extern "C" fn nola_core_context_prepare(
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("{role}:dropped:{seq_idx}"));
         let tok = estimate_text_tokens(&removed.to_string());
-        let entry = dropped_by_role.entry(role).or_insert_with(|| (0, Vec::new()));
+        let entry = dropped_by_role
+            .entry(role)
+            .or_insert_with(|| (0, Vec::new()));
         entry.0 += tok;
         entry.1.push(mid);
         tok
@@ -1505,10 +1513,8 @@ pub unsafe extern "C" fn nola_core_context_prepare(
     }
 
     // Defensive orphan sweep: ensure no surviving tool_result references a pruned tool_call_id.
-    let surviving_call_ids: BTreeSet<String> = messages
-        .iter()
-        .flat_map(message_tool_call_ids)
-        .collect();
+    let surviving_call_ids: BTreeSet<String> =
+        messages.iter().flat_map(message_tool_call_ids).collect();
     if archived > 0 {
         let mut idx = 0;
         while idx < messages.len() {
@@ -1524,77 +1530,8 @@ pub unsafe extern "C" fn nola_core_context_prepare(
         }
     }
 
-    // Compute real component metrics AND inject context components as bounded system messages,
-    // emitting all 7 canonical MacCoreComponentMetric keys alongside legacy fields.
-    let mut component_metrics: Vec<Value> = Vec::new();
-    let mut injected_system_messages: Vec<Value> = Vec::new();
-    if let Some(components) = req.get("components").and_then(|v| v.as_array()) {
-        for comp in components {
-            let id = comp
-                .get("id")
-                .or_else(|| comp.get("kind"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("component");
-            let kind = comp
-                .get("kind")
-                .and_then(|v| v.as_str())
-                .unwrap_or("context");
-            let raw_text = comp
-                .get("content")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| comp.to_string());
-            let raw_chars = raw_text.chars().count();
-            let raw_tokens = estimate_text_tokens(&raw_text);
-            let max_comp_chars = if kind == "platform_data" { 3_500 } else { 16_000 };
-            let (bounded_text, was_truncated) = if raw_chars > max_comp_chars {
-                let prefix: String = raw_text.chars().take(max_comp_chars).collect();
-                (format!("{prefix}\n...[truncated]"), true)
-            } else {
-                (raw_text, false)
-            };
-            let used_tok = estimate_text_tokens(&bounded_text);
-            let truncated_tok = if was_truncated {
-                raw_tokens.saturating_sub(used_tok)
-            } else {
-                0
-            };
-            if !bounded_text.trim().is_empty() {
-                injected_system_messages.push(json!({
-                    "id": id,
-                    "role": "system",
-                    "content": bounded_text
-                }));
-            }
-            component_metrics.push(json!({
-                "id": id,
-                "component": id,
-                "kind": kind,
-                "tokens": used_tok,
-                "used_tokens": used_tok,
-                "dropped_tokens": 0,
-                "truncated_tokens": truncated_tok,
-                "used_ids": if was_truncated { json!([]) } else { json!([id]) },
-                "dropped_ids": [],
-                "truncated_ids": if was_truncated { json!([id]) } else { json!([]) },
-                "chars": bounded_text.chars().count(),
-                "included": true
-            }));
-        }
-    }
-    let mut injected_comp_tokens = 0usize;
-    if !injected_system_messages.is_empty() {
-        for msg in &injected_system_messages {
-            injected_comp_tokens += estimate_text_tokens(&msg.to_string());
-        }
-        let insert_pos = messages
-            .iter()
-            .position(|m| m.get("role").and_then(|r| r.as_str()) != Some("system"))
-            .unwrap_or(messages.len());
-        for (offset, msg) in injected_system_messages.into_iter().enumerate() {
-            messages.insert(insert_pos + offset, msg);
-        }
-    }
+    let (mut component_metrics, injected_comp_tokens) =
+        insert_context_components(&mut messages, req.get("components"));
     if req.get("components").is_none() && !messages.is_empty() {
         let used_ids: Vec<String> = messages
             .iter()
@@ -1669,6 +1606,93 @@ pub unsafe extern "C" fn nola_core_context_prepare(
         })
         .to_string(),
     )
+}
+
+/// Apply the same per-component bounds to both native preparation entry points.
+pub(crate) fn insert_context_components(
+    messages: &mut Vec<Value>,
+    components: Option<&Value>,
+) -> (Vec<Value>, usize) {
+    // Compute real component metrics AND inject context components as bounded system messages,
+    // emitting all 7 canonical MacCoreComponentMetric keys alongside legacy fields.
+    let mut component_metrics: Vec<Value> = Vec::new();
+    let mut injected_system_messages: Vec<Value> = Vec::new();
+    if let Some(components) = components.and_then(|v| v.as_array()) {
+        for comp in components {
+            let id = comp
+                .get("id")
+                .or_else(|| comp.get("kind"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("component");
+            let kind = comp
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("context");
+            let raw_text = comp
+                .get("content")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| comp.to_string());
+            let raw_chars = raw_text.chars().count();
+            let raw_tokens = estimate_text_tokens(&raw_text);
+            let max_comp_chars = if kind == "platform_data" {
+                3_500
+            } else {
+                16_000
+            };
+            let (bounded_text, was_truncated) = if raw_chars > max_comp_chars {
+                let prefix: String = raw_text.chars().take(max_comp_chars).collect();
+                (format!("{prefix}\n...[truncated]"), true)
+            } else {
+                (raw_text, false)
+            };
+            let used_tok = estimate_text_tokens(&bounded_text);
+            let truncated_tok = if was_truncated {
+                raw_tokens.saturating_sub(used_tok)
+            } else {
+                0
+            };
+            if !bounded_text.trim().is_empty() {
+                let mut message = json!({
+                    "id": id, "role": "system", "content": bounded_text, "context_kind": kind
+                });
+                for key in ["context_source_id", "context_system_source"] {
+                    if let Some(origin) = comp.get(key).and_then(Value::as_str) {
+                        message[key] = json!(origin);
+                    }
+                }
+                injected_system_messages.push(message);
+            }
+            component_metrics.push(json!({
+                "id": id,
+                "component": id,
+                "kind": kind,
+                "tokens": used_tok,
+                "used_tokens": used_tok,
+                "dropped_tokens": 0,
+                "truncated_tokens": truncated_tok,
+                "used_ids": if was_truncated { json!([]) } else { json!([id]) },
+                "dropped_ids": [],
+                "truncated_ids": if was_truncated { json!([id]) } else { json!([]) },
+                "chars": bounded_text.chars().count(),
+                "included": true
+            }));
+        }
+    }
+    let mut injected_comp_tokens = 0usize;
+    if !injected_system_messages.is_empty() {
+        for msg in &injected_system_messages {
+            injected_comp_tokens += estimate_text_tokens(&msg.to_string());
+        }
+        let insert_pos = messages
+            .iter()
+            .position(|m| m.get("role").and_then(|r| r.as_str()) != Some("system"))
+            .unwrap_or(messages.len());
+        for (offset, msg) in injected_system_messages.into_iter().enumerate() {
+            messages.insert(insert_pos + offset, msg);
+        }
+    }
+    (component_metrics, injected_comp_tokens)
 }
 
 /// Deterministic memory selection policy filter for mobile hosts.
@@ -1791,7 +1815,10 @@ pub unsafe extern "C" fn nola_core_memory_select_json(
             rejected.push(json!({"memory_id": id, "reason": "session_only"}));
             continue;
         }
-        let conf = rec.get("confidence").and_then(|v| v.as_f64()).unwrap_or(1.0);
+        let conf = rec
+            .get("confidence")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0);
         if conf < min_conf {
             rejected.push(json!({"memory_id": id, "reason": "below_confidence"}));
             continue;
@@ -1865,7 +1892,10 @@ fn parse_timestamp_utc(val: &Value) -> Option<DateTime<Utc>> {
     None
 }
 
-fn validate_data_source_contract(contract: &Value, expected_source_id: &str) -> Result<(), &'static str> {
+fn validate_data_source_contract(
+    contract: &Value,
+    expected_source_id: &str,
+) -> Result<(), &'static str> {
     let Some(obj) = contract.as_object() else {
         return Err("contract_invalid");
     };
@@ -1958,7 +1988,10 @@ fn validate_data_source_contract(contract: &Value, expected_source_id: &str) -> 
     Ok(())
 }
 
-fn is_data_source_contract_stale(contract: &Value, now: DateTime<Utc>) -> Result<bool, &'static str> {
+fn is_data_source_contract_stale(
+    contract: &Value,
+    now: DateTime<Utc>,
+) -> Result<bool, &'static str> {
     let Some(obj) = contract.as_object() else {
         return Err("contract_invalid");
     };
@@ -1972,9 +2005,7 @@ fn is_data_source_contract_stale(contract: &Value, now: DateTime<Utc>) -> Result
         let Some(refreshed_at) = refreshed_val.and_then(parse_timestamp_utc) else {
             return Ok(true);
         };
-        let ttl_secs = ttl_val
-            .and_then(|v| v.as_i64())
-            .ok_or("contract_invalid")?;
+        let ttl_secs = ttl_val.and_then(|v| v.as_i64()).ok_or("contract_invalid")?;
         if ttl_secs < 0 {
             return Err("contract_invalid");
         }
@@ -2063,47 +2094,15 @@ pub unsafe extern "C" fn nola_core_data_source_resolve(
         )
     };
 
-    // Policy gate: strictly enforce all 4 access policies without consent bypass.
-    match policy_raw {
-        "disabled" | "blocked" | "off" => {
-            return emit(false, false, false, false, false, "blocked");
-        }
-        "default_enabled" | "defaultEnabled" => {
-            if conv_override == Some(false) {
-                return emit(false, false, false, false, false, "disabled_for_conversation");
-            }
-        }
-        "opt_in" | "optIn" | "conversation_opt_in" | "conversationOptIn" => match conv_override {
-            Some(true) => {}
-            Some(false) => {
-                return emit(false, false, false, false, false, "disabled_for_conversation");
-            }
-            None => {
-                return emit(
-                    false,
-                    false,
-                    false,
-                    false,
-                    false,
-                    "conversation_opt_in_required",
-                );
-            }
-        },
-        "ask_each_time" | "askEachTime" | "ask_when_relevant" | "askWhenRelevant" | "ask" => {
-            match conv_override {
-                Some(true) => {}
-                Some(false) => {
-                    return emit(false, false, false, false, false, "disabled_for_conversation");
-                }
-                None => {
-                    return emit(false, false, true, false, false, "consent_required");
-                }
-            }
-        }
-        _ => {
-            // Fail closed on unknown policy names.
-            return emit(false, false, false, false, false, "blocked");
-        }
+    if let Err(reason) = crate::source_policy_gate(policy_raw, conv_override) {
+        return emit(
+            false,
+            false,
+            reason == "consent_required",
+            false,
+            false,
+            reason,
+        );
     }
 
     let Some(contract) = req.get("contract").filter(|v| !v.is_null()) else {
@@ -2132,7 +2131,9 @@ pub unsafe extern "C" fn nola_core_resource_access_evaluate_json(
         return std::ptr::null_mut();
     };
     let resource = req.get("resource");
-    let res_kind = resource.and_then(|r| r.get("kind")).and_then(|v| v.as_str());
+    let res_kind = resource
+        .and_then(|r| r.get("kind"))
+        .and_then(|v| v.as_str());
     let res_id = resource
         .and_then(|r| r.get("resource_id"))
         .and_then(|v| v.as_str());
@@ -2228,8 +2229,13 @@ fn risk_rank(risk: &str) -> u8 {
     }
 }
 
-fn canonical_registered_tool_metadata(tool: &Value) -> Option<(&'static str, &'static str, &'static str)> {
-    let handler_id = tool.get("handler_id").and_then(|v| v.as_str()).unwrap_or("");
+fn canonical_registered_tool_metadata(
+    tool: &Value,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    let handler_id = tool
+        .get("handler_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let tool_id = tool.get("tool_id").and_then(|v| v.as_str()).unwrap_or("");
     match (handler_id, tool_id) {
         ("android.files.read" | "device_read_file", _) | (_, "device_read_file") => {
@@ -2241,14 +2247,15 @@ fn canonical_registered_tool_metadata(tool: &Value) -> Option<(&'static str, &'s
         ("android.clipboard.read" | "device_clipboard_read", _) | (_, "device_clipboard_read") => {
             Some(("clipboard", "agent_approval", "read_only"))
         }
-        ("android.clipboard.write" | "device_clipboard_write", _) | (_, "device_clipboard_write") => {
-            Some(("clipboard", "agent_approval", "local_write"))
-        }
+        ("android.clipboard.write" | "device_clipboard_write", _)
+        | (_, "device_clipboard_write") => Some(("clipboard", "agent_approval", "local_write")),
         ("android.location.current" | "device_get_location", _) | (_, "device_get_location") => {
             Some(("location", "runtime_permission", "read_only"))
         }
         ("android.calendar.search" | "device_search_calendar_events", _)
-        | (_, "device_search_calendar_events") => Some(("calendar", "runtime_permission", "read_only")),
+        | (_, "device_search_calendar_events") => {
+            Some(("calendar", "runtime_permission", "read_only"))
+        }
         ("android.calendar.create" | "device_create_calendar_event", _)
         | (_, "device_create_calendar_event") => {
             Some(("calendar", "runtime_permission", "local_write"))
@@ -2272,12 +2279,10 @@ fn canonical_registered_tool_metadata(tool: &Value) -> Option<(&'static str, &'s
         ("android.web.fetch" | "device.web.fetch" | "web_fetch", _) | (_, "web_fetch") => {
             Some(("network", "none", "read_only"))
         }
-        ("android.experts.list" | "device.experts.list" | "list_experts", _) | (_, "list_experts") => {
-            Some(("none", "none", "read_only"))
-        }
-        ("android.experts.delegate" | "device.experts.delegate" | "delegate_expert", _) | (_, "delegate_expert") => {
-            Some(("none", "none", "read_only"))
-        }
+        ("android.experts.list" | "device.experts.list" | "list_experts", _)
+        | (_, "list_experts") => Some(("none", "none", "read_only")),
+        ("android.experts.delegate" | "device.experts.delegate" | "delegate_expert", _)
+        | (_, "delegate_expert") => Some(("none", "none", "read_only")),
         ("android.core.ui.publish" | "render_ui", _) | (_, "render_ui") => {
             Some(("none", "none", "read_only"))
         }
@@ -2342,7 +2347,10 @@ pub unsafe extern "C" fn nola_core_tool_policy_resolve(
         .get("platform")
         .and_then(|v| v.as_str())
         .unwrap_or("ios");
-    let now_ms_val = req.get("now_ms").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
+    let now_ms_val = req
+        .get("now_ms")
+        .and_then(|v| v.as_i64())
+        .unwrap_or_else(now_ms);
     let runtime = req.get("runtime").cloned().unwrap_or_else(|| json!({}));
     let manifest_valid_until_ms = runtime
         .get("expires_at_ms")
@@ -2355,23 +2363,39 @@ pub unsafe extern "C" fn nola_core_tool_policy_resolve(
     let user_deny_tools: Vec<String> = req
         .pointer("/user_policy/deny_tools")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let conv_deny_tools: Vec<String> = req
         .pointer("/conversation/deny_tools")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let user_deny_caps: Vec<String> = req
         .pointer("/user_policy/deny_capabilities")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let authorizations = runtime.get("authorizations").and_then(|v| v.as_object());
     let egress_routes: Vec<String> = req
         .pointer("/user_policy/allow_result_egress_routes")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let egress_grants = req
         .get("result_egress_grants")
@@ -2427,7 +2451,10 @@ pub unsafe extern "C" fn nola_core_tool_policy_resolve(
             .and_then(|v| v.as_str())
             .unwrap_or(default_runtime_route)
             .to_string();
-        let available = tool.get("available").and_then(|v| v.as_bool()).unwrap_or(true);
+        let available = tool
+            .get("available")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         let schema = tool.get("schema").cloned().unwrap_or_else(|| json!({}));
         let (capability, permission, risk) = declared_tool_metadata(tool);
         let authorization = authorizations
@@ -2435,7 +2462,14 @@ pub unsafe extern "C" fn nola_core_tool_policy_resolve(
             .and_then(|v| v.as_str())
             .unwrap_or("granted")
             .to_string();
-        let requires_result_egress = true;
+        // Public web results consumed by a device-local agent never cross to a paired Host.
+        // Device data and hybrid routes retain their separate egress approval.
+        let local_public_web = req.pointer("/conversation/mode").and_then(Value::as_str)
+            == Some("device_local")
+            && route == "device"
+            && capability == "network"
+            && matches!(tool_id.as_str(), "web_search" | "web_fetch");
+        let requires_result_egress = !local_public_web;
 
         let deny_reason = if !available {
             Some("tool_unavailable")
@@ -2577,10 +2611,7 @@ pub unsafe extern "C" fn nola_core_tool_policy_mcp_allowed(
         if !enabled {
             return false;
         }
-        if desc
-            .and_then(|d| d.get("enabled").and_then(|v| v.as_bool()))
-            == Some(false)
-        {
+        if desc.and_then(|d| d.get("enabled").and_then(|v| v.as_bool())) == Some(false) {
             return false;
         }
         return true;
@@ -2589,13 +2620,13 @@ pub unsafe extern "C" fn nola_core_tool_policy_mcp_allowed(
     // Case 2: Full macOS `ToolPolicyInput` object inside `policy` (`user_policy` / `runtime`)
     if let Some(p) = policy {
         if p.get("user_policy").is_some() || p.get("runtime").is_some() {
-            if desc
-                .and_then(|d| d.get("enabled").and_then(|v| v.as_bool()))
-                == Some(false)
-            {
+            if desc.and_then(|d| d.get("enabled").and_then(|v| v.as_bool())) == Some(false) {
                 return false;
             }
-            let now_ms_val = p.get("now_ms").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
+            let now_ms_val = p
+                .get("now_ms")
+                .and_then(|v| v.as_i64())
+                .unwrap_or_else(now_ms);
             if let Some(exp) = p.pointer("/runtime/expires_at_ms").and_then(|v| v.as_i64()) {
                 if exp <= now_ms_val {
                     return false;
@@ -2871,7 +2902,11 @@ pub unsafe extern "C" fn nola_core_parse_agent_model_output(
     let allowed: Vec<String> = req
         .get("allowed_tool_names")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
         .unwrap_or_default();
 
     // Extract <think>...</think> reasoning blocks.
@@ -2924,10 +2959,7 @@ pub unsafe extern "C" fn nola_core_parse_agent_model_output(
                     Ok(v) => {
                         call_idx += 1;
                         let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
-                        let args = v
-                            .get("arguments")
-                            .cloned()
-                            .unwrap_or_else(|| json!({}));
+                        let args = v.get("arguments").cloned().unwrap_or_else(|| json!({}));
                         let id = v
                             .get("id")
                             .and_then(|x| x.as_str())
@@ -3112,396 +3144,451 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
     let ticket_counter = Arc::clone(&next_ticket);
     let worker_name = format!("nola-child-pump-{}", &pump_id[..pump_id.len().min(8)]);
 
-    let spawn_res = std::thread::Builder::new().name(worker_name).spawn(move || {
-        let conv_id = req
-            .get("conversation_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(new_id);
-        let run_id = req
-            .get("run_id")
-            .or_else(|| req.get("task_id"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(new_id);
-        let assistant_message_id = req
-            .get("assistant_message_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| format!("{run_id}:assistant"));
-        let cancellation_only = req
-            .get("cancellation_only")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let task_id = req
-            .get("task_id")
-            .or_else(|| req.get("child_task_id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-        let core_session_id = req
-            .get("core_session_id")
-            .or_else(|| req.get("session_id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| conv_id.clone());
-        let turn_id = req
-            .get("turn_id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| format!("turn-{run_id}"));
-        let attempt = req
-            .get("attempt")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(1);
-
-        let prepared_task_rec = task_id
-            .as_deref()
-            .and_then(|tid| {
-                suite
-                    .get_record::<Value>("mobile_delegated_task", tid)
-                    .ok()
-                    .flatten()
-                    .or_else(|| {
-                        suite
-                            .get_record::<Value>("runtime_task", tid)
-                            .ok()
-                            .flatten()
-                    })
-            })
-            .or_else(|| {
-                suite
-                    .list_records::<Value>("mobile_delegated_task")
-                    .ok()
-                    .and_then(|list| {
-                        list.into_iter().find(|r| {
-                            r.pointer("/task/child_session_id").and_then(|v| v.as_str())
-                                == Some(conv_id.as_str())
-                                || r.pointer("/task/id").and_then(|v| v.as_str())
-                                    == Some(conv_id.as_str())
-                        })
-                    })
-            });
-
-        let mut loaded_from_mobile_task = false;
-        let prompt = req
-            .get("prompt")
-            .or_else(|| req.get("task_prompt"))
-            .or_else(|| req.get("user_message"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| {
-                let p = prepared_task_rec.as_ref().and_then(|rec| {
-                    rec.pointer("/task/prompt")
-                        .or_else(|| rec.get("prompt"))
-                        .or_else(|| rec.pointer("/task/description"))
-                        .or_else(|| rec.get("description"))
-                        .or_else(|| rec.pointer("/task/title"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                });
-                if p.is_some() {
-                    loaded_from_mobile_task = true;
-                }
-                p
-            });
-
-        if cancellation_only {
-            finished_worker.store(true, Ordering::Release);
-            let _ = ev_tx_worker.send(ChildPumpEvent {
-                kind: "closed".into(),
-                request: None,
-                event: Some(json!({"type": "cancelled", "run_id": run_id})),
-                transport_finished: true,
-                error: None,
-            });
-            return;
-        }
-
-        register_active_run(
-            &store,
-            &conv_id,
-            json!({
-                "conversation_id": conv_id,
-                "run_id": run_id,
-                "assistant_message_id": assistant_message_id,
-                "status": "running",
-                "started_at_ms": now_ms()
-            }),
-        );
-
-        let outcome: Result<(), String> = if let Some(user_prompt) = prompt {
-            let active_cfg = crate::config::load_active_config(&store);
-            let resolved_route = crate::config::resolve_model_route(&active_cfg).ok();
-            let force_host_exchange = req
-                .get("host_driven")
+    let spawn_res = std::thread::Builder::new()
+        .name(worker_name)
+        .spawn(move || {
+            let conv_id = req
+                .get("conversation_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(new_id);
+            let run_id = req
+                .get("run_id")
+                .or_else(|| req.get("task_id"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(new_id);
+            let assistant_message_id = req
+                .get("assistant_message_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("{run_id}:assistant"));
+            let cancellation_only = req
+                .get("cancellation_only")
                 .and_then(|v| v.as_bool())
-                .unwrap_or(loaded_from_mobile_task || req.get("worker").is_some());
+                .unwrap_or(false);
+            let task_id = req
+                .get("task_id")
+                .or_else(|| req.get("child_task_id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let core_session_id = req
+                .get("core_session_id")
+                .or_else(|| req.get("session_id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| conv_id.clone());
+            let turn_id = req
+                .get("turn_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("turn-{run_id}"));
+            let attempt = req.get("attempt").and_then(|v| v.as_u64()).unwrap_or(1);
 
-            if let (Some(route), false) = (resolved_route, force_host_exchange) {
-                match HttpModelCaller::new(120) {
-                    Ok(caller) => {
-                        let mut reg = ToolRegistry::with_builtin_tools();
-                        suite.register_tools(&mut reg);
-                        let engine =
-                            AgentEngine::new(store.clone(), Arc::new(reg), Arc::new(caller));
-                        let sys_prompt = req
-                            .get("system_prompt")
+            let prepared_task_rec = task_id
+                .as_deref()
+                .and_then(|tid| {
+                    suite
+                        .get_record::<Value>("mobile_delegated_task", tid)
+                        .ok()
+                        .flatten()
+                        .or_else(|| {
+                            suite
+                                .get_record::<Value>("runtime_task", tid)
+                                .ok()
+                                .flatten()
+                        })
+                })
+                .or_else(|| {
+                    suite
+                        .list_records::<Value>("mobile_delegated_task")
+                        .ok()
+                        .and_then(|list| {
+                            list.into_iter().find(|r| {
+                                r.pointer("/task/child_session_id").and_then(|v| v.as_str())
+                                    == Some(conv_id.as_str())
+                                    || r.pointer("/task/id").and_then(|v| v.as_str())
+                                        == Some(conv_id.as_str())
+                            })
+                        })
+                });
+
+            let mut loaded_from_mobile_task = false;
+            let prompt = req
+                .get("prompt")
+                .or_else(|| req.get("task_prompt"))
+                .or_else(|| req.get("user_message"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| {
+                    let p = prepared_task_rec.as_ref().and_then(|rec| {
+                        rec.pointer("/task/prompt")
+                            .or_else(|| rec.get("prompt"))
+                            .or_else(|| rec.pointer("/task/description"))
+                            .or_else(|| rec.get("description"))
+                            .or_else(|| rec.pointer("/task/title"))
                             .and_then(|v| v.as_str())
-                            .unwrap_or("You are a helpful Nola child assistant.");
-                        let max_steps = req
-                            .get("max_steps")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(12) as usize;
-                        let ev_tx_approval = ev_tx_worker.clone();
-                        let pending_approval = Arc::clone(&pending_worker);
-                        let ticket_approval = Arc::clone(&ticket_counter);
-                        let cancel_approval = Arc::clone(&cancel_worker);
-                        let conv_approval = conv_id.clone();
-                        let core_sid_approval = core_session_id.clone();
-                        let run_approval = run_id.clone();
-                        let turn_approval = turn_id.clone();
-                        let approval_cb: nola_engine::ApprovalCallback =
-                            Arc::new(move |spec: &ToolSpec, args: &Value, reason: &str| {
-                                if cancel_approval.load(Ordering::Acquire) {
-                                    return false;
-                                }
-                                let ticket = ticket_approval.fetch_add(1, Ordering::AcqRel);
-                                let effect_id = format!("perm-{ticket}");
-                                let (tx, rx) = mpsc::channel::<Value>();
-                                if let Ok(mut map) = pending_approval.lock() {
-                                    map.insert(ticket, tx);
-                                }
-                                let envelope = json!({
-                                    "effect_id": effect_id,
-                                    "session_id": core_sid_approval,
-                                    "conversation_id": conv_approval,
-                                    "run_id": run_approval,
-                                    "turn_id": turn_approval,
-                                    "delivery": {
-                                        "ticket": ticket,
-                                        "attempt": attempt,
-                                        "sequence": 1
-                                    },
-                                    "payload": {
-                                        "type": "request_permission",
-                                        "permission_request_id": effect_id,
-                                        "capability_id": spec.schema.name,
-                                        "tool": spec.schema.name,
-                                        "arguments": args,
-                                        "input": args,
-                                        "reason": reason,
-                                        "allow_conversation": true
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                    });
+                    if p.is_some() {
+                        loaded_from_mobile_task = true;
+                    }
+                    p
+                });
+
+            if cancellation_only {
+                finished_worker.store(true, Ordering::Release);
+                let _ = ev_tx_worker.send(ChildPumpEvent {
+                    kind: "closed".into(),
+                    request: None,
+                    event: Some(json!({"type": "cancelled", "run_id": run_id})),
+                    transport_finished: true,
+                    error: None,
+                });
+                return;
+            }
+
+            register_active_run(
+                &store,
+                &conv_id,
+                json!({
+                    "conversation_id": conv_id,
+                    "run_id": run_id,
+                    "assistant_message_id": assistant_message_id,
+                    "status": "running",
+                    "started_at_ms": now_ms()
+                }),
+            );
+
+            let outcome: Result<(), String> = if let Some(user_prompt) = prompt {
+                let active_cfg = crate::config::load_active_config(&store);
+                let resolved_route = crate::config::resolve_model_route(&active_cfg).ok();
+                let force_host_exchange = req
+                    .get("host_driven")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(loaded_from_mobile_task || req.get("worker").is_some());
+
+                if let (Some(route), false) = (resolved_route, force_host_exchange) {
+                    match HttpModelCaller::new(120) {
+                        Ok(caller) => {
+                            let mut reg = ToolRegistry::with_builtin_tools();
+                            suite.register_tools(&mut reg);
+                            let engine =
+                                AgentEngine::new(store.clone(), Arc::new(reg), Arc::new(caller));
+                            let sys_prompt = req
+                                .get("system_prompt")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("You are a helpful Nola child assistant.");
+                            let max_steps =
+                                req.get("max_steps").and_then(|v| v.as_u64()).unwrap_or(12)
+                                    as usize;
+                            let ev_tx_approval = ev_tx_worker.clone();
+                            let pending_approval = Arc::clone(&pending_worker);
+                            let ticket_approval = Arc::clone(&ticket_counter);
+                            let cancel_approval = Arc::clone(&cancel_worker);
+                            let conv_approval = conv_id.clone();
+                            let core_sid_approval = core_session_id.clone();
+                            let run_approval = run_id.clone();
+                            let turn_approval = turn_id.clone();
+                            let approval_cb: nola_engine::ApprovalCallback =
+                                Arc::new(move |spec: &ToolSpec, args: &Value, reason: &str| {
+                                    if cancel_approval.load(Ordering::Acquire) {
+                                        return false;
                                     }
+                                    let ticket = ticket_approval.fetch_add(1, Ordering::AcqRel);
+                                    let effect_id = format!("perm-{ticket}");
+                                    let (tx, rx) = mpsc::channel::<Value>();
+                                    if let Ok(mut map) = pending_approval.lock() {
+                                        map.insert(ticket, tx);
+                                    }
+                                    let envelope = json!({
+                                        "effect_id": effect_id,
+                                        "session_id": core_sid_approval,
+                                        "conversation_id": conv_approval,
+                                        "run_id": run_approval,
+                                        "turn_id": turn_approval,
+                                        "delivery": {
+                                            "ticket": ticket,
+                                            "attempt": attempt,
+                                            "sequence": 1
+                                        },
+                                        "payload": {
+                                            "type": "request_permission",
+                                            "permission_request_id": effect_id,
+                                            "capability_id": spec.schema.name,
+                                            "tool": spec.schema.name,
+                                            "arguments": args,
+                                            "input": args,
+                                            "reason": reason,
+                                            "allow_conversation": true
+                                        }
+                                    });
+                                    let _ = ev_tx_approval.send(ChildPumpEvent {
+                                        kind: "request_permission".into(),
+                                        request: Some(
+                                            json!({"ticket": ticket, "envelope": envelope}),
+                                        ),
+                                        event: None,
+                                        transport_finished: false,
+                                        error: None,
+                                    });
+                                    let decision = loop {
+                                        if cancel_approval.load(Ordering::Acquire) {
+                                            break false;
+                                        }
+                                        match rx.recv_timeout(Duration::from_millis(50)) {
+                                            Ok(reply) => {
+                                                if is_intermediate_child_pump_response(&reply) {
+                                                    continue;
+                                                }
+                                                break parse_child_permission_decision(&reply);
+                                            }
+                                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                                break false
+                                            }
+                                        }
+                                    };
+                                    if let Ok(mut map) = pending_approval.lock() {
+                                        map.remove(&ticket);
+                                    }
+                                    decision
                                 });
-                                let _ = ev_tx_approval.send(ChildPumpEvent {
-                                    kind: "request_permission".into(),
-                                    request: Some(json!({"ticket": ticket, "envelope": envelope})),
-                                    event: None,
+
+                            let run_cfg = AgentRunConfig {
+                                session_id: Some(conv_id.clone()),
+                                resume: true,
+                                route,
+                                frozen_system_blocks: vec![FrozenSystemBlock {
+                                    id: "child_system".into(),
+                                    text: sys_prompt.into(),
+                                }],
+                                host_capabilities: HostCapabilities::default(),
+                                policy: EffectivePolicy::load(
+                                    &workspace_root,
+                                    None,
+                                    true,
+                                    Some(PermissionProfile::Cautious),
+                                    true,
+                                ),
+                                hooks: HookRunner::default(),
+                                approval: Some(approval_cb),
+                                max_steps,
+                                force_tool_set: ForceToolSet::default(),
+                                stream: true,
+                                json_schema: None,
+                                cancel: Arc::clone(&cancel_worker),
+                                auto_recall_memory: false,
+                                inbox: None,
+                            };
+                            let ctx =
+                                ToolContext::new(&workspace_root).with_session_id(conv_id.clone());
+                            let ev_tx_stream = ev_tx_worker.clone();
+                            match engine.run(&ctx, &user_prompt, run_cfg, |agent_ev| {
+                                let kind = match &agent_ev {
+                                    AgentEvent::SessionStarted { .. } => "session_started",
+                                    AgentEvent::TextDelta { .. } => "text_delta",
+                                    AgentEvent::ReasoningDelta { .. } => "reasoning_delta",
+                                    AgentEvent::StreamReset => "stream_reset",
+                                    AgentEvent::ToolStarted { .. } => "tool_started",
+                                    AgentEvent::ToolFinished { .. } => "tool_finished",
+                                    AgentEvent::Compacted { .. } => "compacted",
+                                    AgentEvent::TurnCompleted { .. } => "turn_completed",
+                                };
+                                let _ = ev_tx_stream.send(ChildPumpEvent {
+                                    kind: kind.into(),
+                                    request: None,
+                                    event: serde_json::to_value(&agent_ev).ok(),
                                     transport_finished: false,
                                     error: None,
                                 });
-                                let decision = loop {
-                                    if cancel_approval.load(Ordering::Acquire) {
-                                        break false;
-                                    }
-                                    match rx.recv_timeout(Duration::from_millis(50)) {
-                                        Ok(reply) => {
-                                            if is_intermediate_child_pump_response(&reply) {
-                                                continue;
-                                            }
-                                            break parse_child_permission_decision(&reply);
-                                        }
-                                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                                        Err(mpsc::RecvTimeoutError::Disconnected) => break false,
-                                    }
-                                };
-                                if let Ok(mut map) = pending_approval.lock() {
-                                    map.remove(&ticket);
-                                }
-                                decision
-                            });
-
-                        let run_cfg = AgentRunConfig {
-                            session_id: Some(conv_id.clone()),
-                            resume: true,
-                            route,
-                            frozen_system_blocks: vec![FrozenSystemBlock {
-                                id: "child_system".into(),
-                                text: sys_prompt.into(),
-                            }],
-                            host_capabilities: HostCapabilities::default(),
-                            policy: EffectivePolicy::load(
-                                &workspace_root,
-                                None,
-                                true,
-                                Some(PermissionProfile::Cautious),
-                                true,
-                            ),
-                            hooks: HookRunner::default(),
-                            approval: Some(approval_cb),
-                            max_steps,
-                            force_tool_set: ForceToolSet::default(),
-                            stream: true,
-                            json_schema: None,
-                            cancel: Arc::clone(&cancel_worker),
-                            auto_recall_memory: false,
-                            inbox: None,
-                        };
-                        let ctx = ToolContext::new(&workspace_root).with_session_id(conv_id.clone());
-                        let ev_tx_stream = ev_tx_worker.clone();
-                        match engine.run(&ctx, &user_prompt, run_cfg, |agent_ev| {
-                            let kind = match &agent_ev {
-                                AgentEvent::SessionStarted { .. } => "session_started",
-                                AgentEvent::TextDelta { .. } => "text_delta",
-                                AgentEvent::ReasoningDelta { .. } => "reasoning_delta",
-                                AgentEvent::ToolStarted { .. } => "tool_started",
-                                AgentEvent::ToolFinished { .. } => "tool_finished",
-                                AgentEvent::Compacted { .. } => "compacted",
-                                AgentEvent::TurnCompleted { .. } => "turn_completed",
-                            };
-                            let _ = ev_tx_stream.send(ChildPumpEvent {
-                                kind: kind.into(),
-                                request: None,
-                                event: serde_json::to_value(&agent_ev).ok(),
-                                transport_finished: false,
-                                error: None,
-                            });
-                        }) {
-                            Ok(_) => Ok(()),
-                            Err(e) => Err(e.to_string()),
-                        }
-                    }
-                    Err(e) => Err(format!("failed initializing model caller: {e}")),
-                }
-            } else {
-                // Host-driven child run exchange (mobile host executes model_stream/tool tickets).
-                let ticket = ticket_counter.fetch_add(1, Ordering::AcqRel);
-                let effect_id = format!("effect-{ticket}");
-                let text_part_id = format!("{assistant_message_id}:text");
-                let reasoning_part_id = format!("{assistant_message_id}:reasoning");
-                let (t_tx, t_rx) = mpsc::channel::<Value>();
-                if let Ok(mut map) = pending_worker.lock() {
-                    map.insert(ticket, t_tx);
-                }
-                let envelope = json!({
-                    "effect_id": effect_id,
-                    "session_id": core_session_id,
-                    "conversation_id": conv_id,
-                    "run_id": run_id,
-                    "turn_id": turn_id,
-                    "assistant_message_id": assistant_message_id,
-                    "delivery": {
-                        "ticket": ticket,
-                        "attempt": attempt,
-                        "sequence": 1
-                    },
-                    "payload": {
-                        "type": "model_stream",
-                        "prompt": user_prompt,
-                        "text_part_id": text_part_id,
-                        "reasoning_part_id": reasoning_part_id,
-                        "messages": [{"role": "user", "content": user_prompt}],
-                        "settings": {
-                            "context_window_tokens": 128_000,
-                            "prompt_token_limit": 123_904,
-                            "model_invocation_plan": {
-                                "effective_max_output_tokens": 4_096,
-                                "native_tool_calls": true,
-                                "parallel_tool_calls": false,
-                                "reasoning": true,
-                                "prompt_cache": true,
-                                "stream_text": true,
-                                "stream_reasoning": true,
-                                "stream_tool_calls": true
+                            }) {
+                                Ok(_) => Ok(()),
+                                Err(e) => Err(e.user_friendly_message()),
                             }
                         }
+                        Err(e) => Err(format!("failed initializing model caller: {e}")),
                     }
-                });
-                let _ = ev_tx_worker.send(ChildPumpEvent {
-                    kind: "host_request".into(),
-                    request: Some(json!({"ticket": ticket, "envelope": envelope})),
-                    event: None,
-                    transport_finished: false,
-                    error: None,
-                });
-                let mut streamed_text = String::new();
-                let mut streamed_reasoning = String::new();
-                let run_result = loop {
-                    if cancel_worker.load(Ordering::Acquire) {
-                        break Err("child pump cancelled".into());
+                } else {
+                    // Host-driven child run exchange (mobile host executes model_stream/tool tickets).
+                    let ticket = ticket_counter.fetch_add(1, Ordering::AcqRel);
+                    let effect_id = format!("effect-{ticket}");
+                    let text_part_id = format!("{assistant_message_id}:text");
+                    let reasoning_part_id = format!("{assistant_message_id}:reasoning");
+                    let (t_tx, t_rx) = mpsc::channel::<Value>();
+                    if let Ok(mut map) = pending_worker.lock() {
+                        map.insert(ticket, t_tx);
                     }
-                    match t_rx.recv_timeout(Duration::from_millis(50)) {
-                        Ok(reply) => {
-                            let resp_type = reply
-                                .pointer("/response/type")
-                                .or_else(|| reply.get("type"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            if is_intermediate_child_pump_response(&reply) {
-                                if resp_type == "model_delta" {
-                                    let channel = reply
-                                        .pointer("/response/channel")
-                                        .or_else(|| reply.get("channel"))
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("text");
-                                    let delta = reply
-                                        .pointer("/response/delta")
-                                        .or_else(|| reply.get("delta"))
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("");
-                                    if channel == "reasoning" {
-                                        streamed_reasoning.push_str(delta);
-                                        let _ = ev_tx_worker.send(ChildPumpEvent {
-                                            kind: "reasoning_delta".into(),
-                                            request: None,
-                                            event: Some(json!({
-                                                "type": "reasoning_delta",
-                                                "delta": delta
-                                            })),
-                                            transport_finished: false,
-                                            error: None,
-                                        });
-                                    } else {
-                                        streamed_text.push_str(delta);
-                                        let _ = ev_tx_worker.send(ChildPumpEvent {
-                                            kind: "text_delta".into(),
-                                            request: None,
-                                            event: Some(json!({
-                                                "type": "text_delta",
-                                                "delta": delta
-                                            })),
-                                            transport_finished: false,
-                                            error: None,
-                                        });
-                                    }
+                    let envelope = json!({
+                        "effect_id": effect_id,
+                        "session_id": core_session_id,
+                        "conversation_id": conv_id,
+                        "run_id": run_id,
+                        "turn_id": turn_id,
+                        "assistant_message_id": assistant_message_id,
+                        "delivery": {
+                            "ticket": ticket,
+                            "attempt": attempt,
+                            "sequence": 1
+                        },
+                        "payload": {
+                            "type": "model_stream",
+                            "prompt": user_prompt,
+                            "text_part_id": text_part_id,
+                            "reasoning_part_id": reasoning_part_id,
+                            "messages": [{"role": "user", "content": user_prompt}],
+                            "settings": {
+                                "context_window_tokens": 128_000,
+                                "prompt_token_limit": 123_904,
+                                "model_invocation_plan": {
+                                    "effective_max_output_tokens": 4_096,
+                                    "native_tool_calls": true,
+                                    "parallel_tool_calls": false,
+                                    "reasoning": true,
+                                    "prompt_cache": true,
+                                    "stream_text": true,
+                                    "stream_reasoning": true,
+                                    "stream_tool_calls": true
                                 }
-                                continue;
                             }
-                            if matches!(resp_type, "failed" | "cancelled") {
-                                let err_msg = reply
-                                    .pointer("/response/error/message")
-                                    .or_else(|| reply.pointer("/response/error"))
-                                    .or_else(|| reply.get("error"))
+                        }
+                    });
+                    let _ = ev_tx_worker.send(ChildPumpEvent {
+                        kind: "host_request".into(),
+                        request: Some(json!({"ticket": ticket, "envelope": envelope})),
+                        event: None,
+                        transport_finished: false,
+                        error: None,
+                    });
+                    let mut streamed_text = String::new();
+                    let mut streamed_reasoning = String::new();
+                    let run_result = loop {
+                        if cancel_worker.load(Ordering::Acquire) {
+                            break Err("child pump cancelled".into());
+                        }
+                        match t_rx.recv_timeout(Duration::from_millis(50)) {
+                            Ok(reply) => {
+                                let resp_type = reply
+                                    .pointer("/response/type")
+                                    .or_else(|| reply.get("type"))
                                     .and_then(|v| v.as_str())
-                                    .unwrap_or(if resp_type == "cancelled" {
-                                        "child execution cancelled"
-                                    } else {
-                                        "child execution failed"
-                                    })
-                                    .to_string();
+                                    .unwrap_or("");
+                                if is_intermediate_child_pump_response(&reply) {
+                                    if resp_type == "model_delta" {
+                                        let channel = reply
+                                            .pointer("/response/channel")
+                                            .or_else(|| reply.get("channel"))
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("text");
+                                        let delta = reply
+                                            .pointer("/response/delta")
+                                            .or_else(|| reply.get("delta"))
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("");
+                                        if channel == "reasoning" {
+                                            streamed_reasoning.push_str(delta);
+                                            let _ = ev_tx_worker.send(ChildPumpEvent {
+                                                kind: "reasoning_delta".into(),
+                                                request: None,
+                                                event: Some(json!({
+                                                    "type": "reasoning_delta",
+                                                    "delta": delta
+                                                })),
+                                                transport_finished: false,
+                                                error: None,
+                                            });
+                                        } else {
+                                            streamed_text.push_str(delta);
+                                            let _ = ev_tx_worker.send(ChildPumpEvent {
+                                                kind: "text_delta".into(),
+                                                request: None,
+                                                event: Some(json!({
+                                                    "type": "text_delta",
+                                                    "delta": delta
+                                                })),
+                                                transport_finished: false,
+                                                error: None,
+                                            });
+                                        }
+                                    }
+                                    continue;
+                                }
+                                if matches!(resp_type, "failed" | "cancelled") {
+                                    let err_msg = reply
+                                        .pointer("/response/error/message")
+                                        .or_else(|| reply.pointer("/response/error"))
+                                        .or_else(|| reply.get("error"))
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or(if resp_type == "cancelled" {
+                                            "child execution cancelled"
+                                        } else {
+                                            "child execution failed"
+                                        })
+                                        .to_string();
+                                    if let Some(ref tid) = task_id {
+                                        if let Ok(Some(mut rec)) =
+                                            suite.get_record::<Value>("mobile_delegated_task", tid)
+                                        {
+                                            if let Some(t) =
+                                                rec.get_mut("task").and_then(|v| v.as_object_mut())
+                                            {
+                                                t.insert("status".into(), json!(resp_type));
+                                                t.insert("error".into(), json!(err_msg));
+                                                t.insert("updated_at_ms".into(), json!(now_ms()));
+                                            }
+                                            let _ = suite.upsert_record(
+                                                "mobile_delegated_task",
+                                                tid,
+                                                &rec,
+                                            );
+                                            if let Some(tv) = rec.get("task") {
+                                                let _ =
+                                                    suite.upsert_record("runtime_task", tid, tv);
+                                            }
+                                        }
+                                    }
+                                    break Err(err_msg);
+                                }
+                                let explicit_text = reply
+                                    .pointer("/response/content")
+                                    .or_else(|| reply.pointer("/response/text"))
+                                    .or_else(|| reply.pointer("/response/output/text"))
+                                    .or_else(|| reply.get("content"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let final_text = if !explicit_text.is_empty() {
+                                    explicit_text.to_string()
+                                } else {
+                                    streamed_text.clone()
+                                };
+                                let mut msg_event = json!({
+                                    "id": assistant_message_id,
+                                    "run_id": run_id,
+                                    "role": "assistant",
+                                    "content": final_text
+                                });
+                                if !streamed_reasoning.is_empty() {
+                                    msg_event["reasoning"] = json!(streamed_reasoning);
+                                }
+                                let _ = store.append_event(
+                                    &conv_id,
+                                    "assistant_message",
+                                    msg_event,
+                                    50_000,
+                                );
                                 if let Some(ref tid) = task_id {
                                     if let Ok(Some(mut rec)) =
                                         suite.get_record::<Value>("mobile_delegated_task", tid)
@@ -3509,8 +3596,8 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                         if let Some(t) =
                                             rec.get_mut("task").and_then(|v| v.as_object_mut())
                                         {
-                                            t.insert("status".into(), json!(resp_type));
-                                            t.insert("error".into(), json!(err_msg));
+                                            t.insert("status".into(), json!("completed"));
+                                            t.insert("result".into(), json!(final_text));
                                             t.insert("updated_at_ms".into(), json!(now_ms()));
                                         }
                                         let _ =
@@ -3520,115 +3607,68 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                         }
                                     }
                                 }
-                                break Err(err_msg);
+                                let _ = ev_tx_worker.send(ChildPumpEvent {
+                                    kind: "turn_completed".into(),
+                                    request: None,
+                                    event: Some(json!({
+                                        "type": "turn_completed",
+                                        "session_id": conv_id,
+                                        "run_id": run_id,
+                                        "final_text": final_text
+                                    })),
+                                    transport_finished: false,
+                                    error: None,
+                                });
+                                break Ok(());
                             }
-                            let explicit_text = reply
-                                .pointer("/response/content")
-                                .or_else(|| reply.pointer("/response/text"))
-                                .or_else(|| reply.pointer("/response/output/text"))
-                                .or_else(|| reply.get("content"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            let final_text = if !explicit_text.is_empty() {
-                                explicit_text.to_string()
-                            } else {
-                                streamed_text.clone()
-                            };
-                            let mut msg_event = json!({
-                                "id": assistant_message_id,
-                                "run_id": run_id,
-                                "role": "assistant",
-                                "content": final_text
-                            });
-                            if !streamed_reasoning.is_empty() {
-                                msg_event["reasoning"] = json!(streamed_reasoning);
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                break Err("child pump closed before response".into());
                             }
-                            let _ = store.append_event(
-                                &conv_id,
-                                "assistant_message",
-                                msg_event,
-                                50_000,
-                            );
-                            if let Some(ref tid) = task_id {
-                                if let Ok(Some(mut rec)) =
-                                    suite.get_record::<Value>("mobile_delegated_task", tid)
-                                {
-                                    if let Some(t) =
-                                        rec.get_mut("task").and_then(|v| v.as_object_mut())
-                                    {
-                                        t.insert("status".into(), json!("completed"));
-                                        t.insert("result".into(), json!(final_text));
-                                        t.insert("updated_at_ms".into(), json!(now_ms()));
-                                    }
-                                    let _ =
-                                        suite.upsert_record("mobile_delegated_task", tid, &rec);
-                                    if let Some(tv) = rec.get("task") {
-                                        let _ = suite.upsert_record("runtime_task", tid, tv);
-                                    }
-                                }
+                        }
+                    };
+                    if let Ok(mut map) = pending_worker.lock() {
+                        map.remove(&ticket);
+                    }
+                    run_result
+                }
+            } else {
+                // Idle/standby child pump waiting for host-delivered control messages until closed.
+                while !cancel_worker.load(Ordering::Acquire) {
+                    match resp_rx.recv_timeout(Duration::from_millis(50)) {
+                        Ok(msg) => {
+                            if msg.get("finish").and_then(|v| v.as_bool()) == Some(true) {
+                                break;
                             }
                             let _ = ev_tx_worker.send(ChildPumpEvent {
-                                kind: "turn_completed".into(),
+                                kind: "response_ack".into(),
                                 request: None,
-                                event: Some(json!({
-                                    "type": "turn_completed",
-                                    "session_id": conv_id,
-                                    "run_id": run_id,
-                                    "final_text": final_text
-                                })),
+                                event: Some(msg),
                                 transport_finished: false,
                                 error: None,
                             });
-                            break Ok(());
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            break Err("child pump closed before response".into());
-                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
-                };
-                if let Ok(mut map) = pending_worker.lock() {
-                    map.remove(&ticket);
                 }
-                run_result
-            }
-        } else {
-            // Idle/standby child pump waiting for host-delivered control messages until closed.
-            while !cancel_worker.load(Ordering::Acquire) {
-                match resp_rx.recv_timeout(Duration::from_millis(50)) {
-                    Ok(msg) => {
-                        if msg.get("finish").and_then(|v| v.as_bool()) == Some(true) {
-                            break;
-                        }
-                        let _ = ev_tx_worker.send(ChildPumpEvent {
-                            kind: "response_ack".into(),
-                            request: None,
-                            event: Some(msg),
-                            transport_finished: false,
-                            error: None,
-                        });
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-            Ok(())
-        };
+                Ok(())
+            };
 
-        clear_active_run(&store, &conv_id);
-        let err_msg = outcome.err();
-        if let Ok(mut slot) = err_worker.lock() {
-            *slot = err_msg.clone();
-        }
-        finished_worker.store(true, Ordering::Release);
-        let _ = ev_tx_worker.send(ChildPumpEvent {
-            kind: if err_msg.is_some() { "error" } else { "closed" }.into(),
-            request: None,
-            event: None,
-            transport_finished: true,
-            error: err_msg,
+            clear_active_run(&store, &conv_id);
+            let err_msg = outcome.err();
+            if let Ok(mut slot) = err_worker.lock() {
+                *slot = err_msg.clone();
+            }
+            finished_worker.store(true, Ordering::Release);
+            let _ = ev_tx_worker.send(ChildPumpEvent {
+                kind: if err_msg.is_some() { "error" } else { "closed" }.into(),
+                request: None,
+                event: None,
+                transport_finished: true,
+                error: err_msg,
+            });
         });
-    });
 
     match spawn_res {
         Ok(handle) => Box::into_raw(Box::new(NolaCoreChildPump {
@@ -4447,7 +4487,9 @@ pub unsafe extern "C" fn nola_mobile_github_skill_package_json(
         return to_owned_c_string(json!({"ok": false, "error": "invalid root path"}).to_string());
     };
     let Ok(req_str) = unsafe { CStr::from_ptr(request_json) }.to_str() else {
-        return to_owned_c_string(json!({"ok": false, "error": "invalid request UTF-8"}).to_string());
+        return to_owned_c_string(
+            json!({"ok": false, "error": "invalid request UTF-8"}).to_string(),
+        );
     };
     let req: Value = match serde_json::from_str(req_str) {
         Ok(v) => v,
@@ -4479,7 +4521,10 @@ pub unsafe extern "C" fn nola_mobile_github_skill_package_json(
         .unwrap_or("");
 
     let download_if_missing = |pkg: &Value| {
-        let Some(dest_file) = pkg.get("dest_file").and_then(|v| v.as_str()).map(PathBuf::from)
+        let Some(dest_file) = pkg
+            .get("dest_file")
+            .and_then(|v| v.as_str())
+            .map(PathBuf::from)
         else {
             return;
         };
@@ -4803,20 +4848,12 @@ pub unsafe extern "C" fn nola_core_redact_model_request_for_endpoint(
     let extra_secrets: Vec<&str> = cred_str.as_deref().into_iter().collect();
 
     if let Ok(mut json_val) = serde_json::from_slice::<Value>(slice) {
-        PrivacyRedactor.redact_json_value_for_endpoint(
-            &mut json_val,
-            endpoint,
-            &extra_secrets,
-        );
+        PrivacyRedactor.redact_json_value_for_endpoint(&mut json_val, endpoint, &extra_secrets);
         return to_owned_c_string(json_val.to_string());
     }
 
     let text = String::from_utf8_lossy(slice);
-    let (out, _) = PrivacyRedactor.redact_text_for_endpoint(
-        &text,
-        endpoint,
-        &extra_secrets,
-    );
+    let (out, _) = PrivacyRedactor.redact_text_for_endpoint(&text, endpoint, &extra_secrets);
     to_owned_c_string(out)
 }
 
@@ -4909,7 +4946,9 @@ pub unsafe extern "C" fn nola_core_software_update_json(
             .and_then(|v| v.as_u64());
         let dl_res = if let Some(sz) = expected_size {
             match expected_sha256 {
-                Some(sha) => download_update_package_with_size(url, sha, Some(sz), Path::new(&dest_dir)),
+                Some(sha) => {
+                    download_update_package_with_size(url, sha, Some(sz), Path::new(&dest_dir))
+                }
                 None => Err("expected_sha256 is required".into()),
             }
         } else {

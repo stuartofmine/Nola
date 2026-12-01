@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_permission_state_saving">권한 전환 중…</string>
+    <string name="chat_permission_state_saved">권한이 저장됨</string>
+    <string name="chat_permission_state_pending">저장됨 · 실행 중인 작업 대기 중</string>
+    <string name="chat_permission_state_checking">작업 권한 확인 중…</string>
+    <string name="chat_permission_state_active">실행 중인 작업에 적용됨</string>
+    <string name="chat_permission_state_failed">저장을 확인하지 못했습니다. 다시 시도할 수 있도록 선택한 항목이 유지됩니다.</string>
+    <string name="chat_context_estimated_request">다음 요청 예상치</string>
+    <string name="chat_context_measured_request">실측 요청 컨텍스트</string>
+    <string name="chat_cache_conversation_rate">대화 캐시 적중률</string>
+    <string name="chat_cache_request_identity">요청: %1$s</string>
+    <string name="chat_cache_coverage">보고됨: %1$d · 미보고: %2$d</string>
+</resources>

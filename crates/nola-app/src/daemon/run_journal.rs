@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Source submissions, assistant turn/host request journal, terminal seals, and delivery ownership.
 
-use std::collections::HashSet;
 use nola_modules::ModulesSuite;
 use nola_store::{Store, StoreTx};
 use nola_types::{new_id, now_ms, sha256_hex, Session};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
+use super::conversation_access;
 use super::{canonical_json_value, clear_active_run, lookup_active_run, register_active_run};
 
 fn source_submission_key(identity: &Value) -> String {
@@ -74,7 +75,10 @@ pub(super) fn dispatch_register_source_submission(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     if !conv_id.is_empty() && !sub_id.is_empty() {
-        let _ = store.set_kv(&format!("source_submission_by_run:{conv_id}:{sub_id}"), &json!(key));
+        let _ = store.set_kv(
+            &format!("source_submission_by_run:{conv_id}:{sub_id}"),
+            &json!(key),
+        );
     }
     let _ = store.set_kv(&format!("source_submission_req:{digest}"), request);
     Ok(json!({
@@ -121,8 +125,14 @@ pub(super) fn dispatch_read_source_submission_receipt(
         .map_err(|e| ("storage_error", e.to_string()))?;
     if let Some(ref mut rec) = found {
         if rec.get("admission").is_none_or(|v| v.is_null()) {
-            let conv = identity.get("conversation_id").and_then(|v| v.as_str()).unwrap_or("");
-            let sub = identity.get("submission_id").and_then(|v| v.as_str()).unwrap_or("");
+            let conv = identity
+                .get("conversation_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let sub = identity
+                .get("submission_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             if let Ok(Some(head)) = store.get_kv(&format!("run_admission_head:{conv}:{sub}")) {
                 rec["phase"] = json!("admitted");
                 rec["admission"] = head;
@@ -170,21 +180,26 @@ pub(crate) fn publish_journal_part(
     metadata_data: Value,
     bodies: &[(&str, String)],
 ) -> Value {
-    let conv_id = run.get("conversation_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let run_id = run.get("run_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let conv_id = run
+        .get("conversation_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let run_id = run
+        .get("run_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let assistant_msg_id = run
         .get("assistant_message_id")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let identity = run
-        .get("journal_identity")
-        .cloned()
-        .unwrap_or_else(|| {
-            let id = journal_identity_value(store, &conv_id, &run_id, &assistant_msg_id);
-            run["journal_identity"] = id.clone();
-            id
-        });
+    let identity = run.get("journal_identity").cloned().unwrap_or_else(|| {
+        let id = journal_identity_value(store, &conv_id, &run_id, &assistant_msg_id);
+        run["journal_identity"] = id.clone();
+        id
+    });
     store
         .with_write_tx(|tx| {
             Ok(publish_journal_part_in_tx(
@@ -211,8 +226,16 @@ fn publish_journal_part_in_tx(
     metadata_data: Value,
     bodies: &[(&str, String)],
 ) -> Value {
-    let conv_id = run.get("conversation_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let run_id = run.get("run_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let conv_id = run
+        .get("conversation_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let run_id = run
+        .get("run_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let assistant_msg_id = run
         .get("assistant_message_id")
         .and_then(|v| v.as_str())
@@ -266,10 +289,16 @@ fn publish_journal_part_in_tx(
                 let _ = tx.delete_kv(&old_key);
             }
         }
-        if !run.get("journal_recent_roots").is_some_and(|v| v.is_object()) {
+        if !run
+            .get("journal_recent_roots")
+            .is_some_and(|v| v.is_object())
+        {
             run["journal_recent_roots"] = json!({});
         }
-        if let Some(map) = run.get_mut("journal_recent_roots").and_then(|v| v.as_object_mut()) {
+        if let Some(map) = run
+            .get_mut("journal_recent_roots")
+            .and_then(|v| v.as_object_mut())
+        {
             map.insert(root_tracker_key, json!(tracked_roots));
         }
 
@@ -363,8 +392,15 @@ fn publish_journal_part_in_tx(
     cursor
 }
 
-pub(crate) fn build_and_store_terminal_seal(store: &Store, run: &Value, text_part_id: &str) -> Value {
-    let conv_id = run.get("conversation_id").and_then(|v| v.as_str()).unwrap_or("");
+pub(crate) fn build_and_store_terminal_seal(
+    store: &Store,
+    run: &Value,
+    text_part_id: &str,
+) -> Value {
+    let conv_id = run
+        .get("conversation_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let run_id = run.get("run_id").and_then(|v| v.as_str()).unwrap_or("");
     let assistant_msg_id = run
         .get("assistant_message_id")
@@ -391,7 +427,10 @@ pub(crate) fn build_and_store_terminal_seal(store: &Store, run: &Value, text_par
         });
     let seq = run.get("sequence").and_then(|v| v.as_u64()).unwrap_or(1);
     let completed_at_ms = now_ms();
-    let status = run.get("status").and_then(|v| v.as_str()).unwrap_or("completed");
+    let status = run
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("completed");
     let value = match status {
         "failed" => json!({
             "kind": "failed",
@@ -511,7 +550,11 @@ pub(crate) fn build_and_store_terminal_seal(store: &Store, run: &Value, text_par
     }
     if !conv_id.is_empty()
         && lookup_active_run(store, conv_id)
-            .and_then(|ar| ar.get("run_id").and_then(|v| v.as_str()).map(|r| r == run_id))
+            .and_then(|ar| {
+                ar.get("run_id")
+                    .and_then(|v| v.as_str())
+                    .map(|r| r == run_id)
+            })
             .unwrap_or(false)
     {
         let _ = store.set_kv(&format!("active_run:{conv_id}"), &Value::Null);
@@ -536,6 +579,239 @@ pub(crate) fn build_and_store_terminal_seal(store: &Store, run: &Value, text_par
         let _ = store.set_kv(&akey, &Value::Object(obs));
     }
     seal
+}
+
+/// Complete exactly one model round when every call from that round has a result.
+/// The request journal supplies call order and preserves the full provider context,
+/// including conversations admitted before round bookkeeping was added.
+fn finish_device_tool(run: &mut Value, result: Value) -> Result<(), (&'static str, String)> {
+    let results = run
+        .as_object_mut()
+        .ok_or(("storage_error", "Invalid committed run".into()))?
+        .entry("completed_tools")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or(("storage_error", "Invalid tool result history".into()))?;
+    results.push(result);
+    let Some(requests) = run["requests"].as_array() else {
+        return Ok(());
+    };
+    let Some(model_at) = requests
+        .iter()
+        .rposition(|r| r["payload"]["type"] == "model_stream")
+    else {
+        return Ok(());
+    };
+    let previous = &requests[model_at];
+    let mut calls = Vec::new();
+    let mut outputs = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let finished = run["completed_tools"].as_array().unwrap();
+    let start = run["round_tool_offset"].as_u64().unwrap_or_default() as usize;
+    for request in &requests[model_at + 1..] {
+        let tool = &request["payload"];
+        if !matches!(
+            tool["type"].as_str(),
+            Some("execute_tool" | "request_permission")
+        ) {
+            continue;
+        }
+        let Some(id) = tool["call_id"].as_str() else {
+            continue;
+        };
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(result) = finished.iter().skip(start).find(|r| r["call_id"] == id) else {
+            return Ok(());
+        };
+        let name = &result["name"];
+        let output = &result["output"];
+        let data = if output["contract"] == "nola.tool_result.v1" {
+            &output["data"]
+        } else {
+            output
+        };
+        calls.push(
+            json!({"type":"tool_call","call_id":id,"name":name,"arguments":result["arguments"]}),
+        );
+        outputs.push(json!({"type":"tool_result","call_id":id,"name":name,"output":data,"is_error":result["is_error"]}));
+    }
+    if calls.is_empty() {
+        return Ok(());
+    }
+    let mut payload = previous["payload"].clone();
+    let Some(messages) = payload["messages"].as_array_mut() else {
+        return Ok(());
+    };
+    if let Some(items) = run["round_assistant_items"].as_array() {
+        messages.extend(
+            items
+                .iter()
+                .filter(|i| {
+                    i["type"] == "message"
+                        && i["role"] == "assistant"
+                        && i["content"].as_str().is_some_and(|s| !s.is_empty())
+                })
+                .cloned(),
+        );
+    }
+    messages.extend(calls);
+    messages.extend(outputs);
+    let next = json!({
+        "request_id": new_id(), "attempt_id": new_id(), "attempt_started": false,
+        "delegated_invocation_id": previous["delegated_invocation_id"], "effect_id": new_id(),
+        "host_id": previous["host_id"], "session_id": previous["session_id"],
+        "turn_id": previous["turn_id"], "catalog_revision": previous["catalog_revision"],
+        "availability_epoch": previous["availability_epoch"], "lease_id": null, "delivery": null,
+        "payload": payload
+    });
+    run["requests"].as_array_mut().unwrap().push(next);
+    Ok(())
+}
+
+fn enqueue_approved_tool(
+    run: &mut Value,
+    call_id: &str,
+    name: &str,
+    arguments: &Value,
+    grant: &Value,
+) -> Result<(), (&'static str, String)> {
+    let profile = run
+        .pointer("/core_config/permission_profile")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "cautious" | "allow_all"))
+        .unwrap_or("cautious");
+    let request = json!({
+        "request_id":new_id(), "attempt_id":new_id(), "effect_id":new_id(),
+        "delegated_invocation_id":null, "host_id":run["host_id"], "lease_id":null,
+        "session_id":run["session_id"], "turn_id":run["turn_id"], "catalog_revision":1,
+        "availability_epoch":1, "delivery":null, "payload":{
+            "type":"execute_tool", "call_id":call_id, "capability_id":name, "tool_name":name,
+            "permission_profile":profile, "arguments":arguments,
+            "input":arguments.as_object().cloned().unwrap_or_default(), "grant":grant
+        }
+    });
+    run["active_tool_call_id"] = json!(call_id);
+    run["tool_parts"][call_id] = json!({"name":name,"arguments":arguments});
+    run["requests"]
+        .as_array_mut()
+        .ok_or(("invalid_state", "Missing committed request queue".into()))?
+        .push(request);
+    Ok(())
+}
+
+/// Both native permission receipts and user submissions resolve the same pending call.
+fn resolve_tool_permission(
+    store: &Store,
+    run: &mut Value,
+    envelope: &Value,
+) -> Result<Option<(String, Value)>, (&'static str, String)> {
+    let Some(id) = envelope
+        .get("request_id")
+        .or_else(|| envelope.get("permission_request_id"))
+        .and_then(Value::as_str)
+    else {
+        return Err(("invalid_argument", "Missing permission request ID".into()));
+    };
+    let pending = run["pending_permissions"]
+        .as_array_mut()
+        .ok_or(("invalid_state", "Missing permission queue".into()))?;
+    let Some(index) = pending
+        .iter()
+        .position(|p| p["request_id"] == id || p["permission_request_id"] == id)
+    else {
+        return Ok(None); // Already resolved, including by another device.
+    };
+    let pending = pending.remove(index);
+    let resolution = envelope.get("resolution").unwrap_or(envelope);
+    let decision = resolution
+        .get("decision")
+        .or_else(|| resolution.get("kind"))
+        .or_else(|| resolution.get("outcome"))
+        .and_then(Value::as_str);
+    if let Some(host_id) = pending["host_request_id"].as_str() {
+        let consumed = run["consumed_request_ids"]
+            .as_array_mut()
+            .ok_or(("invalid_state", "Missing consumed request IDs".into()))?;
+        if !consumed.iter().any(|request| request == host_id) {
+            consumed.push(json!(host_id));
+        }
+    }
+    run["permission_projection_revision"] =
+        json!(run["permission_projection_revision"].as_u64().unwrap_or(1) + 1);
+    run["turn_status"] = if run["pending_permissions"]
+        .as_array()
+        .is_some_and(|p| !p.is_empty())
+    {
+        json!("awaiting_permission")
+    } else {
+        json!("running")
+    };
+    let name = pending["capability_id"].as_str().ok_or((
+        "invalid_state",
+        "Permission request has no capability".into(),
+    ))?;
+    let call = pending["call_id"]
+        .as_str()
+        .ok_or(("invalid_state", "Permission request has no call".into()))?;
+    let groups =
+        conversation_access::blocked(store, run["conversation_id"].as_str().unwrap_or_default())?;
+    if !matches!(
+        decision,
+        Some("allow_once" | "allow_conversation" | "allow" | "approved")
+    ) || conversation_access::tool_blocked(&groups, name)
+    {
+        record_device_tool_denial(run, call, name, &pending["arguments"])?;
+        return Ok(None);
+    }
+    enqueue_approved_tool(run, call, name, &pending["arguments"], &resolution["grant"])?;
+    Ok((decision == Some("allow_conversation")).then(|| {
+        let resource = pending["resource"].as_str().unwrap_or_default();
+        (format!("{name}:{resource}"), resolution["grant"].clone())
+    }))
+}
+
+fn persist_run_response(
+    store: &Store,
+    key: &str,
+    run: &Value,
+    grant: Option<(String, Value)>,
+) -> Result<(), (&'static str, String)> {
+    let result = match grant {
+        None => store.set_kv(key, run),
+        Some((resource, permission)) => {
+            let grants_key = format!(
+                "conv_tool_grants:{}",
+                run["conversation_id"].as_str().unwrap_or_default()
+            );
+            store.with_write_tx(|tx| {
+                let mut grants = tx.get_kv(&grants_key)?.unwrap_or_else(|| json!({}));
+                let map = grants.as_object_mut().ok_or_else(|| {
+                    nola_store::StoreError::Other("Invalid conversation grant record".into())
+                })?;
+                map.insert(resource, permission);
+                tx.set_kv(&grants_key, &grants)?;
+                tx.set_kv(key, run)
+            })
+        }
+    };
+    result.map_err(|e| ("storage_error", e.to_string()))
+}
+
+fn record_device_tool_denial(
+    run: &mut Value,
+    call_id: &str,
+    name: &str,
+    arguments: &Value,
+) -> Result<(), (&'static str, String)> {
+    finish_device_tool(
+        run,
+        json!({
+            "id": call_id, "call_id": call_id, "name": name, "arguments": arguments,
+            "is_error": true, "summary": "Permission denied", "output": {"error":"permission_denied"}
+        }),
+    )
 }
 
 fn build_model_stream_payload(
@@ -607,7 +883,8 @@ fn build_model_stream_payload(
         for m in arr {
             let mut item = m.clone();
             if let Some(obj) = item.as_object_mut() {
-                obj.entry("type".to_string()).or_insert_with(|| json!("message"));
+                obj.entry("type".to_string())
+                    .or_insert_with(|| json!("message"));
             }
             full_messages.push(item);
         }
@@ -679,6 +956,7 @@ pub(super) fn dispatch_begin_assistant_turn(
             "host_catalog",
             "tools",
             "context_components",
+            "discloses_to_cloud",
             "budget",
             "limits",
             "timeout_ms",
@@ -821,7 +1099,10 @@ pub(super) fn dispatch_begin_assistant_turn(
         "created_at_ms": created_at_ms,
         "record_digest": admission_digest
     });
-    let _ = store.set_kv(&format!("run_admission_head:{conv_id}:{run_id}"), &admission_cursor);
+    let _ = store.set_kv(
+        &format!("run_admission_head:{conv_id}:{run_id}"),
+        &admission_cursor,
+    );
     let _ = store.set_kv(
         &format!("run_admissions:{conv_id}:{run_id}"),
         &json!([admission_record]),
@@ -840,10 +1121,9 @@ pub(super) fn dispatch_begin_assistant_turn(
         .pointer("/turn_identity/host_invocation")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let context_budget = core_config
-        .get("context_window")
-        .cloned()
-        .unwrap_or_else(|| json!({"context_window_tokens": 128_000, "reserved_output_tokens": 4_096}));
+    let context_budget = core_config.get("context_window").cloned().unwrap_or_else(
+        || json!({"context_window_tokens": 128_000, "reserved_output_tokens": 4_096}),
+    );
     let checkpoint_sha256 = sha256_hex(format!("ckpt:{conv_id}:{run_id}:{inv_digest}").as_bytes());
     let _ = store.set_kv(
         &format!("exact_run_invocation:{conv_id}:{run_id}"),
@@ -975,6 +1255,88 @@ pub(super) fn dispatch_begin_assistant_turn(
     }))
 }
 
+fn run_is_terminal(run: &Value) -> bool {
+    matches!(
+        run["status"].as_str(),
+        Some("completed" | "finished" | "incomplete" | "failed" | "cancelled")
+    )
+}
+
+// Waiting for a permission decision does not start the guarded operation. Once the
+// user stops, prompts can be retired together, even if a device had displayed one.
+fn close_interrupted_permission_wait(
+    store: &Store,
+    run: &Value,
+    conversation: &str,
+) -> Result<Option<Value>, (&'static str, String)> {
+    if run["status"] != "running" || run["turn_status"] != "cancelled" {
+        return Ok(None);
+    }
+    let consumed = run["consumed_request_ids"].as_array();
+    let mut outstanding = run["requests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| !consumed.is_some_and(|ids| ids.contains(&r["request_id"])));
+    let Some(first) = outstanding.next() else {
+        return Ok(None);
+    };
+    if !std::iter::once(first)
+        .chain(outstanding)
+        .all(|r| r["payload"]["type"] == "request_permission")
+    {
+        return Ok(None);
+    }
+    if lookup_active_run(store, conversation).is_none_or(|active| active["run_id"] != run["run_id"])
+    {
+        return Ok(None);
+    }
+    reduce_host_response(
+        store,
+        &json!({
+            "conversation_id": conversation, "run_id": run["run_id"],
+            "response": {"request_id": first["request_id"], "payload": {"type": "cancelled"}}
+        }),
+        None,
+    )
+    .map(Some)
+}
+
+fn unchanged_run_response(run: &Value) -> Value {
+    let sequence = run["sequence"].as_u64().unwrap_or(1);
+    json!({
+        "events": [], "traces": [],
+        "control": {
+            "session_id": run["session_id"].as_str().or_else(|| run["conversation_id"].as_str()),
+            "revision": sequence,
+            "active_turn_id": if run_is_terminal(run) { Value::Null } else { run["turn_id"].clone() },
+            "turn_status": run["turn_status"],
+            "permission_projection_revision": run["permission_projection_revision"].as_u64().unwrap_or(1),
+            "last_event_cursor": {"sequence": sequence}
+        }
+    })
+}
+
+fn committed_owner<'a>(run: &'a Value, input: &Value) -> Result<&'a str, (&'static str, String)> {
+    let owner = run["conversation_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or((
+            "invalid_state",
+            "Committed run has no conversation owner".into(),
+        ))?;
+    if input["conversation_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty() && id != owner)
+    {
+        return Err((
+            "invalid_argument",
+            "Run belongs to a different conversation".into(),
+        ));
+    }
+    Ok(owner)
+}
+
 pub(super) fn dispatch_claim_committed_host_requests(
     store: &Store,
     args: &Value,
@@ -1002,29 +1364,109 @@ pub(super) fn dispatch_claim_committed_host_requests(
         .unwrap_or(claimed_at + 240_000);
     let limit = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(64) as usize;
     let key = format!("committed_run:{run_id}");
-    let mut run = store
-        .get_kv(&key)
-        .map_err(|e| ("storage_error", e.to_string()))?
-        .ok_or(("not_found", format!("committed run '{run_id}' not found")))?;
-    let consumed: HashSet<String> = run
-        .get("consumed_request_ids")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    // Resolve disallowed effects in Core before a device receives an executable request.
+    // The user may revoke access after the model saw its catalog or a grant was saved.
+    let (mut run, consumed, groups) = loop {
+        let run = store
+            .get_kv(&key)
+            .map_err(|e| ("storage_error", e.to_string()))?
+            .ok_or(("not_found", format!("committed run '{run_id}' not found")))?;
+        let owner = committed_owner(&run, input)?;
+        if run_is_terminal(&run) || close_interrupted_permission_wait(store, &run, owner)?.is_some() {
+            return Ok(json!({"run_id": run_id, "requests": []}));
+        }
+        let groups = conversation_access::blocked(store, owner)?;
+        let consumed: HashSet<String> = run["consumed_request_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect();
+        let rejected = run["requests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|request| {
+                let payload = &request["payload"];
+                if !request["delivery"].is_null()
+                    || consumed.contains(request["request_id"].as_str().unwrap_or(""))
+                    || !matches!(
+                        payload["type"].as_str(),
+                        Some("execute_tool" | "request_permission")
+                    )
+                {
+                    return None;
+                }
+                let tool = payload["capability_id"]
+                    .as_str()
+                    .or_else(|| payload["tool_name"].as_str())
+                    .unwrap_or("");
+                if conversation_access::tool_blocked(&groups, tool) {
+                    return Some((
+                        request,
+                        "conversation_access_denied",
+                        "This tool is disabled in this conversation.",
+                    ));
+                }
+                if run
+                    .pointer("/core_config/tools")
+                    .and_then(Value::as_array)
+                    .is_some_and(|tools| {
+                        !tools.iter().any(|schema| {
+                            schema
+                                .pointer("/function/name")
+                                .or_else(|| schema.get("name"))
+                                .and_then(Value::as_str)
+                                == Some(tool)
+                        })
+                    })
+                {
+                    return Some((
+                        request,
+                        "tool_not_available",
+                        "This tool is not in the current model catalog.",
+                    ));
+                }
+                None
+            });
+        let Some((request, code, reason)) = rejected else {
+            break (run, consumed, groups);
+        };
+        let p = &request["payload"];
+        let response = if p["type"] == "request_permission" {
+            json!({"type": "permission_resolved", "permission_request_id": p["permission_request_id"], "decision": "deny"})
+        } else {
+            json!({"type": "tool_completed", "call_id": p["call_id"], "is_error": true,
+                "output": {"is_error":true, "code":code, "text":reason}})
+        };
+        reduce_host_response(
+            store,
+            &json!({"run_id":run_id, "response":{"request_id":request["request_id"], "payload":response}}),
+            None,
+        )?;
+    };
     let interrupted_request = interrupted_model_request(&run);
     if let Some(request) = interrupted_request.filter(|r| model_delivery_never_started(&run, r)) {
         // Claim installs the lease before releasing a delivery to any worker.
         // A request without any lease or started attempt was never sent.
-        reduce_host_response(store, &json!({"run_id": run_id, "response": {
-            "request_id": request["request_id"], "payload": {"type": "model_cancelled_before_delivery"}
-        }}), None)?;
+        reduce_host_response(
+            store,
+            &json!({"run_id": run_id, "response": {
+                "request_id": request["request_id"], "payload": {"type": "model_cancelled_before_delivery"}
+            }}),
+            None,
+        )?;
         return Ok(json!({"run_id": run_id, "requests": []}));
     }
     let interrupted_model = interrupted_request.is_some();
+    let conversation = run["conversation_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let cloud = run
+        .pointer("/core_config/discloses_to_cloud")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let mut claimed_out = Vec::new();
     if let Some(reqs) = run.get_mut("requests").and_then(|v| v.as_array_mut()) {
         for r in reqs.iter_mut() {
@@ -1043,12 +1485,22 @@ pub(super) fn dispatch_claim_committed_host_requests(
                     .and_then(|v| v.as_i64())
                     .unwrap_or(0);
                 if existing_exp > claimed_at {
-                    let same_worker = existing_del.get("worker_generation").and_then(|v| v.as_str())
+                    let same_worker = existing_del
+                        .get("worker_generation")
+                        .and_then(|v| v.as_str())
                         == Some(worker_gen)
                         && existing_del.get("lease_owner").and_then(|v| v.as_str())
                             == Some(lease_owner);
                     if same_worker {
-                        claimed_out.push(r.clone());
+                        let mut outbound = r.clone();
+                        conversation_access::prepare_delivery(
+                            &mut outbound,
+                            &groups,
+                            store,
+                            &conversation,
+                            cloud,
+                        )?;
+                        claimed_out.push(outbound);
                     }
                     continue;
                 }
@@ -1077,7 +1529,15 @@ pub(super) fn dispatch_claim_committed_host_requests(
                 obj.insert("lease_id".into(), json!(lease_token));
                 obj.insert("delivery".into(), delivery);
             }
-            claimed_out.push(r.clone());
+            let mut outbound = r.clone();
+            conversation_access::prepare_delivery(
+                &mut outbound,
+                &groups,
+                store,
+                &conversation,
+                cloud,
+            )?;
+            claimed_out.push(outbound);
         }
     }
     store
@@ -1136,26 +1596,45 @@ fn interrupted_model_request(run: &Value) -> Option<&Value> {
         return None;
     }
     let consumed = run["consumed_request_ids"].as_array();
-    let mut pending = run["requests"].as_array()?.iter().filter(|request| {
-        !consumed.is_some_and(|ids| ids.contains(&request["request_id"]))
-    });
+    let mut pending = run["requests"]
+        .as_array()?
+        .iter()
+        .filter(|request| !consumed.is_some_and(|ids| ids.contains(&request["request_id"])));
     let request = pending.next()?;
-    (pending.next().is_none() && request.pointer("/payload/type")?.as_str()? == "model_stream"
-        && request["effect_id"].is_string() && request["request_id"].is_string()).then_some(request)
+    (pending.next().is_none()
+        && request.pointer("/payload/type")?.as_str()? == "model_stream"
+        && request["effect_id"].is_string()
+        && request["request_id"].is_string())
+    .then_some(request)
 }
 
 fn model_delivery_never_started(run: &Value, request: &Value) -> bool {
-    request["delivery"].is_null() && request["attempt_started"] != true
-        && !run["started_attempt_request_ids"].as_array().is_some_and(|ids| ids.contains(&request["request_id"]))
+    request["delivery"].is_null()
+        && request["attempt_started"] != true
+        && !run["started_attempt_request_ids"]
+            .as_array()
+            .is_some_and(|ids| ids.contains(&request["request_id"]))
 }
 
 pub(super) fn interrupted_model_inspection(
-    store: &Store, conversation: &str, run_id: &str,
+    store: &Store,
+    conversation: &str,
+    run_id: &str,
 ) -> Result<Option<Value>, (&'static str, String)> {
-    let Some(run) = store.get_kv(&format!("committed_run:{run_id}")).map_err(|e| ("storage_error", e.to_string()))?
-    else { return Ok(None) };
-    let Some(request) = interrupted_model_request(&run) else { return Ok(None) };
-    if lookup_active_run(store, conversation).as_ref().and_then(|v| v["run_id"].as_str()) != Some(run_id) {
+    let Some(run) = store
+        .get_kv(&format!("committed_run:{run_id}"))
+        .map_err(|e| ("storage_error", e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let Some(request) = interrupted_model_request(&run) else {
+        return Ok(None);
+    };
+    if lookup_active_run(store, conversation)
+        .as_ref()
+        .and_then(|v| v["run_id"].as_str())
+        != Some(run_id)
+    {
         return Ok(None);
     }
     let mut delivery = request["delivery"].clone();
@@ -1165,9 +1644,17 @@ pub(super) fn interrupted_model_inspection(
         delivery = json!({"attempt_id": request["attempt_id"], "worker_generation": "released",
             "lease_owner": "released", "lease_token": "released"});
     }
-    if run["conversation_id"] != conversation || !run["invocation_config_digest"].is_string()
-        || !["attempt_id", "worker_generation", "lease_owner", "lease_token"].iter()
-            .all(|field| delivery[field].is_string()) {
+    if run["conversation_id"] != conversation
+        || !run["invocation_config_digest"].is_string()
+        || ![
+            "attempt_id",
+            "worker_generation",
+            "lease_owner",
+            "lease_token",
+        ]
+        .iter()
+        .all(|field| delivery[field].is_string())
+    {
         return Ok(None);
     }
     Ok(Some(json!({
@@ -1180,21 +1667,28 @@ pub(super) fn interrupted_model_inspection(
     })))
 }
 
-pub(super) fn preserve_unknown_model_outcome(store: &Store, decision: &Value) -> Result<Value, (&'static str, String)> {
+pub(super) fn preserve_unknown_model_outcome(
+    store: &Store,
+    decision: &Value,
+) -> Result<Value, (&'static str, String)> {
     let conv = decision["conversation_id"].as_str().unwrap_or_default();
     let run_id = decision["run_id"].as_str().unwrap_or_default();
     let Some(plan) = interrupted_model_inspection(store, conv, run_id)? else {
         return Ok(json!({"outcome": "conflict", "code": "recovery_target_changed"}));
     };
-    if plan["targets"] != decision["targets"] || plan["invocation_config_digest"] != decision["invocation_config_digest"]
+    if plan["targets"] != decision["targets"]
+        || plan["invocation_config_digest"] != decision["invocation_config_digest"]
         || decision.pointer("/choice/kind").and_then(Value::as_str) != Some("keep_unknown_blocked")
-        || decision["resolution_id"].as_str().is_none_or(str::is_empty) {
+        || decision["resolution_id"].as_str().is_none_or(str::is_empty)
+    {
         return Ok(json!({"outcome": "conflict", "code": "recovery_target_changed"}));
     }
     let args = json!({"conversation_id": conv, "run_id": run_id, "response": {
         "request_id": plan["targets"][0]["request_id"], "payload": {"type": "cancelled"}}});
     reduce_host_response(store, &args, Some(&plan["targets"][0]))?;
-    Ok(json!({"outcome": "unknown_preserved_blocked", "resolution_id": decision["resolution_id"], "run_id": run_id}))
+    Ok(
+        json!({"outcome": "unknown_preserved_blocked", "resolution_id": decision["resolution_id"], "run_id": run_id}),
+    )
 }
 
 pub(super) fn dispatch_reduce_and_accept_host_response(
@@ -1204,16 +1698,16 @@ pub(super) fn dispatch_reduce_and_accept_host_response(
     reduce_host_response(store, args, None)
 }
 
-fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) -> Result<Value, (&'static str, String)> {
+fn reduce_host_response(
+    store: &Store,
+    args: &Value,
+    unknown: Option<&Value>,
+) -> Result<Value, (&'static str, String)> {
     let input = args.get("input").unwrap_or(args);
     let run_id = input
         .get("run_id")
         .and_then(|v| v.as_str())
         .ok_or(("invalid_argument", "missing 'run_id'".into()))?;
-    let conv_id = input
-        .get("conversation_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
     let response = input
         .get("response")
         .ok_or(("invalid_argument", "missing 'response'".into()))?;
@@ -1222,28 +1716,13 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
         .get_kv(&key)
         .map_err(|e| ("storage_error", e.to_string()))?
         .ok_or(("not_found", format!("committed run '{run_id}' not found")))?;
-    let eff_conv = if !conv_id.is_empty() {
-        conv_id.to_string()
-    } else {
-        run.get("conversation_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
+    let eff_conv = committed_owner(&run, input)?.to_owned();
     let req_id_str = response
         .get("request_id")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let seq = run
-        .get("sequence")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0)
-        + 1;
-    let already_terminal = matches!(
-        run.get("status").and_then(|v| v.as_str()),
-        Some("completed" | "finished" | "failed" | "cancelled")
-    );
+    let seq = run.get("sequence").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
     let payload = response.get("payload").cloned().unwrap_or(Value::Null);
     let ev_type = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let session_id = run
@@ -1267,58 +1746,89 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
         .unwrap_or("local-host")
         .to_string();
 
-    if already_terminal {
-        let perm_rev = run
-            .get("permission_projection_revision")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(1);
-        let cur_seq = run.get("sequence").and_then(|v| v.as_u64()).unwrap_or(seq);
-        return Ok(json!({
-            "events": [],
-            "traces": [],
-            "control": {
-                "session_id": session_id,
-                "revision": cur_seq,
-                "active_turn_id": Value::Null,
-                "permission_projection_revision": perm_rev,
-                "last_event_cursor": {"sequence": cur_seq}
-            }
-        }));
+    let duplicate_completion = matches!(
+        ev_type,
+        "model_completed" | "tool_completed" | "permission_resolved"
+    ) && !req_id_str.is_empty()
+        && run["consumed_request_ids"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == &req_id_str));
+    if run_is_terminal(&run) || duplicate_completion {
+        return Ok(unchanged_run_response(&run));
     }
 
     // A joined model producer can confirm its own interrupt on the original lease.
     // Never let that receipt retire a concurrent tool or a replacement delivery.
     let unissued_stop = ev_type == "model_cancelled_before_delivery"
-        && interrupted_model_request(&run).is_some_and(|request| model_delivery_never_started(&run, request)
-            && request["request_id"] == response["request_id"] && run["conversation_id"] == eff_conv)
-        && lookup_active_run(store, &eff_conv).as_ref().and_then(|v| v["run_id"].as_str()) == Some(run_id);
-    if unknown.is_none() && interrupted_model_request(&run).is_some() && ev_type != "cancellation_confirmed" && !unissued_stop {
-        return Err(("conflict", "Model delivery was interrupted; await its stop or resolve its outcome".into()));
+        && interrupted_model_request(&run).is_some_and(|request| {
+            model_delivery_never_started(&run, request)
+                && request["request_id"] == response["request_id"]
+                && run["conversation_id"] == eff_conv
+        })
+        && lookup_active_run(store, &eff_conv)
+            .as_ref()
+            .and_then(|v| v["run_id"].as_str())
+            == Some(run_id);
+    if unknown.is_none()
+        && interrupted_model_request(&run).is_some()
+        && ev_type != "cancellation_confirmed"
+        && !unissued_stop
+    {
+        return Err((
+            "conflict",
+            "Model delivery was interrupted; await its stop or resolve its outcome".into(),
+        ));
     }
     if let Some(target) = unknown {
         let request = interrupted_model_request(&run);
-        if request.is_none_or(|request| request["request_id"] != target["request_id"]
-            || request["effect_id"] != target["effect_id"] || !(request["delivery"]["lease_token"] == target["lease_token"]
-                || (request["delivery"].is_null() && target["lease_token"] == "released" && request["attempt_id"] == target["attempt_id"])))
-            || run["sequence"] != target["expected_attempt_revision"] {
+        if request.is_none_or(|request| {
+            request["request_id"] != target["request_id"]
+                || request["effect_id"] != target["effect_id"]
+                || !(request["delivery"]["lease_token"] == target["lease_token"]
+                    || (request["delivery"].is_null()
+                        && target["lease_token"] == "released"
+                        && request["attempt_id"] == target["attempt_id"]))
+        }) || run["sequence"] != target["expected_attempt_revision"]
+        {
             return Err(("conflict", "Model recovery target changed".into()));
         }
         run["blocked_model_effect"] = target["effect_id"].clone();
     }
-    let model_confirmation = ev_type == "cancellation_confirmed" && run["requests"].as_array().into_iter().flatten()
-        .find(|r| r["request_id"] == response["request_id"])
-        .is_none_or(|r| r.pointer("/payload/type").and_then(Value::as_str) == Some("model_stream")
-            || r["effect_id"] != response["effect_id"]);
+    let model_confirmation = ev_type == "cancellation_confirmed"
+        && run["requests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["request_id"] == response["request_id"])
+            .is_none_or(|r| {
+                r.pointer("/payload/type").and_then(Value::as_str) == Some("model_stream")
+                    || r["effect_id"] != response["effect_id"]
+            });
     let ev_type = if model_confirmation {
         let request = interrupted_model_request(&run);
         if run["conversation_id"] != eff_conv
-            || lookup_active_run(store, &eff_conv).as_ref().and_then(|v| v["run_id"].as_str()) != Some(run_id)
-            || request.is_none_or(|request| request["request_id"] != response["request_id"]
-            || request["effect_id"] != payload["target_effect_id"] || request["effect_id"] != response["effect_id"]
-            || request["session_id"] != response["session_id"] || request["turn_id"] != response["turn_id"]
-            || !["lease_token", "worker_generation", "lease_owner"].iter().all(|field|
-                request["delivery"][field].is_string() && request["delivery"][field] == response["delivery"][field])) {
-            return Err(("invalid_argument", "Cancellation does not match the outstanding model delivery".into()));
+            || lookup_active_run(store, &eff_conv)
+                .as_ref()
+                .and_then(|v| v["run_id"].as_str())
+                != Some(run_id)
+            || request.is_none_or(|request| {
+                request["request_id"] != response["request_id"]
+                    || request["effect_id"] != payload["target_effect_id"]
+                    || request["effect_id"] != response["effect_id"]
+                    || request["session_id"] != response["session_id"]
+                    || request["turn_id"] != response["turn_id"]
+                    || !["lease_token", "worker_generation", "lease_owner"]
+                        .iter()
+                        .all(|field| {
+                            request["delivery"][field].is_string()
+                                && request["delivery"][field] == response["delivery"][field]
+                        })
+            })
+        {
+            return Err((
+                "invalid_argument",
+                "Cancellation does not match the outstanding model delivery".into(),
+            ));
         }
         "cancelled"
     } else if unissued_stop {
@@ -1329,6 +1839,7 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
     run["sequence"] = json!(seq);
     let mut is_terminal = false;
     let mut run_persisted = false;
+    let mut durable_grant = None;
     let mut publications: Vec<Value> = Vec::new();
     match ev_type {
         "model_attempt_started" => {
@@ -1353,11 +1864,18 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                 run["error"] = err.clone();
             }
             if !req_id_str.is_empty() {
-                if let Some(arr) = run.get_mut("consumed_request_ids").and_then(|v| v.as_array_mut()) {
+                if let Some(arr) = run
+                    .get_mut("consumed_request_ids")
+                    .and_then(|v| v.as_array_mut())
+                {
                     arr.push(json!(req_id_str));
                 }
             }
-            if run.get("journal_reasoning_sealed").and_then(|v| v.as_bool()) != Some(true) {
+            if run
+                .get("journal_reasoning_sealed")
+                .and_then(|v| v.as_bool())
+                != Some(true)
+            {
                 if let Some(r_pid) = run
                     .get("journal_reasoning_part_id")
                     .and_then(|v| v.as_str())
@@ -1391,7 +1909,10 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
             }
         }
         "text_delta" | "output_text_delta" | "model_committed_delta" | "model_delta" => {
-            let channel = payload.get("channel").and_then(|v| v.as_str()).unwrap_or("text");
+            let channel = payload
+                .get("channel")
+                .and_then(|v| v.as_str())
+                .unwrap_or("text");
             if let Some(delta) = payload
                 .get("delta")
                 .or_else(|| payload.get("text"))
@@ -1400,14 +1921,11 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                 // Resolve journal_identity once outside the write tx, then atomically commit
                 // all journal part writes + committed_run state in a SINGLE SQLite transaction
                 // (1 F_FULLFSYNC instead of 8-15 per streaming delta).
-                let identity = run
-                    .get("journal_identity")
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        let id = journal_identity_value(store, &eff_conv, run_id, &assistant_msg_id);
-                        run["journal_identity"] = id.clone();
-                        id
-                    });
+                let identity = run.get("journal_identity").cloned().unwrap_or_else(|| {
+                    let id = journal_identity_value(store, &eff_conv, run_id, &assistant_msg_id);
+                    run["journal_identity"] = id.clone();
+                    id
+                });
                 store
                     .with_write_tx(|tx| {
                         if channel == "reasoning" {
@@ -1442,7 +1960,11 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                         } else {
                             // Seal any active reasoning part as soon as body text starts streaming so
                             // clients stop showing a "Thinking" spinner while the answer is being written.
-                            if run.get("journal_reasoning_sealed").and_then(|v| v.as_bool()) != Some(true) {
+                            if run
+                                .get("journal_reasoning_sealed")
+                                .and_then(|v| v.as_bool())
+                                != Some(true)
+                            {
                                 if let Some(r_pid) = run
                                     .get("journal_reasoning_part_id")
                                     .and_then(|v| v.as_str())
@@ -1524,8 +2046,14 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                     .pointer(&format!("/tool_parts/{cid}"))
                     .cloned()
                     .unwrap_or_else(|| json!({"name": "tool", "arguments": {}}));
-                let name = tool_meta.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
-                let arguments = tool_meta.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let name = tool_meta
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("tool");
+                let arguments = tool_meta
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 let mut data = json!({
                     "tool_call_id": cid,
                     "capability_id": name,
@@ -1548,130 +2076,23 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                     1,
                     "tool",
                     data,
-                    &[("tool_input", input_body), ("tool_artifacts", artifacts_body)],
+                    &[
+                        ("tool_input", input_body),
+                        ("tool_artifacts", artifacts_body),
+                    ],
                 );
                 publications.push(cursor);
             }
         }
         "permission_resolved" => {
-            if !req_id_str.is_empty() {
-                if let Some(arr) = run.get_mut("consumed_request_ids").and_then(|v| v.as_array_mut()) {
-                    arr.push(json!(req_id_str));
-                }
-            }
-            let perm_id = payload
-                .get("request_id")
-                .or_else(|| payload.get("permission_request_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let resolution = payload.get("resolution").unwrap_or(&payload);
-            let decision = resolution
-                .get("decision")
-                .or_else(|| resolution.get("kind"))
-                .or_else(|| resolution.get("outcome"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("allow_once");
-            let mut matched_pending: Option<Value> = None;
-            if let Some(p_arr) = run.get_mut("pending_permissions").and_then(|v| v.as_array_mut()) {
-                if let Some(pos) = p_arr.iter().position(|p| {
-                    p.get("request_id").and_then(|v| v.as_str()) == Some(perm_id)
-                        || p.get("permission_request_id").and_then(|v| v.as_str()) == Some(perm_id)
-                }) {
-                    matched_pending = Some(p_arr.remove(pos));
-                }
-            }
-            let next_perm_rev = run
-                .get("permission_projection_revision")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(1)
-                + 1;
-            run["permission_projection_revision"] = json!(next_perm_rev);
-            run["turn_status"] = json!("running");
-            if let Some(pending) = matched_pending {
-                if let Some(hreq_id) = pending.get("host_request_id").and_then(|v| v.as_str()) {
-                    if let Some(arr) = run.get_mut("consumed_request_ids").and_then(|v| v.as_array_mut()) {
-                        arr.push(json!(hreq_id));
-                    }
-                }
-                let cap_id = pending.get("capability_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let call_id = pending.get("call_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let arguments = pending.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                let arguments_obj = if arguments.is_object() { arguments.clone() } else { json!({}) };
-                let perm_profile = run
-                    .pointer("/core_config/permission_profile")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| matches!(*s, "cautious" | "allow_all"))
-                    .unwrap_or("cautious")
-                    .to_string();
-                if decision.starts_with("allow") || decision == "approved" {
-                    run["active_tool_call_id"] = json!(call_id);
-                    if let Some(tp) = run.get_mut("tool_parts").and_then(|v| v.as_object_mut()) {
-                        tp.insert(
-                            call_id.clone(),
-                            json!({"name": cap_id, "arguments": arguments}),
-                        );
-                    }
-                    let host_req = json!({
-                        "request_id": new_id(),
-                        "attempt_id": new_id(),
-                        "delegated_invocation_id": Value::Null,
-                        "effect_id": new_id(),
-                        "host_id": host_id,
-                        "lease_id": Value::Null,
-                        "session_id": session_id,
-                        "turn_id": turn_id,
-                        "catalog_revision": 1,
-                        "availability_epoch": 1,
-                        "delivery": Value::Null,
-                        "payload": {
-                            "type": "execute_tool",
-                            "call_id": call_id,
-                            "capability_id": cap_id,
-                            "tool_name": cap_id,
-                            "permission_profile": perm_profile,
-                            "input": arguments_obj,
-                            "arguments": arguments,
-                            "grant": resolution.get("grant").cloned().unwrap_or(Value::Null)
-                        }
-                    });
-                    if let Some(reqs) = run.get_mut("requests").and_then(|v| v.as_array_mut()) {
-                        reqs.push(host_req);
-                    }
-                } else {
-                    let user_text = run.get("user_text").and_then(|v| v.as_str()).unwrap_or("");
-                    let follow_msgs = json!([
-                        {"role": "user", "content": user_text},
-                        {"role": "assistant", "content": format!("Permission denied for {cap_id}.")}
-                    ]);
-                    let next_payload = build_model_stream_payload(
-                        run.get("core_config").unwrap_or(&Value::Null),
-                        follow_msgs,
-                        &assistant_msg_id,
-                    );
-                    let next_model_req = json!({
-                        "request_id": new_id(),
-                        "attempt_id": new_id(),
-                        "attempt_started": false,
-                        "delegated_invocation_id": Value::Null,
-                        "effect_id": new_id(),
-                        "host_id": host_id,
-                        "lease_id": Value::Null,
-                        "session_id": session_id,
-                        "turn_id": turn_id,
-                        "catalog_revision": 1,
-                        "availability_epoch": 1,
-                        "delivery": Value::Null,
-                        "payload": next_payload
-                    });
-                    if let Some(reqs) = run.get_mut("requests").and_then(|v| v.as_array_mut()) {
-                        reqs.push(next_model_req);
-                    }
-                }
-            }
+            durable_grant = resolve_tool_permission(store, &mut run, &payload)?;
         }
         "model_completed" => {
             if !req_id_str.is_empty() {
-                if let Some(arr) = run.get_mut("consumed_request_ids").and_then(|v| v.as_array_mut()) {
+                if let Some(arr) = run
+                    .get_mut("consumed_request_ids")
+                    .and_then(|v| v.as_array_mut())
+                {
                     arr.push(json!(req_id_str));
                 }
             }
@@ -1717,7 +2138,11 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                         .unwrap_or("")
                         .to_string();
                     final_reasoning = r_text.clone();
-                    if run.get("journal_reasoning_sealed").and_then(|v| v.as_bool()) != Some(true) {
+                    if run
+                        .get("journal_reasoning_sealed")
+                        .and_then(|v| v.as_bool())
+                        != Some(true)
+                    {
                         let _ = publish_journal_part(
                             store,
                             &mut run,
@@ -1760,8 +2185,15 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                 }
                 publications.push(cursor);
             } else {
+                run["round_tool_offset"] =
+                    json!(run["completed_tools"].as_array().map_or(0, Vec::len));
+                run["round_assistant_items"] = payload["items"].clone();
                 // Seal preceding reasoning round before tool calls begin.
-                if run.get("journal_reasoning_sealed").and_then(|v| v.as_bool()) != Some(true) {
+                if run
+                    .get("journal_reasoning_sealed")
+                    .and_then(|v| v.as_bool())
+                    != Some(true)
+                {
                     if let Some(r_pid) = run
                         .get("journal_reasoning_part_id")
                         .and_then(|v| v.as_str())
@@ -1824,7 +2256,8 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                         .or_else(|| cap.and_then(|c| c.get("permission_domain")))
                         .and_then(|v| v.as_str());
                     let rule_asks = rules.iter().any(|r| {
-                        let decision_ask = r.get("decision").and_then(|v| v.as_str()) == Some("ask");
+                        let decision_ask =
+                            r.get("decision").and_then(|v| v.as_str()) == Some("ask");
                         let cap_match = r
                             .get("capability_pattern")
                             .or_else(|| r.get("capability_id"))
@@ -1849,8 +2282,10 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                         let perm_req_id = new_id();
                         let host_req_id = new_id();
                         let perm_effect_id = new_id();
-                        let _ = store.set_kv(&format!("perm_request_run:{perm_req_id}"), &json!(run_id));
-                        let _ = store.set_kv(&format!("effect_run:{perm_effect_id}"), &json!(run_id));
+                        let _ = store
+                            .set_kv(&format!("perm_request_run:{perm_req_id}"), &json!(run_id));
+                        let _ =
+                            store.set_kv(&format!("effect_run:{perm_effect_id}"), &json!(run_id));
                         let next_perm_rev = run
                             .get("permission_projection_revision")
                             .and_then(|v| v.as_u64())
@@ -1879,7 +2314,10 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                             },
                             "permission_instructions": []
                         });
-                        if let Some(p_arr) = run.get_mut("pending_permissions").and_then(|v| v.as_array_mut()) {
+                        if let Some(p_arr) = run
+                            .get_mut("pending_permissions")
+                            .and_then(|v| v.as_array_mut())
+                        {
                             p_arr.push(pending_entry);
                         }
                         let host_req = json!({
@@ -1911,14 +2349,17 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                         }
                     } else {
                         run["active_tool_call_id"] = json!(call_id);
-                        if let Some(tp) = run.get_mut("tool_parts").and_then(|v| v.as_object_mut()) {
+                        if let Some(tp) = run.get_mut("tool_parts").and_then(|v| v.as_object_mut())
+                        {
                             tp.insert(
                                 call_id.clone(),
                                 json!({"name": name, "arguments": arguments}),
                             );
                         }
-                        let input_body = json!({"protocol_version": 1, "value": arguments}).to_string();
-                        let artifacts_body = json!({"protocol_version": 1, "artifacts": []}).to_string();
+                        let input_body =
+                            json!({"protocol_version": 1, "value": arguments}).to_string();
+                        let artifacts_body =
+                            json!({"protocol_version": 1, "artifacts": []}).to_string();
                         let cursor = publish_journal_part(
                             store,
                             &mut run,
@@ -1935,10 +2376,17 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                                 "artifacts": "tool_artifacts",
                                 "affected_resources": {"kind": "inline", "value": []}
                             }),
-                            &[("tool_input", input_body), ("tool_artifacts", artifacts_body)],
+                            &[
+                                ("tool_input", input_body),
+                                ("tool_artifacts", artifacts_body),
+                            ],
                         );
                         publications.push(cursor);
-                        let arguments_obj = if arguments.is_object() { arguments.clone() } else { json!({}) };
+                        let arguments_obj = if arguments.is_object() {
+                            arguments.clone()
+                        } else {
+                            json!({})
+                        };
                         let perm_profile = run
                             .pointer("/core_config/permission_profile")
                             .and_then(|v| v.as_str())
@@ -1977,22 +2425,43 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
         }
         "tool_completed" => {
             if !req_id_str.is_empty() {
-                if let Some(arr) = run.get_mut("consumed_request_ids").and_then(|v| v.as_array_mut()) {
+                if let Some(arr) = run
+                    .get_mut("consumed_request_ids")
+                    .and_then(|v| v.as_array_mut())
+                {
                     arr.push(json!(req_id_str));
                 }
             }
-            let call_id = payload
-                .get("call_id")
-                .and_then(|v| v.as_str())
-                .or_else(|| run.get("active_tool_call_id").and_then(|v| v.as_str()))
-                .unwrap_or("tool-call")
-                .to_string();
-            let tool_meta = run
-                .pointer(&format!("/tool_parts/{call_id}"))
-                .cloned()
-                .unwrap_or_else(|| json!({"name": "tool", "arguments": {}}));
-            let name = tool_meta.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
-            let arguments = tool_meta.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let request = run["requests"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|r| r["request_id"] == req_id_str && r["payload"]["type"] == "execute_tool")
+                .ok_or((
+                    "invalid_argument",
+                    "Tool result has no matching execution request".into(),
+                ))?;
+            let tool = &request["payload"];
+            let call_id = tool["call_id"]
+                .as_str()
+                .ok_or(("invalid_argument", "Missing tool call identity".into()))?
+                .to_owned();
+            if payload.get("call_id").is_some_and(|v| v != &call_id) {
+                return Err((
+                    "invalid_argument",
+                    "Tool result does not match its execution request".into(),
+                ));
+            }
+            let name = tool["tool_name"]
+                .as_str()
+                .or_else(|| tool["capability_id"].as_str())
+                .unwrap_or("tool")
+                .to_owned();
+            let arguments = tool["arguments"].clone();
+            let is_error = payload["outcome"]
+                .as_str()
+                .is_some_and(|s| !matches!(s, "succeeded" | "completed" | "success"))
+                || payload["is_error"] == true;
             let output_val = payload.get("output").cloned().unwrap_or_else(|| json!({}));
             let preview_text = output_val
                 .get("text")
@@ -2012,8 +2481,14 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                     arr.iter()
                         .filter_map(|r| {
                             let uri = r.get("uri").and_then(|v| v.as_str())?;
-                            let op = r.get("operation").and_then(|v| v.as_str()).unwrap_or("read");
-                            let rtype = r.get("resource_type").and_then(|v| v.as_str()).unwrap_or("file");
+                            let op = r
+                                .get("operation")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("read");
+                            let rtype = r
+                                .get("resource_type")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("file");
                             Some(json!({"resource_type": rtype, "uri": uri, "operation": op}))
                         })
                         .collect()
@@ -2031,7 +2506,7 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                 json!({
                     "tool_call_id": call_id,
                     "capability_id": name,
-                    "state": "completed",
+                    "state": if is_error {"failed"} else {"completed"},
                     "execution_source": {"kind": "model"},
                     "title": {"kind": "inline", "value": name},
                     "origin": {"kind": "builtin"},
@@ -2046,55 +2521,17 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                 ],
             );
             publications.push(cursor);
-            if let Some(obj) = run.as_object_mut() {
-                let arr = obj
-                    .entry("completed_tools".to_string())
-                    .or_insert_with(|| json!([]));
-                if let Some(list) = arr.as_array_mut() {
-                    list.push(json!({
-                        "id": call_id,
-                        "call_id": call_id,
-                        "name": name,
-                        "arguments": arguments,
-                        "is_error": false,
-                        "summary": preview_text,
-                        "output": output_val
-                    }));
-                }
-            }
-            let user_text = run.get("user_text").and_then(|v| v.as_str()).unwrap_or("");
-            let follow_msgs = json!([
-                {"role": "user", "content": user_text},
-                {"role": "assistant", "content": format!("Tool {name} completed.")}
-            ]);
-            let next_payload = build_model_stream_payload(
-                run.get("core_config").unwrap_or(&Value::Null),
-                follow_msgs,
-                &assistant_msg_id,
-            );
-            let next_model_req = json!({
-                "request_id": new_id(),
-                "attempt_id": new_id(),
-                "attempt_started": false,
-                "delegated_invocation_id": Value::Null,
-                "effect_id": new_id(),
-                "host_id": host_id,
-                "lease_id": Value::Null,
-                "session_id": session_id,
-                "turn_id": turn_id,
-                "catalog_revision": 1,
-                "availability_epoch": 1,
-                "delivery": Value::Null,
-                "payload": next_payload
-            });
-            if let Some(reqs) = run.get_mut("requests").and_then(|v| v.as_array_mut()) {
-                reqs.push(next_model_req);
-            }
+            finish_device_tool(
+                &mut run,
+                json!({
+                    "id": call_id, "call_id": call_id, "name": name, "arguments": arguments,
+                    "is_error": is_error, "summary": preview_text, "output": output_val
+                }),
+            )?;
         }
         _ => {}
     }
     if is_terminal && !eff_conv.is_empty() {
-        clear_active_run(store, &eff_conv);
         let text = run
             .get("assistant_text")
             .and_then(|v| v.as_str())
@@ -2110,20 +2547,28 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
-        let _ = store.append_event(
-            &eff_conv,
-            "assistant_message",
-            json!({
-                "id": assistant_msg_id,
-                "message_id": assistant_msg_id,
-                "role": "assistant",
-                "content": text,
-                "reasoning": reasoning,
-                "toolCalls": completed_tools,
-                "status": run["status"]
-            }),
-            now_ms(),
-        );
+        let mut message = json!({
+            "id": assistant_msg_id,
+            "message_id": assistant_msg_id,
+            "role": "assistant",
+            "content": text,
+            "reasoning": reasoning,
+            "toolCalls": completed_tools,
+            "status": run["status"]
+        });
+        if run["status"] == "failed" {
+            let error = &run["error"];
+            if let Some(detail) = error["message"].as_str().or_else(|| error.as_str()) {
+                message["error"] = json!(nola_llm::PrivacyRedactor::redact_text(detail));
+            }
+            if let Some(code) = error["code"].as_str() {
+                message["error_code"] = json!(code);
+            }
+        }
+        store
+            .append_event(&eff_conv, "assistant_message", message, now_ms())
+            .map_err(|e| ("storage_error", e.to_string()))?;
+        clear_active_run(store, &eff_conv);
         let t_part_id = run
             .get("journal_text_part_id")
             .and_then(|v| v.as_str())
@@ -2144,9 +2589,7 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
         );
     }
     if !run_persisted {
-        store
-            .set_kv(&key, &run)
-            .map_err(|e| ("storage_error", e.to_string()))?;
+        persist_run_response(store, &key, &run, durable_grant)?;
     }
     let perm_rev = run
         .get("permission_projection_revision")
@@ -2195,11 +2638,10 @@ pub(super) fn dispatch_reduce_and_commit_active_submission(
         .get_kv(&key)
         .map_err(|e| ("storage_error", e.to_string()))?
         .ok_or(("not_found", format!("committed run '{run_id}' not found")))?;
-    let conv_id = run
-        .get("conversation_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let conv_id = committed_owner(&run, input)?.to_owned();
+    if run_is_terminal(&run) {
+        return Ok(unchanged_run_response(&run));
+    }
     let session_id = run
         .get("session_id")
         .and_then(|v| v.as_str())
@@ -2210,15 +2652,14 @@ pub(super) fn dispatch_reduce_and_commit_active_submission(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let host_id = run
-        .get("host_id")
+    let sub_type = submission
+        .get("type")
         .and_then(|v| v.as_str())
-        .unwrap_or("local-host")
-        .to_string();
-    let sub_type = submission.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        .unwrap_or("");
     let next_seq = run.get("sequence").and_then(|v| v.as_u64()).unwrap_or(1) + 1;
     run["sequence"] = json!(next_seq);
 
+    let mut durable_grant = None;
     if sub_type == "interrupt" || sub_type == "cancel" {
         let cancellation_id = submission
             .get("cancellation_id")
@@ -2238,7 +2679,10 @@ pub(super) fn dispatch_reduce_and_commit_active_submission(
             .get("committed_at_ms")
             .and_then(|v| v.as_i64())
             .unwrap_or_else(now_ms));
-        if let Some(p_arr) = run.get_mut("pending_permissions").and_then(|v| v.as_array_mut()) {
+        if let Some(p_arr) = run
+            .get_mut("pending_permissions")
+            .and_then(|v| v.as_array_mut())
+        {
             p_arr.clear();
         }
         if !conv_id.is_empty() {
@@ -2253,98 +2697,12 @@ pub(super) fn dispatch_reduce_and_commit_active_submission(
             );
         }
     } else if sub_type == "permission_response" {
-        let req_id = submission
-            .get("request_id")
-            .or_else(|| submission.get("permission_request_id"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let decision = submission
-            .get("decision")
-            .and_then(|v| v.as_str())
-            .unwrap_or("deny");
-        let grant = submission.get("grant").cloned().unwrap_or(Value::Null);
-        let mut matched_pending: Option<Value> = None;
-        if let Some(p_arr) = run.get_mut("pending_permissions").and_then(|v| v.as_array_mut()) {
-            if let Some(pos) = p_arr.iter().position(|p| {
-                p.get("request_id").and_then(|v| v.as_str()) == Some(req_id)
-                    || p.get("permission_request_id").and_then(|v| v.as_str()) == Some(req_id)
-            }) {
-                matched_pending = Some(p_arr.remove(pos));
-            }
-        }
-        let next_perm_rev = run
-            .get("permission_projection_revision")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(1)
-            + 1;
-        run["permission_projection_revision"] = json!(next_perm_rev);
-        run["turn_status"] = json!("running");
-        if let Some(pending) = matched_pending {
-            if let Some(hreq_id) = pending.get("host_request_id").and_then(|v| v.as_str()) {
-                if let Some(arr) = run
-                    .get_mut("consumed_request_ids")
-                    .and_then(|v| v.as_array_mut())
-                {
-                    arr.push(json!(hreq_id));
-                }
-            }
-            let cap_id = pending
-                .get("capability_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let resource = pending
-                .get("resource")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let call_id = pending
-                .get("call_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let arguments = pending.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            if decision == "allow_conversation" && !conv_id.is_empty() {
-                let gkey = format!("conv_tool_grants:{conv_id}");
-                let mut gmap = store
-                    .get_kv(&gkey)
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default();
-                gmap.insert(format!("{cap_id}:{resource}"), grant.clone());
-                let _ = store.set_kv(&gkey, &Value::Object(gmap));
-            }
-            if decision.starts_with("allow") {
-                let host_req = json!({
-                    "request_id": new_id(),
-                    "attempt_id": new_id(),
-                    "delegated_invocation_id": Value::Null,
-                    "effect_id": new_id(),
-                    "host_id": host_id,
-                    "lease_id": Value::Null,
-                    "session_id": session_id,
-                    "turn_id": turn_id,
-                    "catalog_revision": 1,
-                    "availability_epoch": 1,
-                    "delivery": Value::Null,
-                    "payload": {
-                        "type": "execute_tool",
-                        "call_id": call_id,
-                        "tool_name": cap_id,
-                        "arguments": arguments,
-                        "grant": grant
-                    }
-                });
-                if let Some(reqs) = run.get_mut("requests").and_then(|v| v.as_array_mut()) {
-                    reqs.push(host_req);
-                }
-            }
-        }
+        durable_grant = resolve_tool_permission(store, &mut run, submission)?;
     }
-    store
-        .set_kv(&key, &run)
-        .map_err(|e| ("storage_error", e.to_string()))?;
+    persist_run_response(store, &key, &run, durable_grant)?;
+    if let Some(response) = close_interrupted_permission_wait(store, &run, &conv_id)? {
+        return Ok(response);
+    }
     let perm_rev = run
         .get("permission_projection_revision")
         .and_then(|v| v.as_u64())
@@ -2407,13 +2765,24 @@ pub(super) fn dispatch_read_run_message_admissions(
         .unwrap_or("");
     let after_seq = after
         .get("sequence")
-        .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .or_else(|| v.as_u64())
+        })
         .unwrap_or(0);
     let through_seq = through
         .get("sequence")
-        .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .or_else(|| v.as_u64())
+        })
         .unwrap_or(0);
-    let max_records = args.get("max_records").and_then(|v| v.as_u64()).unwrap_or(64) as usize;
+    let max_records = args
+        .get("max_records")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(64) as usize;
     let all = store
         .get_kv(&format!("run_admissions:{conv_id}:{run_id}"))
         .ok()
@@ -2425,7 +2794,11 @@ pub(super) fn dispatch_read_run_message_admissions(
         .filter(|r| {
             let s = r
                 .get("sequence")
-                .and_then(|v| v.as_str().and_then(|x| x.parse::<u64>().ok()).or_else(|| v.as_u64()))
+                .and_then(|v| {
+                    v.as_str()
+                        .and_then(|x| x.parse::<u64>().ok())
+                        .or_else(|| v.as_u64())
+                })
                 .unwrap_or(0);
             s > after_seq && s <= through_seq
         })
@@ -2453,8 +2826,14 @@ pub(super) fn dispatch_run_message_admission_reception_state(
         .get("through")
         .cloned()
         .ok_or(("invalid_argument", "missing 'through'".into()))?;
-    let conv_id = through.pointer("/identity/conversation_id").and_then(|v| v.as_str()).unwrap_or("");
-    let run_id = through.pointer("/identity/run_id").and_then(|v| v.as_str()).unwrap_or("");
+    let conv_id = through
+        .pointer("/identity/conversation_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let run_id = through
+        .pointer("/identity/run_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let key = format!("received_admission:{source_host}:{conv_id}:{run_id}");
     if let Ok(Some(cur)) = store.get_kv(&key) {
         return Ok(cur);
@@ -2482,8 +2861,14 @@ pub(super) fn dispatch_receive_run_message_admissions(
         .get("next")
         .cloned()
         .ok_or(("invalid_argument", "missing 'page.next'".into()))?;
-    let conv_id = next.pointer("/identity/conversation_id").and_then(|v| v.as_str()).unwrap_or("");
-    let run_id = next.pointer("/identity/run_id").and_then(|v| v.as_str()).unwrap_or("");
+    let conv_id = next
+        .pointer("/identity/conversation_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let run_id = next
+        .pointer("/identity/run_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let key = format!("received_admission:{source_host}:{conv_id}:{run_id}");
     store
         .set_kv(&key, &next)
@@ -2519,8 +2904,14 @@ pub(super) fn dispatch_local_assistant_journal_head(
     let identity = args
         .get("identity")
         .ok_or(("invalid_argument", "missing 'identity'".into()))?;
-    let conv_id = identity.get("conversation_id").and_then(|v| v.as_str()).unwrap_or("");
-    let run_id = identity.get("run_id").and_then(|v| v.as_str()).unwrap_or("");
+    let conv_id = identity
+        .get("conversation_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let run_id = identity
+        .get("run_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if let Ok(Some(cur)) = store.get_kv(&format!("journal_head:{conv_id}:{run_id}")) {
         return Ok(cur);
     }
@@ -2531,7 +2922,9 @@ pub(super) fn dispatch_local_assistant_journal_head(
     }))
 }
 
-pub(super) fn dispatch_open_assistant_journal_snapshot(args: &Value) -> Result<Value, (&'static str, String)> {
+pub(super) fn dispatch_open_assistant_journal_snapshot(
+    args: &Value,
+) -> Result<Value, (&'static str, String)> {
     let at = args
         .get("at")
         .cloned()
@@ -2554,17 +2947,34 @@ pub(super) fn dispatch_read_assistant_journal(
         .get("through")
         .cloned()
         .ok_or(("invalid_argument", "missing 'through'".into()))?;
-    let conv_id = through.pointer("/identity/conversation_id").and_then(|v| v.as_str()).unwrap_or("");
-    let run_id = through.pointer("/identity/run_id").and_then(|v| v.as_str()).unwrap_or("");
+    let conv_id = through
+        .pointer("/identity/conversation_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let run_id = through
+        .pointer("/identity/run_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let after_seq = after
         .get("sequence")
-        .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .or_else(|| v.as_u64())
+        })
         .unwrap_or(0);
     let through_seq = through
         .get("sequence")
-        .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .or_else(|| v.as_u64())
+        })
         .unwrap_or(0);
-    let max_records = args.get("max_records").and_then(|v| v.as_u64()).unwrap_or(32) as usize;
+    let max_records = args
+        .get("max_records")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(32) as usize;
     let indexed = store
         .list_module_records_with_prefix::<Value>(
             "assistant_journal_record",
@@ -2583,7 +2993,11 @@ pub(super) fn dispatch_read_assistant_journal(
     };
     all.sort_by_key(|r| {
         r.pointer("/header/sequence")
-            .and_then(|v| v.as_str().and_then(|x| x.parse::<u64>().ok()).or_else(|| v.as_u64()))
+            .and_then(|v| {
+                v.as_str()
+                    .and_then(|x| x.parse::<u64>().ok())
+                    .or_else(|| v.as_u64())
+            })
             .unwrap_or(0)
     });
     let records: Vec<Value> = all
@@ -2591,7 +3005,11 @@ pub(super) fn dispatch_read_assistant_journal(
         .filter(|r| {
             let s = r
                 .pointer("/header/sequence")
-                .and_then(|v| v.as_str().and_then(|x| x.parse::<u64>().ok()).or_else(|| v.as_u64()))
+                .and_then(|v| {
+                    v.as_str()
+                        .and_then(|x| x.parse::<u64>().ok())
+                        .or_else(|| v.as_u64())
+                })
                 .unwrap_or(0);
             s > after_seq && s <= through_seq
         })
@@ -2614,18 +3032,30 @@ pub(super) fn dispatch_read_assistant_journal_record_chunk(
     let identity = args
         .pointer("/snapshot/at/identity")
         .or_else(|| args.get("identity"));
-    let conv_id = identity.and_then(|i| i.get("conversation_id")).and_then(|v| v.as_str()).unwrap_or("");
-    let run_id = identity.and_then(|i| i.get("run_id")).and_then(|v| v.as_str()).unwrap_or("");
+    let conv_id = identity
+        .and_then(|i| i.get("conversation_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let run_id = identity
+        .and_then(|i| i.get("run_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let part_id = args.get("part_id").and_then(|v| v.as_str()).unwrap_or("");
     let field = args
         .pointer("/content/field")
         .and_then(|v| v.as_str())
         .unwrap_or(part_id);
     let text = store
-        .get_kv(&format!("assistant_journal_content:{conv_id}:{run_id}:{part_id}:{field}"))
+        .get_kv(&format!(
+            "assistant_journal_content:{conv_id}:{run_id}:{part_id}:{field}"
+        ))
         .ok()
         .flatten()
-        .and_then(|v| v.get("text").and_then(|s| s.as_str()).map(ToString::to_string))
+        .and_then(|v| {
+            v.get("text")
+                .and_then(|s| s.as_str())
+                .map(ToString::to_string)
+        })
         .unwrap_or_default();
     let digest = sha256_hex(text.as_bytes());
     let b64 = encode_std_base64(text.as_bytes());
@@ -2646,8 +3076,16 @@ fn encode_std_base64(bytes: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
         out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -2665,8 +3103,14 @@ pub(super) fn dispatch_assistant_journal_reception_state(
         .get("through")
         .cloned()
         .ok_or(("invalid_argument", "missing 'through'".into()))?;
-    let conv_id = through.pointer("/identity/conversation_id").and_then(|v| v.as_str()).unwrap_or("");
-    let run_id = through.pointer("/identity/run_id").and_then(|v| v.as_str()).unwrap_or("");
+    let conv_id = through
+        .pointer("/identity/conversation_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let run_id = through
+        .pointer("/identity/run_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let key = format!("received_journal:{source_host}:{conv_id}:{run_id}");
     if let Ok(Some(cur)) = store.get_kv(&key) {
         let complete = cur == through;
@@ -2712,8 +3156,14 @@ pub(super) fn dispatch_next_assistant_journal_content(
 ) -> Result<Value, (&'static str, String)> {
     let record = args.get("record").unwrap_or(&Value::Null);
     let identity = record.pointer("/header/identity").unwrap_or(&Value::Null);
-    let conv_id = identity.get("conversation_id").and_then(|v| v.as_str()).unwrap_or("");
-    let run_id = identity.get("run_id").and_then(|v| v.as_str()).unwrap_or("");
+    let conv_id = identity
+        .get("conversation_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let run_id = identity
+        .get("run_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let Some(head) = record.pointer("/batch/head") else {
         return Ok(Value::Null);
     };
@@ -2723,15 +3173,23 @@ pub(super) fn dispatch_next_assistant_journal_content(
     }
     if let Some(bodies) = head.get("bodies").and_then(|v| v.as_array()) {
         for body in bodies {
-            let field = body.get("field").and_then(|v| v.as_str()).unwrap_or(part_id);
+            let field = body
+                .get("field")
+                .and_then(|v| v.as_str())
+                .unwrap_or(part_id);
             let target_bytes = body
                 .get("utf8_bytes")
-                .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+                .and_then(|v| {
+                    v.as_str()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .or_else(|| v.as_u64())
+                })
                 .unwrap_or(0);
             if target_bytes == 0 {
                 continue;
             }
-            let content_key = format!("assistant_journal_content:{conv_id}:{run_id}:{part_id}:{field}");
+            let content_key =
+                format!("assistant_journal_content:{conv_id}:{run_id}:{part_id}:{field}");
             let staged_bytes = store
                 .get_kv(&content_key)
                 .ok()
@@ -2774,8 +3232,14 @@ pub(super) fn dispatch_receive_assistant_journal_record(
         .ok_or(("invalid_argument", "missing 'record'".into()))?;
     let header = record.get("header").unwrap_or(record);
     let identity = header.get("identity").cloned().unwrap_or(Value::Null);
-    let conv_id = identity.get("conversation_id").and_then(|v| v.as_str()).unwrap_or("");
-    let run_id = identity.get("run_id").and_then(|v| v.as_str()).unwrap_or("");
+    let conv_id = identity
+        .get("conversation_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let run_id = identity
+        .get("run_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let assistant_id = identity
         .get("assistant_message_id")
         .and_then(|v| v.as_str())
@@ -2799,7 +3263,10 @@ pub(super) fn dispatch_receive_assistant_journal_record(
             );
         }
     }
-    let _ = store.set_kv(&format!("received_journal:{source_host}:{conv_id}:{run_id}"), &cursor);
+    let _ = store.set_kv(
+        &format!("received_journal:{source_host}:{conv_id}:{run_id}"),
+        &cursor,
+    );
     let _ = store.set_kv(&format!("journal_head:{conv_id}:{run_id}"), &cursor);
     if !conv_id.is_empty() {
         let heads_key = format!("journal_heads_by_conv:{conv_id}");
@@ -2854,8 +3321,14 @@ pub(super) fn dispatch_read_local_assistant_run_terminal_manifest(
         .and_then(|v| v.as_str())
         .unwrap_or("0")
         .to_string();
-    let conv_id = seal.pointer("/identity/conversation_id").and_then(|v| v.as_str()).unwrap_or("");
-    let run_id = seal.pointer("/identity/run_id").and_then(|v| v.as_str()).unwrap_or("");
+    let conv_id = seal
+        .pointer("/identity/conversation_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let run_id = seal
+        .pointer("/identity/run_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let entries = store
         .get_kv(&format!("run_terminal_manifest:{conv_id}:{run_id}"))
         .ok()
@@ -2924,24 +3397,43 @@ pub(super) fn dispatch_load_runtime_effect_work_schedule(
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
     let input = args.get("input").unwrap_or(args);
-    let now = input.get("now_ms").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
+    let now = input
+        .get("now_ms")
+        .and_then(|v| v.as_i64())
+        .unwrap_or_else(now_ms);
     let conv_ids: Vec<String> = input
         .get("conversation_ids")
         .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let mut ready_runs = Vec::new();
     let mut next_wake: Option<i64> = None;
     for conv_id in conv_ids {
-        let Some(active) = lookup_active_run(store, &conv_id) else { continue };
-        let Some(run_id) = active.get("run_id").and_then(|v| v.as_str()) else { continue };
-        let Some(run) = store.get_kv(&format!("committed_run:{run_id}")).ok().flatten() else {
+        let Some(active) = lookup_active_run(store, &conv_id) else {
+            continue;
+        };
+        let Some(run_id) = active.get("run_id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(run) = store
+            .get_kv(&format!("committed_run:{run_id}"))
+            .ok()
+            .flatten()
+        else {
             continue;
         };
         let consumed: HashSet<String> = run
             .get("consumed_request_ids")
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(ToString::to_string))
+                    .collect()
+            })
             .unwrap_or_default();
         if interrupted_model_request(&run).is_some_and(|r| !model_delivery_never_started(&run, r)) {
             continue;
@@ -2958,7 +3450,10 @@ pub(super) fn dispatch_load_runtime_effect_work_schedule(
                 match r.get("delivery").and_then(|d| d.as_object()) {
                     None => has_unleased = true,
                     Some(del) => {
-                        let exp = del.get("lease_expires_at_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let exp = del
+                            .get("lease_expires_at_ms")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
                         if now >= exp {
                             has_expired = true;
                         } else {
@@ -2968,7 +3463,9 @@ pub(super) fn dispatch_load_runtime_effect_work_schedule(
                 }
             }
             if has_unleased {
-                ready_runs.push(json!({"conversation_id": conv_id, "run_id": run_id, "reason": "pending"}));
+                ready_runs.push(
+                    json!({"conversation_id": conv_id, "run_id": run_id, "reason": "pending"}),
+                );
             } else if has_expired {
                 ready_runs.push(json!({"conversation_id": conv_id, "run_id": run_id, "reason": "recover_expired_lease"}));
             } else if let Some(exp) = earliest_expiry {
@@ -3000,7 +3497,8 @@ pub(super) fn dispatch_recover_expired_run_deliveries(
         .get_kv(&key)
         .map_err(|e| ("storage_error", e.to_string()))?
         .ok_or(("not_found", format!("committed run '{run_id}' not found")))?;
-    if interrupted_model_request(&run).is_some() {
+    committed_owner(&run, args)?;
+    if run_is_terminal(&run) || interrupted_model_request(&run).is_some() {
         return Ok(json!({"ok": true, "run_id": run_id, "recovered_count": 0}));
     }
     let consumed: HashSet<String> = run
@@ -3084,7 +3582,10 @@ pub(super) fn dispatch_load_host_execution_state(
         .unwrap_or("idle");
     let perm_rev = run
         .as_ref()
-        .and_then(|r| r.get("permission_projection_revision").and_then(|v| v.as_u64()))
+        .and_then(|r| {
+            r.get("permission_projection_revision")
+                .and_then(|v| v.as_u64())
+        })
         .unwrap_or(1);
     let seq = run
         .as_ref()
@@ -3112,7 +3613,10 @@ pub(super) fn dispatch_heartbeat_effect_delivery(
         .get("run_id")
         .and_then(|v| v.as_str())
         .ok_or(("invalid_argument", "missing 'run_id'".into()))?;
-    let attempt_id = input.get("attempt_id").and_then(|v| v.as_str()).unwrap_or("");
+    let attempt_id = input
+        .get("attempt_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let requested_exp = input
         .get("requested_lease_expires_at_ms")
         .and_then(|v| v.as_i64())
@@ -3158,7 +3662,10 @@ pub(super) fn dispatch_inspect_run_process_owners(
     let inv = store
         .get_kv(&format!("exact_run_invocation:{conv_id}:{run_id}"))
         .map_err(|e| ("storage_error", e.to_string()))?
-        .ok_or(("not_found", format!("exact run invocation '{run_id}' not found")))?;
+        .ok_or((
+            "not_found",
+            format!("exact run invocation '{run_id}' not found"),
+        ))?;
     Ok(json!({
         "conversation_id": conv_id,
         "run_id": run_id,
@@ -3170,4 +3677,3 @@ pub(super) fn dispatch_inspect_run_process_owners(
         "deliveries": []
     }))
 }
-

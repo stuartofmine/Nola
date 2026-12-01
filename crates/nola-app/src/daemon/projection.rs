@@ -12,7 +12,9 @@ use super::{clear_active_run, get_session_case_insensitive, lookup_active_run};
 
 pub(super) fn projection_event_scope_key(scope_type: &str, conv_id: Option<&str>) -> String {
     match (scope_type, conv_id) {
-        ("conversation", Some(cid)) if !cid.trim().is_empty() => Store::conversation_projection_scope(cid),
+        ("conversation", Some(cid)) if !cid.trim().is_empty() => {
+            Store::conversation_projection_scope(cid)
+        }
         _ => "__proj__:__conversations__".to_string(),
     }
 }
@@ -120,7 +122,11 @@ pub(super) fn dispatch_projection_snapshot(
         .iter()
         .zip(conversations.iter())
         .map(|(s, c)| {
-            let rev = c.get("revision").and_then(|v| v.as_u64()).unwrap_or(1).max(1);
+            let rev = c
+                .get("revision")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1)
+                .max(1);
             let msg_count = c
                 .get("messageCount")
                 .or_else(|| c.get("message_count"))
@@ -390,7 +396,6 @@ pub(super) fn dispatch_projection_event_suffix(
     }))
 }
 
-
 pub(super) fn dispatch_read_conversation_part_derivation(
     store: &Store,
     args: &Value,
@@ -460,13 +465,19 @@ pub(super) fn dispatch_read_conversation_tool_source_range(
         .clamp(1, 32_768) as usize;
 
     let body = store
-        .get_kv(&format!("tool_source_body:{conv_id}:{msg_id}:{part_id}:{source_item_id}"))
+        .get_kv(&format!(
+            "tool_source_body:{conv_id}:{msg_id}:{part_id}:{source_item_id}"
+        ))
         .ok()
         .flatten()
         .and_then(|v| {
             v.as_str()
                 .map(ToString::to_string)
-                .or_else(|| v.get("text").and_then(|t| t.as_str()).map(ToString::to_string))
+                .or_else(|| {
+                    v.get("text")
+                        .and_then(|t| t.as_str())
+                        .map(ToString::to_string)
+                })
                 .or_else(|| Some(v.to_string()))
         })
         .unwrap_or_default();
@@ -523,7 +534,11 @@ pub(super) fn dispatch_begin_receive_assistant_run_terminal(
         .unwrap_or("");
     let total = seal
         .get("entry_count")
-        .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .or_else(|| v.as_u64())
+        })
         .unwrap_or(0);
     let key = format!("terminal_reception:{source_host}:{conv_id}:{run_id}");
     if let Ok(Some(existing)) = store.get_kv(&key) {
@@ -569,7 +584,11 @@ pub(super) fn dispatch_stage_assistant_run_terminal_manifest(
         .unwrap_or("");
     let next_entry = page
         .get("next_entry")
-        .and_then(|v| v.as_str().map(ToString::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+        .and_then(|v| {
+            v.as_str()
+                .map(ToString::to_string)
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        })
         .unwrap_or_else(|| "0".to_string());
     let complete = page
         .get("complete")
@@ -622,7 +641,11 @@ pub(super) fn dispatch_commit_received_assistant_run_terminal(
         .unwrap_or("");
     let entry_count = seal
         .get("entry_count")
-        .and_then(|v| v.as_str().map(ToString::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+        .and_then(|v| {
+            v.as_str()
+                .map(ToString::to_string)
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        })
         .unwrap_or_else(|| "0".to_string());
     let state = json!({
         "seal": seal,
@@ -664,7 +687,9 @@ pub(super) fn dispatch_commit_received_assistant_run_terminal(
             let mut body_texts: Vec<String> = Vec::new();
             if let Ok(parts) = store.list_module_records::<Value>("assistant_journal_part") {
                 for p in parts {
-                    if p.pointer("/identity/conversation_id").and_then(|v| v.as_str()) == Some(conv_id)
+                    if p.pointer("/identity/conversation_id")
+                        .and_then(|v| v.as_str())
+                        == Some(conv_id)
                         && p.pointer("/identity/run_id").and_then(|v| v.as_str()) == Some(run_id)
                     {
                         let pid = p.get("part_id").and_then(|v| v.as_str()).unwrap_or("");
@@ -702,11 +727,9 @@ pub(super) fn dispatch_commit_received_assistant_run_terminal(
             let _ = store.append_event(conv_id, "assistant_message", payload, 50_000);
         }
         let meta_key = crate::web_api::session_meta_key(conv_id);
-        let mut meta = store
-            .get_kv(&meta_key)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| json!({"isPinned": false, "revision": 1, "configurationRevision": 1}));
+        let mut meta = store.get_kv(&meta_key).ok().flatten().unwrap_or_else(
+            || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
+        );
         let next_rev = meta.get("revision").and_then(|v| v.as_u64()).unwrap_or(1) + 1;
         meta["revision"] = json!(next_rev);
         let _ = store.set_kv(&meta_key, &meta);
@@ -721,7 +744,6 @@ pub(super) fn dispatch_commit_received_assistant_run_terminal(
     }
     Ok(state)
 }
-
 
 pub(super) fn dispatch_peek_agent_command(
     store: &Store,
@@ -757,7 +779,10 @@ pub(super) fn dispatch_claim_next_agent_command(
         .get("lease_owner")
         .and_then(|v| v.as_str())
         .ok_or(("invalid_argument", "missing 'lease_owner'".into()))?;
-    let now = args.get("now_ms").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
+    let now = args
+        .get("now_ms")
+        .and_then(|v| v.as_i64())
+        .unwrap_or_else(now_ms);
     let lease_until = args
         .get("lease_until_ms")
         .and_then(|v| v.as_i64())
@@ -774,7 +799,10 @@ pub(super) fn dispatch_claim_next_agent_command(
         return Ok(Value::Null);
     };
     let existing_owner = head.get("lease_owner").and_then(|v| v.as_str());
-    let existing_until = head.get("lease_until_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+    let existing_until = head
+        .get("lease_until_ms")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
     if existing_owner.is_some_and(|o| !o.is_empty() && o != lease_owner) && existing_until > now {
         return Ok(Value::Null);
     }
@@ -817,8 +845,14 @@ pub(super) fn dispatch_release_agent_command_lease(
         .or_else(|| args.get("conversation_id"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let command_id = args.get("command_id").and_then(|v| v.as_str()).unwrap_or("");
-    let lease_owner = args.get("lease_owner").and_then(|v| v.as_str()).unwrap_or("");
+    let command_id = args
+        .get("command_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let lease_owner = args
+        .get("lease_owner")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let key = format!("agent_cmd_queue:{session_id}");
     let mut queue = store
         .get_kv(&key)
@@ -854,7 +888,10 @@ pub(super) fn dispatch_acknowledge_agent_command(
         .or_else(|| args.get("conversation_id"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let command_id = args.get("command_id").and_then(|v| v.as_str()).unwrap_or("");
+    let command_id = args
+        .get("command_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let key = format!("agent_cmd_queue:{session_id}");
     let mut queue = store
         .get_kv(&key)
@@ -884,7 +921,10 @@ pub(super) fn dispatch_execute_ui_tool(
         .get("request_id")
         .and_then(|v| v.as_str())
         .ok_or(("invalid_argument", "missing 'request_id'".into()))?;
-    let ts = input.get("now_ms").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
+    let ts = input
+        .get("now_ms")
+        .and_then(|v| v.as_i64())
+        .unwrap_or_else(now_ms);
     let rec = json!({
         "effect_id": effect_id,
         "request_id": request_id,
@@ -926,7 +966,10 @@ pub(super) fn dispatch_apply_active_permission_policy(
     if !policy_run.is_empty() && active.get("run_id").and_then(|v| v.as_str()) != Some(policy_run) {
         return Ok(Value::Null);
     }
-    let ts = args.get("now_ms").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
+    let ts = args
+        .get("now_ms")
+        .and_then(|v| v.as_i64())
+        .unwrap_or_else(now_ms);
     store
         .set_kv(&format!("active_perm_policy:{conv_id}"), &policy)
         .map_err(|e| ("storage_error", e.to_string()))?;
@@ -960,7 +1003,10 @@ pub(super) fn dispatch_load_mobile_task_wake_plan(
     suite: &ModulesSuite,
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
-    let now = args.get("now_ms").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
+    let now = args
+        .get("now_ms")
+        .and_then(|v| v.as_i64())
+        .unwrap_or_else(now_ms);
     let tasks: Vec<Value> = suite
         .list_records("runtime_task")
         .map_err(|e| ("storage_error", e.to_string()))?;
@@ -1005,7 +1051,10 @@ pub(super) fn dispatch_request_task_cancellation(
         .or_else(|| args.get("task_id"))
         .and_then(|v| v.as_str())
         .ok_or(("invalid_argument", "missing 'task_id'".into()))?;
-    let ts = input.get("now_ms").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
+    let ts = input
+        .get("now_ms")
+        .and_then(|v| v.as_i64())
+        .unwrap_or_else(now_ms);
     let mut state = "cancelled".to_string();
     if let Ok(Some(mut task)) = suite.get_record::<Value>("runtime_task", task_id) {
         if let Some(obj) = task.as_object_mut() {
@@ -1040,7 +1089,10 @@ pub(super) fn dispatch_execute_task_cancellation_for_effect(
         .or_else(|| args.get("task_id"))
         .and_then(|v| v.as_str())
         .ok_or(("invalid_argument", "missing request.payload.task_id".into()))?;
-    let ts = args.get("now_ms").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
+    let ts = args
+        .get("now_ms")
+        .and_then(|v| v.as_i64())
+        .unwrap_or_else(now_ms);
     if let Ok(Some(mut task)) = suite.get_record::<Value>("runtime_task", task_id) {
         if let Some(obj) = task.as_object_mut() {
             obj.insert("cancel_requested".into(), json!(true));
@@ -1153,7 +1205,10 @@ pub(super) fn dispatch_queue_task_guidance(
         "submitted_at_ms": enqueued_at,
         "status": "accepted"
     });
-    let _ = store.set_kv(&format!("task_guidance_receipt:{task_id}:{message_id}"), &record);
+    let _ = store.set_kv(
+        &format!("task_guidance_receipt:{task_id}:{message_id}"),
+        &record,
+    );
     let _ = store.set_kv(&format!("task_guidance_receipt:{message_id}"), &record);
     let _ = store.set_kv(&format!("task_guidance_receipt:{task_id}"), &record);
     Ok(record)
@@ -1181,7 +1236,9 @@ pub(super) fn dispatch_receive_remote_expert_parent_admission(
         if exp != actual {
             return Err((
                 "epoch_mismatch",
-                format!("remote expert parent admission epoch mismatch: expected {exp}, got {actual}"),
+                format!(
+                    "remote expert parent admission epoch mismatch: expected {exp}, got {actual}"
+                ),
             ));
         }
     }
@@ -1211,7 +1268,10 @@ pub(super) fn dispatch_read_admitted_remote_run_identity(
     store: &Store,
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
-    let source_host = args.get("source_host_id").and_then(|v| v.as_str()).unwrap_or("");
+    let source_host = args
+        .get("source_host_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let client_id = args.get("client_id").and_then(|v| v.as_str()).unwrap_or("");
     let conv_id = args
         .get("conversation_id")
@@ -1227,9 +1287,18 @@ pub(super) fn dispatch_read_admitted_remote_run_identity(
         .unwrap_or("");
 
     let candidates = [
-        store.get_kv(&format!("remote_sub_receipt:{conv_id}:{run_id}")).ok().flatten(),
-        store.get_kv(&format!("observed_remote_run:{conv_id}:{run_id}")).ok().flatten(),
-        store.get_kv(&format!("remote_sub_intent:{conv_id}")).ok().flatten(),
+        store
+            .get_kv(&format!("remote_sub_receipt:{conv_id}:{run_id}"))
+            .ok()
+            .flatten(),
+        store
+            .get_kv(&format!("observed_remote_run:{conv_id}:{run_id}"))
+            .ok()
+            .flatten(),
+        store
+            .get_kv(&format!("remote_sub_intent:{conv_id}"))
+            .ok()
+            .flatten(),
     ];
     for cand in candidates.into_iter().flatten() {
         let Some(ident) = cand.get("identity") else {
@@ -1249,4 +1318,3 @@ pub(super) fn dispatch_read_admitted_remote_run_identity(
     }
     Ok(Value::Null)
 }
-

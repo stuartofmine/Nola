@@ -19,7 +19,9 @@ internal enum class CanonicalDataSourceOverride {
 internal class CanonicalDataSourceOverrides(
     private val execute: (JsonElement) -> JsonElement
 ) {
-    fun resolve(conversationId: String, nowMs: Long): List<CanonicalDataSourceSelection> {
+    private val projectionJson = Json { ignoreUnknownKeys = true }
+
+    fun resolve(conversationId: String, nowMs: Long, disclosesToCloud: Boolean = false): List<CanonicalDataSourceSelection> {
         require(conversationId.isNotBlank())
         val result = execute(buildJsonObject {
             put("type", "data_source")
@@ -27,9 +29,10 @@ internal class CanonicalDataSourceOverrides(
                 put("type", "resolve_for_conversation")
                 put("conversation_id", conversationId)
                 put("now_ms", nowMs)
+                put("discloses_to_cloud", disclosesToCloud)
             })
         })
-        return Json.decodeFromJsonElement(ListSerializer(CanonicalDataSourceSelection.serializer()), result)
+        return projectionJson.decodeFromJsonElement(ListSerializer(CanonicalDataSourceSelection.serializer()), result)
     }
     fun get(conversationId: String, sourceId: String): CanonicalDataSourceOverride =
         Json.decodeFromJsonElement(CanonicalDataSourceOverride.serializer(), command(
@@ -75,6 +78,8 @@ internal data class CanonicalDataSourceSelection(
     val usable: Boolean,
     @SerialName("should_refresh") val shouldRefresh: Boolean,
     val reason: String,
+    @SerialName("can_select") val canSelect: Boolean = false,
+    @SerialName("policy_reason") val policyReason: String? = null,
     @SerialName("content_reference") val contentReference: CanonicalSourceContentReference?,
     @SerialName("observed_at_ms") val observedAtMs: Long?,
     @SerialName("schema_version") val schemaVersion: Int?

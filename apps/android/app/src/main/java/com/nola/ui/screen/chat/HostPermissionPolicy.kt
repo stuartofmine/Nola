@@ -40,6 +40,7 @@ internal fun hostPermissionDecisionPayload(
 
 internal fun hostPermissionInstructionPayload(request: HostAgentPermissionRequest, instruction: String): Map<String, Any> =
     hostPermissionDecisionPayload(request, false).toMutableMap().apply {
+        require(request.supportsIntervention)
         put("resolution", mapOf("type" to "intervention", "intervention" to mapOf(
             "type" to "provide_instruction", "instruction" to com.nola.core.normalizedPermissionInstruction(request.id, request.permissionInstructions, instruction))))
     }

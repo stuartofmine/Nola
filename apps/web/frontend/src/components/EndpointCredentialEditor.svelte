@@ -2,6 +2,7 @@
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     import { workspaceDialog } from '../lib/workspacePageLocation';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
     import { workspaceUnloadScope } from '../lib/workspacePageLocation';
     const acceptsWorkspaceUnload = workspaceUnloadScope();
@@ -95,7 +96,7 @@
 
 <svelte:window onbeforeunload={beforeUnload} />
 <ConfirmationDialog bind:this={confirmation} />
-<dialog use:ownDialog bind:this={dialog} oncancel={close} onclick={event => { if (event.target === dialog && !busy) void close(); }} aria-labelledby="endpoint-credential-title">
+<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="endpoint-credential-title">
     <form onsubmit={event => { event.preventDefault(); void write('replace'); }} aria-busy={busy || loading}>
         <header><h2 id="endpoint-credential-title">{t($locale, 'credential.title', { name: name || t($locale, 'credential.endpoint') })}</h2><p class="muted">{t($locale, 'credential.storage')}</p></header>
         {#if loading}<p role="status">{t($locale, 'credential.loading')}</p>{/if}

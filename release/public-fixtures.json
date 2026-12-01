@@ -23,5 +23,15 @@
     "path": "tests/apple/ios/WebAgentProviderTests.swift",
     "rule": "provider_key",
     "sha256": "3dc99c777827eb147f3c3a059a7ea827f243dc6da4c77d4ffe3cd999f61e5910"
+  },
+  {
+    "path": "crates/nola-app/src/tui/tests.rs",
+    "rule": "secret_assignment",
+    "sha256": "6d4c511a1c95c6ec1525555d5e4168f2a282b06dd06d346a6697be72d1f6319e"
+  },
+  {
+    "path": "tests/apple/ios/IOSCoreContractsTests.swift",
+    "rule": "secret_assignment",
+    "sha256": "503a95c11e13de69d84dc91c1e57bf4fa4d98d026ec99dbb1770226cad43bbb6"
   }
 ]

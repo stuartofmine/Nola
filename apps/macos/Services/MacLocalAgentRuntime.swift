@@ -2811,64 +2811,164 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         return data
     }
 
-    func runCapture(arguments: [String], input: Data? = nil,
-                    ownedLaunch: MacLocalAgentOwnedLaunchSnapshot? = nil) async throws -> Data {
-        guard let executableURL = ownedLaunch?.executableURL ?? locateExecutable() else {
-            throw MacLocalAgentRuntimeError.executableUnavailable
+    private final class CaptureTerminationGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var terminationStatus: Int32?
+        private var continuation: CheckedContinuation<Int32, Never>?
+
+        func finish(status: Int32) {
+            let pending: CheckedContinuation<Int32, Never>?
+            lock.lock()
+            if terminationStatus == nil {
+                terminationStatus = status
+                pending = continuation
+                continuation = nil
+            } else {
+                pending = nil
+            }
+            lock.unlock()
+            pending?.resume(returning: status)
         }
+
+        func wait() async -> Int32 {
+            await withCheckedContinuation { cont in
+                let completedStatus: Int32?
+                lock.lock()
+                if let status = terminationStatus {
+                    completedStatus = status
+                } else {
+                    continuation = cont
+                    completedStatus = nil
+                }
+                lock.unlock()
+                if let status = completedStatus {
+                    cont.resume(returning: status)
+                }
+            }
+        }
+    }
+
+    nonisolated static func executeCapture(
+        executableURL: URL,
+        currentDirectoryURL: URL,
+        arguments: [String],
+        environment: [String: String],
+        input: Data? = nil
+    ) async throws -> Data {
+        try Task.checkCancellation()
         let process = Process()
         let outputPipe = Pipe()
         let errorPipe = Pipe()
-        let projectURL = ownedLaunch?.request.projectURL ?? MacAppEnvironment.shared.scratchWorkspaceURL
+        let inputPipe = input.map { _ in Pipe() }
         process.executableURL = executableURL
-        process.currentDirectoryURL = projectURL
+        process.currentDirectoryURL = currentDirectoryURL
         process.arguments = arguments
         process.standardOutput = outputPipe
         process.standardError = errorPipe
-        let inputPipe = input.map { _ in Pipe() }
         if let inputPipe {
             process.standardInput = inputPipe
         } else {
             process.standardInput = FileHandle.nullDevice
         }
-        process.environment = ownedLaunch?.environment ?? runtimeEnvironment(projectURL: projectURL)
+        process.environment = environment
+
+        let terminationGate = CaptureTerminationGate()
+        process.terminationHandler = { terminated in
+            terminationGate.finish(status: terminated.terminationStatus)
+        }
+
         do {
-            try process.run()
+            try await Task.detached(priority: .userInitiated) {
+                try process.run()
+            }.value
             try? outputPipe.fileHandleForWriting.close()
             try? errorPipe.fileHandleForWriting.close()
             try? inputPipe?.fileHandleForReading.close()
         } catch {
+            process.terminationHandler = nil
             try? outputPipe.fileHandleForWriting.close()
             try? errorPipe.fileHandleForWriting.close()
+            try? outputPipe.fileHandleForReading.close()
+            try? errorPipe.fileHandleForReading.close()
             try? inputPipe?.fileHandleForReading.close()
             try? inputPipe?.fileHandleForWriting.close()
             throw MacLocalAgentRuntimeError.launchFailed(error.localizedDescription)
         }
-        if let input, let inputPipe {
-            inputPipe.fileHandleForWriting.write(input)
-            try? inputPipe.fileHandleForWriting.close()
-        }
 
         let outputHandle = outputPipe.fileHandleForReading
         let errorHandle = errorPipe.fileHandleForReading
-        let outputTask = Task.detached {
-            try outputHandle.readToEnd() ?? Data()
+        let outputTask = Task.detached(priority: .userInitiated) {
+            defer { try? outputHandle.close() }
+            return try outputHandle.readToEnd() ?? Data()
         }
-        let errorTask = Task.detached {
-            try errorHandle.readToEnd() ?? Data()
+        let errorTask = Task.detached(priority: .userInitiated) {
+            defer { try? errorHandle.close() }
+            return try errorHandle.readToEnd() ?? Data()
         }
-        process.waitUntilExit()
+        let inputTask: Task<Void, Never>? = input.flatMap { payload in
+            guard let writeHandle = inputPipe?.fileHandleForWriting else { return nil }
+            return Task.detached(priority: .userInitiated) {
+                defer { try? writeHandle.close() }
+                try? writeHandle.write(contentsOf: payload)
+            }
+        }
+
+        let terminationStatus = await withTaskCancellationHandler {
+            await terminationGate.wait()
+        } onCancel: {
+            if process.isRunning {
+                process.terminate()
+            }
+        }
+        await inputTask?.value
         let output = try await outputTask.value
         let errorData = try await errorTask.value
-        guard process.terminationStatus == 0 else {
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        guard terminationStatus == 0 else {
             throw MacLocalAgentRuntimeError.processFailed(
-                process.terminationStatus,
+                terminationStatus,
                 String(decoding: errorData, as: UTF8.self)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             )
         }
         return output
     }
+
+    func runCapture(arguments: [String], input: Data? = nil,
+                    ownedLaunch: MacLocalAgentOwnedLaunchSnapshot? = nil) async throws -> Data {
+        guard let executableURL = ownedLaunch?.executableURL ?? locateExecutable() else {
+            throw MacLocalAgentRuntimeError.executableUnavailable
+        }
+        let projectURL = ownedLaunch?.request.projectURL ?? MacAppEnvironment.shared.scratchWorkspaceURL
+        let environment = ownedLaunch?.environment ?? runtimeEnvironment(projectURL: projectURL)
+        return try await Self.executeCapture(
+            executableURL: executableURL,
+            currentDirectoryURL: projectURL,
+            arguments: arguments,
+            environment: environment,
+            input: input
+        )
+    }
+
+    #if DEBUG
+    func runCaptureWithExecutableForTesting(
+        executableURL: URL,
+        currentDirectoryURL: URL,
+        arguments: [String],
+        input: Data? = nil
+    ) async throws -> Data {
+        let environment = runtimeEnvironment(projectURL: currentDirectoryURL)
+        return try await Self.executeCapture(
+            executableURL: executableURL,
+            currentDirectoryURL: currentDirectoryURL,
+            arguments: arguments,
+            environment: environment,
+            input: input
+        )
+    }
+    #endif
 
     private func runtimeEnvironment(
         projectURL: URL,

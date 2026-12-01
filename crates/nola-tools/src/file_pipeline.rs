@@ -288,6 +288,47 @@ pub fn canonicalize_nearest_ancestor(path: &Path) -> PathBuf {
     }
 }
 
+/// Verify that an existing path resolves to a regular file (never a FIFO/named pipe,
+/// Unix socket, directory, or character/block device), preventing indefinite hangs
+/// (e.g. `.env` FIFO mounted by secret managers) or OOM on `/dev/zero`.
+pub fn ensure_regular_file(path: &Path) -> Result<fs::Metadata, String> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("failed to inspect '{}': {e}", path.display()))?;
+    let ft = meta.file_type();
+    if ft.is_file() {
+        return Ok(meta);
+    }
+    if ft.is_dir() {
+        return Err(format!("path is a directory, not a regular file: {}", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        let kind = if ft.is_fifo() {
+            "named pipe (FIFO)"
+        } else if ft.is_socket() {
+            "Unix socket"
+        } else if ft.is_char_device() {
+            "character device"
+        } else if ft.is_block_device() {
+            "block device"
+        } else {
+            "special non-regular file"
+        };
+        return Err(format!(
+            "refusing to read/modify {kind} '{}': only regular files are supported",
+            path.display()
+        ));
+    }
+    #[cfg(not(unix))]
+    {
+        Err(format!(
+            "refusing to read/modify non-regular file '{}': only regular files are supported",
+            path.display()
+        ))
+    }
+}
+
 /// Returns true iff `target` (after resolving symlinks on its nearest existing ancestor)
 /// resides inside `workspace_root`.
 pub fn path_within_workspace(workspace_root: &Path, target: &Path) -> bool {
@@ -314,10 +355,19 @@ impl FileMutationPipeline {
                 path.display()
             ));
         }
-        let existing_perms = fs::metadata(path).ok().map(|m| m.permissions());
-        let before = fs::read(path)
-            .ok()
-            .map(|b| ContentVersion::Sha256(sha256_hex(&b)));
+        let existing_perms = if path.symlink_metadata().is_ok() {
+            let meta = ensure_regular_file(path)?;
+            Some(meta.permissions())
+        } else {
+            None
+        };
+        let before = if existing_perms.is_some() {
+            fs::read(path)
+                .ok()
+                .map(|b| ContentVersion::Sha256(sha256_hex(&b)))
+        } else {
+            None
+        };
         let after_sha = sha256_hex(new_bytes);
         let after = ContentVersion::Sha256(after_sha.clone());
         // Preserve mtime if file already exists with identical content!
@@ -384,6 +434,7 @@ impl FileMutationPipeline {
                 path.display()
             ));
         }
+        ensure_regular_file(path)?;
         let before_bytes = fs::read(path).map_err(|e| format!("cannot read file before delete: {e}"))?;
         let before = ContentVersion::Sha256(sha256_hex(&before_bytes));
         fs::remove_file(path).map_err(|e| format!("failed to delete file: {e}"))?;
@@ -444,23 +495,29 @@ impl ToolHandler for ReadFileTool {
                 None,
             );
         }
-        let page = args.get("page").and_then(|v| v.as_u64()).map(|n| n as usize);
+        let meta = match ensure_regular_file(&path) {
+            Ok(m) => m,
+            Err(e) => return ToolExecutionResult::err_structured("not_regular_file", e, None),
+        };
+        let page = args
+            .get("page")
+            .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0)
+            .map(|n| n as usize);
         if let Some(binary_res) = try_read_binary_document(&path, page, 200) {
             return binary_res;
         }
-        if let Ok(meta) = fs::metadata(&path) {
-            if meta.len() > MAX_READ_TEXT_BYTES {
-                return ToolExecutionResult::err_structured(
-                    "file_too_large",
-                    format!(
-                        "file '{}' is {} bytes (exceeds {} byte text limit)",
-                        path.display(),
-                        meta.len(),
-                        MAX_READ_TEXT_BYTES
-                    ),
-                    None,
-                );
-            }
+        if meta.len() > MAX_READ_TEXT_BYTES {
+            return ToolExecutionResult::err_structured(
+                "file_too_large",
+                format!(
+                    "file '{}' is {} bytes (exceeds {} byte text limit)",
+                    path.display(),
+                    meta.len(),
+                    MAX_READ_TEXT_BYTES
+                ),
+                None,
+            );
         }
         let bytes = match fs::read(&path) {
             Ok(b) => b,
@@ -488,9 +545,19 @@ impl ToolHandler for ReadFileTool {
 
         let text = String::from_utf8_lossy(&bytes);
 
+        // Strict tool schemas (e.g. OpenAI Responses) require models to emit `0` for omitted
+        // optional integer fields. Treat `start_byte: 0, max_bytes: 0` (and `max_bytes: 0` when
+        // `start_byte` is 0/unset) as unset so line-range reading is used instead of clamping
+        // `max_bytes` to 1 single byte!
         let start_byte_opt = args.get("start_byte").and_then(|v| v.as_u64()).map(|n| n as usize);
-        let max_bytes_opt = args.get("max_bytes").and_then(|v| v.as_u64()).map(|n| n as usize);
-        if start_byte_opt.is_some() || max_bytes_opt.is_some() {
+        let max_bytes_opt = args
+            .get("max_bytes")
+            .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0)
+            .map(|n| n as usize);
+        let wants_byte_range = max_bytes_opt.is_some()
+            || start_byte_opt.is_some_and(|sb| sb > 0);
+        if wants_byte_range {
             let req_start = start_byte_opt.unwrap_or(0);
             let max_bytes = max_bytes_opt
                 .unwrap_or(MAX_READ_RESPONSE_BYTES)
@@ -539,6 +606,7 @@ impl ToolHandler for ReadFileTool {
         let requested_end = args
             .get("end_line")
             .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0)
             .map(|n| (n as usize).max(clamped_start))
             .unwrap_or_else(|| clamped_start.saturating_add(399))
             .min(total_lines.max(1));
@@ -656,7 +724,14 @@ impl ToolHandler for WriteFileTool {
         let path_lock = ctx.file_locks.lock_for(&path);
         let _guard = path_lock.lock().unwrap();
 
-        let existing_sha = fs::read(&path).ok().map(|b| sha256_hex(&b));
+        let existing_sha = if path.symlink_metadata().is_ok() {
+            if let Err(e) = ensure_regular_file(&path) {
+                return ToolExecutionResult::err_structured("not_regular_file", e, None);
+            }
+            fs::read(&path).ok().map(|b| sha256_hex(&b))
+        } else {
+            None
+        };
         let new_sha = sha256_hex(content.as_bytes());
 
         if let Some(expected) = expected_sha256 {
@@ -831,6 +906,9 @@ impl ToolHandler for EditFileTool {
         let path_lock = ctx.file_locks.lock_for(&path);
         let _guard = path_lock.lock().unwrap();
 
+        if let Err(e) = ensure_regular_file(&path) {
+            return ToolExecutionResult::err_structured("not_regular_file", e, None);
+        }
         let original = match fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) => {
@@ -1325,6 +1403,9 @@ impl ToolHandler for ApplyPatchTool {
                         None,
                     );
                 }
+                if let Err(e) = ensure_regular_file(&target) {
+                    return ToolExecutionResult::err_structured("not_regular_file", e, None);
+                }
                 if let Ok(existing_bytes) = fs::read(&target) {
                     let current_sha = sha256_hex(&existing_bytes);
                     if let Err(err) = ctx.file_state.verify_observed(&target, &current_sha) {
@@ -1334,6 +1415,9 @@ impl ToolHandler for ApplyPatchTool {
                 planned.push((target, None));
             } else {
                 let original = if target.exists() {
+                    if let Err(e) = ensure_regular_file(&target) {
+                        return ToolExecutionResult::err_structured("not_regular_file", e, None);
+                    }
                     let text = match fs::read_to_string(&target) {
                         Ok(s) => s,
                         Err(e) => {

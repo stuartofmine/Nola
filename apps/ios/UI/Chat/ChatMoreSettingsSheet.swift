@@ -30,7 +30,7 @@ struct ChatMoreSettingsSheet: View {
     @Binding var responseStyle: PromptResponseStyle?
     let onOpenContextSettings: () -> Void
     let onOpenSkillLibrary: () -> Void
-    let onForgetHostPairing: () -> Void
+    let onForgetHostPairing: () throws -> Void
     var promptTemplates: [PromptTemplate] = []
     var selectedPromptTemplateID: UUID? = nil
     var onSelectPromptTemplate: (UUID?) throws -> Void = { _ in }
@@ -430,9 +430,11 @@ struct ChatMoreSettingsSheet: View {
                     ) {
                         Button(
                             tr("chat.host_pairing.forget.confirm.action", "Forget pairing", comment: "Confirm forget pairing action"),
-                            role: .destructive,
-                            action: onForgetHostPairing
-                        )
+                            role: .destructive
+                        ) {
+                            do { try onForgetHostPairing() }
+                            catch { errorMessage = error.localizedDescription }
+                        }
                         Button(tr("common.cancel", "Cancel", comment: "Cancel action"), role: .cancel) {}
                     } message: {
                         Text(tr(

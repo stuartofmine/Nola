@@ -54,6 +54,30 @@ final class MacExtensionsNavigationState: ObservableObject {
     func requestLeave(_ action: @escaping () -> Void) {
         if let leaveHandler { leaveHandler(action) } else { action() }
     }
+
+    static func routeTabLeave(
+        activeTab: MacExpertsAndSkillsCenterView.Tab,
+        skillsNavigation: MacExtensionsNavigationState,
+        mcpNavigation: MacExtensionsNavigationState,
+        expertsHasUnsavedChanges: Bool,
+        onConfirmExpertsLeave: (@escaping () -> Void) -> Void,
+        action: @escaping () -> Void
+    ) {
+        switch activeTab {
+        case .skills:
+            skillsNavigation.requestLeave(action)
+        case .mcp:
+            mcpNavigation.requestLeave(action)
+        case .experts:
+            if expertsHasUnsavedChanges {
+                onConfirmExpertsLeave(action)
+            } else {
+                action()
+            }
+        case .plugins:
+            action()
+        }
+    }
 }
 
 @MainActor
@@ -1450,6 +1474,7 @@ private struct MacExtensionDetail: View {
     let item: MacExtensionItem
     let store: MacApplicationPort
     let navigation: MacExtensionsNavigationState
+    @State private var expandedMCPSections: Set<String> = []
     @Binding var externalErrorMessage: String?
     let onClose: () -> Void
     let onEnabledChange: (Bool) -> Void
@@ -1784,6 +1809,8 @@ private struct MacExtensionDetail: View {
         }
     }
 
+    private static let mcpCollapsedLimit = 24
+
     private func mcpNamesSection(_ title: String, symbol: String, names: [String]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("\(title) · \(names.count)", systemImage: symbol)
@@ -1794,7 +1821,7 @@ private struct MacExtensionDetail: View {
                     .foregroundStyle(.tertiary)
             } else {
                 LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(names.prefix(24), id: \.self) { name in
+                    ForEach(expandedMCPSections.contains(title) ? names : Array(names.prefix(Self.mcpCollapsedLimit)), id: \.self) { name in
                         Text(name)
                             .font(.system(size: 11, design: .monospaced))
                             .textSelection(.enabled)
@@ -1802,6 +1829,14 @@ private struct MacExtensionDetail: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
                             .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7))
+                    }
+                    if names.count > Self.mcpCollapsedLimit {
+                        let expanded = expandedMCPSections.contains(title)
+                        Button(expanded ? "Show less" : "Show all (\(names.count))") {
+                            if expanded { expandedMCPSections.remove(title) } else { expandedMCPSections.insert(title) }
+                        }
+                        .buttonStyle(.link)
+                        .font(.system(size: 11.5))
                     }
                 }
             }
@@ -1925,13 +1960,14 @@ struct MacExpertsAndSkillsCenterView: View {
     let pluginLibrary: MacDesktopPluginLibrary?
     let pluginLibraryError: String?
     let onOpenPluginPage: (MacDesktopPluginPage) -> Void
+    @StateObject private var skillsTabNavigation = MacExtensionsNavigationState()
     @StateObject private var mcpNavigation = MacExtensionsNavigationState()
     @Environment(\.openURL) private var openURL
     @Environment(\.openSettings) private var openSettings
     @State private var openingPlugins = false
     @State private var pluginError: String?
     @State private var expertsHasUnsavedChanges = false
-    @State private var pendingExpertLeaveTab: Tab?
+    @State private var pendingExpertLeaveAction: (() -> Void)?
 
     init(
         roomWorkspace: MacAgentRoomWorkspace,
@@ -1955,20 +1991,7 @@ struct MacExpertsAndSkillsCenterView: View {
             HStack(spacing: 12) {
                 Picker(String(localized: "Capability library"), selection: Binding(get: { skillsNavigation.centerTab }, set: { next in
                     guard next != skillsNavigation.centerTab else { return }
-                    switch skillsNavigation.centerTab {
-                    case .skills:
-                        skillsNavigation.requestLeave { skillsNavigation.centerTab = next }
-                    case .mcp:
-                        mcpNavigation.requestLeave { skillsNavigation.centerTab = next }
-                    case .experts:
-                        if expertsHasUnsavedChanges {
-                            pendingExpertLeaveTab = next
-                        } else {
-                            skillsNavigation.centerTab = next
-                        }
-                    case .plugins:
-                        skillsNavigation.centerTab = next
-                    }
+                    requestLeaveActiveTab { skillsNavigation.centerTab = next }
                 })) {
                     ForEach(Tab.allCases) { tab in
                         Text(tab.title).tag(tab).accessibilityIdentifier("workspace.extensions.tab." + tab.id)
@@ -2011,7 +2034,7 @@ struct MacExpertsAndSkillsCenterView: View {
                     remoteHost: remoteHost,
                     kinds: [.skill],
                     showsPageHeader: false,
-                    navigation: skillsNavigation,
+                    navigation: skillsTabNavigation,
                     activeWorkspaceURL: activeWorkspaceURL
                 )
             case .mcp:
@@ -2026,26 +2049,42 @@ struct MacExpertsAndSkillsCenterView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(MacPageBackground())
+        .onAppear {
+            skillsNavigation.leaveHandler = requestLeaveActiveTab
+        }
+        .onDisappear {
+            skillsNavigation.leaveHandler = nil
+            pendingExpertLeaveAction = nil
+        }
         .confirmationDialog(
             String(localized: "Discard unsaved changes?"),
             isPresented: Binding(
-                get: { pendingExpertLeaveTab != nil },
-                set: { if !$0 { pendingExpertLeaveTab = nil } }
+                get: { pendingExpertLeaveAction != nil },
+                set: { if !$0 { pendingExpertLeaveAction = nil } }
             ),
             titleVisibility: .visible
         ) {
             Button(String(localized: "Discard Changes"), role: .destructive) {
-                let target = pendingExpertLeaveTab
-                pendingExpertLeaveTab = nil
+                let action = pendingExpertLeaveAction
+                pendingExpertLeaveAction = nil
                 expertsHasUnsavedChanges = false
-                if let target {
-                    skillsNavigation.centerTab = target
-                }
+                action?()
             }
             Button(String(localized: "Keep Editing"), role: .cancel) {
-                pendingExpertLeaveTab = nil
+                pendingExpertLeaveAction = nil
             }
         }
+    }
+
+    private func requestLeaveActiveTab(_ action: @escaping () -> Void) {
+        MacExtensionsNavigationState.routeTabLeave(
+            activeTab: skillsNavigation.centerTab,
+            skillsNavigation: skillsTabNavigation,
+            mcpNavigation: mcpNavigation,
+            expertsHasUnsavedChanges: expertsHasUnsavedChanges,
+            onConfirmExpertsLeave: { pendingExpertLeaveAction = $0 },
+            action: action
+        )
     }
     private func openPairedPlugins() {
         guard !openingPlugins else { return }
@@ -2207,7 +2246,7 @@ private struct MacMCPServerEditorSheet: View {
                 }
                 .buttonStyle(.nolaProminent)
                 .accessibilityIdentifier("mac.mcp.editor.save")
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(.return, modifiers: .command)
                 .disabled(isSaving || draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.commandOrURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }

@@ -421,11 +421,18 @@ struct MacConversationCanvas: View {
                             request: request,
                             submit: { model.resolveUserInput(request: request, answers: $0) },
                             cancel: { model.resolveUserInput(request: request, answers: [], decline: true) },
-                            later: { model.deferUserInputWait(request) }
+                            later: { model.deferUserInputWait(request) },
+                            errorMessage: model.selectedUserInputSubmissionError
                         )
                         .id(request.id)
                         .disabled(model.resolvingUserInputWaitIDs.contains(request.id))
                         .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
+                    } else if let error = model.selectedUserInputSubmissionError {
+                        MacInlineNotice(
+                            message: error,
+                            kind: .failure,
+                            dismiss: { model.dismissUserInputSubmissionError() }
+                        )
                     }
                     if model.hasDeferredUserInputWaits {
                         Button(String(localized: "Show pending questions")) { model.reopenUserInputWaits() }
@@ -487,9 +494,10 @@ struct MacConversationCanvas: View {
                     )
                     .overlay(alignment: .topLeading) {
                         if commandsVisible {
-                            ExpertMentionPanel(candidates: ComposerCommand.candidates(model.draft).map {
+                            let candidates = ComposerCommand.candidates(model.draft)
+                            ExpertMentionPanel(candidates: candidates.map {
                                 ExpertMentionCandidate(id: $0.rawValue, name: "/" + $0.rawValue, detail: $0.title)
-                            }, highlightedID: highlightedCommand ?? ComposerCommand.candidates(model.draft).first?.rawValue,
+                            }, highlightedID: highlightedCommand ?? candidates.first?.rawValue,
                             error: nil, select: completeCommand, accessibilityTitle: "composer.command.help", identifierPrefix: "chat.command.", showsAvatar: false)
                             .shadow(color: Color.black.opacity(0.14), radius: 12, y: 4)
                             .alignmentGuide(.top) { $0[.bottom] + 8 }
@@ -625,8 +633,20 @@ struct MacConversationCanvas: View {
             }
         }
     }
+    nonisolated static func shouldShowCommandPanel(
+        focused: Bool,
+        dismissedCommand: String?,
+        draft: String
+    ) -> Bool {
+        focused && dismissedCommand != draft && !ComposerCommand.candidates(draft).isEmpty
+    }
+
     private var commandsVisible: Bool {
-        composerFocused.wrappedValue && dismissedCommand != model.draft && ComposerCommand.query(model.draft) != nil
+        Self.shouldShowCommandPanel(
+            focused: composerFocused.wrappedValue,
+            dismissedCommand: dismissedCommand,
+            draft: model.draft
+        )
     }
     private func completeCommand(_ id: String) {
         model.setDraft("/" + id + " ", conversationID: model.selectedComposerState.conversationID)
@@ -635,9 +655,9 @@ struct MacConversationCanvas: View {
     }
     private func handleComposerKey(_ key: String) -> Bool {
         guard commandsVisible else { return handleExpertMentionKey(key) }
-        if key == "dismiss" { dismissedCommand = model.draft; return true }
         let candidates = ComposerCommand.candidates(model.draft)
-        guard !candidates.isEmpty else { return true }
+        guard !candidates.isEmpty else { return false }
+        if key == "dismiss" { dismissedCommand = model.draft; return true }
         let index = candidates.firstIndex { $0.rawValue == highlightedCommand } ?? 0
         if key == "accept" { completeCommand(candidates[index].rawValue) }
         else { highlightedCommand = candidates[(index + (key == "up" ? -1 : 1) + candidates.count) % candidates.count].rawValue }
@@ -693,6 +713,7 @@ struct MacConversationCanvas: View {
             || model.selectedPendingUserInputRequest != nil
             || model.hasDeferredUserInputWaits
             || model.selectedUserInputWaitError != nil
+            || model.selectedUserInputSubmissionError != nil
             || model.canCancelRejectedUIQueue
             || model.v2CompactionSummary != nil
             || !(model.selectedConversationID.flatMap { model.v2UISurfacesByConversation[$0] } ?? []).isEmpty

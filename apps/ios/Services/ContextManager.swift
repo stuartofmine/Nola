@@ -1115,13 +1115,13 @@ public final class DefaultContextManager {
 
     private func dataSourceComponents(
         for conversation: Conversation,
-        allowLiveFetch: Bool
+        allowLiveFetch: Bool, disclosesToCloud: Bool
     ) async -> [AgentCoreContextComponent] {
         guard let fetcher = urlFetcher else { return [] }
         let readable: [IOSCanonicalReadableSource]
         do {
             readable = try await fetcher.canonicalContextSources(
-                conversationID: conversation.id.uuidString, allowLiveFetch: allowLiveFetch
+                conversationID: conversation.id.uuidString, allowLiveFetch: allowLiveFetch, disclosesToCloud: disclosesToCloud
             )
         } catch {
             Logger().log(.warn, "ContextManager", "Canonical data source selection unavailable", metadata: ["error": error.localizedDescription])
@@ -1139,7 +1139,7 @@ public final class DefaultContextManager {
             }
             return AgentCoreContextComponent(
                 kind: .platformData, id: "data_source:\(source.id.uuidString)",
-                content: .string(lines.joined(separator: "\n")),
+                content: .string(lines.joined(separator: "\n")), contextSourceID: entry.selection.sourceID,
                 source: .init(
                     platform: .ios, uri: source.url, title: source.name,
                     observedAt: entry.selection.observedAtMs.map {
@@ -1152,20 +1152,16 @@ public final class DefaultContextManager {
         }
     }
 
-    private func systemDataSourceComponents(for conversation: Conversation) async -> [AgentCoreContextComponent] {
-        let policyStore = SystemDataSourceAccessPolicyStore.shared
+    private func systemDataSourceComponents(for conversation: Conversation, allowed: Set<String>) async -> [AgentCoreContextComponent] {
         let permissionManager = DataSourcePermissionManager.shared
         let now = Date()
         let future = Calendar.current.date(byAdding: .day, value: 30, to: now) ?? now
         let recent = Calendar.current.date(byAdding: .day, value: -7, to: now) ?? now
         var components: [AgentCoreContextComponent] = []
 
-        for type in policyStore.configurableTypes {
-            let overrideKey = policyStore.conversationOverrideKey(for: type)
-            guard policyStore.isEnabledForConversation(
-                type: type,
-                explicitOverride: conversation.dataSourceOverrides[overrideKey]
-            ) else { continue }
+        for type in DataSourceType.systemSources {
+            let overrideKey = type.conversationSourceKey
+            guard allowed.contains(overrideKey) else { continue }
             guard permissionManager.getPermissionStatus(for: type) == .authorized else { continue }
 
             let source: DataSource?
@@ -1203,7 +1199,7 @@ public final class DefaultContextManager {
                 AgentCoreContextComponent(
                     kind: .platformData,
                     id: overrideKey,
-                    content: .string(lines.joined(separator: "\n")),
+                    content: .string(lines.joined(separator: "\n")), contextSystemSource: overrideKey,
                     source: .init(
                         platform: .ios,
                         uri: "nola://system-data/\(type.rawValue)",
@@ -1332,7 +1328,7 @@ public final class DefaultContextManager {
     private func coreComponents(
         conversation: Conversation,
         profile: ChatMemoryProfile,
-        allowLiveFetch: Bool
+        allowLiveFetch: Bool, disclosesToCloud: Bool? = nil, access: IOSConversationAccess.Policy?
     ) async throws -> [AgentCoreContextComponent] {
         guard PersonalIntelligenceCore.isMemorySelectionAvailable else {
             throw ContextOutboundPreparationError.coreUnavailable
@@ -1352,7 +1348,7 @@ public final class DefaultContextManager {
             )
         }
 
-        if PersonalIntelligenceCore.isMemorySelectionAvailable {
+        if access?.blockedContextKinds.contains(AgentCoreContextComponentKind.memory.rawValue) != true, PersonalIntelligenceCore.isMemorySelectionAvailable {
             let formatter = ISO8601DateFormatter()
             let records = profile.activeMemoryRecords.map { memory in
                 let provenanceKind: CoreMemoryProvenanceKind = switch memory.provenance.source {
@@ -1424,7 +1420,7 @@ public final class DefaultContextManager {
                 )
             }
         }
-        append(.sessionMemory, "conversation:\(conversation.id.uuidString):session_memory", conversation.sessionMemory)
+        if access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) != true { append(.sessionMemory, "conversation:\(conversation.id.uuidString):session_memory", conversation.sessionMemory) }
         for item in profile.uploadedSkills where item.enabled {
             let declaredSummary = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
             let summary = declaredSummary.isEmpty
@@ -1446,14 +1442,15 @@ public final class DefaultContextManager {
                 append(.skill, "skill:\(item.id)", encoded)
             }
         }
-        for item in profile.uploadedDocuments where item.enabled {
+        for item in profile.uploadedDocuments where item.enabled && access?.blockedContextKinds.contains(AgentCoreContextComponentKind.document.rawValue) != true {
             append(.document, "document:\(item.id)", item.content)
         }
         components.append(contentsOf: await dataSourceComponents(
             for: conversation,
-            allowLiveFetch: allowLiveFetch
+            allowLiveFetch: allowLiveFetch, disclosesToCloud: disclosesToCloud ?? (conversation.selectedModelInfo?.isLocal != true)
         ))
-        components.append(contentsOf: await systemDataSourceComponents(for: conversation))
+        let allowedSystemSources = try (store as? LocalConversationStore)?.allowedSystemSources(for: conversation.id) ?? []
+        components.append(contentsOf: await systemDataSourceComponents(for: conversation, allowed: allowedSystemSources))
         if let language = conversation.language {
             append(.system, "conversation:\(conversation.id.uuidString):language", "Conversation language: \(language)")
         }
@@ -1465,17 +1462,18 @@ public final class DefaultContextManager {
         maxTokens: Int,
         preserveRecentMessages: Int,
         additionalComponents: [AgentCoreContextComponent],
-        tools: [AgentCoreJSONValue]
+        tools: [AgentCoreJSONValue], disclosesToCloud: Bool? = nil
     ) async throws -> CorePreparedOutboundPayload {
         let messages = try store.getMessages(conversationId: conversationId, limit: 0)
         guard let conversation = try store.getConversation(conversationId: conversationId) else {
             throw ContextOutboundPreparationError.cannotFit
         }
         let profile = profileStore.loadProfile()
+        let access = try (store as? LocalConversationStore)?.conversationAccess(for: conversation.id)
         let components = try await coreComponents(
             conversation: conversation,
             profile: profile,
-            allowLiveFetch: true
+            allowLiveFetch: true, disclosesToCloud: disclosesToCloud, access: access
         ) + additionalComponents
         let archivedMessageIDs = archivedMessageIDs(in: conversation)
         let activeMessages = messages.filter { !archivedMessageIDs.contains($0.id) }
@@ -1486,7 +1484,7 @@ public final class DefaultContextManager {
             maxTokens: maxTokens,
             preserveRecentMessages: preserveRecentMessages,
             mode: .normal,
-            existingSummary: conversation.sessionMemory
+            existingSummary: access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) == true ? "" : conversation.sessionMemory
         ) else {
             throw ContextOutboundPreparationError.coreUnavailable
         }
@@ -1515,7 +1513,7 @@ public final class DefaultContextManager {
         maxTokens: Int,
         preserveRecentMessages: Int = 8,
         additionalComponents: [AgentCoreContextComponent],
-        tools: [AgentCoreJSONValue]
+        tools: [AgentCoreJSONValue], disclosesToCloud: Bool? = nil
     ) async throws -> CorePreparedOutboundPayload {
         do {
             return try await buildOutboundPayload(
@@ -1523,7 +1521,7 @@ public final class DefaultContextManager {
                 maxTokens: maxTokens,
                 preserveRecentMessages: preserveRecentMessages,
                 additionalComponents: additionalComponents,
-                tools: tools
+                tools: tools, disclosesToCloud: disclosesToCloud
             )
         } catch ContextOutboundPreparationError.summaryStillRequired {
             _ = try await compactConversationCore(
@@ -1532,14 +1530,14 @@ public final class DefaultContextManager {
                 preserveRecentMessages: preserveRecentMessages,
                 force: false,
                 additionalComponents: additionalComponents,
-                tools: tools
+                tools: tools, disclosesToCloud: disclosesToCloud
             )
             return try await buildOutboundPayload(
                 for: conversationId,
                 maxTokens: maxTokens,
                 preserveRecentMessages: preserveRecentMessages,
                 additionalComponents: additionalComponents,
-                tools: tools
+                tools: tools, disclosesToCloud: disclosesToCloud
             )
         }
     }
@@ -1912,10 +1910,11 @@ public final class DefaultContextManager {
         let archivedMessageIDs = archivedMessageIDs(in: conversation)
         let activeMessages = messages.filter { !archivedMessageIDs.contains($0.id) }
         let archivedMessages = messages.filter { archivedMessageIDs.contains($0.id) }
+        let access = try (store as? LocalConversationStore)?.conversationAccess(for: conversation.id)
         let usageComponents = try await coreComponents(
             conversation: conversation,
             profile: profile,
-            allowLiveFetch: false
+            allowLiveFetch: false, access: access
         )
         let prepared = prepareContextWithCore(
             activeMessages: activeMessages,
@@ -1924,7 +1923,7 @@ public final class DefaultContextManager {
             maxTokens: maxTokens,
             preserveRecentMessages: 8,
             mode: .normal,
-            existingSummary: conversation.sessionMemory
+            existingSummary: access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) == true ? "" : conversation.sessionMemory
         )
         guard let prepared else {
             throw ContextOutboundPreparationError.coreUnavailable
@@ -2034,7 +2033,7 @@ public final class DefaultContextManager {
         preserveRecentMessages: Int,
         force: Bool,
         additionalComponents: [AgentCoreContextComponent],
-        tools: [AgentCoreJSONValue]
+        tools: [AgentCoreJSONValue], disclosesToCloud: Bool? = nil
     ) async throws -> ConversationContextUsage {
         try Task.checkCancellation()
         guard let contextStore = store as? LocalConversationStore else { throw ContextOutboundPreparationError.coreUnavailable }
@@ -2047,10 +2046,11 @@ public final class DefaultContextManager {
         let archivedMessageIDs = archivedMessageIDs(in: conversation)
         let activeMessages = allMessages.filter { !archivedMessageIDs.contains($0.id) }
         let profile = profileStore.loadProfile()
+        let access = try contextStore.conversationAccess(for: conversation.id)
         let components = try await coreComponents(
             conversation: conversation,
             profile: profile,
-            allowLiveFetch: false
+            allowLiveFetch: false, disclosesToCloud: disclosesToCloud, access: access
         ) + additionalComponents
         func maintenanceInput(_ messages: [ConversationMessage], summary: String?) -> AgentCoreContextPrepareInput {
             AgentCoreContextPrepareInput(messages: messages.map {
@@ -2061,7 +2061,7 @@ public final class DefaultContextManager {
                     keepRecentMessages: preserveRecentMessages), mode: force ? .forceSummary : .normal, existingSummary: summary)
         }
         let plan = try contextStore.prepareContextMaintenance(source: source,
-            input: maintenanceInput(activeMessages, summary: conversation.sessionMemory))
+            input: maintenanceInput(activeMessages, summary: access.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) ? "" : conversation.sessionMemory))
         let prepared = plan.output
         if prepared.action == "ready" {
             return try await estimateContextUsage(for: conversationId, maxTokens: maxTokens)
@@ -2091,7 +2091,7 @@ public final class DefaultContextManager {
         let currentMessages = try store.getMessages(conversationId: conversationId, limit: 0)
             .filter { !existingArchivedIDs.contains($0.id) }
         try contextStore.commitContextMaintenance(plan: plan, validatedSource: validatedSource,
-            currentInput: maintenanceInput(currentMessages, summary: current.sessionMemory), summary: summary)
+            currentInput: maintenanceInput(currentMessages, summary: try contextStore.conversationAccess(for: conversationId).blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) ? "" : current.sessionMemory), summary: summary)
 
         return try await estimateContextUsage(for: conversationId, maxTokens: maxTokens)
     }

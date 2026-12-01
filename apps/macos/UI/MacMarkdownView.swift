@@ -1143,11 +1143,14 @@ private struct MacMarkdownDocumentView: View {
 }
 
 enum MacMarkdownFileLinkifier {
+    // Compiled once; linkify runs on every render pass.
+    private static let inlineCodeRegex: NSRegularExpression = {
+        // Pattern is a compile-time constant; failure is a programmer error.
+        try! NSRegularExpression(pattern: #"`([^`\n]+)`"#)
+    }()
+
     static func linkify(_ source: String) -> String {
-        let pattern = #"`([^`\n]+)`"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            return source
-        }
+        let regex = inlineCodeRegex
         var result = source
         let matches = regex.matches(
             in: source,
@@ -1193,7 +1196,9 @@ enum MacMarkdownFileLinkifier {
                 return nil
             }
             let hasExtensionOrLine = !reference.url.pathExtension.isEmpty || reference.line != nil
-            guard hasExtensionOrLine || FileManager.default.fileExists(atPath: reference.url.path) else {
+            // Syntax-only validation: never hit the filesystem from the render path.
+            // Existence is verified when the user clicks the link.
+            guard hasExtensionOrLine else {
                 return nil
             }
             var destination = reference.url.absoluteString
@@ -1486,6 +1491,8 @@ struct MacMermaidBlockView: View {
                 preparing
             } else if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 MacCodeBlockView(language: "mermaid", source: source)
+            } else if Self.shouldFallBackToCode(source: source, measuredSource: measuredSource, diagramBounds: diagramBounds) {
+                MacCodeBlockView(language: "mermaid", source: source)
             } else if parseError == nil || measuredSource != source {
                 ScrollView(diagramSize.height + 28 > 560 ? [.horizontal, .vertical] : .horizontal, showsIndicators: true) {
                     MacStableMermaidDiagram(
@@ -1516,8 +1523,15 @@ struct MacMermaidBlockView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onChange(of: source) { _, _ in
             parseError = nil
+            diagramBounds = .zero
         }
         .transaction { $0.animation = nil }
+    }
+
+    /// A measured diagram with empty bounds never produces output; show the raw source
+    /// instead of an endless "Preparing diagram…" placeholder.
+    static func shouldFallBackToCode(source: String, measuredSource: String?, diagramBounds: CGRect) -> Bool {
+        measuredSource == source && diagramBounds.isEmpty
     }
 
     private var mermaidTheme: DiagramTheme {
@@ -1553,9 +1567,21 @@ final class MacInlineCodeHighlightCache {
     private var entry: (key: Key, text: AttributedString)?
     private(set) var renderCount = 0
 
-    func text(source: String, fileExtension: String, dark: Bool) -> AttributedString {
+    /// Minimum interval between full highlight passes while a block is still streaming.
+    static let streamingInterval: TimeInterval = 0.3
+    private var lastRenderAt: Date?
+
+    func text(source: String, fileExtension: String, dark: Bool, streaming: Bool = false,
+              now: Date = Date()) -> AttributedString {
         let key = Key(source: source, fileExtension: fileExtension, dark: dark)
         if let entry, entry.key == key { return entry.text }
+        // Throttle: reuse the previous highlight while streaming; the final (non-streaming)
+        // pass always performs the full highlight.
+        if streaming, let entry, entry.key.fileExtension == fileExtension, entry.key.dark == dark,
+           let last = lastRenderAt, now.timeIntervalSince(last) < Self.streamingInterval {
+            return entry.text
+        }
+        lastRenderAt = now
         let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         let document = MacCodeReferenceDocument(
@@ -1651,7 +1677,7 @@ private struct MacCodeBlockView: View {
 
             ScrollView(.horizontal, showsIndicators: true) {
                 let attributed = highlightCache.text(source: source, fileExtension: fileExtension,
-                                                     dark: colorScheme == .dark)
+                                                     dark: colorScheme == .dark, streaming: streaming)
                 MacStreamingInlineText(content: MacInlineMarkdownContent(pieces: [.attributed(attributed)]),
                                        streaming: streaming, reduceMotion: reduceMotion || suppressReveal,
                                        visiblePrefixCount: animatesInitialContent ? 0 : attributed.characters.count)

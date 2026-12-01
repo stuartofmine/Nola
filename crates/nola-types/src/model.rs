@@ -66,7 +66,7 @@ pub struct ModelCapabilities {
     pub native_pdf_input: bool,
     #[serde(default)]
     pub reasoning: bool,
-    #[serde(default = "default_true", alias = "sampling_parameters")]
+    #[serde(default, alias = "sampling_parameters")]
     pub sampling_parameters: bool,
     #[serde(default, alias = "stream_reasoning")]
     pub stream_reasoning: bool,
@@ -87,7 +87,7 @@ impl Default for ModelCapabilities {
             image_input: false,
             native_pdf_input: false,
             reasoning: false,
-            sampling_parameters: true,
+            sampling_parameters: false,
             stream_reasoning: false,
             supported_reasoning_levels: Vec::new(),
             supports_reasoning_summary: false,
@@ -198,6 +198,18 @@ impl std::fmt::Debug for ModelRouteConfig {
 pub struct FrozenSystemBlock {
     pub id: String,
     pub text: String,
+}
+
+impl FrozenSystemBlock {
+    const SOURCE_PREFIX: &'static str = "conversation_data_source:";
+
+    pub fn from_conversation_source(id: &str, text: String) -> Self {
+        Self { id: format!("{}{id}", Self::SOURCE_PREFIX), text }
+    }
+
+    pub fn conversation_source_id(&self) -> Option<&str> {
+        self.id.strip_prefix(Self::SOURCE_PREFIX)
+    }
 }
 
 /// Ephemeral per-step runtime reminder (always serialized at the tail as `user`

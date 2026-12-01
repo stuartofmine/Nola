@@ -12,4 +12,5 @@
     <string name="workspace_knowledge_empty">Es wurde noch kein Gesprächswissen gespeichert.</string>
     <string name="workspace_knowledge_failed">Gesprächswissen konnte nicht geladen werden. Versuche es erneut.</string>
     <string name="workspace_knowledge_open">Ursprüngliches Gespräch öffnen</string>
+    <string name="tab_information_short">Sammlung</string>
 </resources>

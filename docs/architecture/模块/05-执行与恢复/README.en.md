@@ -21,3 +21,8 @@ Exercise restart after dispatch, cancellation racing a result and delivery by an
 ## Detailed references
 
 [Durable Runtime Design](DURABLE_RUNTIME_DESIGN.md) · [Harness Control Scheduling](HARNESS_CONTROL_SCHEDULING.md) · [Host Composition Boundary](HOST_COMPOSITION_BOUNDARY.md) · [Recovery And Authority](RECOVERY_AND_AUTHORITY.md) · [Terminal Protocol](TERMINAL_PROTOCOL.md) · [Wait Protocol](WAIT_PROTOCOL.md)
+
+
+### Paired mobile submissions
+
+The Host binds each submission to its source Host, client, conversation, run and message IDs. The first SSE receipt acknowledges admission. Closing that stream leaves the Host worker running. On reconnection, the client reads the admission and terminal journal for the same identity and recovers the assistant message from its recorded parts. A repeated submission cannot start a second worker. When a Host process disappears before writing a terminal record, the observation reports an inconsistent run and the client cannot infer the outcome.

@@ -33,6 +33,7 @@ struct NotificationHistoryPages {
     private(set) var hasMore = false
     private(set) var retryMore = false
     private var offset = 0
+    var nextOffset: Int { offset }
 
     mutating func read(scope next: Scope, more: Bool, limit: Int,
                        fetch: (Int) throws -> [NotificationEntity]) throws {
@@ -79,7 +80,8 @@ struct NotificationCenterView: View {
     private var scope: NotificationHistoryPages.Scope {
         .init(filter: filter, query: query.trimmingCharacters(in: .whitespacesAndNewlines))
     }
-    private var items: [NotificationEntity] { history.scope == scope ? history.items : [] }
+    // Keep the previous list visible while a new scope (filter/search) is loading.
+    private var items: [NotificationEntity] { history.items }
     @State private var isLoading: Bool = true
     @State private var isLoadingMore: Bool = false
     private let pageSize = 25
@@ -121,7 +123,7 @@ struct NotificationCenterView: View {
 
     private var content: some View {
         Group {
-            if history.scope != scope || isLoading && items.isEmpty {
+            if history.scope == nil || isLoading && items.isEmpty {
                 ProgressView()
                     .controlSize(.regular)
                     .tint(DesignTokens.primaryColor)
@@ -248,7 +250,7 @@ struct NotificationCenterView: View {
                     Button(L10n.close) { dismiss() }
                 }
             }
-            ToolbarItem(placement: .navigationBarLeading) {
+            ToolbarItem(placement: .navigationBarTrailing) {
                 if !items.isEmpty || filter != .all || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Menu {
                         Picker(L10n.notificationsFilterTitle, selection: $filter) {
@@ -384,7 +386,7 @@ struct NotificationCenterView: View {
         }
         do {
             loadError = nil
-            try readPage(more: false)
+            try await readPage(more: false)
         } catch {
             loadError = error.localizedDescription
             container.logger.log(.error, "NotificationCenter", "Failed to load notification history", metadata: ["error": error.localizedDescription])
@@ -433,7 +435,7 @@ struct NotificationCenterView: View {
         guard !isLoadingMore, history.scope == scope, history.hasMore else { return }
         isLoadingMore = true
         do {
-            try readPage(more: true)
+            try await readPage(more: true)
             loadError = nil
         } catch {
             loadError = error.localizedDescription
@@ -443,14 +445,17 @@ struct NotificationCenterView: View {
     }
 
     @MainActor
-    private func readPage(more: Bool) throws {
+    private func readPage(more: Bool) async throws {
         let current = scope
-        let manager = container.notificationManager
+        guard let manager = container.notificationManager else { throw CocoaError(.fileReadUnknown) }
+        if more && (history.scope != current || !history.hasMore) { return }
         let limit = pageSize
-        try history.read(scope: current, more: more, limit: limit) { offset in
-            guard let manager else { throw CocoaError(.fileReadUnknown) }
-            return try manager.fetchHistory(limit: limit, offset: offset, unreadOnly: current.filter == .unread, query: current.query)
-        }
+        let start = more ? history.nextOffset : 0
+        let page = try await manager.fetchHistoryAsync(limit: limit, offset: start, unreadOnly: current.filter == .unread, query: current.query)
+        // Discard stale results if the scope changed (or the list moved) while fetching.
+        guard scope == current, !Task.isCancelled else { return }
+        if more && history.nextOffset != start { return }
+        try history.read(scope: current, more: more, limit: limit) { _ in page }
     }
 
     private func initialEntity(for route: NotificationCenterRoute) -> NotificationEntity? {

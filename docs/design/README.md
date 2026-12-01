@@ -2,6 +2,11 @@
 
 # UI 和交互设计
 
+## 按平台核对界面
+
+[macOS 原生窗口](prototype/macos.html) · [iOS 同屏对照](prototype/mobile.html?platform=ios&theme=dark&compare=1) · [Android 同屏对照](prototype/mobile.html?platform=android&theme=dark&compare=1) · [Web 与 Windows](prototype/web-windows.html) · [CLI 终端](prototype/terminal.html)。当前实现、设计预览与设备验证范围见[对照记录](prototype/docs/IMPLEMENTATION-COMPARISON.md)。
+
+
 [插件工作区交互设计](shared/PLUGIN_WORKSPACE.md)覆盖能力库、安装、首次打开、侧栏切换和移除。
 
 

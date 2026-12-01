@@ -148,12 +148,18 @@ struct IOSConversationInspector: View {
     @State private var pendingGoalControl: AppleGoalControlIntent?
     @State private var goalControlNotice: String?
     @State private var sendingGoalControl = false
-    @State private var showGoalStart = false
+    private enum GoalSheet: String, Identifiable {
+        case start
+        case schedule
+
+        var id: String { rawValue }
+    }
+
+    @State private var activeGoalSheet: GoalSheet?
     @State private var goalObjective = ""
     @State private var goalConstraints = ""
     @FocusState private var goalObjectiveFocused: Bool
     @State private var goalToCancel: AppleGoalControl?
-    @State private var showSchedule = false
     @State private var goalWake = Date().addingTimeInterval(3600)
 
     private var inspectorContent: some View {
@@ -298,7 +304,7 @@ struct IOSConversationInspector: View {
         .task(id: "\(conversationID ?? ""):\(retry)") {
             if loadedOwner != conversationID {
                 facts = nil; plan = nil; supportsGoalControl = false; pendingGoalControl = nil; goalControlNotice = nil
-                sendingGoalControl = false; showGoalStart = false; showSchedule = false; goalObjective = ""; goalConstraints = ""; goalToCancel = nil
+                sendingGoalControl = false; activeGoalSheet = nil; goalObjective = ""; goalConstraints = ""; goalToCancel = nil
             }
             loadedOwner = conversationID; loading = true; failed = false
             guard pane != .resources, let owner = conversationID else { loading = false; return }
@@ -320,7 +326,7 @@ struct IOSConversationInspector: View {
                     let prefill = initialObjective.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !prefill.isEmpty, facts?.goal_projection?.active == nil, pendingGoalControl == nil {
                         goalObjective = prefill
-                        if canStartNewGoal { showGoalStart = true }
+                        if canStartNewGoal { activeGoalSheet = .start }
                     }
                 }
                 if goalObjective.isEmpty, let draft = result.goalDraft {
@@ -374,7 +380,7 @@ struct IOSConversationInspector: View {
                     }
                     Spacer()
                     Menu {
-                        Button(goalText("goal.schedule", "Schedule continuation")) { showSchedule = true }
+                        Button(goalText("goal.schedule", "Schedule continuation")) { activeGoalSheet = .schedule }
                         if projection.can_cancel {
                             Button(goalText("goal.cancel", "Cancel Goal"), role: .destructive) {
                                 if let goal = projection.active, let token = projection.control_token {
@@ -392,7 +398,7 @@ struct IOSConversationInspector: View {
                 }
                 .disabled(sendingGoalControl || facts?.goal_projection?.control_token == nil)
             } else if canStartNewGoal {
-                Button(goalText("goal.start", "Start a Goal")) { showGoalStart = true }
+                Button(goalText("goal.start", "Start a Goal")) { activeGoalSheet = .start }
                     .disabled(sendingGoalControl)
             }
             if sendingGoalControl { ProgressView().accessibilityLabel(goalText("goal.sending", "Sending Goal action")) }
@@ -405,62 +411,64 @@ struct IOSConversationInspector: View {
             }
             Button(L10n.close, role: .cancel) { goalToCancel = nil }
         } message: { Text(goalText("goal.cancel_explanation", "Automatic work on this goal will stop. Your conversation and completed results remain.")) }
-        .sheet(isPresented: $showGoalStart) {
-            NavigationStack {
-                Form {
-                    Group {
-                    Text(goalText("goal.guidance", "Describe a result. Nola keeps working and pauses when it needs your input or permission."))
-                        .foregroundStyle(.secondary)
-                    TextField(goalText("goal.objective", "What should this Goal achieve?"), text: $goalObjective, axis: .vertical)
-                        .lineLimit(3...8).focused($goalObjectiveFocused)
-                    TextField(goalText("goal.optional_constraints", "Constraints (optional)"), text: $goalConstraints, axis: .vertical)
-                        .lineLimit(2...5)
-                    Text(goalText("goal.example", "Example: review the CLI, fix interaction issues, and run tests."))
-                        .font(.callout).foregroundStyle(.secondary)
-                    Text(goalText("goal.model_note", "Uses this conversation’s selected model and current tool permissions."))
-                        .font(.caption).foregroundStyle(.secondary)
+        .sheet(item: $activeGoalSheet) { sheet in
+            switch sheet {
+            case .start:
+                NavigationStack {
+                    Form {
+                        Group {
+                        Text(goalText("goal.guidance", "Describe a result. Nola keeps working and pauses when it needs your input or permission."))
+                            .foregroundStyle(.secondary)
+                        TextField(goalText("goal.objective", "What should this Goal achieve?"), text: $goalObjective, axis: .vertical)
+                            .lineLimit(3...8).focused($goalObjectiveFocused)
+                        TextField(goalText("goal.optional_constraints", "Constraints (optional)"), text: $goalConstraints, axis: .vertical)
+                            .lineLimit(2...5)
+                        Text(goalText("goal.example", "Example: review the CLI, fix interaction issues, and run tests."))
+                            .font(.callout).foregroundStyle(.secondary)
+                        Text(goalText("goal.model_note", "Uses this conversation’s selected model and current tool permissions."))
+                            .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .listRowBackground(DesignTokens.surfaceColor)
                     }
-                    .listRowBackground(DesignTokens.surfaceColor)
-                }
-                .nolaGroupedSurface()
-                .navigationTitle(goalText("goal.start", "Start a Goal"))
-                .onAppear { goalObjectiveFocused = true }
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { showGoalStart = false } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(goalText("goal.start_action", "Start")) {
-                            let objective = goalObjective.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let parsedConstraints = goalConstraints
-                                .components(separatedBy: .newlines)
-                                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                                .filter { !$0.isEmpty }
-                            showGoalStart = false
-                            sendGoalControl(AppleGoalControl(action: .start, objective: objective, constraints: parsedConstraints))
-                        }.disabled(goalObjective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
-            }
-            .toggleStyle(NolaSwitchToggleStyle())
-        }
-        .sheet(isPresented: $showSchedule) {
-            NavigationStack {
-                Form {
-                    DatePicker(goalText("goal.wake", "Continue at"), selection: $goalWake, in: Date()...)
-                        .listRowBackground(DesignTokens.cardBackgroundColor)
-                }
                     .nolaGroupedSurface()
-                    .navigationTitle(goalText("goal.schedule", "Schedule continuation"))
+                    .navigationTitle(goalText("goal.start", "Start a Goal"))
+                    .onAppear { goalObjectiveFocused = true }
                     .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { showSchedule = false } }
+                        ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { activeGoalSheet = nil } }
                         ToolbarItem(placement: .confirmationAction) {
-                            Button(goalText("goal.schedule_action", "Schedule")) {
-                                showSchedule = false
-                                sendObservedGoalControl(.schedule, wake: Int64(goalWake.timeIntervalSince1970 * 1_000))
-                            }
+                            Button(goalText("goal.start_action", "Start")) {
+                                let objective = goalObjective.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let parsedConstraints = goalConstraints
+                                    .components(separatedBy: .newlines)
+                                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                    .filter { !$0.isEmpty }
+                                activeGoalSheet = nil
+                                sendGoalControl(AppleGoalControl(action: .start, objective: objective, constraints: parsedConstraints))
+                            }.disabled(goalObjective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
+                }
+                .toggleStyle(NolaSwitchToggleStyle())
+            case .schedule:
+                NavigationStack {
+                    Form {
+                        DatePicker(goalText("goal.wake", "Continue at"), selection: $goalWake, in: Date()...)
+                            .listRowBackground(DesignTokens.cardBackgroundColor)
+                    }
+                        .nolaGroupedSurface()
+                        .navigationTitle(goalText("goal.schedule", "Schedule continuation"))
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { activeGoalSheet = nil } }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(goalText("goal.schedule_action", "Schedule")) {
+                                    activeGoalSheet = nil
+                                    sendObservedGoalControl(.schedule, wake: Int64(goalWake.timeIntervalSince1970 * 1_000))
+                                }
+                            }
+                        }
+                }
+                .toggleStyle(NolaSwitchToggleStyle())
             }
-            .toggleStyle(NolaSwitchToggleStyle())
         }
     }
 

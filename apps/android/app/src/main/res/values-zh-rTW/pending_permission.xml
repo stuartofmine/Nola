@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="chat_pending_permission_review">
+        <item quantity="other">%1$d 項待授權 · 檢視 %2$s 請求</item>
+    </plurals>
+</resources>

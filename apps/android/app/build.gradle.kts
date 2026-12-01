@@ -1,4 +1,5 @@
 import java.net.URLClassLoader
+import javax.xml.parsers.DocumentBuilderFactory
 import java.util.zip.ZipFile
 import java.lang.reflect.Modifier
 import org.gradle.api.tasks.testing.Test
@@ -341,15 +342,25 @@ tasks.configureEach {
     }
 }
 
-// Store distribution must not acquire sideload privileges from a dependency.
+// Verify update install permission matches the selected distribution channel:
+// direct builds must merge REQUEST_INSTALL_PACKAGES; store builds must never acquire it.
 tasks.configureEach {
-    if (providers.gradleProperty("nolaDistribution").getOrElse("direct") == "store" &&
-        name.startsWith("process") && name.endsWith("MainManifest")) {
+    if (name.startsWith("process") && name.endsWith("MainManifest")) {
+        val distribution = providers.gradleProperty("nolaDistribution").getOrElse("direct")
         doLast {
             val manifests = outputs.files.asFileTree.matching { include("**/AndroidManifest.xml") }.files
-            check(manifests.isNotEmpty()) { "Store update permission audit found no merged manifest" }
-            check(manifests.none { it.readText().contains("android.permission.REQUEST_INSTALL_PACKAGES") }) {
-                "Store distribution cannot request APK installation permission"
+            check(manifests.isNotEmpty()) { "Update permission audit found no merged manifest" }
+            val parser = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
+            manifests.forEach { manifest ->
+                val permissions = parser.parse(manifest).getElementsByTagName("uses-permission")
+                val allowsInstallation = (0 until permissions.length).any { index ->
+                    permissions.item(index).attributes
+                        .getNamedItemNS("http://schemas.android.com/apk/res/android", "name")?.nodeValue ==
+                        "android.permission.REQUEST_INSTALL_PACKAGES"
+                }
+                check(allowsInstallation == (distribution != "store")) {
+                    "APK installation permission does not match the $distribution distribution in ${manifest.name}"
+                }
             }
         }
     }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { initializeLocale, locale, localePreference, localeFromCookie, observeLocaleChanges, setLocale } from '../frontend/src/lib/i18n.ts';
+import { initializeLocale, locale, localePreference, localeFromCookie, normalizeLocale, observeLocaleChanges, resolveLocale, setLocale, supportedLocales } from '../frontend/src/lib/i18n.ts';
 
 function current(store) {
     let value;
@@ -47,10 +47,35 @@ test('current UI language choice persists exact preference and cookie without na
 }));
 
 test('current UI rejects ambiguous or unsupported cookies', () => {
+    assert.equal(supportedLocales.length, 9);
+    assert.equal(localeFromCookie('nola_ui_locale=zh-Hant'), 'zh-Hant');
+    assert.equal(localeFromCookie('nola_ui_locale=ko'), 'ko');
+    for (const tag of ['zh-TW', 'zh-HK', 'zh-MO', 'zh-Hant', 'zh_Hant_TW']) {
+        assert.equal(normalizeLocale(tag), 'zh-Hant');
+    }
+    for (const tag of ['zh', 'zh-CN', 'zh-SG', 'zh-Hans', 'zh_CN']) {
+        assert.equal(normalizeLocale(tag), 'zh-Hans');
+    }
+    for (const tag of ['ko', 'ko-KR', 'ko_KR']) {
+        assert.equal(normalizeLocale(tag), 'ko');
+    }
+    assert.equal(resolveLocale('system', ['zh-TW']), 'zh-Hant');
+    assert.equal(resolveLocale('system', ['ko-KR']), 'ko');
     for (const cookie of ['nola_ui_locale=ja; nola_ui_locale=de', 'other_nola_ui_locale=ja', 'nola_ui_locale=%3Cscript%3E', 'nola_ui_locale=pt-BR']) {
         assert.equal(localeFromCookie(cookie), undefined);
     }
 });
+
+test('zh-Hant and ko preferences persist in storage and cookies', () => environment(({ values, document }) => {
+    setLocale('zh-Hant');
+    assert.equal(current(locale), 'zh-Hant');
+    assert.equal(values.get('nola.web.locale'), 'zh-Hant');
+    assert.equal(document.cookie, 'nola_ui_locale=zh-Hant; Path=/; SameSite=Lax; Max-Age=31536000; Secure');
+    setLocale('ko');
+    assert.equal(current(locale), 'ko');
+    assert.equal(values.get('nola.web.locale'), 'ko');
+    assert.equal(document.cookie, 'nola_ui_locale=ko; Path=/; SameSite=Lax; Max-Age=31536000; Secure');
+}));
 
 test('switching the current locale never requests a reload that would discard a draft', () => environment(() => {
     const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');

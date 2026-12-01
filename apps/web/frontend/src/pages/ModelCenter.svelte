@@ -6,6 +6,7 @@
     import { workspaceElements } from '../lib/workspacePageLocation';
     const pageElements = workspaceElements();
     import { workspaceDialog } from '../lib/workspacePageLocation';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
     import { workspaceUnloadScope } from '../lib/workspacePageLocation';
     const acceptsWorkspaceUnload = workspaceUnloadScope();
@@ -351,7 +352,7 @@
         {#if apiPageOpened}<ApiModels bind:requestedEndpointName openProfileId={tab === 'api' ? linkedModelId : ''} />{/if}
     </div>
 </div>
-<dialog use:ownDialog bind:this={dialog} oncancel={closeEditor} onclick={event => { if (event.target === dialog && !busy) void closeEditor(); }} aria-label={t($locale, 'models.configureTitle', { name: editing?.displayName || editing?.name || editing?.id || '' })}>
+<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeEditor(); }} bind:this={dialog} oncancel={closeEditor} aria-label={t($locale, 'models.configureTitle', { name: editing?.displayName || editing?.name || editing?.id || '' })}>
     {#if draft && editing}
         <form onsubmit={save} aria-busy={!!busy}>
             <div><h2>{editing.displayName || editing.name || editing.id}</h2><p class="muted">{t($locale, 'models.nextStart')}</p></div>

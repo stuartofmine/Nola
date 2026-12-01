@@ -4,7 +4,6 @@
 //! resample, streaming SSE, and optional audit request logging.
 
 use std::fmt;
-use std::io::BufReader;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,6 +20,7 @@ use url::Url;
 
 use crate::adapter::{adapter_for, LlmError};
 use crate::privacy::PrivacyRedactor;
+use crate::transport::{self, ResponseReader, WaitError};
 
 static AUDIT_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -45,6 +45,43 @@ pub fn is_loopback_url(raw_url: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Notification emitted immediately before a retry sleep (e.g. HTTP 429 / 5xx backoff)
+/// or fallback route switch so CLI/TUI/Web surfaces never sit silent during waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryNotice {
+    pub status: Option<u16>,
+    pub delay_ms: u64,
+    pub attempt: usize,
+    pub max_retries: usize,
+    pub model: String,
+    pub reason: String,
+}
+
+impl RetryNotice {
+    pub fn display_message(&self) -> String {
+        let secs = if self.delay_ms >= 1000 {
+            format!("{:.1}s", self.delay_ms as f64 / 1000.0)
+        } else {
+            format!("{}ms", self.delay_ms)
+        };
+        match self.status {
+            Some(429) => format!(
+                "Rate limited (HTTP 429) on {} — retrying in {} ({}/{})",
+                self.model, secs, self.attempt, self.max_retries
+            ),
+            Some(code) => format!(
+                "Provider HTTP {code} on {} — retrying in {} ({}/{})",
+                self.model, secs, self.attempt, self.max_retries
+            ),
+            None if !self.reason.is_empty() => self.reason.clone(),
+            None => format!(
+                "Retrying {} in {} ({}/{})",
+                self.model, secs, self.attempt, self.max_retries
+            ),
+        }
+    }
+}
+
 /// Per-call execution parameters for `LlmClient::complete_with_call_params`.
 #[derive(Clone, Default)]
 pub struct CallParams {
@@ -53,12 +90,14 @@ pub struct CallParams {
     /// retryable/exhausted status (408/429/5xx/529) or transport/timeout error.
     /// Never used when primary protocol is `ModelProtocol::SiwcResponses`.
     pub fallbacks: Vec<ModelRouteConfig>,
-    /// Cooperative cancellation flag checked before requests, during backoff
-    /// sleeps (in 50ms slices), and between every SSE event/line read.
+    /// Cancellation checked during connection setup, HTTP reads and retry waits.
     pub cancel: Option<Arc<AtomicBool>>,
     /// Optional hook invoked right before a transactional 1-shot resample after
-    /// `LlmError::RepetitiveReasoning` so callers can reset buffered reasoning UI.
+    /// `LlmError::RepetitiveReasoning` or before switching to a fallback route after
+    /// partial streaming, so callers can reset buffered text/reasoning UI.
     pub on_stream_reset: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Optional hook invoked immediately before a retry backoff sleep or fallback switch.
+    pub on_retry: Option<Arc<dyn Fn(RetryNotice) + Send + Sync>>,
 }
 
 impl fmt::Debug for CallParams {
@@ -71,6 +110,7 @@ impl fmt::Debug for CallParams {
                 &self.cancel.as_ref().map(|c| c.load(Ordering::Relaxed)),
             )
             .field("has_on_stream_reset", &self.on_stream_reset.is_some())
+            .field("has_on_retry", &self.on_retry.is_some())
             .finish()
     }
 }
@@ -96,6 +136,14 @@ impl CallParams {
         F: Fn() + Send + Sync + 'static,
     {
         self.on_stream_reset = Some(Arc::new(on_reset));
+        self
+    }
+
+    pub fn with_retry_notice<F>(mut self, on_retry: F) -> Self
+    where
+        F: Fn(RetryNotice) + Send + Sync + 'static,
+    {
+        self.on_retry = Some(Arc::new(on_retry));
         self
     }
 }
@@ -145,21 +193,53 @@ fn should_try_fallback(err: &LlmError) -> bool {
 pub struct LlmClient {
     http: Client,
     http_loopback: Client,
+    transport: reqwest::Client,
+    transport_loopback: reqwest::Client,
+    connect_timeout: Duration,
+    request_timeout: Duration,
     max_retries: usize,
+    max_timeout_retries: usize,
     privacy_redaction: bool,
     audit_dir: Option<PathBuf>,
     default_fallbacks: Vec<ModelRouteConfig>,
 }
 
+const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 20;
+const LONG_TIMEOUT_NO_RETRY_THRESHOLD: Duration = Duration::from_secs(30);
+
 impl LlmClient {
     pub fn new(timeout_secs: u64) -> Result<Self, LlmError> {
-        let timeout = Duration::from_secs(timeout_secs.max(10));
+        let request_timeout = Duration::from_secs(timeout_secs.max(10));
+        let connect_timeout = Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS).min(request_timeout);
+        Self::new_with_timeouts(connect_timeout, request_timeout)
+    }
+
+    /// The request timeout bounds response headers and non-streaming requests. For
+    /// streaming bodies it limits idle time between chunks, including heartbeats.
+    pub fn new_with_timeouts(
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self, LlmError> {
+        let request_timeout = request_timeout.max(Duration::from_millis(100));
+        let connect_timeout = connect_timeout
+            .max(Duration::from_millis(50))
+            .min(request_timeout);
         let http = Client::builder()
-            .timeout(timeout)
+            .connect_timeout(connect_timeout)
+            .timeout(request_timeout)
             .build()
             .map_err(|e| LlmError::Http(e.to_string()))?;
         let http_loopback = Client::builder()
-            .timeout(timeout)
+            .connect_timeout(connect_timeout)
+            .timeout(request_timeout)
+            .no_proxy()
+            .build()
+            .map_err(|e| LlmError::Http(e.to_string()))?;
+        let builder = || reqwest::Client::builder().connect_timeout(connect_timeout);
+        let transport = builder()
+            .build()
+            .map_err(|e| LlmError::Http(e.to_string()))?;
+        let transport_loopback = builder()
             .no_proxy()
             .build()
             .map_err(|e| LlmError::Http(e.to_string()))?;
@@ -170,11 +250,24 @@ impl LlmClient {
         Ok(Self {
             http,
             http_loopback,
+            transport,
+            transport_loopback,
+            connect_timeout,
+            request_timeout,
             max_retries: 3,
+            max_timeout_retries: 1,
             privacy_redaction: true,
             audit_dir,
             default_fallbacks: Vec::new(),
         })
+    }
+
+    pub fn connect_timeout(&self) -> Duration {
+        self.connect_timeout
+    }
+
+    pub fn request_timeout(&self) -> Duration {
+        self.request_timeout
     }
 
     /// Select the proxy-bypassing client for loopback URLs (`127.0.0.1`, `localhost`, `::1`),
@@ -194,6 +287,11 @@ impl LlmClient {
 
     pub fn with_max_retries(mut self, max_retries: usize) -> Self {
         self.max_retries = max_retries;
+        self
+    }
+
+    pub fn with_max_timeout_retries(mut self, max_timeout_retries: usize) -> Self {
+        self.max_timeout_retries = max_timeout_retries;
         self
     }
 
@@ -270,17 +368,70 @@ impl LlmClient {
             } else {
                 &self.default_fallbacks
             };
-            routes.extend(fallbacks.iter());
+            for fb in fallbacks {
+                let duplicate = routes.iter().any(|existing| {
+                    existing.protocol == fb.protocol
+                        && existing.endpoint == fb.endpoint
+                        && existing.model == fb.model
+                });
+                if !duplicate {
+                    routes.push(fb);
+                }
+            }
         }
 
         let mut last_err: Option<LlmError> = None;
         for (route_idx, candidate) in routes.iter().enumerate() {
             check_cancelled(cancel)?;
-            match self.complete_single_route(candidate, req, call_params, stream, on_delta) {
+            let mut emitted_any_delta = false;
+            let mut tracked_delta = |delta: ModelStreamDelta| {
+                if matches!(&delta, ModelStreamDelta::Text(t) if !t.is_empty())
+                    || matches!(&delta, ModelStreamDelta::Reasoning(r) if !r.is_empty())
+                {
+                    emitted_any_delta = true;
+                }
+                on_delta(delta);
+            };
+            match self.complete_single_route(
+                candidate,
+                req,
+                call_params,
+                stream,
+                &mut tracked_delta,
+            ) {
                 Ok(resp) => return Ok(resp),
                 Err(err) => {
                     let has_more_routes = route_idx + 1 < routes.len();
                     if has_more_routes && should_try_fallback(&err) {
+                        if emitted_any_delta {
+                            if let Some(reset_cb) = &call_params.on_stream_reset {
+                                reset_cb();
+                            }
+                        }
+                        if let Some(retry_cb) = &call_params.on_retry {
+                            let next_route = routes[route_idx + 1];
+                            let status = match &err {
+                                LlmError::Status { status, .. } => Some(*status),
+                                _ => None,
+                            };
+                            retry_cb(RetryNotice {
+                                status: None,
+                                delay_ms: 0,
+                                attempt: route_idx + 1,
+                                max_retries: routes.len().saturating_sub(1),
+                                model: next_route.model.clone(),
+                                reason: match status {
+                                    Some(code) => format!(
+                                        "Switching to fallback model {} after HTTP {code} on {}",
+                                        next_route.model, candidate.model
+                                    ),
+                                    None => format!(
+                                        "Switching to fallback model {} after error on {}",
+                                        next_route.model, candidate.model
+                                    ),
+                                },
+                            });
+                        }
                         last_err = Some(err);
                         continue;
                     }
@@ -313,7 +464,12 @@ impl LlmClient {
             adapter.build_request_with_params(route, &sanitized, &call_params.generation, stream)?;
         self.write_audit_snapshot(&built.url, &built.body);
 
-        let http = self.client_for_url(&built.url);
+        let runtime = transport::runtime()?;
+        let http = if is_loopback_url(&built.url) {
+            &self.transport_loopback
+        } else {
+            &self.transport
+        };
         let mut last_err = None;
         let mut did_repetitive_resample = false;
         let has_tools = !req.prefix_stable_tools.is_empty();
@@ -332,13 +488,22 @@ impl LlmClient {
             header_map.insert(name, value);
         }
 
+        let mut timeout_retries_used = 0usize;
         for attempt in 0..=self.max_retries {
             check_cancelled(cancel)?;
+            let attempt_started = Instant::now();
             let rb = http
                 .post(&built.url)
                 .headers(header_map.clone())
                 .body(body_bytes.clone());
-            match rb.send() {
+            let rb = if stream {
+                rb
+            } else {
+                rb.timeout(self.request_timeout)
+            };
+            match transport::wait(runtime, self.request_timeout, cancel, async {
+                rb.send().await
+            }) {
                 Ok(resp) => {
                     check_cancelled(cancel)?;
                     let status = resp.status().as_u16();
@@ -350,7 +515,8 @@ impl LlmClient {
                             .map(|ct| ct.to_ascii_lowercase().contains("text/event-stream"))
                             .unwrap_or(stream);
                         if is_sse {
-                            let mut reader = BufReader::new(resp);
+                            let mut reader =
+                                ResponseReader::new(runtime, resp, self.request_timeout, cancel);
                             let mut emitted_text_delta = false;
                             let mut tracked_delta = |delta: ModelStreamDelta| {
                                 if matches!(&delta, ModelStreamDelta::Text(t) if !t.is_empty()) {
@@ -358,12 +524,14 @@ impl LlmClient {
                                 }
                                 on_delta(delta);
                             };
-                            match adapter.parse_sse_stream_cancellable(
+                            let parsed = adapter.parse_sse_stream_cancellable(
                                 route,
                                 &mut reader,
                                 call_params.cancel.clone(),
                                 &mut tracked_delta,
-                            ) {
+                            );
+                            check_cancelled(cancel)?;
+                            match parsed {
                                 Ok(parsed) => return Ok(parsed),
                                 Err(LlmError::RepetitiveReasoning)
                                     if !emitted_text_delta
@@ -382,9 +550,12 @@ impl LlmClient {
                                 Err(err) => return Err(err),
                             }
                         }
-                        let body: Value = resp
-                            .json()
-                            .map_err(|e| LlmError::Http(format!("response json decode failed: {e}")))?;
+                        let result =
+                            transport::wait(runtime, self.request_timeout, cancel, resp.json());
+                        check_cancelled(cancel)?;
+                        let body: Value = result.map_err(|e| {
+                            LlmError::Http(format!("response json decode failed: {e}"))
+                        })?;
                         return adapter.decode_response(route, &body);
                     }
                     let retry_after_secs = resp
@@ -393,27 +564,73 @@ impl LlmClient {
                         .and_then(|v| v.to_str().ok())
                         .and_then(|s| s.trim().parse::<u64>().ok())
                         .map(|s| s.min(30));
-                    let body = resp.text().unwrap_or_default();
+                    let body = transport::wait(runtime, self.request_timeout, cancel, resp.text())
+                        .unwrap_or_default();
+                    check_cancelled(cancel)?;
                     let retryable = is_retryable_status(status);
                     last_err = Some(LlmError::Status { status, body });
                     if !retryable || attempt == self.max_retries {
                         break;
                     }
-                    if let Some(secs) = retry_after_secs {
-                        sleep_interruptible(Duration::from_secs(secs), cancel)?;
-                        continue;
+                    let delay_ms = retry_after_secs
+                        .map(|s| s.saturating_mul(1000))
+                        .unwrap_or_else(|| 250u64.saturating_mul(1u64 << attempt.min(4)));
+                    if let Some(retry_cb) = &call_params.on_retry {
+                        retry_cb(RetryNotice {
+                            status: Some(status),
+                            delay_ms,
+                            attempt: attempt + 1,
+                            max_retries: self.max_retries,
+                            model: route.model.clone(),
+                            reason: String::new(),
+                        });
                     }
+                    sleep_interruptible(Duration::from_millis(delay_ms), cancel)?;
+                    continue;
                 }
                 Err(err) => {
                     check_cancelled(cancel)?;
-                    let retryable = err.is_timeout() || err.is_connect();
+                    let elapsed = attempt_started.elapsed();
+                    let is_timeout = matches!(&err, WaitError::Timeout)
+                        || matches!(&err, WaitError::Http(e) if e.is_timeout());
+                    let is_connect = matches!(&err, WaitError::Http(e) if e.is_connect());
                     last_err = Some(LlmError::Http(err.to_string()));
-                    if !retryable || attempt == self.max_retries {
+                    if attempt == self.max_retries {
+                        break;
+                    }
+                    if is_connect && !is_timeout {
+                        // Fast connect error: allowed to retry up to max_retries.
+                    } else if is_timeout {
+                        // Never blindly repeat long read timeouts 4x in a row; cap retries and
+                        // refuse to retry if a single request already stalled past threshold.
+                        if elapsed >= LONG_TIMEOUT_NO_RETRY_THRESHOLD
+                            || timeout_retries_used >= self.max_timeout_retries
+                        {
+                            break;
+                        }
+                        timeout_retries_used += 1;
+                    } else {
                         break;
                     }
                 }
             }
             let backoff_ms = 250u64.saturating_mul(1u64 << attempt.min(4));
+            if let Some(retry_cb) = &call_params.on_retry {
+                retry_cb(RetryNotice {
+                    status: None,
+                    delay_ms: backoff_ms,
+                    attempt: attempt + 1,
+                    max_retries: self.max_retries,
+                    model: route.model.clone(),
+                    reason: format!(
+                        "Network error on {} — retrying in {}ms ({}/{})",
+                        route.model,
+                        backoff_ms,
+                        attempt + 1,
+                        self.max_retries
+                    ),
+                });
+            }
             sleep_interruptible(Duration::from_millis(backoff_ms), cancel)?;
         }
         Err(last_err.unwrap_or_else(|| LlmError::Http("unknown llm request failure".into())))

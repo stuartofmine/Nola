@@ -33,7 +33,7 @@ MAC_LOCALES = (
 )
 IOS_LOCALES = ("de", "es", "fr", "ja", "ru", "zh-Hans")
 CLI_LOCALES = ("en", "zh-Hans", "zh-Hant", "de", "es", "fr", "ja", "ko", "ru")
-WEB_LOCALES = ("zh-Hans", "en", "de", "es", "fr", "ja", "ru")
+WEB_LOCALES = ("zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru")
 WINDOWS_LOCALES = ("en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "es", "fr", "ru")
 
 SWIFT_KEY_PATTERNS = (
@@ -481,8 +481,10 @@ def audit_android(quality: bool = False) -> list[str]:
         "es": "values-es",
         "fr": "values-fr",
         "ja": "values-ja",
+        "ko": "values-ko",
         "ru": "values-ru",
         "zh-Hans": "values-zh",
+        "zh-Hant": "values-zh-rTW",
     }
     for locale, directory in locale_dirs.items():
         path = resources / directory / "strings.xml"
@@ -607,7 +609,7 @@ def audit_web_snapshot(snapshot: dict, quality: bool) -> list[str]:
     """Audit the actual runtime registry and current Svelte/TypeScript source."""
     failures: list[str] = []
     if snapshot.get("locales") != list(WEB_LOCALES):
-        failures.append("web: runtime supportedLocales must be the current seven locales")
+        failures.append("web: runtime supportedLocales must match the configured nine locales")
     for duplicate in snapshot.get("duplicateKeys", []):
         failures.append(f"web: {duplicate['file']}: duplicate catalog source key {duplicate['key']}")
     catalogs = snapshot.get("catalogs")

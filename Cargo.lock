@@ -1776,6 +1776,7 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "tiny_http",
+ "unicode-width 0.2.2",
  "url",
 ]
 
@@ -1799,12 +1800,14 @@ dependencies = [
 name = "nola-llm"
 version = "2.0.0"
 dependencies = [
+ "bytes",
  "nola-types",
  "regex",
  "reqwest",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+ "tokio",
  "url",
 ]
 
@@ -2180,6 +2183,7 @@ checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
 dependencies = [
  "encoding_rs",
  "memchr",
+ "serde",
 ]
 
 [[package]]

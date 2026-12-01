@@ -177,6 +177,8 @@ class AndroidCanonicalAgentRuntime(
     private val effectLeaseMilliseconds: Long = EFFECT_LEASE_MILLISECONDS,
     private val handOffPermissions: Boolean = false,
 ) : AgentCoreTransitionRuntime {
+    internal fun blockedTools() = store.conversationAccess(descriptor.conversationId).blockedTools
+
     internal fun mobileCommand(command: JsonObject): JsonElement = store.execute(command)
     internal fun mobileMcpHost(command: JsonObject): JsonObject = store.mobileMcpHost(command)
     internal fun startEmbeddedPump(input: JsonObject): Long = store.startChildPump(input)

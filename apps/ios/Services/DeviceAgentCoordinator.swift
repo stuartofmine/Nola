@@ -1389,7 +1389,8 @@ public actor DeviceAgentCoordinator {
             if !enteredExecutor, let observedEffectID { locallyQuiescentEffects.insert(observedEffectID) }
         }
         if let envelope = request.objectValue, let payload = envelope["payload"]?.objectValue,
-           ["delegate_expert", "expert_exchange"].contains(payload.string("capability_id") ?? "") {
+           ["delegate_expert", "expert_exchange"].contains(payload.string("capability_id") ?? ""),
+           payload.string("capability_id") == "expert_exchange" || payload["input"]?.objectValue?["action"] != nil {
             if childOnly {
                 // Recovery only: no new leaf advertises the alias. Core checks
                 // the original started effect and existing frozen Task before promotion.
@@ -2146,6 +2147,7 @@ public actor DeviceAgentCoordinator {
         var runtimeConfig: [String: AgentCoreJSONValue] = [
             "session_id": sessionId.map(AgentCoreJSONValue.string) ?? .null,
             "model": config.model.map(AgentCoreJSONValue.string) ?? .null,
+            "discloses_to_cloud": .bool(preparedHostInvocation?.route.objectFields?["kind"] != .string("native")),
             "initial_items": .array(
                 initialItems(from: history, sessionId: sessionId ?? "ios-session")
             ),
@@ -2524,12 +2526,14 @@ public actor DeviceAgentCoordinator {
                 continue
             }
             if !message.content.isEmpty {
-                items.append(.object([
-                    "type": .string("message"),
-                    "id": .string("\(identityPrefix):message"),
-                    "role": .string(normalizedRole(message.role)),
-                    "content": .string(message.content),
-                ]))
+                var item: [String: AgentCoreJSONValue] = [
+                    "type": .string("message"), "id": .string("\(identityPrefix):message"),
+                    "role": .string(normalizedRole(message.role)), "content": .string(message.content),
+                ]
+                if let kind = message.contextKind { item["context_kind"] = .string(kind.rawValue) }
+                if let source = message.contextSourceID { item["context_source_id"] = .string(source) }
+                if let source = message.contextSystemSource { item["context_system_source"] = .string(source) }
+                items.append(.object(item))
             }
             for (callIndex, call) in message.toolCalls.enumerated() {
                 items.append(.object([

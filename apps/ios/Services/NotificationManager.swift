@@ -76,7 +76,21 @@ public final class NotificationManager: ObservableObject {
     }
 
     public func fetchHistory(limit: Int = 50, offset: Int = 0, unreadOnly: Bool = false, query: String? = nil) throws -> [NotificationEntity] {
-        var all = try store.fetchAll()
+        let all = try store.fetchAll()
+        return Self.historyPage(all: all, limit: limit, offset: offset, unreadOnly: unreadOnly, query: query)
+    }
+
+    /// Same as `fetchHistory` but reads and filters the store off the main actor.
+    public func fetchHistoryAsync(limit: Int = 50, offset: Int = 0, unreadOnly: Bool = false, query: String? = nil) async throws -> [NotificationEntity] {
+        nonisolated(unsafe) let store = self.store
+        return try await Task.detached(priority: .userInitiated) {
+            let all = try store.fetchAll()
+            return Self.historyPage(all: all, limit: limit, offset: offset, unreadOnly: unreadOnly, query: query)
+        }.value
+    }
+
+    nonisolated static func historyPage(all input: [NotificationEntity], limit: Int, offset: Int, unreadOnly: Bool, query: String?) -> [NotificationEntity] {
+        var all = input
         // Apply unread filter
         if unreadOnly {
             all = all.filter { !$0.isRead }
