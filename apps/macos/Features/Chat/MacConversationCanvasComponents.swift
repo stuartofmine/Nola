@@ -11,6 +11,7 @@ struct MacUserInputCard: View {
     let submit: ([MacUserInputAnswer]) -> Void
     let cancel: () -> Void
     let later: () -> Void
+    var errorMessage: String? = nil
     @State private var selectedOptions: [String: String] = [:]
     @State private var writtenAnswers: [String: String] = [:]
 
@@ -62,6 +63,11 @@ struct MacUserInputCard: View {
 
             ForEach(request.questions) { question in
                 questionForm(question)
+            }
+
+            if let errorMessage, !errorMessage.isEmpty {
+                MacInlineNotice(message: errorMessage, kind: .failure)
+                    .accessibilityIdentifier("user-input-error-\(request.id)")
             }
 
             Divider()

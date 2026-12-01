@@ -2,6 +2,8 @@
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     import { workspaceDialog } from '../lib/workspacePageLocation';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
+    import { copyTextToClipboard } from '../lib/clipboard';
     const ownDialog = workspaceDialog();
     import { workspaceUnloadScope } from '../lib/workspacePageLocation';
     const acceptsWorkspaceUnload = workspaceUnloadScope();
@@ -35,8 +37,10 @@
     const callback = $derived(callbackURL(settings, editing));
     async function copyCallback() {
         const value = callback, version = editorVersion; if (!value) return;
-        try { await navigator.clipboard.writeText(value); if (!disposed && version === editorVersion && value === callback) copyNotice = 'shell.login.copied'; }
-        catch { if (!disposed && version === editorVersion && value === callback) copyNotice = 'messaging.copyFailed'; }
+        const ok = await copyTextToClipboard(value);
+        if (!disposed && version === editorVersion && value === callback) {
+            copyNotice = ok ? 'shell.login.copied' : 'messaging.copyFailed';
+        }
     }
     const commonFields = ['connection_id', 'display_name', 'account_id', 'credential_ref', 'webhook_secret_ref', 'verify_token_ref'] as const;
     const workerFields = ['turn_timeout_seconds', 'poll_seconds', 'project_root'] as const;
@@ -206,7 +210,7 @@
         </article>
     {:else}<p class="muted">{t($locale, 'messaging.empty')}</p>{/each}{/if}
 </section>
-<dialog use:ownDialog bind:this={dialog} oncancel={close} onclick={event => { if (event.target === dialog && !busy) void close(); }} aria-labelledby="messaging-editor-title">
+<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="messaging-editor-title">
     {#if editing}<form onsubmit={saveChannel} aria-busy={saving}><h2 id="messaging-editor-title">{t($locale, 'messaging.title')}</h2><p class="muted">{t($locale, 'messaging.refsHint')}</p>
         {#if editorError}<p class="error" role="alert">{t($locale, editorError)}</p>{/if}
         <fieldset disabled={busy}><label>{t($locale, 'messaging.kind')}<select value={editing.kind} disabled={!!baseline} onchange={event => { editing = channelDraft(undefined, event.currentTarget.value); }}>

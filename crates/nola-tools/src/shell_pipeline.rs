@@ -11,7 +11,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -263,11 +263,27 @@ fn configure_process_group(cmd: &mut std::process::Command) {
 struct BackgroundJob {
     command: String,
     child: Mutex<Child>,
+    readers: Vec<thread::JoinHandle<()>>,
     stdout: Arc<Mutex<Vec<u8>>>,
     stderr: Arc<Mutex<Vec<u8>>>,
     stdout_cursor: Mutex<usize>,
     stderr_cursor: Mutex<usize>,
     exit_code: Mutex<Option<i32>>,
+}
+
+impl BackgroundJob {
+    fn observed_exit_code(&self) -> Option<i32> {
+        // A process may have exited while its last bytes are still in an OS pipe.
+        if !self.readers.iter().all(thread::JoinHandle::is_finished) {
+            return None;
+        }
+        let mut child = self.child.lock().unwrap();
+        let mut exit = self.exit_code.lock().unwrap();
+        if exit.is_none() {
+            *exit = child.try_wait().ok().flatten().map(|s| s.code().unwrap_or(-1));
+        }
+        *exit
+    }
 }
 
 /// Manages foreground and background shell processes cleanly (kills process groups on Drop).
@@ -298,7 +314,7 @@ impl ShellExecutionPipeline {
         guard
             .iter()
             .map(|(id, job)| {
-                let code = *job.exit_code.lock().unwrap();
+                let code = job.observed_exit_code();
                 json!({
                     "job_id": id,
                     "command": job.command,
@@ -318,13 +334,14 @@ impl ShellExecutionPipeline {
         let out_buf = Arc::new(Mutex::new(Vec::new()));
         let err_buf = Arc::new(Mutex::new(Vec::new()));
 
+        let mut readers = Vec::new();
         if let Some(mut stdout) = child.stdout.take() {
             let buf = Arc::clone(&out_buf);
-            thread::spawn(move || drain_pipe(&mut stdout, &buf));
+            readers.push(thread::spawn(move || drain_pipe(&mut stdout, &buf)));
         }
         if let Some(mut stderr) = child.stderr.take() {
             let buf = Arc::clone(&err_buf);
-            thread::spawn(move || drain_pipe(&mut stderr, &buf));
+            readers.push(thread::spawn(move || drain_pipe(&mut stderr, &buf)));
         }
 
         let id = {
@@ -335,6 +352,7 @@ impl ShellExecutionPipeline {
         let job = Arc::new(BackgroundJob {
             command: raw_command.to_string(),
             child: Mutex::new(child),
+            readers,
             stdout: out_buf,
             stderr: err_buf,
             stdout_cursor: Mutex::new(0),
@@ -345,7 +363,13 @@ impl ShellExecutionPipeline {
         Ok(id)
     }
 
-    fn poll_job(&self, job_id: &str, wait_ms: u64, stop: bool) -> Result<Value, String> {
+    fn poll_job(
+        &self,
+        job_id: &str,
+        wait_ms: u64,
+        stop: bool,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<Value, String> {
         let job = self
             .jobs
             .lock()
@@ -354,6 +378,7 @@ impl ShellExecutionPipeline {
             .cloned()
             .ok_or_else(|| format!("unknown background job '{job_id}'"))?;
 
+        let mut cancelled = false;
         if stop {
             let mut ch = job.child.lock().unwrap();
             kill_process_group(&mut ch);
@@ -361,12 +386,12 @@ impl ShellExecutionPipeline {
         } else {
             let deadline = Instant::now() + Duration::from_millis(wait_ms);
             loop {
-                {
-                    let mut ch = job.child.lock().unwrap();
-                    if let Ok(Some(st)) = ch.try_wait() {
-                        *job.exit_code.lock().unwrap() = Some(st.code().unwrap_or(-1));
-                        break;
-                    }
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    cancelled = true;
+                    break;
+                }
+                if job.observed_exit_code().is_some() {
+                    break;
                 }
                 if Instant::now() >= deadline {
                     break;
@@ -375,9 +400,9 @@ impl ShellExecutionPipeline {
             }
         }
 
+        let exit_code = job.observed_exit_code();
         let (stdout_chunk, out_cursor) = read_incremental(&job.stdout, &job.stdout_cursor);
         let (stderr_chunk, err_cursor) = read_incremental(&job.stderr, &job.stderr_cursor);
-        let exit_code = *job.exit_code.lock().unwrap();
 
         let mut res = json!({
             "job_id": job_id,
@@ -388,8 +413,11 @@ impl ShellExecutionPipeline {
             "stdout_cursor": out_cursor,
             "stderr_cursor": err_cursor,
         });
-        if stop {
+        if stop || cancelled {
             res["local_stop"] = json!(true);
+        }
+        if cancelled {
+            res["cancelled"] = json!(true);
         }
         Ok(res)
     }
@@ -488,6 +516,17 @@ impl ToolHandler for BashTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+        if ctx
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+        {
+            return ToolExecutionResult::err_structured(
+                "cancelled",
+                "Shell command cancelled before execution",
+                Some(json!({"cancelled": true, "local_stop": true})),
+            );
+        }
         let Some(command) = args.get("command").and_then(|v| v.as_str()) else {
             return ToolExecutionResult::err_structured("missing_param", "missing required 'command'", None);
         };
@@ -585,10 +624,20 @@ impl ToolHandler for BashTool {
 
         let deadline = started + Duration::from_secs(timeout_secs);
         let mut timed_out = false;
+        let mut cancelled = false;
         let exit_code = loop {
             match child.try_wait() {
                 Ok(Some(st)) => break st.code().unwrap_or(-1),
                 Ok(None) => {
+                    if ctx
+                        .cancel
+                        .as_ref()
+                        .is_some_and(|c| c.load(Ordering::Relaxed))
+                    {
+                        cancelled = true;
+                        kill_process_group(&mut child);
+                        break 130;
+                    }
                     if Instant::now() >= deadline {
                         timed_out = true;
                         kill_process_group(&mut child);
@@ -682,12 +731,13 @@ impl ToolHandler for BashTool {
         let mut data = json!({
             "exit_code": exit_code,
             "timed_out": timed_out,
+            "cancelled": cancelled,
             "duration_ms": duration_ms,
             "stdout": stdout,
             "stderr": stderr,
             "effects": effects
         });
-        if timed_out {
+        if timed_out || cancelled {
             data["local_stop"] = json!(true);
         }
         if stdout_omitted > 0 || stderr_omitted > 0 {
@@ -720,7 +770,9 @@ impl ToolHandler for BashTool {
                 ctx.workspace_root.display()
             ));
         }
-        let summary = if timed_out {
+        let summary = if cancelled {
+            format!("Shell command cancelled ({duration_ms}ms)")
+        } else if timed_out {
             format!("Shell command timed out after {timeout_secs}s")
         } else if exit_code != 0 {
             if let Some(err_line) = first_err_line {
@@ -731,7 +783,9 @@ impl ToolHandler for BashTool {
         } else {
             format!("Shell exited with status 0 ({duration_ms}ms)")
         };
-        let mut res = if timed_out {
+        let mut res = if cancelled {
+            ToolExecutionResult::err_structured("cancelled", summary, Some(data))
+        } else if timed_out {
             ToolExecutionResult::err_structured("timeout", summary, Some(data))
         } else {
             let mut r = ToolExecutionResult::ok_structured(data, summary);
@@ -795,7 +849,7 @@ impl ToolHandler for BashControlTool {
             _ => 0,
         };
         let stop = action == "stop";
-        match ctx.shell.poll_job(job_id, wait_ms, stop) {
+        match ctx.shell.poll_job(job_id, wait_ms, stop, ctx.cancel.as_ref()) {
             Ok(data) => {
                 let running = data["running"].as_bool().unwrap_or(false);
                 ToolExecutionResult::ok_structured(

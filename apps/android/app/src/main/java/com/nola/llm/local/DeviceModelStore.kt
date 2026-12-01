@@ -64,14 +64,20 @@ class DeviceModelStore @Inject constructor(
     private val _downloadState = MutableStateFlow(DeviceModelDownloadState())
     val downloadState: StateFlow<DeviceModelDownloadState> = _downloadState.asStateFlow()
     private var activeDownloadJob: Job? = null
+    private var activeDownloadModelId: String? = null
+    private val explicitCancelIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     fun startDownload(entry: DeviceModelCatalogEntry, source: LocalModelDownloadSource) {
         if (activeDownloadJob?.isActive == true) return
+        explicitCancelIds.remove(entry.id)
+        activeDownloadModelId = entry.id
         _downloadState.value = DeviceModelDownloadState(
             downloadingModelId = entry.id,
             downloadingDisplayName = entry.displayName,
             progress = 0f,
         )
+        var lastEmittedTimeMs = Long.MIN_VALUE
+        var lastEmittedFraction = -1f
         activeDownloadJob = downloadScope.launch {
             try {
                 install(
@@ -82,9 +88,22 @@ class DeviceModelStore @Inject constructor(
                     contextWindow = entry.contextWindow,
                     recommendedRamBytes = entry.recommendedRamBytes,
                 ) { progress ->
-                    val total = progress.totalBytes
-                    _downloadState.update { state ->
-                        state.copy(progress = total?.let { progress.downloadedBytes.toFloat() / it.toFloat() })
+                    val total = progress.totalBytes?.takeIf { it > 0L }
+                    val fraction = total?.let { (progress.downloadedBytes.toFloat() / it.toFloat()).coerceIn(0f, 1f) }
+                    val nowMs = System.nanoTime() / 1_000_000L
+                    if (shouldEmitDownloadProgress(
+                            downloadedBytes = progress.downloadedBytes,
+                            totalBytes = total,
+                            nowMs = nowMs,
+                            lastEmittedTimeMs = lastEmittedTimeMs,
+                            lastEmittedFraction = lastEmittedFraction,
+                        )
+                    ) {
+                        lastEmittedTimeMs = nowMs
+                        if (fraction != null) lastEmittedFraction = fraction
+                        _downloadState.update { state ->
+                            state.copy(progress = fraction)
+                        }
                     }
                 }
                 _downloadState.value = DeviceModelDownloadState(
@@ -92,6 +111,9 @@ class DeviceModelStore @Inject constructor(
                     completedDisplayName = entry.displayName,
                 )
             } catch (cancelled: CancellationException) {
+                if (explicitCancelIds.remove(entry.id)) {
+                    partialFile(entry.id).delete()
+                }
                 _downloadState.value = DeviceModelDownloadState()
                 throw cancelled
             } catch (error: Throwable) {
@@ -99,15 +121,32 @@ class DeviceModelStore @Inject constructor(
                     error = error.message.orEmpty(),
                 )
             } finally {
+                if (activeDownloadModelId == entry.id) {
+                    activeDownloadModelId = null
+                }
                 activeDownloadJob = null
             }
         }
     }
 
     fun cancelDownload() {
-        activeDownloadJob?.cancel()
+        val modelId = activeDownloadModelId ?: _downloadState.value.downloadingModelId
+        if (modelId != null) {
+            explicitCancelIds.add(modelId)
+        }
+        val job = activeDownloadJob
         activeDownloadJob = null
+        activeDownloadModelId = null
         _downloadState.update { it.copy(downloadingModelId = null, downloadingDisplayName = null, progress = null) }
+        job?.cancel()
+        if (modelId != null) {
+            downloadScope.launch {
+                job?.join()
+                if (explicitCancelIds.remove(modelId)) {
+                    partialFile(modelId).delete()
+                }
+            }
+        }
     }
 
     fun consumeTerminalDownloadEvent() {
@@ -137,7 +176,7 @@ class DeviceModelStore @Inject constructor(
 
         directory.mkdirs()
         val target = File(directory, "$id.gguf")
-        val partial = File(directory, "$id.gguf.partial")
+        val partial = partialFile(id)
 
         var existingBytes = if (partial.isFile) partial.length() else 0L
         var retriedFromStart = false
@@ -168,12 +207,21 @@ class DeviceModelStore @Inject constructor(
                 val resumeOffset = if (isPartialResume) existingBytes else 0L
                 val contentLength = connection.contentLengthLong.takeIf { it > 0 }
                 val total = contentLength?.let { if (isPartialResume) resumeOffset + it else it }
+                var lastProgressTimeMs = Long.MIN_VALUE
+                var lastProgressFraction = -1f
+                var lastProgressBytes = -1L
                 if (resumeOffset > 0L) {
+                    val nowMs = System.nanoTime() / 1_000_000L
+                    lastProgressTimeMs = nowMs
+                    lastProgressBytes = resumeOffset
+                    if (total != null && total > 0L) {
+                        lastProgressFraction = (resumeOffset.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    }
                     onProgress(DeviceModelDownloadProgress(resumeOffset, total))
                 }
                 connection.inputStream.use { input ->
                     java.io.FileOutputStream(partial, isPartialResume).buffered().use { output ->
-                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
                         var downloaded = resumeOffset
                         while (true) {
                             currentCoroutineContext().ensureActive()
@@ -181,6 +229,24 @@ class DeviceModelStore @Inject constructor(
                             if (count < 0) break
                             output.write(buffer, 0, count)
                             downloaded += count
+                            val nowMs = System.nanoTime() / 1_000_000L
+                            if (shouldEmitDownloadProgress(
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                    nowMs = nowMs,
+                                    lastEmittedTimeMs = lastProgressTimeMs,
+                                    lastEmittedFraction = lastProgressFraction,
+                                )
+                            ) {
+                                lastProgressTimeMs = nowMs
+                                lastProgressBytes = downloaded
+                                if (total != null && total > 0L) {
+                                    lastProgressFraction = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                }
+                                onProgress(DeviceModelDownloadProgress(downloaded, total))
+                            }
+                        }
+                        if (downloaded != lastProgressBytes) {
                             onProgress(DeviceModelDownloadProgress(downloaded, total))
                         }
                     }
@@ -225,6 +291,31 @@ class DeviceModelStore @Inject constructor(
     fun modelPath(record: DeviceModelRecord): String = modelFile(record).absolutePath
 
     private fun modelFile(record: DeviceModelRecord): File = File(directory, record.fileName)
+
+    private fun partialFile(id: String): File = File(directory, "$id.gguf.partial")
+
+    companion object {
+        private const val DOWNLOAD_BUFFER_BYTES = 64 * 1024
+        internal const val PROGRESS_THROTTLE_MS = 100L
+        internal const val PROGRESS_MIN_FRACTION_DELTA = 0.005f
+
+        internal fun shouldEmitDownloadProgress(
+            downloadedBytes: Long,
+            totalBytes: Long?,
+            nowMs: Long,
+            lastEmittedTimeMs: Long,
+            lastEmittedFraction: Float,
+        ): Boolean {
+            if (lastEmittedTimeMs == Long.MIN_VALUE) return true
+            if (totalBytes != null && totalBytes > 0L && downloadedBytes >= totalBytes) return true
+            if (nowMs - lastEmittedTimeMs >= PROGRESS_THROTTLE_MS) return true
+            if (totalBytes != null && totalBytes > 0L && lastEmittedFraction >= 0f) {
+                val fraction = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                if (fraction - lastEmittedFraction >= PROGRESS_MIN_FRACTION_DELTA) return true
+            }
+            return false
+        }
+    }
 
     private fun readManifest(): List<DeviceModelRecord> {
         if (!manifest.isFile) return emptyList()

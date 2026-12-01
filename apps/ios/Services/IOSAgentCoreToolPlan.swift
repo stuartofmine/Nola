@@ -28,6 +28,9 @@ public final class IOSAgentScopedGrantStore {
 
 public extension IOSAgentHostExecutor {
     nonisolated static let installedToolCapabilities: [String: AgentCoreCapability] = [
+        "web_search": .network,
+        "web_fetch": .network,
+        "list_experts": .none,
         "skill_invoke": .none,
         "device_skill_read_resource": .none,
         "device_github_skill_find": .network,
@@ -171,7 +174,8 @@ public extension AgentCoreToolCatalog {
         nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
     ) throws -> AgentCorePreparedToolPlan {
         let route = mode == .hostRemote ? "agent_host" : "device"
-        var candidates = mode == .hostRemote ? [] : deviceTools
+        // Core supplies the main-agent dispatcher. Leaf plans cannot delegate.
+        var candidates = mode == .hostRemote ? [] : deviceTools.filter { functionName(in: $0) != "delegate_expert" }
         if mode != .hostRemote && includeExpertTasks {
             guard let application = applicationRuntime ?? IOSApplicationRuntime.shared else { throw IOSApplicationRuntimeError.applicationUnavailable }
             struct Capability: Decodable { let version: Int; let tool: AgentCoreJSONValue }
@@ -192,6 +196,11 @@ public extension AgentCoreToolCatalog {
                 throw IOSApplicationRuntimeError.invalidResponse
             }
             candidates.append(schema)
+        }
+        var blockedTools = deniedTools
+        if let owner = expectedIdentity.sessionId {
+            let runtime = try applicationRuntime ?? IOSApplicationRuntime.requireShared()
+            blockedTools.formUnion(try IOSConversationAccess.policy(owner, runtime: runtime).blockedTools)
         }
         let manifests = candidates.compactMap { schema -> AgentCoreRuntimeToolManifest? in
             guard let toolId = functionName(in: schema),
@@ -269,7 +278,7 @@ public extension AgentCoreToolCatalog {
             conversation: .init(
                 mode: mode.rawValue,
                 allowedTools: allowedTools.sorted(),
-                deniedTools: deniedTools.sorted()
+                deniedTools: blockedTools.sorted()
             ),
             userPolicy: .init(
                 allowedCapabilities: allowedCapabilities.sorted(),

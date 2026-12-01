@@ -2,11 +2,12 @@
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     import { workspaceDialog } from '../lib/workspacePageLocation';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
     import { workspaceUnloadScope } from '../lib/workspacePageLocation';
     const acceptsWorkspaceUnload = workspaceUnloadScope();
     import {onMount, tick, untrack} from 'svelte';
-    import {api as unscopedApi} from '../lib/api';
+    import {api as unscopedApi, errorMessage} from '../lib/api';
     import {locale, t} from '../lib/i18n';
     import {memoryDraft, memoryWriteReceipt} from '../lib/memoryCenter';
     import type {MemoryRecord} from '../lib/memoryCenter';
@@ -14,7 +15,7 @@
     let {record, onclose, onrefresh}: {record?: MemoryRecord; onclose: () => void; onrefresh: () => Promise<void>} = $props();
     let draft = $state(untrack(() => memoryDraft(record))), tags = $state(untrack(() => record?.tags.join(', ') ?? ''));
     const baseline = untrack(() => JSON.stringify({draft: memoryDraft(record), tags: record?.tags.join(', ') ?? ''}));
-    let saving = $state(false), uncertain = $state(false);
+    let saving = $state(false), uncertain = $state(false), saveError = $state('');
     let dialog: HTMLDialogElement, confirmation: ConfirmationDialog;
     let disposed = false;
     const dirty = $derived(JSON.stringify({draft, tags}) !== baseline);
@@ -25,27 +26,36 @@
         if (!disposed) {dialog.close(); onclose();}
     }
     async function save() {
-        if (saving || uncertain || !draft.content.trim()) return;
+        if (saving || !draft.content.trim()) return;
         const payload = {...draft, tags: tags.split(',').map(tag => tag.trim()).filter(Boolean)};
         saving = true;
+        uncertain = false;
+        saveError = '';
         try {
             const response = await api('/api/memory', {method: 'POST', body: JSON.stringify(record ? {operation: 'revise', id: record.id, draft: payload} : {operation: 'create', draft: payload})});
             if (disposed) return;
             memoryWriteReceipt(response, payload, record?.id);
             await onrefresh();
             if (!disposed) {dialog.close(); onclose();}
-        } catch {
-            if (!disposed) {uncertain = true; await onrefresh(); await tick();}
+        } catch (cause) {
+            if (!disposed) {
+                uncertain = true;
+                saveError = errorMessage(cause);
+                try { await onrefresh(); } catch { /* Keep editor open with error for retry. */ }
+                await tick();
+            }
         } finally {if (!disposed) saving = false;}
     }
 </script>
 <svelte:window onbeforeunload={event => { if (!acceptsWorkspaceUnload(event)) return;if (dirty || saving || uncertain) {event.preventDefault(); event.returnValue = '';}}} />
 <ConfirmationDialog bind:this={confirmation} />
-<dialog use:ownDialog bind:this={dialog} oncancel={close} onclick={event => { if (event.target === dialog && !saving) void close(); }} aria-labelledby="memory-editor-title">
+<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!saving) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="memory-editor-title">
     <form onsubmit={event => {event.preventDefault(); void save();}} aria-busy={saving}>
         <h2 id="memory-editor-title">{t($locale, record ? 'memoryCenter.revise' : 'memoryCenter.create')}</h2>
-        {#if uncertain}<p role="alert" class="error">{t($locale, 'memoryCenter.uncertain')}</p>{/if}
-        <fieldset disabled={saving || uncertain}>
+        {#if uncertain || saveError}
+            <p role="alert" class="error">{saveError ? `${t($locale, 'memoryCenter.uncertain')} (${saveError})` : t($locale, 'memoryCenter.uncertain')}</p>
+        {/if}
+        <fieldset disabled={saving}>
             <label>{t($locale, 'memoryCenter.content')}<textarea bind:value={draft.content} rows="6" required maxlength="100000"></textarea></label>
             <label>{t($locale, 'memoryCenter.summary')}<textarea bind:value={draft.summary} rows="2"></textarea></label>
             <label>{t($locale, 'memoryCenter.scope')}<select bind:value={draft.scope}>{#if !['global', 'workspace', 'conversation', 'turn'].includes(draft.scope)}<option value={draft.scope}>{draft.scope}</option>{/if}{#each ['global', 'workspace', 'conversation', 'turn'] as value}<option {value}>{t($locale, `memoryCenter.scope.${value}`)}</option>{/each}</select></label>
@@ -55,7 +65,7 @@
                 <p class="source-note muted">{t($locale, 'memoryCenter.source')}: {record.source}</p>
             {/if}
         </fieldset>
-        <div class="actions"><button type="button" disabled={saving} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button type="submit" class="primary" disabled={saving || uncertain || !draft.content.trim()}>{t($locale, saving ? 'models.saving' : 'memoryCenter.save')}</button></div>
+        <div class="actions"><button type="button" disabled={saving} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button type="submit" class="primary" disabled={saving || !draft.content.trim()}>{t($locale, saving ? 'models.saving' : uncertain ? 'shell.retry' : 'memoryCenter.save')}</button></div>
     </form>
 </dialog>
 <style>

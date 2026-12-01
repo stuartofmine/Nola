@@ -1,6 +1,6 @@
 {
     "schema_version": 1,
-    "updated": "2026-11-22",
+    "updated": "2026-12-01",
     "scope": "当前仓库用户可见业务流程清单；场景状态是设计演示，不是生产完成证据。",
     "platforms": {
         "mac": "macOS",
@@ -285,8 +285,7 @@
             "title": "ChatGPT 授权与网页回跳",
             "entry": "模型 → 添加 ChatGPT 账户",
             "platforms": [
-                "mac",
-                "cli"
+                "mac"
             ],
             "sources": [
                 "apps/ios/UI/OnboardingView.swift",
@@ -389,12 +388,10 @@
                     "required": true
                 }
             ],
-            "command": "nola model chatgpt sign-in <label>",
             "contract": "草稿、决定和结果属于当前对象；失败不能显示为成功。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
-                "mac": "共享业务合同；浏览器预览不模拟原生系统授权、手势或真实执行。",
-                "cli": "仅展示文本草图；实际命令以 CLI --help 和交互帮助为准。"
+                "mac": "共享业务合同；浏览器预览不模拟原生系统授权、手势或真实执行。"
             }
         },
         {
@@ -403,8 +400,7 @@
             "title": "账户失效、重新授权与退出",
             "entry": "模型 → 账户详情",
             "platforms": [
-                "mac",
-                "cli"
+                "mac"
             ],
             "sources": [
                 "apps/ios/UI/OnboardingView.swift",
@@ -469,12 +465,10 @@
                 }
             ],
             "fields": [],
-            "command": "nola model chatgpt status <account-id>",
             "contract": "草稿、决定和结果属于当前对象；失败不能显示为成功。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
-                "mac": "共享业务合同；浏览器预览不模拟原生系统授权、手势或真实执行。",
-                "cli": "仅展示文本草图；实际命令以 CLI --help 和交互帮助为准。"
+                "mac": "共享业务合同；浏览器预览不模拟原生系统授权、手势或真实执行。"
             }
         },
         {
@@ -1338,7 +1332,7 @@
                     "required": true
                 }
             ],
-            "command": "nola session show <id>",
+            "command": "nola sessions show <id>",
             "contract": "草稿、决定和结果属于当前对象；失败不能显示为成功。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
@@ -1450,7 +1444,7 @@
                     "required": true
                 }
             ],
-            "command": "nola",
+            "command": "/goal",
             "contract": "Goal 完成依赖权威验收；一次回复、压缩或预算耗尽都不代表目标完成。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
@@ -1550,7 +1544,7 @@
                     "required": true
                 }
             ],
-            "command": "nola",
+            "command": "/goal status <id>",
             "contract": "草稿、决定和结果属于当前对象；失败不能显示为成功。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
@@ -2210,7 +2204,7 @@
                 }
             ],
             "fields": [],
-            "command": "nola",
+            "command": "/compact",
             "contract": "压缩只变更上下文表示；不授予权限、不标记目标完成；缺失统计不得伪造零值。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
@@ -2588,7 +2582,7 @@
                 }
             ],
             "fields": [],
-            "command": "nola model discover <connection-id> <revision>",
+            "command": "nola model discover <connection-id>",
             "contract": "草稿、决定和结果属于当前对象；失败不能显示为成功。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
@@ -2604,7 +2598,7 @@
             "id": "config-default",
             "group": "model",
             "title": "配置导入与默认引用错误",
-            "entry": "模型 → 导入配置 / apply-config",
+            "entry": "模型配置；CLI 启动时读取配置文件",
             "platforms": [
                 "mac",
                 "ios",
@@ -2664,7 +2658,7 @@
                     "id": "2",
                     "title": "配置可应用",
                     "body": [
-                        "修正引用后再显式应用；不隐式启用未声明的模型。"
+                        "修正引用并保存文件。CLI 下次启动时会读取有效配置，也可用 nola config check 先行检查。"
                     ],
                     "kind": "success",
                     "actions": [
@@ -2682,7 +2676,7 @@
                 }
             ],
             "fields": [],
-            "command": "nola model apply-config [absolute-config-path]",
+            "command": "nola config check [path]",
             "contract": "草稿、决定和结果属于当前对象；失败不能显示为成功。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
@@ -2972,7 +2966,7 @@
                 }
             ],
             "fields": [],
-            "command": "nola model probe <connection-id> <revision> <model-id> <protocol>",
+            "command": "nola model probe <connection-id>",
             "contract": "草稿、决定和结果属于当前对象；失败不能显示为成功。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
@@ -3102,7 +3096,7 @@
                 }
             ],
             "fields": [],
-            "command": null,
+            "command": "nola model acquire hardware",
             "contract": "UI 优先、动态在线推荐带 TTL 缓存、UTC+8 中文环境默认 ModelScope、支持直链/owner/repo 粘贴、失败保留缓存可重试、不删除用户数据。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
@@ -4940,9 +4934,9 @@
             "states": [
                 {
                     "id": "0",
-                    "title": "检查插件目录",
+                    "title": "查看插件",
                     "body": [
-                        "先 inspect，再明确 install；展示声明能力及来源。原型不执行插件。"
+                        "使用 nola plugin list 查看现有插件，使用 nola plugin install <spec> 安装指定来源。"
                     ],
                     "kind": "review",
                     "actions": [
@@ -5001,7 +4995,7 @@
                 }
             ],
             "fields": [],
-            "command": "nola plugin inspect <directory>",
+            "command": "nola plugin list",
             "contract": "草稿、决定和结果属于当前对象；失败不能显示为成功。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
@@ -5435,7 +5429,7 @@
                     "required": true
                 }
             ],
-            "command": "nola session sources <conversation>",
+            "command": "nola sessions sources <id>",
             "contract": "草稿、决定和结果属于当前对象；失败不能显示为成功。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
@@ -6076,7 +6070,7 @@
                 }
             ],
             "fields": [],
-            "command": "nola",
+            "command": "/tasks",
             "contract": "草稿、决定和结果属于当前对象；失败不能显示为成功。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
@@ -7141,7 +7135,7 @@
                     "id": "0",
                     "title": "无法打开此格式",
                     "body": [
-                        "未知或不支持的格式明确拒绝。重新发布的 1.0.0 是受支持基线。"
+                        "Nola 2.0.0 使用 SQLite 格式 2。打开旧版 v1 或未知格式时保留原文件，并提示该格式不受支持。"
                     ],
                     "kind": "blocked",
                     "actions": [
@@ -7201,7 +7195,7 @@
             ],
             "fields": [],
             "command": "nola",
-            "contract": "Nola 自有版本从 1 开始；外部标准协议版本不改为 1。这里不提供开发格式兼容转换。",
+            "contract": "以 Nola 2.0.0 为受支持基线，外部服务协议沿用各自版本。后续破坏性变更须协商版本；数据迁移须可验证、可回滚。",
             "boundary": "合成状态与交互设计；源码位置为业务依据，不证明所有平台已实现或已验收。",
             "platform_notes": {
                 "mac": "共享业务合同；浏览器预览不模拟原生系统授权、手势或真实执行。",

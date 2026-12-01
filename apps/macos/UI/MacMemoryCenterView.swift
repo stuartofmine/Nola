@@ -440,7 +440,7 @@ private struct MacMemoryEditor: View {
                         expiresAt: record?.expiresAt
                     ))
                 }
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(.return, modifiers: .command)
                 .buttonStyle(.nolaProminent)
                 .disabled(isSaving || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }

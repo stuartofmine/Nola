@@ -9,30 +9,43 @@
 //! - Persists canonical SHA-256 payload-bound idempotent `request_id` receipts.
 //! - Spawns background automation scheduler and drains gracefully on parent-PID exit / signals.
 
+use chrono::{Datelike, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use nola_engine::{compact_session_now, load_session_plan, load_session_todos, load_session_usage};
+use nola_llm::LlmClient;
+use nola_modules::a2ui::{
+    build_nodes_from_spec, catalog_digest, commit_ui_interaction, delete_ui_surface,
+    list_conversation_surfaces, preview_ui_surface, read_ui_surface_changes,
+    read_ui_surface_revision, upsert_ui_surface, UiDraftPreviewInput, UiInteraction,
+    UiSurfaceIdentity, UiSurfaceOwner, UiSurfaceRevisionRef, DEFAULT_CATALOG_ID,
+    MAX_ACTIVE_SURFACES_PER_CONVERSATION,
+};
+use nola_modules::scheduler::{spawn_background_scheduler_dynamic, SchedulerRouteResolver};
+use nola_modules::ModulesSuite;
+use nola_store::{
+    default_socket_path, EventPage, HistoryBoundary, ServiceLock, Store, SyncChangeRecord,
+    PROTOCOL_VERSION,
+};
+use nola_types::{
+    new_id, now_ms, sha256_hex, GoalRecord, GoalStatus, MemoryItem, PermissionProfile, Session,
+};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use chrono::{Datelike, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Utc};
-use nola_engine::{compact_session_now, load_session_plan, load_session_todos, load_session_usage};
-use nola_llm::LlmClient;
-use nola_modules::a2ui::{build_nodes_from_spec, catalog_digest, commit_ui_interaction, delete_ui_surface, list_conversation_surfaces, preview_ui_surface, read_ui_surface_changes, read_ui_surface_revision, upsert_ui_surface, UiDraftPreviewInput, UiInteraction, UiSurfaceIdentity, UiSurfaceOwner, UiSurfaceRevisionRef, DEFAULT_CATALOG_ID, MAX_ACTIVE_SURFACES_PER_CONVERSATION};
-use nola_modules::scheduler::spawn_background_scheduler;
-use nola_modules::ModulesSuite;
-use nola_store::{default_socket_path, EventPage, HistoryBoundary, ServiceLock, Store, SyncChangeRecord, PROTOCOL_VERSION};
-use nola_types::{new_id, now_ms, sha256_hex, GoalRecord, GoalStatus, MemoryItem, PermissionProfile, Session};
-use serde_json::{json, Value};
 
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 
 mod compaction_aux;
 mod context;
+mod conversation_access;
 mod domain;
 mod projection;
 mod rooms;
+pub(crate) use nola_modules::source_access::{conversation_source_allowed, source_validation_ready, SourceAccess};
 mod run_journal;
 #[cfg(test)]
 mod tests;
@@ -64,8 +77,8 @@ use projection::{
     dispatch_claim_next_agent_command, dispatch_commit_received_assistant_run_terminal,
     dispatch_execute_task_cancellation_for_effect, dispatch_execute_ui_tool,
     dispatch_inspect_cancellation_process_owners, dispatch_load_mobile_task_wake_plan,
-    dispatch_peek_agent_command, dispatch_projection_cursor_wait,
-    dispatch_projection_event_suffix, dispatch_projection_snapshot, dispatch_queue_task_guidance,
+    dispatch_peek_agent_command, dispatch_projection_cursor_wait, dispatch_projection_event_suffix,
+    dispatch_projection_snapshot, dispatch_queue_task_guidance,
     dispatch_read_admitted_remote_run_identity, dispatch_read_conversation_part_derivation,
     dispatch_read_conversation_tool_source_range, dispatch_receive_remote_expert_parent_admission,
     dispatch_release_agent_command_lease, dispatch_request_task_cancellation,
@@ -100,6 +113,15 @@ const MAX_CONCURRENT_DAEMON_CLIENTS: usize = 32;
 static WRITE_MUTEX: Mutex<()> = Mutex::new(());
 static ACTIVE_RUNS: OnceLock<Mutex<BTreeMap<String, Value>>> = OnceLock::new();
 
+/// Route resolver for the background scheduler: reloads the active config and resolves the
+/// model route on every job run so model/config changes apply without restarting the daemon.
+pub(crate) fn scheduler_route_resolver(store: Store) -> SchedulerRouteResolver {
+    Arc::new(move || {
+        let cfg = crate::config::load_active_config(&store);
+        crate::config::resolve_model_route(&cfg).ok()
+    })
+}
+
 fn active_runs_map() -> &'static Mutex<BTreeMap<String, Value>> {
     ACTIVE_RUNS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
@@ -124,6 +146,159 @@ pub fn clear_active_run(store: &Store, conv_id: &str) {
         map.remove(conv_id);
     }
     let _ = store.set_kv(&format!("current_run:{conv_id}"), &Value::Null);
+}
+
+/// Reconcile orphaned `current_run:*` KV entries, `exact_run_invocation:*` entries, and
+/// `durable_task` module records left in `"running"` status from prior dead processes.
+/// Transitions them to `"interrupted"`, clears stale active run markers, and emits
+/// projection updates so connected clients immediately drop stale Running UI locks.
+pub fn reconcile_orphaned_runs_on_startup(store: &Store) -> (usize, usize) {
+    let mut reconciled_runs = 0usize;
+    let mut reconciled_tasks = 0usize;
+    let mut affected_conversations: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
+    let now = now_ms();
+
+    // 1. Reconcile stale `current_run:<conv_id>` KV entries from prior crashed processes.
+    if let Ok(entries) = store.list_kv_prefix("current_run:") {
+        for (key, val) in entries {
+            if val.is_null() {
+                continue;
+            }
+            let conv_id = key.strip_prefix("current_run:").unwrap_or("").trim();
+            if conv_id.is_empty() {
+                continue;
+            }
+            let status = val
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("running");
+            let is_active = matches!(
+                status.to_ascii_lowercase().as_str(),
+                "" | "running" | "queued" | "pending" | "active" | "in_progress"
+            );
+            if !is_active {
+                continue;
+            }
+            let run_id = val
+                .get("run_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            clear_active_run(store, conv_id);
+            if let Some(ref rid) = run_id {
+                let inv_key = format!("exact_run_invocation:{conv_id}:{rid}");
+                if let Ok(Some(mut inv)) = store.get_kv(&inv_key) {
+                    if inv.get("status").and_then(|v| v.as_str()) == Some("running") {
+                        if let Some(obj) = inv.as_object_mut() {
+                            obj.insert("status".into(), json!("interrupted"));
+                            obj.insert("ended_at_ms".into(), json!(now));
+                            obj.entry("error").or_insert_with(|| {
+                                json!("run interrupted after daemon restart or crash")
+                            });
+                        }
+                        let _ = store.set_kv(&inv_key, &inv);
+                    }
+                }
+            }
+            affected_conversations.insert(conv_id.to_string());
+            reconciled_runs += 1;
+        }
+    }
+
+    // 2. Reconcile stale `"running"` `durable_task` module records.
+    if let Ok(tasks) = store.list_module_records::<Value>("durable_task") {
+        for mut task in tasks {
+            let is_running = task
+                .get("status")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("running"));
+            if !is_running {
+                continue;
+            }
+            let Some(task_id) = task
+                .get("task_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+            else {
+                continue;
+            };
+            if let Some(obj) = task.as_object_mut() {
+                obj.insert("status".into(), json!("interrupted"));
+                obj.insert("cancelling".into(), json!(false));
+                if obj.get("ended_at_ms").is_none_or(Value::is_null) {
+                    obj.insert("ended_at_ms".into(), json!(now));
+                }
+                if obj.get("error").is_none_or(Value::is_null) {
+                    obj.insert(
+                        "error".into(),
+                        json!("task interrupted after daemon restart or crash"),
+                    );
+                }
+                obj.insert("last_event_summary".into(), json!("Interrupted"));
+            }
+            if store
+                .put_module_record("durable_task", &task_id, &task)
+                .is_ok()
+            {
+                reconciled_tasks += 1;
+                if let Some(sid) = task
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    clear_active_run(store, sid);
+                    affected_conversations.insert(sid.to_string());
+                }
+                if let Some(psid) = task
+                    .get("parent_session_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    affected_conversations.insert(psid.to_string());
+                }
+            }
+        }
+    }
+
+    // 3. Emit projection updates for every reconciled conversation and the global list scope.
+    for conv_id in &affected_conversations {
+        append_projection_event(
+            store,
+            conv_id,
+            json!({
+                "type": "run_interrupted",
+                "status": "interrupted",
+                "reason": "daemon_startup_reconciliation",
+                "reconciled_at_ms": now
+            }),
+        );
+    }
+    if !affected_conversations.is_empty() {
+        let conv_ids: Vec<&String> = affected_conversations.iter().collect();
+        let _ = store.append_event(
+            "__proj__:__conversations__",
+            "projection",
+            json!({
+                "event_id": new_id(),
+                "mutation": {
+                    "type": "startup_reconciliation",
+                    "conversations": conv_ids,
+                    "reconciled_runs": reconciled_runs,
+                    "reconciled_tasks": reconciled_tasks
+                },
+                "occurred_at": Utc::now().to_rfc3339()
+            }),
+            50_000,
+        );
+    }
+
+    (reconciled_runs, reconciled_tasks)
 }
 
 fn lookup_active_run(store: &Store, conv_id: &str) -> Option<Value> {
@@ -296,6 +471,7 @@ pub fn run_daemon(
 
         let _lock = ServiceLock::acquire(db_path, &socket_path)
             .map_err(|e| format!("failed to acquire single-writer lock: {e}"))?;
+        let _ = reconcile_orphaned_runs_on_startup(&store);
         if socket_path.exists() {
             let _ = std::fs::remove_file(&socket_path);
         }
@@ -313,14 +489,12 @@ pub fn run_daemon(
         let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&shutdown));
         let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&shutdown));
 
-        let cfg = crate::config::load_active_config(&store);
-        let route = crate::config::resolve_model_route(&cfg).ok();
         let llm = LlmClient::new(120).ok().map(Arc::new);
-        let scheduler_stop = spawn_background_scheduler(
+        let scheduler_stop = spawn_background_scheduler_dynamic(
             store.clone(),
             suite.workspace_root.clone(),
             llm,
-            route,
+            scheduler_route_resolver(store.clone()),
         );
 
         let parent_watcher = parent_pid.map(|ppid| {
@@ -521,7 +695,7 @@ fn handle_client(mut stream: UnixStream, store: &Store, suite: &ModulesSuite) {
     }
 }
 
-fn canonical_json_value(v: &Value) -> Value {
+pub(crate) fn canonical_json_value(v: &Value) -> Value {
     match v {
         Value::Object(map) => {
             let mut sorted: BTreeMap<&String, Value> = BTreeMap::new();
@@ -651,6 +825,7 @@ fn is_mutating_command(cmd_type: &str, cmd_args: &Value) -> bool {
         | "put_product_setting"
         | "put_product_setting_checked"
         | "delete_product_setting"
+        | "set_conversation_access"
         | "set_conversation_permission"
         | "select_conversation_execution"
         | "step_goal"
@@ -953,7 +1128,10 @@ pub fn dispatch_command(
             Ok(json!({"ok": true, "version": "2.0.0", "protocol_version": PROTOCOL_VERSION}))
         }
         "command_receipt" => {
-            let rid = args.get("request_id").and_then(|v| v.as_str()).unwrap_or("");
+            let rid = args
+                .get("request_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             let rec = store
                 .get_kv(&format!("cmd_receipt:{rid}"))
                 .map_err(|e| ("storage_error", e.to_string()))?;
@@ -964,6 +1142,46 @@ pub fn dispatch_command(
             Ok(unwrapped)
         }
         "projection_snapshot" => dispatch_projection_snapshot(store, suite, args),
+        "conversation_runtime_snapshot" => {
+            let conv_id = args
+                .get("conversation_id")
+                .or_else(|| args.get("session_id"))
+                .or_else(|| args.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or(("invalid_params", "missing conversation_id".to_string()))?;
+            let rt = crate::shared_conversation_runtime();
+            let snap = crate::runtime_state::hydrated_conversation_snapshot(store, &rt, conv_id);
+            serde_json::to_value(&snap).map_err(|e| ("internal_error", e.to_string()))
+        }
+        "conversation_control_get" => {
+            let conv_id = args
+                .get("conversation_id")
+                .or_else(|| args.get("session_id"))
+                .or_else(|| args.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or(("invalid_params", "missing conversation_id".to_string()))?;
+            let control = crate::runtime_state::load_conversation_control_state(store, conv_id);
+            serde_json::to_value(&control).map_err(|e| ("internal_error", e.to_string()))
+        }
+        "conversation_control_patch" => {
+            let conv_id = args
+                .get("conversation_id")
+                .or_else(|| args.get("session_id"))
+                .or_else(|| args.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or(("invalid_params", "missing conversation_id".to_string()))?;
+            let patch = args.get("patch").unwrap_or(args);
+            let rt = crate::shared_conversation_runtime();
+            let snap =
+                crate::runtime_state::patch_conversation_control_state(store, &rt, conv_id, patch)?;
+            serde_json::to_value(&snap).map_err(|e| ("internal_error", e.to_string()))
+        }
         "sessions_list" | "list_conversations" => {
             let sessions = store
                 .list_sessions(200)
@@ -986,10 +1204,8 @@ pub fn dispatch_command(
             let sessions = store
                 .list_sessions(limit.clamp(1, 500))
                 .map_err(|e| ("storage_error", e.to_string()))?;
-            let root_sessions: Vec<&Session> = sessions
-                .iter()
-                .filter(|s| !s.id.contains(':'))
-                .collect();
+            let root_sessions: Vec<&Session> =
+                sessions.iter().filter(|s| !s.id.contains(':')).collect();
             let conversations: Vec<Value> = root_sessions
                 .iter()
                 .map(|s| crate::web_api::session_to_conversation_json(store, s))
@@ -1024,8 +1240,7 @@ pub fn dispatch_command(
                 false,
             ))
         }
-        "load_conversation_projection_v1"
-        | "load_conversation_projection_window_v1" => {
+        "load_conversation_projection_v1" | "load_conversation_projection_window_v1" => {
             let id = args
                 .get("conversation_id")
                 .or_else(|| args.get("id"))
@@ -1229,7 +1444,10 @@ pub fn dispatch_command(
                 };
                 let perm_rev = run
                     .as_ref()
-                    .and_then(|r| r.get("permission_projection_revision").and_then(|v| v.as_u64()))
+                    .and_then(|r| {
+                        r.get("permission_projection_revision")
+                            .and_then(|v| v.as_u64())
+                    })
                     .unwrap_or(1);
                 let event_cursor = run
                     .as_ref()
@@ -1329,7 +1547,11 @@ pub fn dispatch_command(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| json!({"revision": 1}));
-            let rev = meta.get("revision").and_then(|v| v.as_i64()).unwrap_or(1).max(1);
+            let rev = meta
+                .get("revision")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1)
+                .max(1);
             if let Some(exp) = args.get("expected_revision").and_then(|v| v.as_i64()) {
                 if exp != rev {
                     return Err((
@@ -1343,7 +1565,10 @@ pub fn dispatch_command(
                     ));
                 }
             }
-            let after_ordinal = args.get("after_ordinal").and_then(|v| v.as_i64()).unwrap_or(0);
+            let after_ordinal = args
+                .get("after_ordinal")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
             let limit = args
                 .get("limit")
                 .or_else(|| args.get("page_size"))
@@ -1363,7 +1588,8 @@ pub fn dispatch_command(
                     .unwrap_or("msg")
                     .to_string();
                 let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user");
-                let parts: Vec<Value> = if let Some(ps) = m.get("parts").and_then(|v| v.as_array()) {
+                let parts: Vec<Value> = if let Some(ps) = m.get("parts").and_then(|v| v.as_array())
+                {
                     ps.iter()
                         .enumerate()
                         .map(|(pi, p)| {
@@ -1458,7 +1684,11 @@ pub fn dispatch_command(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| json!({"revision": 1}));
-            let rev = meta.get("revision").and_then(|v| v.as_i64()).unwrap_or(1).max(1);
+            let rev = meta
+                .get("revision")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1)
+                .max(1);
             if let Some(exp) = args.get("expected_revision").and_then(|v| v.as_i64()) {
                 if exp != rev {
                     return Err((
@@ -1477,45 +1707,50 @@ pub fn dispatch_command(
                 .iter()
                 .find(|m| m.get("id").and_then(|v| v.as_str()) == Some(msg_id))
                 .ok_or(("not_found", format!("message '{msg_id}' not found")))?;
-            let full_text: String = if let Some(ps) = target_msg.get("parts").and_then(|v| v.as_array()) {
-                let p = ps
-                    .iter()
-                    .enumerate()
-                    .find(|(pi, p)| {
-                        let pid = p
-                            .get("id")
-                            .or_else(|| p.get("part_id"))
+            let full_text: String =
+                if let Some(ps) = target_msg.get("parts").and_then(|v| v.as_array()) {
+                    let p = ps
+                        .iter()
+                        .enumerate()
+                        .find(|(pi, p)| {
+                            let pid = p
+                                .get("id")
+                                .or_else(|| p.get("part_id"))
+                                .and_then(|v| v.as_str())
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| format!("{msg_id}:part-{pi}"));
+                            pid == part_id
+                        })
+                        .map(|(_, p)| p)
+                        .ok_or(("not_found", format!("part '{part_id}' not found")))?;
+                    if field == "content_json" {
+                        p.get("content_json")
+                            .or_else(|| p.get("contentJson"))
+                            .map(|v| {
+                                v.as_str()
+                                    .map(ToString::to_string)
+                                    .unwrap_or_else(|| v.to_string())
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        p.get("content_text")
+                            .or_else(|| p.get("contentText"))
+                            .or_else(|| p.get("text"))
                             .and_then(|v| v.as_str())
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| format!("{msg_id}:part-{pi}"));
-                        pid == part_id
-                    })
-                    .map(|(_, p)| p)
-                    .ok_or(("not_found", format!("part '{part_id}' not found")))?;
-                if field == "content_json" {
-                    p.get("content_json")
-                        .or_else(|| p.get("contentJson"))
-                        .map(|v| v.as_str().map(ToString::to_string).unwrap_or_else(|| v.to_string()))
-                        .unwrap_or_default()
+                            .unwrap_or("")
+                            .to_string()
+                    }
                 } else {
-                    p.get("content_text")
-                        .or_else(|| p.get("contentText"))
-                        .or_else(|| p.get("text"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string()
-                }
-            } else {
-                if field == "content_json" {
-                    String::new()
-                } else {
-                    target_msg
-                        .get("content")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string()
-                }
-            };
+                    if field == "content_json" {
+                        String::new()
+                    } else {
+                        target_msg
+                            .get("content")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string()
+                    }
+                };
             let total_bytes = full_text.len();
             let offset = args
                 .get("offset_bytes")
@@ -1695,7 +1930,11 @@ pub fn dispatch_command(
                         .or_else(|| r.get("name"))
                         .and_then(|v| v.as_str())
                         .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(if auto_id.is_empty() { "Automation Run" } else { auto_id });
+                        .unwrap_or(if auto_id.is_empty() {
+                            "Automation Run"
+                        } else {
+                            auto_id
+                        });
                     let summary = r
                         .get("summary")
                         .or_else(|| r.get("output"))
@@ -1707,10 +1946,13 @@ pub fn dispatch_command(
                         .get("status")
                         .and_then(|v| v.as_str())
                         .unwrap_or("completed");
-                    let needs_resp = r
-                        .get("needs_response")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(matches!(status, "waiting" | "needs_response" | "needs_user"));
+                    let needs_resp =
+                        r.get("needs_response")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(matches!(
+                                status,
+                                "waiting" | "needs_response" | "needs_user"
+                            ));
                     if needs_response_filter == Some(true) && !needs_resp {
                         continue;
                     }
@@ -2152,8 +2394,7 @@ pub fn dispatch_command(
                     }));
                 }
             }
-            let goal_id = goal_id_opt
-                .ok_or(("invalid_argument", "missing 'goal_id'".into()))?;
+            let goal_id = goal_id_opt.ok_or(("invalid_argument", "missing 'goal_id'".into()))?;
             let mut goal = suite
                 .get_record::<GoalRecord>("goal", goal_id)
                 .map_err(|e| ("storage_error", e.to_string()))?
@@ -2425,8 +2666,7 @@ pub fn dispatch_command(
                         .and_then(|v| v.as_str())
                         .filter(|s| !s.trim().is_empty())
                         .ok_or(("invalid_argument", "missing reasoning effort value".into()))?;
-                    if !declared_efforts.is_empty()
-                        && !declared_efforts.iter().any(|e| e == value)
+                    if !declared_efforts.is_empty() && !declared_efforts.iter().any(|e| e == value)
                     {
                         return Err((
                             "invalid_argument",
@@ -2692,14 +2932,14 @@ pub fn dispatch_command(
                 .map_err(|e| ("storage_error", e.to_string()))?
                 .ok_or(("not_found", format!("conversation '{id}' not found")))?;
             let meta_key = crate::web_api::session_meta_key(id);
-            let mut meta = store
-                .get_kv(&meta_key)
-                .ok()
-                .flatten()
-                .unwrap_or_else(
-                    || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
-                );
-            let cur_rev = meta.get("revision").and_then(|v| v.as_u64()).unwrap_or(1).max(1);
+            let mut meta = store.get_kv(&meta_key).ok().flatten().unwrap_or_else(
+                || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
+            );
+            let cur_rev = meta
+                .get("revision")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1)
+                .max(1);
             if let Some(exp) = args
                 .get("__envelope_expected_revision")
                 .or_else(|| input.get("expected_revision"))
@@ -2856,13 +3096,9 @@ pub fn dispatch_command(
             }
 
             let key = crate::web_api::session_meta_key(id);
-            let mut meta = store
-                .get_kv(&key)
-                .ok()
-                .flatten()
-                .unwrap_or_else(
-                    || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
-                );
+            let mut meta = store.get_kv(&key).ok().flatten().unwrap_or_else(
+                || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
+            );
             let current_cfg = meta
                 .get("configurationRevision")
                 .or_else(|| meta.get("configuration_revision"))
@@ -2969,7 +3205,9 @@ pub fn dispatch_command(
                             .and_then(|v| v.as_str())
                         {
                             settings_map.insert("modelSelectionID".into(), json!(mid));
-                            if let Some(params) = selection_obj.get("parameters").filter(|v| !v.is_null()) {
+                            if let Some(params) =
+                                selection_obj.get("parameters").filter(|v| !v.is_null())
+                            {
                                 let mut mo = settings_map
                                     .get("modelOverrides")
                                     .and_then(|v| v.as_object())
@@ -2978,14 +3216,17 @@ pub fn dispatch_command(
                                 mo.insert(mid.to_string(), params.clone());
                                 settings_map.insert("modelOverrides".into(), Value::Object(mo));
                             }
-                            if let Some(pres) = selection_obj.get("presentation").filter(|v| !v.is_null()) {
+                            if let Some(pres) =
+                                selection_obj.get("presentation").filter(|v| !v.is_null())
+                            {
                                 let mut cmp = settings_map
                                     .get("clientModelPresentation")
                                     .and_then(|v| v.as_object())
                                     .cloned()
                                     .unwrap_or_default();
                                 cmp.insert(mid.to_string(), pres.clone());
-                                settings_map.insert("clientModelPresentation".into(), Value::Object(cmp));
+                                settings_map
+                                    .insert("clientModelPresentation".into(), Value::Object(cmp));
                             }
                         }
                     }
@@ -2997,7 +3238,9 @@ pub fn dispatch_command(
                         {
                             settings_map.insert("executionHostRawValue".into(), json!(host));
                         }
-                        if let Some(params) = selection_obj.get("parameters").filter(|v| !v.is_null()) {
+                        if let Some(params) =
+                            selection_obj.get("parameters").filter(|v| !v.is_null())
+                        {
                             settings_map.insert("clientHostParameters".into(), params.clone());
                         }
                     }
@@ -3005,9 +3248,8 @@ pub fn dispatch_command(
                         settings_map.remove("modelSelectionID");
                     }
                     Some("location") => {
-                        if let Some(host) = selection_obj
-                            .get("execution_host")
-                            .and_then(|v| v.as_str())
+                        if let Some(host) =
+                            selection_obj.get("execution_host").and_then(|v| v.as_str())
                         {
                             settings_map.insert("executionHostRawValue".into(), json!(host));
                         }
@@ -3075,9 +3317,8 @@ pub fn dispatch_command(
                 }
                 None => {}
             }
-            let merged_settings_str =
-                serde_json::to_string(&Value::Object(settings_map.clone()))
-                    .unwrap_or_else(|_| "{}".into());
+            let merged_settings_str = serde_json::to_string(&Value::Object(settings_map.clone()))
+                .unwrap_or_else(|_| "{}".into());
             let _ = store.set_kv(&format!("conv_settings:{id}"), &json!(merged_settings_str));
 
             sess.updated_at_ms = now_ms();
@@ -3212,6 +3453,10 @@ pub fn dispatch_command(
                 "ok": true
             }))
         }
+        "get_conversation_system_sources" => conversation_access::system_sources(store, args),
+        "get_conversation_access" | "set_conversation_access" => {
+            conversation_access::command(store, args, cmd_type == "set_conversation_access")
+        }
         "set_conversation_permission" => {
             let input = args.get("input").unwrap_or(args);
             let id = input
@@ -3231,8 +3476,8 @@ pub fn dispatch_command(
                 .or_else(|| args.get("permission_profile"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'permission_profile'".into()))?;
-            let parsed = PermissionProfile::parse_strict(raw_mode)
-                .map_err(|e| ("invalid_argument", e))?;
+            let parsed =
+                PermissionProfile::parse_strict(raw_mode).map_err(|e| ("invalid_argument", e))?;
             let canonical_mode = parsed.as_canonical_str();
             let Some(sess) = store
                 .get_session(id)
@@ -3244,13 +3489,9 @@ pub fn dispatch_command(
                 }));
             };
             let meta_key = crate::web_api::session_meta_key(id);
-            let mut meta = store
-                .get_kv(&meta_key)
-                .ok()
-                .flatten()
-                .unwrap_or_else(
-                    || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
-                );
+            let mut meta = store.get_kv(&meta_key).ok().flatten().unwrap_or_else(
+                || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
+            );
             let cur_cfg = meta
                 .get("configurationRevision")
                 .or_else(|| meta.get("configuration_revision"))
@@ -3286,9 +3527,8 @@ pub fn dispatch_command(
                 .unwrap_or_default();
             settings_map.insert("permissionProfile".into(), json!(canonical_mode));
             settings_map.insert("permissionModeRawValue".into(), json!(canonical_mode));
-            let merged_settings_str =
-                serde_json::to_string(&Value::Object(settings_map.clone()))
-                    .unwrap_or_else(|_| "{}".into());
+            let merged_settings_str = serde_json::to_string(&Value::Object(settings_map.clone()))
+                .unwrap_or_else(|_| "{}".into());
             let _ = store.set_kv(&format!("conv_settings:{id}"), &json!(merged_settings_str));
 
             let mut conv_json = crate::web_api::session_to_conversation_json(store, &sess);
@@ -3371,9 +3611,7 @@ pub fn dispatch_command(
             store
                 .branch_session(id, &sess, up_to_seq.map(HistoryBoundary::Sequence))
                 .map_err(|e| ("storage_error", e.to_string()))?;
-            Ok(
-                json!({"conversation": crate::web_api::session_to_conversation_json(store, &sess)}),
-            )
+            Ok(json!({"conversation": crate::web_api::session_to_conversation_json(store, &sess)}))
         }
         "workspace_review" => {
             let id = args
@@ -3393,7 +3631,9 @@ pub fn dispatch_command(
                 .map(|s| PathBuf::from(s.workspace_root))
                 .filter(|p| p.is_dir())
                 .unwrap_or_else(|| suite.workspace_root.clone());
-            Ok(crate::web_api::build_workspace_review(&host_id, id, &ws_root))
+            Ok(crate::web_api::build_workspace_review(
+                &host_id, id, &ws_root,
+            ))
         }
         "render_ui_surface" => {
             let conv_id = args
@@ -3438,9 +3678,10 @@ pub fn dispatch_command(
                     .unwrap_or_else(|| format!("ui-{}", now_ms())),
                 part_id: format!("part-{surface_id}"),
             };
-            let snap =
-                upsert_ui_surface(store, owner, surface_id, summary, root_id, nodes, data_model)
-                    .map_err(|e| ("ui_surface_error", e))?;
+            let snap = upsert_ui_surface(
+                store, owner, surface_id, summary, root_id, nodes, data_model,
+            )
+            .map_err(|e| ("ui_surface_error", e))?;
             Ok(serde_json::to_value(snap).unwrap_or(json!({})))
         }
         "list_ui_surfaces" => {
@@ -3452,10 +3693,9 @@ pub fn dispatch_command(
             Ok(serde_json::to_value(surfaces).unwrap_or_else(|_| json!([])))
         }
         "read_ui_surface_revision" => {
-            let identity: UiSurfaceIdentity = serde_json::from_value(
-                args.get("identity").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(|e| ("invalid_argument", format!("invalid identity: {e}")))?;
+            let identity: UiSurfaceIdentity =
+                serde_json::from_value(args.get("identity").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| ("invalid_argument", format!("invalid identity: {e}")))?;
             let revision = args
                 .get("revision")
                 .and_then(|v| v.as_u64())
@@ -3466,10 +3706,9 @@ pub fn dispatch_command(
             Ok(serde_json::to_value(snap).unwrap_or(Value::Null))
         }
         "read_ui_surface_changes" => {
-            let identity: UiSurfaceIdentity = serde_json::from_value(
-                args.get("identity").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(|e| ("invalid_argument", format!("invalid identity: {e}")))?;
+            let identity: UiSurfaceIdentity =
+                serde_json::from_value(args.get("identity").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| ("invalid_argument", format!("invalid identity: {e}")))?;
             let base_revision = args.get("base_revision").and_then(|v| v.as_u64());
             read_ui_surface_changes(store, &identity, base_revision)
                 .map_err(|e| ("ui_surface_error", e))
@@ -3478,8 +3717,7 @@ pub fn dispatch_command(
             let raw_input = args.get("input").unwrap_or(args).clone();
             let input: UiDraftPreviewInput = serde_json::from_value(raw_input)
                 .map_err(|e| ("invalid_argument", format!("invalid preview input: {e}")))?;
-            let preview =
-                preview_ui_surface(store, &input).map_err(|e| ("ui_preview_error", e))?;
+            let preview = preview_ui_surface(store, &input).map_err(|e| ("ui_preview_error", e))?;
             Ok(serde_json::to_value(preview).unwrap_or(json!({})))
         }
         "submit_ui_interaction" => {
@@ -3668,10 +3906,7 @@ pub fn dispatch_command(
         }
         "list_pending_automation_executions" => {
             let after = args.get("after_occurrence_id").and_then(|v| v.as_str());
-            let limit = args
-                .get("limit")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(200) as usize;
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
             let runs: Vec<Value> = suite
                 .list_records("automation_run")
                 .map_err(|e| ("storage_error", e.to_string()))?;
@@ -3683,7 +3918,11 @@ pub fn dispatch_command(
                         "queued" | "pending" | "running"
                     )
                 })
-                .filter_map(|r| r.get("id").and_then(|v| v.as_str()).map(ToString::to_string))
+                .filter_map(|r| {
+                    r.get("id")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                })
                 .collect();
             ids.sort();
             if let Some(after_id) = after {
@@ -3719,10 +3958,8 @@ pub fn dispatch_command(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| json!({}));
-            if let Some(existing_receipt) = obs_state
-                .get("receipt")
-                .cloned()
-                .filter(|v| !v.is_null())
+            if let Some(existing_receipt) =
+                obs_state.get("receipt").cloned().filter(|v| !v.is_null())
             {
                 return Ok(existing_receipt);
             }
@@ -3731,7 +3968,8 @@ pub fn dispatch_command(
             let Some(binding) = obs_state.get("binding").cloned().filter(|v| v.is_object()) else {
                 return Ok(Value::Null);
             };
-            let Some(terminal) = obs_state.get("terminal").cloned().filter(|v| v.is_object()) else {
+            let Some(terminal) = obs_state.get("terminal").cloned().filter(|v| v.is_object())
+            else {
                 return Ok(Value::Null);
             };
             let receipt = json!({
@@ -3927,11 +4165,7 @@ pub fn dispatch_command(
 
             if frequency.is_some() || once_at_ms.is_some() {
                 let computed = compute_scheduled_automation_occurrences(
-                    def_id,
-                    input,
-                    after_ms,
-                    through_ms,
-                    limit,
+                    def_id, input, after_ms, through_ms, limit,
                 );
                 let mut seen_ts: HashSet<i64> = occurrences
                     .iter()
@@ -3972,10 +4206,7 @@ pub fn dispatch_command(
                 .get("session_id")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let req_effect_id = request
-                .get("effect_id")
-                .cloned()
-                .unwrap_or(Value::Null);
+            let req_effect_id = request.get("effect_id").cloned().unwrap_or(Value::Null);
             let req_effect_str = req_effect_id.as_str().unwrap_or("");
             let cap_id = payload
                 .get("capability_id")
@@ -4004,7 +4235,11 @@ pub fn dispatch_command(
                             .get_kv(&format!("active_run:{req_session_id}"))
                             .ok()
                             .flatten()
-                            .and_then(|v| v.get("run_id").and_then(|r| r.as_str()).map(ToString::to_string))
+                            .and_then(|v| {
+                                v.get("run_id")
+                                    .and_then(|r| r.as_str())
+                                    .map(ToString::to_string)
+                            })
                     } else {
                         None
                     }
@@ -4024,7 +4259,9 @@ pub fn dispatch_command(
             let core_session_id = if !req_session_id.is_empty() {
                 req_session_id
             } else {
-                run.get("session_id").and_then(|v| v.as_str()).unwrap_or(conv_id)
+                run.get("session_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(conv_id)
             };
             let capability = run
                 .pointer("/core_config/host_catalog/capabilities")
@@ -4142,13 +4379,9 @@ pub fn dispatch_command(
                 sess.title = title.to_string();
             }
             let sess_meta_key = crate::web_api::session_meta_key(id);
-            let mut smeta = store
-                .get_kv(&sess_meta_key)
-                .ok()
-                .flatten()
-                .unwrap_or_else(
-                    || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
-                );
+            let mut smeta = store.get_kv(&sess_meta_key).ok().flatten().unwrap_or_else(
+                || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
+            );
             if let Some(pinned) = patch_obj
                 .get("is_pinned")
                 .or_else(|| patch_obj.get("isPinned"))
@@ -4499,10 +4732,7 @@ pub fn dispatch_command(
                         .or_else(|| g.get("action"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("allow");
-                    let source = g
-                        .get("source")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("grant");
+                    let source = g.get("source").and_then(|v| v.as_str()).unwrap_or("grant");
                     Some(json!({
                         "capability_pattern": cap,
                         "resource_pattern": res,
@@ -4562,9 +4792,18 @@ pub fn dispatch_command(
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if let (Some(run), Some(assistant)) = (args["expected_run_id"].as_str(), args["assistant_message_id"].as_str()) {
-                if let Some(inspection) = run_journal::interrupted_model_inspection(store, conv_id, run)? {
-                    return Ok(if inspection["assistant_message_id"] == assistant { inspection } else { Value::Null });
+            if let (Some(run), Some(assistant)) = (
+                args["expected_run_id"].as_str(),
+                args["assistant_message_id"].as_str(),
+            ) {
+                if let Some(inspection) =
+                    run_journal::interrupted_model_inspection(store, conv_id, run)?
+                {
+                    return Ok(if inspection["assistant_message_id"] == assistant {
+                        inspection
+                    } else {
+                        Value::Null
+                    });
                 }
             }
             let mut items = store
@@ -4749,15 +4988,14 @@ pub fn dispatch_command(
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    let role = ev
-                        .payload
-                        .get("role")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(match ev.kind.as_str() {
-                            "user_message" => "user",
-                            "tool_result" => "tool",
-                            _ => "assistant",
-                        });
+                    let role =
+                        ev.payload.get("role").and_then(|v| v.as_str()).unwrap_or(
+                            match ev.kind.as_str() {
+                                "user_message" => "user",
+                                "tool_result" => "tool",
+                                _ => "assistant",
+                            },
+                        );
                     let resolved_id = ev
                         .payload
                         .get("id")
@@ -4827,15 +5065,13 @@ pub fn dispatch_command(
                 if text.is_empty() {
                     return None;
                 }
-                let role = ev
-                    .payload
-                    .get("role")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(match ev.kind.as_str() {
+                let role = ev.payload.get("role").and_then(|v| v.as_str()).unwrap_or(
+                    match ev.kind.as_str() {
                         "user_message" => "user",
                         "tool_result" => "tool",
                         _ => "assistant",
-                    });
+                    },
+                );
                 Some(format!("[{role}]\n{text}"))
             };
 
@@ -5139,7 +5375,13 @@ pub fn dispatch_command(
                     &format!("prepared_in_place_resend:{conv_id}"),
                     prepared,
                 )
-                .map_err(|e| if e.is_missing_row() { ("not_found", "edited message no longer exists".into()) } else { ("storage_error", e.to_string()) })
+                .map_err(|e| {
+                    if e.is_missing_row() {
+                        ("not_found", "edited message no longer exists".into())
+                    } else {
+                        ("storage_error", e.to_string())
+                    }
+                })
         }
         "prepare_edited_resend" => {
             let input = args.get("input").unwrap_or(args);
@@ -5315,7 +5557,10 @@ pub fn dispatch_command(
             if op_id.is_some() {
                 return Ok(Value::Null);
             }
-            Err(("invalid_argument", "missing conversation_id or operation_id".into()))
+            Err((
+                "invalid_argument",
+                "missing conversation_id or operation_id".into(),
+            ))
         }
         "load_conversation_source_owner" => {
             let _conv_id = args
@@ -5389,7 +5634,10 @@ pub fn dispatch_command(
             let conv_id = identity
                 .get("conversation_id")
                 .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing identity.conversation_id".into()))?;
+                .ok_or((
+                    "invalid_argument",
+                    "missing identity.conversation_id".into(),
+                ))?;
             let sub_id = identity
                 .get("submission_id")
                 .and_then(|v| v.as_str())
@@ -5399,7 +5647,10 @@ pub fn dispatch_command(
                 .set_kv(&format!("remote_sub_req:{conv_id}:{sub_id}"), &request)
                 .map_err(|e| ("storage_error", e.to_string()))?;
             store
-                .set_kv(&format!("remote_sub_req_digest:{conv_id}:{digest}"), &request)
+                .set_kv(
+                    &format!("remote_sub_req_digest:{conv_id}:{digest}"),
+                    &request,
+                )
                 .map_err(|e| ("storage_error", e.to_string()))?;
             let intent = json!({
                 "identity": identity,
@@ -5461,7 +5712,8 @@ pub fn dispatch_command(
                 .or_else(|| args.get("request_digest"))
                 .and_then(|v| v.as_str());
             if let Some(d) = digest {
-                if let Ok(Some(req)) = store.get_kv(&format!("remote_sub_req_digest:{conv_id}:{d}")) {
+                if let Ok(Some(req)) = store.get_kv(&format!("remote_sub_req_digest:{conv_id}:{d}"))
+                {
                     return Ok(req);
                 }
             }
@@ -5484,7 +5736,10 @@ pub fn dispatch_command(
             let conv_id = identity
                 .get("conversation_id")
                 .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing receipt.identity.conversation_id".into()))?;
+                .ok_or((
+                    "invalid_argument",
+                    "missing receipt.identity.conversation_id".into(),
+                ))?;
             let sub_id = identity
                 .get("submission_id")
                 .and_then(|v| v.as_str())
@@ -5493,7 +5748,10 @@ pub fn dispatch_command(
                 .get("phase")
                 .and_then(|v| v.as_str())
                 .unwrap_or("accepted");
-            let digest = receipt.get("request_digest").cloned().unwrap_or(Value::Null);
+            let digest = receipt
+                .get("request_digest")
+                .cloned()
+                .unwrap_or(Value::Null);
             let intent = json!({
                 "identity": identity,
                 "request_digest": digest,
@@ -5517,7 +5775,10 @@ pub fn dispatch_command(
             let conv_id = identity
                 .get("conversation_id")
                 .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing identity.conversation_id".into()))?;
+                .ok_or((
+                    "invalid_argument",
+                    "missing identity.conversation_id".into(),
+                ))?;
             let intent = json!({
                 "identity": identity,
                 "request_digest": Value::Null,
@@ -6004,7 +6265,11 @@ pub fn dispatch_command(
                     .get_sync_cursor(peer_id)
                     .ok()
                     .flatten()
-                    .map(|s| s.parse::<i64>().map(|n| json!(n)).unwrap_or_else(|_| json!(s)))
+                    .map(|s| {
+                        s.parse::<i64>()
+                            .map(|n| json!(n))
+                            .unwrap_or_else(|_| json!(s))
+                    })
                     .unwrap_or_else(|| json!(0))
             };
 
@@ -6046,9 +6311,7 @@ pub fn dispatch_command(
         "execute_task_cancellation_for_effect" => {
             dispatch_execute_task_cancellation_for_effect(store, suite, args)
         }
-        "inspect_cancellation_process_owners" => {
-            dispatch_inspect_cancellation_process_owners(args)
-        }
+        "inspect_cancellation_process_owners" => dispatch_inspect_cancellation_process_owners(args),
         "validate_cancellation_process_observations" => {
             dispatch_validate_cancellation_process_observations(args)
         }
@@ -6079,37 +6342,35 @@ pub fn dispatch_command(
             }
             Ok(Value::Null)
         }
-        "read_expert_exchange_capability" => {
-            Ok(json!({
-                "supported": true,
-                "version": 1,
-                "tool": {
-                    "type": "function",
-                    "function": {
-                        "name": "delegate_expert",
-                        "description": "Delegate a focused task to a joined expert in the current room.",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "expert_id": {"type": "string"},
-                                "task": {"type": "string"}
-                            },
-                            "required": ["expert_id", "task"]
-                        }
+        "read_expert_exchange_capability" => Ok(json!({
+            "supported": true,
+            "version": 1,
+            "tool": {
+                "type": "function",
+                "function": {
+                    "name": "delegate_expert",
+                    "description": "Delegate a focused task to a joined expert in the current room.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "expert_id": {"type": "string"},
+                            "task": {"type": "string"}
+                        },
+                        "required": ["expert_id", "task"]
                     }
-                },
-                "delegation_tool": {
-                    "name": "delegate_to_expert",
-                    "enabled": true,
-                    "main_only": true
-                },
-                "features": {
-                    "main_agent_delegation": true,
-                    "inline_expert_mentions": true,
-                    "rejoin": true
                 }
-            }))
-        }
+            },
+            "delegation_tool": {
+                "name": "delegate_to_expert",
+                "enabled": true,
+                "main_only": true
+            },
+            "features": {
+                "main_agent_delegation": true,
+                "inline_expert_mentions": true,
+                "rejoin": true
+            }
+        })),
         "load_child_instructions" => {
             let conv_id = args
                 .get("conversation_id")
@@ -6193,13 +6454,13 @@ pub fn dispatch_command(
         }
         "claim_committed_host_requests" => dispatch_claim_committed_host_requests(store, args),
         "load_committed_host_requests" => dispatch_load_committed_host_requests(store, args),
-        "reduce_and_accept_host_response" => {
-            dispatch_reduce_and_accept_host_response(store, args)
-        }
+        "reduce_and_accept_host_response" => dispatch_reduce_and_accept_host_response(store, args),
         "reduce_and_commit_active_submission" => {
             dispatch_reduce_and_commit_active_submission(store, args)
         }
-        "local_run_message_admission_head" => dispatch_local_run_message_admission_head(store, args),
+        "local_run_message_admission_head" => {
+            dispatch_local_run_message_admission_head(store, args)
+        }
         "read_run_message_admissions" => dispatch_read_run_message_admissions(store, args),
         "run_message_admission_reception_state" => {
             dispatch_run_message_admission_reception_state(store, args)
@@ -6219,7 +6480,9 @@ pub fn dispatch_command(
             dispatch_assistant_journal_reception_state(store, args)
         }
         "next_assistant_journal_content" => dispatch_next_assistant_journal_content(store, args),
-        "receive_assistant_journal_record" => dispatch_receive_assistant_journal_record(store, args),
+        "receive_assistant_journal_record" => {
+            dispatch_receive_assistant_journal_record(store, args)
+        }
         "local_assistant_run_terminal_seal" => {
             dispatch_local_assistant_run_terminal_seal(store, args)
         }
@@ -6263,9 +6526,11 @@ pub fn dispatch_command(
                     obj.entry("session_id".to_string())
                         .or_insert_with(|| json!(conv_id));
                 }
-                obj.entry("active".to_string()).or_insert_with(|| json!(true));
+                obj.entry("active".to_string())
+                    .or_insert_with(|| json!(true));
                 obj.insert("updated_at_ms".into(), json!(ts));
-                obj.entry("created_at_ms".to_string()).or_insert_with(|| json!(ts));
+                obj.entry("created_at_ms".to_string())
+                    .or_insert_with(|| json!(ts));
             }
             let key = format!("conv_grants:{conv_id}");
             let mut grants = store
@@ -6336,7 +6601,10 @@ pub fn dispatch_command(
                 .set_kv(&key, &Value::Array(grants.clone()))
                 .map_err(|e| ("storage_error", e.to_string()))?;
             if let Some(gid) = grant_id {
-                if store.delete_module_record("permission_grant", gid).unwrap_or(false) {
+                if store
+                    .delete_module_record("permission_grant", gid)
+                    .unwrap_or(false)
+                {
                     revoked = true;
                 }
             }
@@ -6416,10 +6684,7 @@ pub fn dispatch_command(
                 .unwrap_or_default();
             let mut imported_count = 0usize;
             for entry in entries {
-                let role = entry
-                    .get("role")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("user");
+                let role = entry.get("role").and_then(|v| v.as_str()).unwrap_or("user");
                 let mut content = entry
                     .get("content")
                     .or_else(|| entry.get("text"))
@@ -6468,15 +6733,10 @@ pub fn dispatch_command(
                 imported_count += 1;
             }
             let sess_meta_key = crate::web_api::session_meta_key(&conv_id);
-            let mut smeta = store
-                .get_kv(&sess_meta_key)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| json!({"isPinned": false, "revision": 1, "configurationRevision": 1}));
-            let next_rev = smeta
-                .get("revision")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(1)
+            let mut smeta = store.get_kv(&sess_meta_key).ok().flatten().unwrap_or_else(
+                || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
+            );
+            let next_rev = smeta.get("revision").and_then(|v| v.as_i64()).unwrap_or(1)
                 + if imported_count > 0 { 1 } else { 0 };
             smeta["revision"] = json!(next_rev);
             let _ = store.set_kv(&sess_meta_key, &smeta);
@@ -6509,10 +6769,10 @@ pub fn dispatch_command(
             }
             let mut min_known_cap: Option<u64> = None;
             for entry in routes {
-                let route = entry
-                    .get("route")
-                    .and_then(|v| v.as_object())
-                    .ok_or(("invalid_argument", "route entry missing 'route' object".into()))?;
+                let route = entry.get("route").and_then(|v| v.as_object()).ok_or((
+                    "invalid_argument",
+                    "route entry missing 'route' object".into(),
+                ))?;
                 if let Some(max_out_val) = entry.get("max_output_tokens").filter(|v| !v.is_null()) {
                     let cap = max_out_val.as_u64().ok_or((
                         "invalid_argument",
@@ -6535,10 +6795,7 @@ pub fn dispatch_command(
                     .ok_or(("invalid_argument", "route missing 'kind'".into()))?;
                 match kind {
                     "http" => {
-                        let proto = route
-                            .get("protocol")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
+                        let proto = route.get("protocol").and_then(|v| v.as_str()).unwrap_or("");
                         if !matches!(
                             proto,
                             "chat_completions"
@@ -6664,7 +6921,10 @@ pub fn dispatch_command(
                 .or_else(|| args.get("conversation_id"))
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing receipt_id/task_id/conversation_id".into()))?;
+                .ok_or((
+                    "invalid_argument",
+                    "missing receipt_id/task_id/conversation_id".into(),
+                ))?;
             let found = store
                 .get_kv(&format!("task_guidance_receipt:{key_id}"))
                 .map_err(|e| ("storage_error", e.to_string()))?;
@@ -6885,7 +7145,9 @@ pub fn dispatch_command(
                 .flatten()
                 .and_then(|v| v.as_u64())
                 .unwrap_or(1);
-            if let Some(exp_rev) = input.get("expected_directory_revision").and_then(|v| v.as_u64())
+            if let Some(exp_rev) = input
+                .get("expected_directory_revision")
+                .and_then(|v| v.as_u64())
             {
                 if exp_rev != cur_rev {
                     return Err((
@@ -6947,7 +7209,9 @@ pub fn dispatch_command(
                 .flatten()
                 .and_then(|v| v.as_u64())
                 .unwrap_or(1);
-            if let Some(exp_rev) = input.get("expected_directory_revision").and_then(|v| v.as_u64())
+            if let Some(exp_rev) = input
+                .get("expected_directory_revision")
+                .and_then(|v| v.as_u64())
             {
                 if exp_rev != cur_rev {
                     return Err((
@@ -7033,7 +7297,8 @@ pub fn dispatch_command(
                                     .as_str()
                                     .map(ToString::to_string)
                                     .unwrap_or_else(|| settings.to_string());
-                                let _ = store.set_kv(&format!("conv_settings:{conv_id}"), &json!(s));
+                                let _ =
+                                    store.set_kv(&format!("conv_settings:{conv_id}"), &json!(s));
                             }
                             conversation_count += 1;
                         }
@@ -7046,8 +7311,10 @@ pub fn dispatch_command(
                             .unwrap_or("")
                             .to_string();
                         if let Some(msg) = entry.get("message") {
-                            let mut upload_map: std::collections::HashMap<(String, String), String> =
-                                std::collections::HashMap::new();
+                            let mut upload_map: std::collections::HashMap<
+                                (String, String),
+                                String,
+                            > = std::collections::HashMap::new();
                             if let Some(uploads) = entry.get("uploads").and_then(|v| v.as_array()) {
                                 for up in uploads {
                                     let uid = up
@@ -7123,10 +7390,8 @@ pub fn dispatch_command(
                                             obj.insert("content_json".into(), json!(j));
                                         }
                                     }
-                                    let kind = p
-                                        .get("kind")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("text");
+                                    let kind =
+                                        p.get("kind").and_then(|v| v.as_str()).unwrap_or("text");
                                     if kind == "text" && !resolved_text.is_empty() {
                                         text_segments.push(resolved_text);
                                     }
@@ -7134,10 +7399,8 @@ pub fn dispatch_command(
                                 }
                             }
                             if !conv_id.is_empty() {
-                                let role = msg
-                                    .get("role")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("user");
+                                let role =
+                                    msg.get("role").and_then(|v| v.as_str()).unwrap_or("user");
                                 let event_kind = match role {
                                     "user" => "user_message",
                                     "system" => "system_message",
@@ -7160,7 +7423,11 @@ pub fn dispatch_command(
                                     "created_at_ms": msg.get("created_at_ms").or_else(|| msg.get("createdAtMs")).cloned().unwrap_or_else(|| json!(now_ms())),
                                     "completed_at_ms": msg.get("completed_at_ms").or_else(|| msg.get("completedAtMs")).cloned().unwrap_or(Value::Null)
                                 });
-                                if let Some(run_id) = msg.get("run_id").or_else(|| msg.get("runID")).filter(|v| !v.is_null()) {
+                                if let Some(run_id) = msg
+                                    .get("run_id")
+                                    .or_else(|| msg.get("runID"))
+                                    .filter(|v| !v.is_null())
+                                {
                                     payload["run_id"] = run_id.clone();
                                 }
                                 let _ = store.append_event(&conv_id, event_kind, payload, 50_000);
@@ -7194,10 +7461,8 @@ pub fn dispatch_command(
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("");
                             if !cid.is_empty() && !mid.is_empty() && !pid.is_empty() {
-                                let _ = store.set_kv(
-                                    &format!("part_derivation:{cid}:{mid}:{pid}"),
-                                    record,
-                                );
+                                let _ = store
+                                    .set_kv(&format!("part_derivation:{cid}:{mid}:{pid}"), record);
                             }
                         }
                     }
@@ -7323,10 +7588,7 @@ pub fn dispatch_command(
                         ));
                     }
                 }
-                let entry = input
-                    .get("entry")
-                    .cloned()
-                    .unwrap_or_else(|| input.clone());
+                let entry = input.get("entry").cloned().unwrap_or_else(|| input.clone());
                 let mut entries = rec
                     .get("entries")
                     .and_then(|v| v.as_array())
@@ -7470,10 +7732,16 @@ pub fn dispatch_command(
             let mut upload = store
                 .get_kv(&format!("content_upload:{upload_id}"))
                 .map_err(|e| ("storage_error", e.to_string()))?
-                .ok_or(("not_found", format!("content upload '{upload_id}' not found")))?;
+                .ok_or((
+                    "not_found",
+                    format!("content upload '{upload_id}' not found"),
+                ))?;
             if let Some(req_owner) = input.get("owner") {
                 if upload.get("owner") != Some(req_owner) {
-                    return Err(("conflict", format!("content upload '{upload_id}' owner mismatch")));
+                    return Err((
+                        "conflict",
+                        format!("content upload '{upload_id}' owner mismatch"),
+                    ));
                 }
             }
             let state = upload
@@ -7482,7 +7750,10 @@ pub fn dispatch_command(
                 .unwrap_or("receiving")
                 .to_string();
             if state == "sealed" || upload.get("sealed").and_then(|v| v.as_bool()) == Some(true) {
-                return Err(("invalid_state", format!("content upload '{upload_id}' is already sealed")));
+                return Err((
+                    "invalid_state",
+                    format!("content upload '{upload_id}' is already sealed"),
+                ));
             }
             let expected_bytes = upload
                 .get("expected_utf8_bytes")
@@ -7516,7 +7787,8 @@ pub fn dispatch_command(
                     }
                 } else {
                     let overlap = committed_now - offset_bytes;
-                    if content.as_bytes()[offset_bytes..committed_now] != text.as_bytes()[..overlap] {
+                    if content.as_bytes()[offset_bytes..committed_now] != text.as_bytes()[..overlap]
+                    {
                         return Err((
                             "conflict",
                             format!("overlapping chunk at offset {offset_bytes} differs from committed bytes"),
@@ -7566,10 +7838,16 @@ pub fn dispatch_command(
             let mut upload = store
                 .get_kv(&format!("content_upload:{upload_id}"))
                 .map_err(|e| ("storage_error", e.to_string()))?
-                .ok_or(("not_found", format!("content upload '{upload_id}' not found")))?;
+                .ok_or((
+                    "not_found",
+                    format!("content upload '{upload_id}' not found"),
+                ))?;
             if let Some(req_owner) = input.get("owner") {
                 if upload.get("owner") != Some(req_owner) {
-                    return Err(("conflict", format!("content upload '{upload_id}' owner mismatch")));
+                    return Err((
+                        "conflict",
+                        format!("content upload '{upload_id}' owner mismatch"),
+                    ));
                 }
             }
             let expected_bytes = upload
@@ -7617,10 +7895,16 @@ pub fn dispatch_command(
             let u = store
                 .get_kv(&format!("content_upload:{upload_id}"))
                 .map_err(|e| ("storage_error", e.to_string()))?
-                .ok_or(("not_found", format!("content upload '{upload_id}' not found")))?;
+                .ok_or((
+                    "not_found",
+                    format!("content upload '{upload_id}' not found"),
+                ))?;
             if let Some(req_owner) = input.get("owner") {
                 if u.get("owner") != Some(req_owner) {
-                    return Err(("conflict", format!("content upload '{upload_id}' owner mismatch")));
+                    return Err((
+                        "conflict",
+                        format!("content upload '{upload_id}' owner mismatch"),
+                    ));
                 }
             }
             Ok(json!({
@@ -7643,10 +7927,16 @@ pub fn dispatch_command(
             let u = store
                 .get_kv(&format!("content_upload:{upload_id}"))
                 .map_err(|e| ("storage_error", e.to_string()))?
-                .ok_or(("not_found", format!("content upload '{upload_id}' not found")))?;
+                .ok_or((
+                    "not_found",
+                    format!("content upload '{upload_id}' not found"),
+                ))?;
             if let Some(req_owner) = input.get("owner") {
                 if u.get("owner") != Some(req_owner) {
-                    return Err(("conflict", format!("content upload '{upload_id}' owner mismatch")));
+                    return Err((
+                        "conflict",
+                        format!("content upload '{upload_id}' owner mismatch"),
+                    ));
                 }
             }
             let content = u.get("content").and_then(|v| v.as_str()).unwrap_or("");
@@ -7712,7 +8002,9 @@ pub fn dispatch_command(
                     let found = suite
                         .get_record::<Value>("runtime_task", id)
                         .map_err(|e| ("storage_error", e.to_string()))?;
-                    Ok(json!({"task_id": id, "found": found.is_some(), "task": found.unwrap_or(Value::Null)}))
+                    Ok(
+                        json!({"task_id": id, "found": found.is_some(), "task": found.unwrap_or(Value::Null)}),
+                    )
                 }
                 "create" | "upsert" | "start" | "update" | "heartbeat" | "complete" | "cancel" => {
                     let id = input
@@ -7726,7 +8018,9 @@ pub fn dispatch_command(
                         .get_record::<Value>("runtime_task", &id)
                         .ok()
                         .flatten()
-                        .unwrap_or_else(|| json!({"id": id, "task_id": id, "created_at_ms": now_ms()}));
+                        .unwrap_or_else(
+                            || json!({"id": id, "task_id": id, "created_at_ms": now_ms()}),
+                        );
                     if let (Some(dst), Some(src)) = (rec.as_object_mut(), input.as_object()) {
                         for (k, v) in src {
                             if !matches!(k.as_str(), "type" | "action" | "operation" | "command") {
@@ -7805,7 +8099,10 @@ pub fn dispatch_command(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let page_count = input.get("page_count").and_then(|v| v.as_u64()).unwrap_or(1);
+            let page_count = input
+                .get("page_count")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1);
             let digest = input
                 .get("sha256")
                 .and_then(|v| v.as_str())
@@ -7862,7 +8159,10 @@ pub fn dispatch_command(
                 .ok_or(("invalid_argument", "missing 'resource_id'".into()))?;
             let found = if let Some(cid) = conv_id {
                 store
-                    .get_module_record::<Value>("conversation_resource", &format!("{cid}:{resource_id}"))
+                    .get_module_record::<Value>(
+                        "conversation_resource",
+                        &format!("{cid}:{resource_id}"),
+                    )
                     .map_err(|e| ("storage_error", e.to_string()))?
             } else {
                 store
@@ -7882,7 +8182,10 @@ pub fn dispatch_command(
                     "resource_id": resource_id,
                     "resource": rec
                 })),
-                None => Err(("not_found", format!("conversation resource '{resource_id}' not found"))),
+                None => Err((
+                    "not_found",
+                    format!("conversation resource '{resource_id}' not found"),
+                )),
             }
         }
         "list_conversation_resources" => {
@@ -8082,7 +8385,10 @@ pub fn dispatch_command(
                 "remote_tool_plan": Value::Null
             });
             store
-                .set_kv(&format!("exact_run_invocation:{conv_id}:{run_id}"), &exact_invocation)
+                .set_kv(
+                    &format!("exact_run_invocation:{conv_id}:{run_id}"),
+                    &exact_invocation,
+                )
                 .map_err(|e| ("storage_error", e.to_string()))?;
             register_active_run(
                 store,
@@ -8144,13 +8450,20 @@ pub fn dispatch_command(
                 .or_else(|| args.get("expected_invocation_config_digest"))
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
-                .ok_or(("invalid_argument", "missing 'expected_invocation_config_digest'".into()))?;
+                .ok_or((
+                    "invalid_argument",
+                    "missing 'expected_invocation_config_digest'".into(),
+                ))?;
             let inv = store
                 .get_kv(&format!("exact_run_invocation:{conv_id}:{expected_run_id}"))
                 .map_err(|e| ("storage_error", e.to_string()))?
-                .ok_or(("not_found", format!("exact run invocation '{expected_run_id}' not found")))?;
+                .ok_or((
+                    "not_found",
+                    format!("exact run invocation '{expected_run_id}' not found"),
+                ))?;
             if inv.get("assistant_message_id").and_then(|v| v.as_str()) != Some(expected_assistant)
-                || inv.get("invocation_config_digest").and_then(|v| v.as_str()) != Some(expected_digest)
+                || inv.get("invocation_config_digest").and_then(|v| v.as_str())
+                    != Some(expected_digest)
             {
                 return Err((
                     "conflict",
@@ -8189,7 +8502,9 @@ pub fn dispatch_command(
             match stored {
                 Some(inv) if !inv.is_null() => {
                     if let Some(expected_am) = assistant_message_id {
-                        if inv.get("assistant_message_id").and_then(|v| v.as_str()) != Some(expected_am) {
+                        if inv.get("assistant_message_id").and_then(|v| v.as_str())
+                            != Some(expected_am)
+                        {
                             return Ok(Value::Null);
                         }
                     }
@@ -8244,7 +8559,8 @@ pub fn dispatch_command(
                 .get("restart")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let content_key = format!("assistant_journal_content:{conv_id}:{run_id}:{part_id}:{content_id}");
+            let content_key =
+                format!("assistant_journal_content:{conv_id}:{run_id}:{part_id}:{content_id}");
             let mut text = if restart {
                 String::new()
             } else {
@@ -8252,7 +8568,11 @@ pub fn dispatch_command(
                     .get_kv(&content_key)
                     .ok()
                     .flatten()
-                    .and_then(|v| v.get("text").and_then(|s| s.as_str()).map(ToString::to_string))
+                    .and_then(|v| {
+                        v.get("text")
+                            .and_then(|s| s.as_str())
+                            .map(ToString::to_string)
+                    })
                     .unwrap_or_default()
             };
             if let Some(chunks) = input.get("chunks").and_then(|v| v.as_array()) {
@@ -8296,8 +8616,11 @@ pub fn dispatch_command(
                 .ok()
                 .flatten()
                 .and_then(|p| {
-                    p.get("revision")
-                        .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+                    p.get("revision").and_then(|v| {
+                        v.as_str()
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .or_else(|| v.as_u64())
+                    })
                 })
                 .unwrap_or(0);
             let next_rev = prev_rev + 1;
@@ -8407,19 +8730,27 @@ pub fn dispatch_command(
                 .into_iter()
                 .filter(|p| {
                     let conv_ok = conv_filter.is_none_or(|c| {
-                        p.pointer("/identity/conversation_id").and_then(|v| v.as_str()) == Some(c)
+                        p.pointer("/identity/conversation_id")
+                            .and_then(|v| v.as_str())
+                            == Some(c)
                     });
                     let run_ok = run_filter.is_none_or(|r| {
                         p.pointer("/identity/run_id").and_then(|v| v.as_str()) == Some(r)
                     });
                     let asst_ok = assistant_filter.is_none_or(|a| {
-                        p.pointer("/identity/assistant_message_id").and_then(|v| v.as_str()) == Some(a)
+                        p.pointer("/identity/assistant_message_id")
+                            .and_then(|v| v.as_str())
+                            == Some(a)
                     });
                     conv_ok && run_ok && asst_ok
                 })
                 .collect();
             let section_rank = |p: &Value| -> usize {
-                match p.pointer("/order_key/section").and_then(|v| v.as_str()).unwrap_or("") {
+                match p
+                    .pointer("/order_key/section")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                {
                     "transcript" => 0,
                     "tasks" => 1,
                     "skills" => 2,
@@ -8429,7 +8760,10 @@ pub fn dispatch_command(
             };
             let pos_val = |p: &Value| -> u64 {
                 p.pointer("/order_key/position")
-                    .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                    .and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                    })
                     .unwrap_or(0)
             };
             parts.sort_by(|a, b| {
@@ -8482,7 +8816,10 @@ pub fn dispatch_command(
             let base_rev = base
                 .get("revision")
                 .or_else(|| base.get("sequence"))
-                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                })
                 .unwrap_or(0);
             let identity = snapshot
                 .get("identity")
@@ -8529,14 +8866,19 @@ pub fn dispatch_command(
                 .into_iter()
                 .filter(|p| {
                     let conv_ok = conv_filter.is_none_or(|c| {
-                        p.pointer("/identity/conversation_id").and_then(|v| v.as_str()) == Some(c)
+                        p.pointer("/identity/conversation_id")
+                            .and_then(|v| v.as_str())
+                            == Some(c)
                     });
                     let run_ok = run_filter.is_none_or(|r| {
                         p.pointer("/identity/run_id").and_then(|v| v.as_str()) == Some(r)
                     });
                     let rev = p
                         .get("revision")
-                        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                        .and_then(|v| {
+                            v.as_u64()
+                                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                        })
                         .unwrap_or(0);
                     conv_ok && run_ok && rev > base_rev
                 })
@@ -8616,7 +8958,10 @@ pub fn dispatch_command(
             let offset_bytes = args
                 .get("offset_bytes")
                 .or_else(|| args.get("offsetBytes"))
-                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                })
                 .unwrap_or(0) as usize;
             let limit_bytes = args
                 .get("limit_bytes")
@@ -8627,13 +8972,17 @@ pub fn dispatch_command(
 
             let expected_bytes = args
                 .pointer("/content/utf8_bytes")
-                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                })
                 .map(|n| n as usize);
             let content_root = args
                 .pointer("/content/content_root")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty());
-            let content_key = format!("assistant_journal_content:{conv_id}:{run_id}:{part_id}:{content_id}");
+            let content_key =
+                format!("assistant_journal_content:{conv_id}:{run_id}:{part_id}:{content_id}");
             let (mut full_text, from_root) = match content_root.and_then(|root| {
                 let root_key = format!(
                     "assistant_journal_content_by_root:{conv_id}:{run_id}:{part_id}:{content_id}:{root}"
@@ -8695,14 +9044,8 @@ pub fn dispatch_command(
             Ok(json!({"backup": dest}))
         }
         "capture_mobile_delegation_configuration" => {
-            let mut config = args
-                .get("config")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let settings = args
-                .get("settings")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let mut config = args.get("config").cloned().unwrap_or_else(|| json!({}));
+            let settings = args.get("settings").cloned().unwrap_or_else(|| json!({}));
             let session_id = config
                 .get("session_id")
                 .or_else(|| args.get("session_id"))
@@ -8852,6 +9195,12 @@ pub fn dispatch_command(
                             eid == target || ename.eq_ignore_ascii_case(target)
                         })
                 });
+                if payload["capability_id"] == "delegate_expert" && matched_expert.is_none() {
+                    return Err((
+                        "expert_unavailable",
+                        "Select an active, subagent-callable expert by name or ID.".into(),
+                    ));
+                }
                 let title = tool_input
                     .get("title")
                     .or_else(|| tool_input.get("name"))
@@ -8893,13 +9242,24 @@ pub fn dispatch_command(
                 let mut expert_id_val: Option<String> = None;
                 let mut expert_name_val: Option<String> = None;
                 if let Some(exp) = matched_expert.as_ref() {
-                    let eid = exp.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let ename = exp.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let eid = exp
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let ename = exp
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
                     let eprompt = exp
                         .get("system_prompt")
                         .and_then(|v| v.as_str())
                         .filter(|s| !s.trim().is_empty())
-                        .or_else(|| exp.pointer("/defaults/systemPrompt").and_then(|v| v.as_str()))
+                        .or_else(|| {
+                            exp.pointer("/defaults/systemPrompt")
+                                .and_then(|v| v.as_str())
+                        })
                         .or_else(|| exp.get("description").and_then(|v| v.as_str()))
                         .unwrap_or("")
                         .to_string();
@@ -8907,10 +9267,18 @@ pub fn dispatch_command(
                         .get("allowed_tools")
                         .and_then(|v| v.as_array())
                         .filter(|a| !a.is_empty())
-                        .or_else(|| exp.pointer("/defaults/allowedTools").and_then(|v| v.as_array()))
+                        .or_else(|| {
+                            exp.pointer("/defaults/allowedTools")
+                                .and_then(|v| v.as_array())
+                        })
                         .map(|arr| {
                             arr.iter()
-                                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                                .filter_map(|v| {
+                                    v.as_str()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(ToString::to_string)
+                                })
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -8942,7 +9310,9 @@ pub fn dispatch_command(
                         }
                         if !etools.is_empty() {
                             cfg_obj.insert("allowed_tools".into(), json!(etools));
-                            if let Some(existing_tools) = cfg_obj.get("tools").and_then(|v| v.as_array()).cloned() {
+                            if let Some(existing_tools) =
+                                cfg_obj.get("tools").and_then(|v| v.as_array()).cloned()
+                            {
                                 let filtered: Vec<Value> = existing_tools
                                     .into_iter()
                                     .filter(|t| {
@@ -8965,6 +9335,7 @@ pub fn dispatch_command(
                     cfg_obj.insert("session_id".into(), json!(child_session_id));
                 }
 
+                conversation_access::bind_child(store, &child_session_id, &parent_session_id)?;
                 let _ = store.upsert_session(&Session {
                     id: child_session_id.clone(),
                     title: title.clone(),
@@ -9332,22 +9703,27 @@ pub fn dispatch_command(
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0)
                 + 1;
-            let parent_conv_id = input
-                .get("parent_conversation_id")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .or_else(|| {
-                    rec.pointer("/task/owner_session_id")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                })
-                .unwrap_or_else(|| "default".into());
+            let parent_conv_id = rec
+                .pointer("/task/owner_session_id")
+                .or_else(|| rec.pointer("/task/parent_conversation_id"))
+                .and_then(Value::as_str)
+                .ok_or(("invalid_state", "Delegated task has no owner".into()))?
+                .to_owned();
+            if input["parent_conversation_id"]
+                .as_str()
+                .is_some_and(|parent| !parent.is_empty() && parent != parent_conv_id)
+            {
+                return Err((
+                    "invalid_argument",
+                    "Delegated task belongs to another parent".into(),
+                ));
+            }
             let child_conv_id = rec
                 .pointer("/task/child_session_id")
                 .and_then(|v| v.as_str())
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("child-{task_id}"));
+            conversation_access::bind_child(store, &child_conv_id, &parent_conv_id)?;
             let core_session_id = candidate_cfg
                 .and_then(|c| c.get("session_id").and_then(|v| v.as_str()))
                 .filter(|s| !s.trim().is_empty())
@@ -9569,8 +9945,9 @@ pub fn dispatch_command(
                         obj.insert("turn_status".into(), json!("cancelled"));
                         obj.insert("orphaned_recovered".into(), json!(true));
                         obj.insert("interrupted_at_ms".into(), json!(interrupted_at_ms));
-                        if let Some(p) =
-                            obj.get_mut("pending_permissions").and_then(|v| v.as_array_mut())
+                        if let Some(p) = obj
+                            .get_mut("pending_permissions")
+                            .and_then(|v| v.as_array_mut())
                         {
                             p.clear();
                         }
@@ -9760,7 +10137,8 @@ pub fn dispatch_command(
                     for job in &mut jobs {
                         if job.get("id").and_then(|v| v.as_str()) == Some(job_id) {
                             if token.is_empty()
-                                || job.get("ownership_token").and_then(|v| v.as_str()) == Some(token)
+                                || job.get("ownership_token").and_then(|v| v.as_str())
+                                    == Some(token)
                             {
                                 job["lease_until_epoch_ms"] = json!(lease_until);
                                 job["last_heartbeat_ms"] = json!(committed_at_ms);
@@ -9809,10 +10187,8 @@ pub fn dispatch_command(
                                     .get("scope")
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("global");
-                                let kind = raw
-                                    .get("kind")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("fact");
+                                let kind =
+                                    raw.get("kind").and_then(|v| v.as_str()).unwrap_or("fact");
                                 let title = raw
                                     .get("summary")
                                     .or_else(|| raw.get("title"))
@@ -9907,8 +10283,8 @@ enum ChatDefaultModelSelection {
 }
 
 fn parse_chat_default_model_config(raw: &str) -> Result<ChatDefaultModelSelection, String> {
-    let parsed: Value = serde_json::from_str(raw)
-        .map_err(|e| format!("invalid chat.default_model JSON: {e}"))?;
+    let parsed: Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid chat.default_model JSON: {e}"))?;
     let Some(obj) = parsed.as_object() else {
         return Err("chat.default_model must be a JSON object".into());
     };
@@ -10071,10 +10447,7 @@ fn load_product_setting_entry(
             .map(ToString::to_string)
             .unwrap_or_else(|| serde_json::to_string(&val).unwrap_or_else(|_| "null".into()));
         let rev = v.get("revision").and_then(|r| r.as_u64()).unwrap_or(1);
-        let ts = v
-            .get("updated_at_ms")
-            .and_then(|t| t.as_i64())
-            .unwrap_or(0);
+        let ts = v.get("updated_at_ms").and_then(|t| t.as_i64()).unwrap_or(0);
         return Ok(Some((val, val_json, rev, ts)));
     }
     let val_json = serde_json::to_string(&v).unwrap_or_else(|_| "null".into());
@@ -10131,9 +10504,7 @@ fn put_product_setting_impl(
             (Some(exp), None) => {
                 return Err((
                     "revision_conflict",
-                    format!(
-                        "product_setting '{key}' does not exist (expected revision {exp})"
-                    ),
+                    format!("product_setting '{key}' does not exist (expected revision {exp})"),
                 ));
             }
         }
@@ -10168,8 +10539,7 @@ fn put_product_setting_impl(
         };
 
     if key == "chat.default_model" {
-        parse_chat_default_model_config(&val_json_str)
-            .map_err(|msg| ("invalid_argument", msg))?;
+        parse_chat_default_model_config(&val_json_str).map_err(|msg| ("invalid_argument", msg))?;
     }
 
     let next_rev = stored_rev + 1;
@@ -10218,7 +10588,10 @@ fn parse_schedule_timezone_offset(tz: Option<&str>) -> FixedOffset {
         let (hh, mm) = if let Some((h, m)) = body.split_once(':') {
             (h.parse::<i32>().ok(), m.parse::<i32>().ok())
         } else if body.len() == 4 {
-            (body[0..2].parse::<i32>().ok(), body[2..4].parse::<i32>().ok())
+            (
+                body[0..2].parse::<i32>().ok(),
+                body[2..4].parse::<i32>().ok(),
+            )
         } else {
             (None, None)
         };
@@ -10229,9 +10602,8 @@ fn parse_schedule_timezone_offset(tz: Option<&str>) -> FixedOffset {
         }
     }
     let secs = match raw {
-        "Asia/Shanghai" | "Asia/Hong_Kong" | "Asia/Taipei" | "Asia/Singapore" | "Asia/Chongqing" => {
-            Some(8 * 3600)
-        }
+        "Asia/Shanghai" | "Asia/Hong_Kong" | "Asia/Taipei" | "Asia/Singapore"
+        | "Asia/Chongqing" => Some(8 * 3600),
         "Asia/Tokyo" | "Asia/Seoul" => Some(9 * 3600),
         "Asia/Kolkata" => Some(5 * 3600 + 1800),
         "Europe/London" => Some(0),
@@ -10350,7 +10722,12 @@ fn compute_scheduled_automation_occurrences(
     match freq.as_str() {
         "hourly" => {
             let base_hour = after_local.date_naive().and_hms_opt(
-                after_local.time().format("%H").to_string().parse::<u32>().unwrap_or(0),
+                after_local
+                    .time()
+                    .format("%H")
+                    .to_string()
+                    .parse::<u32>()
+                    .unwrap_or(0),
                 minute,
                 0,
             );
@@ -10519,4 +10896,3 @@ fn get_session_case_insensitive(
     }
     Ok(None)
 }
-

@@ -98,3 +98,53 @@ private extension Dictionary where Key == String, Value == AgentCoreJSONValue {
         guard case .string(let value)? = self[key] else { return nil }; return value
     }
 }
+
+nonisolated enum IOSConversationAccess: String, CaseIterable, Identifiable {
+    case web, memory, files, clipboard, location, calendar
+    var id: Self { self }
+
+    struct Policy: Decodable {
+        let owner: String
+        let blocked: Set<String>
+        let blockedTools: Set<String>
+        let blockedContextKinds: Set<String>
+
+        enum CodingKeys: String, CodingKey {
+            case owner = "conversation_id", blocked
+            case blockedTools = "blocked_tools", blockedContextKinds = "blocked_context_kinds"
+        }
+    }
+
+    struct SystemSources: Decodable {
+        let owner: String
+        let allowed: Set<String>
+        let selectable: Set<String>
+
+        enum CodingKeys: String, CodingKey {
+            case owner = "conversation_id", allowed, selectable
+        }
+    }
+
+    static func systemSources(_ owner: String, runtime: IOSApplicationRuntime) throws -> SystemSources {
+        let value = try runtime.executeAgentCommand(.object(["type": .string("get_conversation_system_sources"), "conversation_id": .string(owner)]))
+        let selection = try JSONDecoder().decode(SystemSources.self, from: JSONEncoder().encode(value))
+        guard selection.owner == owner else { throw IOSApplicationRuntimeError.invalidResponse }
+        return selection
+    }
+
+    static func policy(_ owner: String, runtime: IOSApplicationRuntime,
+                       change: (group: Self, allowed: Bool)? = nil) throws -> Policy {
+        var command: [String: AgentCoreJSONValue] = ["conversation_id": .string(owner)]
+        if let change {
+            command["type"] = .string("set_conversation_access")
+            command["group"] = .string(change.group.rawValue)
+            command["allowed"] = .bool(change.allowed)
+        } else {
+            command["type"] = .string("get_conversation_access")
+        }
+        let value = try runtime.executeAgentCommand(.object(command))
+        let policy = try JSONDecoder().decode(Policy.self, from: JSONEncoder().encode(value))
+        guard policy.owner == owner else { throw IOSApplicationRuntimeError.invalidResponse }
+        return policy
+    }
+}

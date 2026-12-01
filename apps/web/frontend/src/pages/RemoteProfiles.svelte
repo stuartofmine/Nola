@@ -2,6 +2,7 @@
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     import { workspaceDialog } from '../lib/workspacePageLocation';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
     import { workspaceUnloadScope } from '../lib/workspacePageLocation';
     const acceptsWorkspaceUnload = workspaceUnloadScope();
@@ -319,7 +320,7 @@
         </details>
     {/each}
 </div>
-<dialog use:ownDialog bind:this={dialog} oncancel={close} onclick={event => { if (event.target === dialog && !busy) void close(); }} aria-label={t($locale, 'remote.configure_title', { name: editing?.displayName || editing?.modelName || '' })}>
+<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, 'remote.configure_title', { name: editing?.displayName || editing?.modelName || '' })}>
     {#if editing}<form onsubmit={save} aria-busy={busy}>
         <div><h2>{editing.displayName || editing.modelName}</h2><p class="muted">{t($locale, 'remote.defaults_hint')}</p></div>
         {#if error}<div role="alert" class="error"><p>{error}</p><button type="button" disabled={busy} onclick={() => close(undefined, true)}>{t($locale, 'remote.discard_refresh')}</button></div>{/if}

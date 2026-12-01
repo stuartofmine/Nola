@@ -94,7 +94,10 @@ impl IsolatedEnv {
     fn run_json(&self, args: &[&str]) -> Value {
         let stdout = self.run_ok(args);
         serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
-            panic!("failed to parse JSON from `nola {:?}`: {e}\nraw stdout:\n{stdout}", args)
+            panic!(
+                "failed to parse JSON from `nola {:?}`: {e}\nraw stdout:\n{stdout}",
+                args
+            )
         })
     }
 
@@ -261,12 +264,15 @@ impl MockLlmServer {
                         let _ = req.respond(resp);
                     }
                     ("POST", "/v1/chat/completions") => {
-                        let next_turn = turns_bg.lock().unwrap().pop_front().unwrap_or(
-                            MockSseTurn::Text {
-                                reasoning: None,
-                                text: "Default mock reply.".into(),
-                            },
-                        );
+                        let next_turn =
+                            turns_bg
+                                .lock()
+                                .unwrap()
+                                .pop_front()
+                                .unwrap_or(MockSseTurn::Text {
+                                    reasoning: None,
+                                    text: "Default mock reply.".into(),
+                                });
                         if let MockSseTurn::HttpError { status, body } = next_turn {
                             let resp = tiny_http::Response::from_string(body)
                                 .with_status_code(status)
@@ -623,10 +629,7 @@ fn cli_memory_skills_mcp_goal_room_scheduler_e2e() {
     let list2 = env.run_json(&["memory", "list"]);
     let recs2 = list2["records"].as_array().expect("memory records array");
     assert_eq!(recs2.len(), 1);
-    assert!(recs2[0]["content"]
-        .as_str()
-        .unwrap_or("")
-        .contains("FTS5"));
+    assert!(recs2[0]["content"].as_str().unwrap_or("").contains("FTS5"));
 
     let deleted = env.run_json(&["memory", "delete", "mem-e2e-1"]);
     assert_eq!(deleted["ok"], true);
@@ -724,13 +727,7 @@ fn cli_memory_skills_mcp_goal_room_scheduler_e2e() {
     let status1 = env.run_json(&["goal", "status", "goal-e2e-1"]);
     assert_eq!(status1["status"], "pending");
 
-    let cancelled = env.run_json(&[
-        "goal",
-        "cancel",
-        "goal-e2e-1",
-        "--note",
-        "Verified via E2E",
-    ]);
+    let cancelled = env.run_json(&["goal", "cancel", "goal-e2e-1", "--note", "Verified via E2E"]);
     assert_eq!(cancelled["status"], "failed");
 
     let status2 = env.run_json(&["goal", "status", "goal-e2e-1"]);
@@ -853,9 +850,18 @@ export class SessionStore {
         .iter()
         .filter_map(|m| m["module"].as_str())
         .collect();
-    assert!(mod_names.contains(&"src"), "missing `src` module: {mod_names:?}");
-    assert!(mod_names.contains(&"ios"), "missing `ios` module: {mod_names:?}");
-    assert!(mod_names.contains(&"web"), "missing `web` module: {mod_names:?}");
+    assert!(
+        mod_names.contains(&"src"),
+        "missing `src` module: {mod_names:?}"
+    );
+    assert!(
+        mod_names.contains(&"ios"),
+        "missing `ios` module: {mod_names:?}"
+    );
+    assert!(
+        mod_names.contains(&"web"),
+        "missing `web` module: {mod_names:?}"
+    );
 
     let all_langs: Vec<String> = modules
         .iter()
@@ -946,9 +952,7 @@ fn cli_run_json_tools_reasoning_profiles_and_sessions_e2e() {
         .to_string();
     assert!(
         run1_events.iter().any(|ev| {
-            ev["type"] == "tool_finished"
-                && ev["name"] == "read_file"
-                && ev["is_error"] == false
+            ev["type"] == "tool_finished" && ev["name"] == "read_file" && ev["is_error"] == false
         }),
         "expected successful read_file tool_finished event: {run1_events:?}"
     );
@@ -1014,9 +1018,7 @@ fn cli_run_json_tools_reasoning_profiles_and_sessions_e2e() {
     );
     assert!(
         run2_events.iter().any(|ev| {
-            ev["type"] == "tool_finished"
-                && ev["name"] == "write_file"
-                && ev["is_error"] == true
+            ev["type"] == "tool_finished" && ev["name"] == "write_file" && ev["is_error"] == true
         }),
         "expected write_file denial under cautious profile: {run2_events:?}"
     );
@@ -1055,9 +1057,7 @@ fn cli_run_json_tools_reasoning_profiles_and_sessions_e2e() {
         .collect();
     assert!(
         run3_events.iter().any(|ev| {
-            ev["type"] == "tool_finished"
-                && ev["name"] == "write_file"
-                && ev["is_error"] == false
+            ev["type"] == "tool_finished" && ev["name"] == "write_file" && ev["is_error"] == false
         }),
         "expected write_file to succeed under allow_all: {run3_events:?}"
     );
@@ -1088,7 +1088,9 @@ fn cli_run_json_tools_reasoning_profiles_and_sessions_e2e() {
 
     // --- 4e. Sessions list, show, backup, delete ---
     let sessions_list = env.run_json(&["sessions", "list", "--json"]);
-    let sess_arr = sessions_list["sessions"].as_array().expect("sessions array");
+    let sess_arr = sessions_list["sessions"]
+        .as_array()
+        .expect("sessions array");
     assert!(
         sess_arr.len() >= 3,
         "expected at least 3 persisted sessions, got {sess_arr:?}"
@@ -1104,18 +1106,39 @@ fn cli_run_json_tools_reasoning_profiles_and_sessions_e2e() {
         reasoning: None,
         text: "alpha-beta-gamma-workspace-content".into(),
     });
-    env.run_ok(&["run", "--json", "--no-tools", "--session", &sid1, "Repeat the file content from our conversation"]);
+    env.run_ok(&[
+        "run",
+        "--json",
+        "--no-tools",
+        "--session",
+        &sid1,
+        "Repeat the file content from our conversation",
+    ]);
     let resumed_requests = mock.chat_requests();
     let body = resumed_requests.last().unwrap().body.as_ref().unwrap();
     assert!(body["tools"].is_null());
     let resumed_messages = body["messages"].as_array().unwrap();
-    assert!(resumed_messages.iter().any(|message| message["role"] == "system"
-        && message["content"].as_str().is_some_and(|text| text.contains("Tools are disabled"))));
-    assert!(resumed_messages.iter().any(|message| message["role"] == "assistant"
-        && message["content"] == "Read notes.txt successfully."), "Explicit session ID must restore earlier turns");
+    assert!(resumed_messages
+        .iter()
+        .any(|message| message["role"] == "system"
+            && message["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("Tools are disabled"))));
+    assert!(
+        resumed_messages
+            .iter()
+            .any(|message| message["role"] == "assistant"
+                && message["content"] == "Read notes.txt successfully."),
+        "Explicit session ID must restore earlier turns"
+    );
     let reopened = env.run_json(&["sessions", "show", &sid1]);
     assert_eq!(reopened["session"]["title"], shown["session"]["title"]);
-    let roles: Vec<_> = reopened["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
+    let roles: Vec<_> = reopened["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
     assert_eq!(roles, ["user", "assistant", "user", "assistant"]);
 
     let backup_db = env.workspace.join("sessions-backup.db");
@@ -1162,6 +1185,23 @@ fn cli_run_json_tools_reasoning_profiles_and_sessions_e2e() {
         !show_deleted.status.success(),
         "showing deleted session must fail"
     );
+    mock.push_turn(MockSseTurn::ToolCall {
+        call_id: "limited_read".into(),
+        name: "read_file".into(),
+        arguments: json!({"path": "notes.txt"}),
+    });
+    let limited = env.run(&["run", "--json", "--max-steps", "1", "Read notes.txt"]);
+    assert!(!limited.status.success());
+    let last: Value = serde_json::from_slice(
+        limited
+            .stdout
+            .trim_ascii_end()
+            .rsplit(|b| *b == b'\n')
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(last["stop_reason"], "max_steps");
 }
 
 // ============================================================================
@@ -1297,6 +1337,7 @@ struct VirtualTerminal {
     dim: bool,
     pending_utf8: Vec<u8>,
     pending_esc: String,
+    updating_frame: bool,
 }
 
 #[cfg(unix)]
@@ -1314,6 +1355,7 @@ impl VirtualTerminal {
             dim: false,
             pending_utf8: Vec::new(),
             pending_esc: String::new(),
+            updating_frame: false,
         }
     }
 
@@ -1341,8 +1383,9 @@ impl VirtualTerminal {
                 Err(e) => {
                     let up_to = e.valid_up_to();
                     if up_to > 0 {
-                        let owned =
-                            std::str::from_utf8(&self.pending_utf8[..up_to]).unwrap().to_string();
+                        let owned = std::str::from_utf8(&self.pending_utf8[..up_to])
+                            .unwrap()
+                            .to_string();
                         self.pending_utf8.drain(..up_to);
                         self.feed_str(&owned);
                         return;
@@ -1428,6 +1471,9 @@ impl VirtualTerminal {
     }
 
     fn handle_csi(&mut self, seq: &str, final_ch: char) {
+        if seq == "?2026" {
+            self.updating_frame = final_ch == 'h';
+        }
         if seq.starts_with('?') {
             return;
         }
@@ -1518,11 +1564,15 @@ impl VirtualTerminal {
     /// Enforces that EVERY rounded box on the 2D screen is completely enclosed on all 4 sides
     /// with exact left/right column alignment and zero legacy half-open `┌`/`└` borders.
     fn assert_all_boxes_closed_and_aligned(&self) {
+        self.assert_boxes_from_row(0);
+    }
+
+    fn assert_boxes_from_row(&self, start: usize) {
         let dump = self.screen_text();
         let mut active_box: Option<(usize, usize, usize)> = None; // (start_row, left_col, right_col)
         let mut boxes_found = 0usize;
 
-        for r in 0..self.rows {
+        for r in start..self.rows {
             let row = &self.grid[r];
             for c in 0..self.cols {
                 assert!(
@@ -1597,12 +1647,12 @@ impl VirtualTerminal {
         }
         let row0 = self.row_text(0);
         assert!(
-            row0.contains("Nola"),
+            row0.contains("nola"),
             "Top bar should display `Nola`, got: `{row0}`\nScreen:\n{dump}"
         );
         let last_row = self.row_text(self.rows - 1);
         assert!(
-            last_row.contains("Context") || last_row.contains("上下文"),
+            last_row.contains("ctx") || last_row.contains("上下文"),
             "Bottom status bar should display Context %, got: `{last_row}`\nScreen:\n{dump}"
         );
     }
@@ -1624,10 +1674,7 @@ impl VirtualTerminal {
             row.iter().any(|c| c.ch == '▎'),
             "User message row {row_idx} should have left accent `▎`\nScreen:\n{dump}"
         );
-        let tinted_cells = row
-            .iter()
-            .filter(|c| c.bg != TermColor::Default)
-            .count();
+        let tinted_cells = row.iter().filter(|c| c.bg != TermColor::Default).count();
         assert!(
             tinted_cells >= self.cols.saturating_sub(6),
             "User message row {row_idx} should be full-width background tinted (got {tinted_cells}/{} tinted cells)\nScreen:\n{dump}",
@@ -1642,9 +1689,12 @@ impl VirtualTerminal {
             .unwrap_or_else(|| {
                 panic!("Could not find error row `{snippet}` on 2D screen!\nScreen:\n{dump}")
             });
-        let has_red = self.grid[row_idx]
-            .iter()
-            .any(|c| matches!(c.fg, TermColor::Ansi16(1) | TermColor::Ansi16(9)));
+        let has_red = self.grid[row_idx].iter().any(|c| {
+            matches!(
+                c.fg,
+                TermColor::Ansi16(1) | TermColor::Ansi16(9) | TermColor::Palette256(203)
+            )
+        });
         assert!(
             has_red,
             "Expected red foreground on error row {row_idx} (`{snippet}`)\nScreen:\n{dump}"
@@ -1656,7 +1706,7 @@ impl VirtualTerminal {
 struct PtySession {
     master_fd: libc::c_int,
     child: std::process::Child,
-    raw_log: String,
+    raw_log: Vec<u8>,
     clean_log: String,
     vt: VirtualTerminal,
 }
@@ -1724,9 +1774,7 @@ impl PtySession {
                 {
                     let _ = libc::ioctl(slave, libc::TIOCSCTTY as libc::c_ulong, 0);
                 }
-                if libc::dup2(slave, 0) < 0
-                    || libc::dup2(slave, 1) < 0
-                    || libc::dup2(slave, 2) < 0
+                if libc::dup2(slave, 0) < 0 || libc::dup2(slave, 1) < 0 || libc::dup2(slave, 2) < 0
                 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -1746,7 +1794,7 @@ impl PtySession {
         Self {
             master_fd: master,
             child,
-            raw_log: String::new(),
+            raw_log: Vec::new(),
             clean_log: String::new(),
             vt: VirtualTerminal::new(cols as usize, rows as usize),
         }
@@ -1760,13 +1808,19 @@ impl PtySession {
             if n > 0 {
                 let slice = &buf[..n as usize];
                 self.vt.feed_bytes(slice);
-                let chunk = String::from_utf8_lossy(slice);
-                self.raw_log.push_str(&chunk);
-                self.clean_log = strip_ansi(&self.raw_log);
+                self.raw_log.extend_from_slice(slice);
                 total += n as usize;
             } else {
                 break;
             }
+        }
+        if total > 0 {
+            // A PTY read can stop in the middle of a CJK character.
+            let complete = match std::str::from_utf8(&self.raw_log) {
+                Err(e) if e.error_len().is_none() => &self.raw_log[..e.valid_up_to()],
+                _ => self.raw_log.as_slice(),
+            };
+            self.clean_log = strip_ansi(&String::from_utf8_lossy(complete));
         }
         total
     }
@@ -1775,7 +1829,7 @@ impl PtySession {
         let deadline = Instant::now() + timeout;
         loop {
             self.drain_once();
-            if self.vt.screen_text().contains(needle) {
+            if !self.vt.updating_frame && self.vt.screen_text().contains(needle) {
                 return;
             }
             if let Ok(Some(status)) = self.child.try_wait() {
@@ -1799,7 +1853,7 @@ impl PtySession {
         let deadline = Instant::now() + timeout;
         loop {
             self.drain_once();
-            if !self.vt.screen_text().contains(needle) {
+            if !self.vt.updating_frame && !self.vt.screen_text().contains(needle) {
                 return;
             }
             if Instant::now() >= deadline {
@@ -1816,7 +1870,8 @@ impl PtySession {
         let deadline = Instant::now() + timeout;
         loop {
             self.drain_once();
-            if self.clean_log.len() >= since_offset && self.clean_log[since_offset..].contains(needle)
+            if self.clean_log.len() >= since_offset
+                && self.clean_log[since_offset..].contains(needle)
             {
                 return;
             }
@@ -1840,6 +1895,7 @@ impl PtySession {
     fn send_raw(&mut self, payload: &[u8]) -> usize {
         self.drain_once();
         let mark = self.clean_log.len();
+        let deadline = Instant::now() + Duration::from_secs(5);
         let mut written = 0;
         while written < payload.len() {
             let n = unsafe {
@@ -1852,6 +1908,7 @@ impl PtySession {
             if n > 0 {
                 written += n as usize;
             } else {
+                assert!(Instant::now() < deadline, "timed out writing PTY input");
                 thread::sleep(Duration::from_millis(10));
             }
         }
@@ -1888,11 +1945,11 @@ impl PtySession {
 #[cfg(unix)]
 impl Drop for PtySession {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
         unsafe {
             libc::close(self.master_fd);
         }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -1919,13 +1976,17 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
         "---\nname: pty-demo-skill\ndescription: Demo skill for PTY TUI verification\n---\nHello.\n",
     )
     .unwrap();
-    fs::write(env.workspace.join("tracked.txt"), "initial checkpoint content\n").unwrap();
+    fs::write(
+        env.workspace.join("tracked.txt"),
+        "initial checkpoint content\n",
+    )
+    .unwrap();
 
     let mut pty = PtySession::spawn(&env);
     let t = Duration::from_secs(8);
 
     // 1. TUI boots cleanly into minimalist welcome screen with `›` prompt
-    pty.wait_for("Nola", 0, t);
+    pty.wait_for("nola", 0, t);
     pty.wait_for("›", 0, t);
 
     // 1b. Typing `/co` opens live floating full-enclosed slash command menu;
@@ -1939,7 +2000,7 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
     let _ = pty.send_raw(b"\x1b");
     thread::sleep(Duration::from_millis(300));
     let m = pty.send_raw(b"\x03");
-    pty.wait_for("Type a message...", m, t);
+    pty.wait_for("Ask anything…", m, t);
 
     // 2. `/help`
     let m = pty.send_command("/help");
@@ -1947,7 +2008,7 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     // 3. `/status`
     let m = pty.send_command("/status");
-    pty.wait_for("Permission:  cautious", m, t);
+    pty.wait_for("Permission: cautious", m, t);
 
     let m = pty.send_command("/diff");
     pty.wait_for("Open a Git working tree", m, t);
@@ -1964,7 +2025,7 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     // Confirm permission stayed `allow_all` after rejected `/allow accept_edits`
     let m = pty.send_command("/status");
-    pty.wait_for("Permission:  allow_all", m, t);
+    pty.wait_for("Permission: allow_all", m, t);
 
     // 5. `/thinking high` & `/thinking none`
     let m = pty.send_command("/thinking high");
@@ -1981,6 +2042,9 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
     pty.wait_for("filter›", m, t);
     let m = pty.send_raw(b"\r");
     pty.wait_for("Switched active model to", m, t);
+    pty.wait_for("Reasoning Effort ·", m, t);
+    pty.send_raw(b"\x1b");
+    pty.wait_screen_contains("Ask anything…", t);
 
     // 5c. Interactive `/thinking` picker modal: open -> Esc cancels back to composer
     let m = pty.send_command("/thinking");
@@ -2099,8 +2163,8 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
     let mut pty = PtySession::spawn_with_opts(&env, &subdir, "zh-Hans", 104, 30);
 
     // 1. Verify minimalist zh-Hans welcome chrome & Git subdirectory root warning on 2D screen
-    pty.wait_screen_contains("本地优先个人助手", t);
-    pty.wait_screen_contains("Git 仓库根", t);
+    pty.wait_screen_contains("scripts · main", t);
+    pty.wait_screen_contains("仓库根", t);
     pty.vt.assert_minimalist_chrome();
 
     // 2. Typing `/co` opens floating live slash menu -> verify ALL 4 box borders & CJK column alignment!
@@ -2113,12 +2177,12 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
     let _ = pty.send_raw(b"\x1b");
     pty.wait_screen_missing("压缩模型上下文", t);
     let _ = pty.send_raw(b"\x03");
-    pty.wait_screen_contains("输入消息...", t);
+    pty.wait_screen_contains("输入消息…", t);
 
     // 3. `/model` opens interactive picker -> verify 4-sided full box -> filter `coder` -> Enter switches!
     let _ = pty.send_command("/model");
     pty.wait_screen_contains("选择模型", t);
-    pty.wait_screen_contains("filter›", t);
+    pty.wait_screen_contains("筛选›", t);
     pty.vt.assert_all_boxes_closed_and_aligned();
 
     let _ = pty.send_raw(b"coder");
@@ -2127,8 +2191,11 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
     pty.vt.assert_all_boxes_closed_and_aligned();
 
     let _ = pty.send_raw(b"\r");
-    pty.wait_screen_contains("Switched active model to primary:mock-coder-14b", t);
+    pty.wait_screen_contains("已切换当前模型为 primary:mock-coder-14b", t);
     pty.wait_screen_contains("mock-coder-14b · 谨慎", t);
+    pty.wait_screen_contains("选择思考强度", t);
+    pty.send_raw(b"\x1b");
+    pty.wait_screen_missing("选择思考强度", t);
 
     // 4. `/allow` opens interactive 2-mode permission picker -> verify full box -> Down + Enter -> 全部允许
     let _ = pty.send_command("/allow");
@@ -2137,7 +2204,7 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
     let _ = pty.send_raw(b"\x1b[B");
     thread::sleep(Duration::from_millis(60));
     let _ = pty.send_raw(b"\r");
-    pty.wait_screen_contains("allow_all", t);
+    pty.wait_screen_contains("已切换权限模式为「全部允许」", t);
     pty.wait_screen_contains("全部允许", t);
 
     // 5. Exit and RELAUNCH TUI -> verify `/model` switch PERSISTED across restart!
@@ -2147,10 +2214,24 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
 
     let mut pty2 = PtySession::spawn_with_opts(&env, &subdir, "zh-Hans", 104, 30);
     pty2.wait_screen_contains("mock-coder-14b", t);
+    pty2.wait_screen_contains("上下文", t);
     pty2.vt.assert_minimalist_chrome();
     let _ = pty2.send_command("/quit");
     let (status2, _) = pty2.wait_exit(t);
     assert!(status2.success());
+
+    // A split terminal must still accept input underneath the model picker.
+    let mut split = PtySession::spawn_with_opts(&env, &subdir, "zh-Hans", 32, 12);
+    split.wait_screen_contains("输入消息…", t);
+    split.send_command("/model");
+    split.wait_screen_contains("筛选›", t);
+    split.send_raw(b"coder");
+    split.wait_screen_contains("筛选› coder", t);
+    split.vt.assert_all_boxes_closed_and_aligned();
+    split.send_raw(b"\x1b");
+    split.wait_screen_contains("输入消息…", t);
+    split.send_command("/quit");
+    assert!(split.wait_exit(t).0.success());
 }
 
 // ============================================================================
@@ -2216,25 +2297,38 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
 
     let t = Duration::from_secs(12);
     let mut pty = PtySession::spawn_with_opts(&env, &env.workspace, "zh-Hans", 108, 34);
-    pty.wait_screen_contains("输入消息...", t);
+    pty.wait_screen_contains("输入消息…", t);
 
     // --- Turn 1 ---
     let _ = pty.send_command("帮我检查目录并展示代码");
     pty.wait_screen_contains("四边完整闭合", t);
     pty.vt.assert_minimalist_chrome();
-    pty.vt.assert_user_message_tinted_without_you("帮我检查目录并展示代码");
+    pty.vt
+        .assert_user_message_tinted_without_you("帮我检查目录并展示代码");
     // Markdown fenced code block on 2D screen must be 4-side enclosed & aligned!
     pty.vt.assert_all_boxes_closed_and_aligned();
     // Collapsed thinking summary & informative read-only tool card (without approval modal!)
     let s1 = pty.vt.screen_text();
-    assert!(s1.contains("思考完成"), "expected collapsed thinking summary:\n{s1}");
-    assert!(s1.contains("✓ bash") && s1.contains("pwd"), "expected readable tool card with command preview:\n{s1}");
-    assert!(!s1.contains("权限审批"), "read-only `pwd` must NOT pop up approval modal:\n{s1}");
+    assert!(
+        s1.contains("已思考"),
+        "expected collapsed thinking summary:\n{s1}"
+    );
+    assert!(
+        s1.contains("✓ bash") && s1.contains("pwd"),
+        "expected readable tool card with command preview:\n{s1}"
+    );
+    assert!(
+        !s1.contains("权限审批"),
+        "read-only `pwd` must NOT pop up approval modal:\n{s1}"
+    );
 
     // --- Turn 2 ---
     let _ = pty.send_command("测试失败命令和前缀授权");
     pty.wait_screen_contains("权限审批", t);
-    pty.vt.assert_all_boxes_closed_and_aligned();
+    let modal_top = (0..pty.vt.rows)
+        .find(|&r| pty.vt.row_text(r).contains("╭─ 权限审批"))
+        .unwrap();
+    pty.vt.assert_boxes_from_row(modal_top);
     assert!(
         !pty.vt.screen_text().contains("[sha256:"),
         "approval modal must not show ugly [sha256:...] noise:\n{}",
@@ -2258,14 +2352,20 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
             .map(|b| b.to_string().contains("sandbox_hint"))
             .unwrap_or(false)
     });
-    assert!(saw_sandbox_hint, "model must receive `sandbox_hint` on Operation not permitted!");
+    assert!(
+        saw_sandbox_hint,
+        "model must receive `sandbox_hint` on Operation not permitted!"
+    );
 
     // --- Turn 3: press `3` (ReturnToInput) on Approval modal ---
     let _ = pty.send_command("执行待拦截命令");
     pty.wait_screen_contains("权限审批", t);
-    pty.vt.assert_all_boxes_closed_and_aligned();
+    let modal_top = (0..pty.vt.rows)
+        .find(|&r| pty.vt.row_text(r).contains("╭─ 权限审批"))
+        .unwrap();
+    pty.vt.assert_boxes_from_row(modal_top);
     let _ = pty.send_raw(b"3");
-    pty.wait_screen_contains("Paused before `bash`", t);
+    pty.wait_screen_contains("前暂停并回到输入框", t);
     assert!(
         !env.workspace.join("should_not_be_created.txt").exists(),
         "paused command must not have executed"

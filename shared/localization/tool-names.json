@@ -15,6 +15,8 @@
     "device.calendar.list": "search_calendar_events",
     "device.clipboard.read": "device_clipboard_read",
     "device.clipboard.write": "device_clipboard_write",
+    "device.experts.delegate": "delegate_expert",
+    "device.experts.list": "list_experts",
     "device.files.read": "read_file",
     "device.files.write": "write_file",
     "device.location.current": "device_get_location",
@@ -23,6 +25,8 @@
     "device.skills.install_github": "github_skill_install",
     "device.skills.invoke": "skill",
     "device.skills.read_resource": "device_skill_read_resource",
+    "device.web.fetch": "web_fetch",
+    "device.web.search": "web_search",
     "device_create_calendar_event": "create_calendar_event",
     "device_github_skill_find": "github_skill_find",
     "device_github_skill_install": "github_skill_install",
@@ -114,6 +118,17 @@
       "ko": "패치 적용",
       "ru": "Применить патч"
     },
+    "automation_manage": {
+      "en": "Manage automations",
+      "zh-Hans": "管理自动化",
+      "zh-Hant": "管理自動化",
+      "de": "Automationen verwalten",
+      "es": "Gestionar automatizaciones",
+      "fr": "Gérer les automatisations",
+      "ja": "自動化を管理",
+      "ko": "자동화 관리",
+      "ru": "Управление автоматизациями"
+    },
     "bash": {
       "en": "Run command",
       "zh-Hans": "运行命令",
@@ -168,6 +183,28 @@
       "ja": "シェルコマンドを確認",
       "ko": "셸 명령 검토",
       "ru": "Проверить команду оболочки"
+    },
+    "bash_control": {
+      "en": "Control background command",
+      "zh-Hans": "控制后台命令",
+      "zh-Hant": "控制背景命令",
+      "de": "Hintergrundbefehl steuern",
+      "es": "Controlar comando en segundo plano",
+      "fr": "Contrôler une commande en arrière-plan",
+      "ja": "バックグラウンドコマンドを制御",
+      "ko": "백그라운드 명령 제어",
+      "ru": "Управление фоновой командой"
+    },
+    "browser": {
+      "en": "Use browser",
+      "zh-Hans": "操作浏览器",
+      "zh-Hant": "操作瀏覽器",
+      "de": "Browser verwenden",
+      "es": "Usar navegador",
+      "fr": "Utiliser le navigateur",
+      "ja": "ブラウザを操作",
+      "ko": "브라우저 사용",
+      "ru": "Использовать браузер"
     },
     "browser_click": {
       "en": "Click webpage element",
@@ -488,6 +525,28 @@
       "ko": "코드 진단 보기",
       "ru": "Посмотреть диагностику кода"
     },
+    "code_exec": {
+      "en": "Run code sandbox",
+      "zh-Hans": "运行代码沙箱",
+      "zh-Hant": "執行程式碼沙箱",
+      "de": "Code-Sandbox ausführen",
+      "es": "Ejecutar código en sandbox",
+      "fr": "Exécuter du code en bac à sable",
+      "ja": "コードサンドボックスを実行",
+      "ko": "코드 샌드박스 실행",
+      "ru": "Выполнить код в песочнице"
+    },
+    "code_memory_snapshot": {
+      "en": "Inspect code memory snapshot",
+      "zh-Hans": "查看代码记忆快照",
+      "zh-Hant": "檢視程式碼記憶快照",
+      "de": "Code-Speicher-Snapshot prüfen",
+      "es": "Ver instantánea de memoria de código",
+      "fr": "Examiner l’instantané mémoire code",
+      "ja": "コードメモリスナップショットを確認",
+      "ko": "코드 메모리 스냅샷 확인",
+      "ru": "Просмотр снимка памяти кода"
+    },
     "code_mode_exec": {
       "en": "Run code",
       "zh-Hans": "执行代码",
@@ -575,6 +634,17 @@
       "ja": "コード索引の網羅率を確認",
       "ko": "코드 색인 범위 확인",
       "ru": "Проверить охват индекса кода"
+    },
+    "codebase_coverage": {
+      "en": "Check codebase index coverage",
+      "zh-Hans": "查看代码库索引覆盖",
+      "zh-Hant": "檢視程式碼庫索引覆蓋",
+      "de": "Codebasis-Indexabdeckung prüfen",
+      "es": "Ver cobertura de índice del código",
+      "fr": "Vérifier la couverture d’indexation",
+      "ja": "コードベース索引カバレッジを確認",
+      "ko": "코드베이스 인덱스 범위 확인",
+      "ru": "Проверить покрытие индекса кода"
     },
     "codebase_delete_index": {
       "en": "Delete code index",
@@ -718,6 +788,17 @@
       "ja": "コマンドのコンテキストを読む",
       "ko": "명령 컨텍스트 읽기",
       "ru": "Прочитать контекст команды"
+    },
+    "computer": {
+      "en": "Automate desktop",
+      "zh-Hans": "桌面自动化操作",
+      "zh-Hant": "桌面自動化操作",
+      "de": "Desktop automatisieren",
+      "es": "Automatizar escritorio",
+      "fr": "Automatiser le bureau",
+      "ja": "デスクトップを操作",
+      "ko": "데스크톱 자동화",
+      "ru": "Автоматизация рабочего стола"
     },
     "computer_accessibility_snapshot": {
       "en": "Inspect accessibility tree",
@@ -1423,6 +1504,17 @@
       "ko": "미리 알림 만들기",
       "ru": "Создать напоминание"
     },
+    "data_source_manage": {
+      "en": "Manage data sources",
+      "zh-Hans": "管理数据源",
+      "zh-Hant": "管理資料來源",
+      "de": "Datenquellen verwalten",
+      "es": "Gestionar fuentes de datos",
+      "fr": "Gérer les sources de données",
+      "ja": "データソースを管理",
+      "ko": "데이터 소스 관리",
+      "ru": "Управление источниками данных"
+    },
     "delegate_expert": {
       "en": "Delegate to an expert",
       "zh-Hans": "委派专家",
@@ -1444,6 +1536,17 @@
       "ja": "ファイルを削除",
       "ko": "파일 삭제",
       "ru": "Удалить файл"
+    },
+    "delete_ui_surface": {
+      "en": "Remove interactive panel",
+      "zh-Hans": "移除交互面板",
+      "zh-Hant": "移除互動面板",
+      "de": "Interaktives Panel entfernen",
+      "es": "Eliminar panel interactivo",
+      "fr": "Supprimer le panneau interactif",
+      "ja": "対話パネルを削除",
+      "ko": "대화형 패널 제거",
+      "ru": "Удалить интерактивную панель"
     },
     "device_clipboard_read": {
       "en": "Read clipboard",
@@ -1665,6 +1768,17 @@
       "ko": "서식 변경 계획",
       "ru": "Спланировать форматирование"
     },
+    "git": {
+      "en": "Run Git operation",
+      "zh-Hans": "执行 Git 操作",
+      "zh-Hant": "執行 Git 操作",
+      "de": "Git-Aktion ausführen",
+      "es": "Ejecutar operación de Git",
+      "fr": "Exécuter une opération Git",
+      "ja": "Git操作を実行",
+      "ko": "Git 작업 실행",
+      "ru": "Выполнить операцию Git"
+    },
     "git_blame": {
       "en": "Show line history",
       "zh-Hans": "查看逐行修改记录",
@@ -1753,6 +1867,17 @@
       "ko": "Git 작업 트리 목록 보기",
       "ru": "Показать рабочие деревья Git"
     },
+    "github_skill": {
+      "en": "Manage GitHub skills",
+      "zh-Hans": "管理 GitHub 技能",
+      "zh-Hant": "管理 GitHub 技能",
+      "de": "GitHub-Skills verwalten",
+      "es": "Gestionar habilidades de GitHub",
+      "fr": "Gérer les compétences GitHub",
+      "ja": "GitHubスキルを管理",
+      "ko": "GitHub 스킬 관리",
+      "ru": "Управление навыками GitHub"
+    },
     "github_skill_find": {
       "en": "Find a GitHub skill",
       "zh-Hans": "查找 GitHub 技能",
@@ -1796,6 +1921,17 @@
       "ja": "目標を完了",
       "ko": "목표 완료",
       "ru": "Завершить цель"
+    },
+    "goal_manage": {
+      "en": "Manage autonomous goals",
+      "zh-Hans": "管理自主目标",
+      "zh-Hant": "管理自主目標",
+      "de": "Autonome Ziele verwalten",
+      "es": "Gestionar objetivos autónomos",
+      "fr": "Gérer les objectifs autonomes",
+      "ja": "自律目標を管理",
+      "ko": "자율 목표 관리",
+      "ru": "Управление автономными целями"
     },
     "grep": {
       "en": "Search file contents",
@@ -1885,6 +2021,17 @@
       "ko": "폴더 목록 보기",
       "ru": "Показать содержимое папки"
     },
+    "list_experts": {
+      "en": "List available experts",
+      "zh-Hans": "列出可用专家",
+      "zh-Hant": "列出可用專家",
+      "de": "Verfügbare Experten auflisten",
+      "es": "Listar expertos disponibles",
+      "fr": "Lister les experts disponibles",
+      "ja": "利用可能なエキスパートを一覧表示",
+      "ko": "사용 가능한 전문가 목록 조회",
+      "ru": "Список доступных экспертов"
+    },
     "list_mcp_resources": {
       "en": "List MCP resources",
       "zh-Hans": "列出 MCP 资源",
@@ -1906,6 +2053,28 @@
       "ja": "タスクを一覧表示",
       "ko": "작업 목록 보기",
       "ru": "Показать задачи"
+    },
+    "local_model_manage": {
+      "en": "Manage local models",
+      "zh-Hans": "管理本地模型",
+      "zh-Hant": "管理本機模型",
+      "de": "Lokale Modelle verwalten",
+      "es": "Gestionar modelos locales",
+      "fr": "Gérer les modèles locaux",
+      "ja": "ローカルモデルを管理",
+      "ko": "로컬 모델 관리",
+      "ru": "Управление локальными моделями"
+    },
+    "lsp": {
+      "en": "Query language server",
+      "zh-Hans": "查询语言服务 (LSP)",
+      "zh-Hant": "查詢語言服務 (LSP)",
+      "de": "Sprachserver (LSP) abfragen",
+      "es": "Consultar servidor de lenguaje (LSP)",
+      "fr": "Interroger le serveur de langage (LSP)",
+      "ja": "言語サーバー (LSP) に照会",
+      "ko": "언어 서버(LSP) 조회",
+      "ru": "Запрос к языковому серверу (LSP)"
     },
     "mcp_connect": {
       "en": "Connect MCP server",
@@ -1984,6 +2153,17 @@
       "ko": "기억 검색",
       "ru": "Поиск в памяти"
     },
+    "messaging_manage": {
+      "en": "Manage messaging channels",
+      "zh-Hans": "管理消息通道",
+      "zh-Hant": "管理訊息通道",
+      "de": "Nachrichtenkanäle verwalten",
+      "es": "Gestionar canales de mensajería",
+      "fr": "Gérer les canaux de messagerie",
+      "ja": "メッセージチャネルを管理",
+      "ko": "메시징 채널 관리",
+      "ru": "Управление каналами сообщений"
+    },
     "move_file": {
       "en": "Move file",
       "zh-Hans": "移动文件",
@@ -2017,6 +2197,17 @@
       "ko": "자동화 설정",
       "ru": "Настроить автоматизацию"
     },
+    "notebook": {
+      "en": "Edit notebook",
+      "zh-Hans": "编辑 Notebook",
+      "zh-Hant": "編輯 Notebook",
+      "de": "Notebook bearbeiten",
+      "es": "Editar cuaderno",
+      "fr": "Modifier le notebook",
+      "ja": "ノートブックを編集",
+      "ko": "노트북 편집",
+      "ru": "Редактировать ноутбук"
+    },
     "notebook_edit": {
       "en": "Edit notebook",
       "zh-Hans": "编辑笔记本",
@@ -2038,6 +2229,17 @@
       "ja": "ノートブックを読む",
       "ko": "노트북 읽기",
       "ru": "Прочитать блокнот"
+    },
+    "plugin_manage": {
+      "en": "Manage plugins",
+      "zh-Hans": "管理插件",
+      "zh-Hant": "管理外掛",
+      "de": "Plugins verwalten",
+      "es": "Gestionar complementos",
+      "fr": "Gérer les extensions",
+      "ja": "プラグインを管理",
+      "ko": "플러그인 관리",
+      "ru": "Управление плагинами"
     },
     "project_overview": {
       "en": "Inspect project overview",
@@ -2193,6 +2395,17 @@
       "ko": "대화형 화면 표시",
       "ru": "Показать интерактивный интерфейс"
     },
+    "render_ui_surface": {
+      "en": "Render interactive panel",
+      "zh-Hans": "渲染交互面板",
+      "zh-Hant": "渲染互動面板",
+      "de": "Interaktives Panel anzeigen",
+      "es": "Mostrar panel interactivo",
+      "fr": "Afficher le panneau interactif",
+      "ja": "対話パネルを表示",
+      "ko": "대화형 패널 렌더링",
+      "ru": "Отобразить интерактивную панель"
+    },
     "replace_in_files": {
       "en": "Replace text across files",
       "zh-Hans": "跨文件替换文本",
@@ -2236,6 +2449,17 @@
       "ja": "ユーザーに入力を依頼",
       "ko": "사용자에게 입력 요청",
       "ru": "Запросить ответ пользователя"
+    },
+    "room_manage": {
+      "en": "Manage agent rooms",
+      "zh-Hans": "管理智能体协作房间",
+      "zh-Hant": "管理智慧體協作房間",
+      "de": "Agentenräume verwalten",
+      "es": "Gestionar salas de agentes",
+      "fr": "Gérer les salons d’agents",
+      "ja": "エージェントルームを管理",
+      "ko": "에이전트 룸 관리",
+      "ru": "Управление комнатами агентов"
     },
     "search_calendar_events": {
       "en": "Search calendar events",
@@ -2303,6 +2527,17 @@
       "ko": "스킬 지침 읽기",
       "ru": "Прочитать инструкции навыка"
     },
+    "skill_load": {
+      "en": "Load skill instructions",
+      "zh-Hans": "加载技能指令",
+      "zh-Hant": "載入技能指令",
+      "de": "Skill-Anweisungen laden",
+      "es": "Cargar instrucciones de habilidad",
+      "fr": "Charger les instructions de compétence",
+      "ja": "スキル手順を読み込む",
+      "ko": "스킬 지침 불러오기",
+      "ru": "Загрузить инструкции навыка"
+    },
     "skill_skip": {
       "en": "Skip skill",
       "zh-Hans": "跳过技能",
@@ -2324,6 +2559,17 @@
       "ja": "手順を実行",
       "ko": "절차 실행",
       "ru": "Выполнить процедуру"
+    },
+    "sop_manage": {
+      "en": "Manage SOP workflows",
+      "zh-Hans": "管理标准流程 (SOP)",
+      "zh-Hant": "管理標準流程 (SOP)",
+      "de": "SOP-Abläufe verwalten",
+      "es": "Gestionar flujos SOP",
+      "fr": "Gérer les procédures SOP",
+      "ja": "SOPワークフローを管理",
+      "ko": "SOP 워크플로 관리",
+      "ru": "Управление процессами SOP"
     },
     "sop_run_update": {
       "en": "Update procedure progress",
@@ -2434,6 +2680,17 @@
       "ja": "テストのコンテキストを確認",
       "ko": "테스트 컨텍스트 확인",
       "ru": "Проверить контекст тестов"
+    },
+    "tool_output": {
+      "en": "Read spilled tool output",
+      "zh-Hans": "读取完整工具输出",
+      "zh-Hant": "讀取完整工具輸出",
+      "de": "Vollständige Tool-Ausgabe lesen",
+      "es": "Leer salida completa de herramienta",
+      "fr": "Lire la sortie complète de l’outil",
+      "ja": "ツールの完全な出力を読む",
+      "ko": "전체 도구 출력 읽기",
+      "ru": "Прочитать полный вывод инструмента"
     },
     "tool_output_find": {
       "en": "Find tool output",

@@ -211,6 +211,38 @@ mod tests {
     }
 
     #[test]
+    fn assistant_token_estimate_never_double_counts_reasoning_with_continuation() {
+        let reasoning_text = "x".repeat(4_000); // ~1,000 tokens
+        let without_cont = HistoryMessage::Assistant {
+            content: "ok".into(),
+            reasoning: Some(reasoning_text.clone()),
+            tool_calls: vec![],
+            continuation: None,
+        };
+        let with_cont = HistoryMessage::Assistant {
+            content: "ok".into(),
+            reasoning: Some(reasoning_text.clone()),
+            tool_calls: vec![],
+            continuation: Some(crate::ProviderContinuation {
+                protocol: crate::ModelProtocol::AnthropicMessages,
+                model: "claude".into(),
+                response_id: None,
+                items: vec![
+                    serde_json::json!({"type": "thinking", "thinking": reasoning_text, "signature": "sig"}),
+                    serde_json::json!({"type": "text", "text": "ok"}),
+                ],
+            }),
+        };
+        let t_without = estimate_history_message_tokens(&without_cont);
+        let t_with = estimate_history_message_tokens(&with_cont);
+        // Must count continuation ONCE, never continuation + reasoning (which would be ~2x!)
+        assert!(
+            t_with < t_without.saturating_mul(3) / 2,
+            "reasoning double-counted: without_cont={t_without}, with_cont={t_with}"
+        );
+    }
+
+    #[test]
     fn serde_roundtrip_all_payload_stream_and_protocol_variants() {
         let t = crate::ToolModelPayload::text("plain text");
         let t2: crate::ToolModelPayload =

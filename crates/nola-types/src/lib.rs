@@ -11,6 +11,7 @@
 //! 4. One unified UTF-8/CJK `TokenEstimator` and `ContextBudget` across the workspace.
 
 pub mod budget;
+pub mod conversation_access;
 pub mod model;
 pub mod modules;
 pub mod policy;

@@ -30,10 +30,15 @@
     let disposed = false;
     let recallController: AbortController | null = null;
     let docsController: AbortController | null = null;
+    let recallToken = 0;
+    let docsToken = 0;
 
     $effect(() => {
         conversationId;
         recallController?.abort();
+        recallController = null;
+        recallToken++;
+        recallLoading = false;
         recallHits = [];
         recallSearched = false;
         recallError = '';
@@ -52,21 +57,22 @@
         recallController = new AbortController();
         const signal = recallController.signal;
         const id = conversationId;
+        const token = ++recallToken;
         recallLoading = true;
         recallError = '';
         recallSearched = false;
         try {
             const results = await searchV2ConversationRecall(id, q, signal);
-            if (!disposed && !signal.aborted && conversationId === id) {
+            if (!disposed && !signal.aborted && conversationId === id && recallToken === token) {
                 recallHits = results;
                 recallSearched = true;
             }
         } catch (cause) {
-            if (!disposed && !signal.aborted && conversationId === id) {
+            if (!disposed && !signal.aborted && conversationId === id && recallToken === token) {
                 recallError = errorMessage(cause);
             }
         } finally {
-            if (!disposed && !signal.aborted && conversationId === id) {
+            if (!disposed && recallToken === token) {
                 recallLoading = false;
             }
         }
@@ -78,21 +84,22 @@
         docsController?.abort();
         docsController = new AbortController();
         const signal = docsController.signal;
+        const token = ++docsToken;
         docsLoading = true;
         docsError = '';
         docsSearched = false;
         try {
             const results = await searchV2Documents(q, signal);
-            if (!disposed && !signal.aborted) {
+            if (!disposed && !signal.aborted && docsToken === token) {
                 docHits = results;
                 docsSearched = true;
             }
         } catch (cause) {
-            if (!disposed && !signal.aborted) {
+            if (!disposed && !signal.aborted && docsToken === token) {
                 docsError = errorMessage(cause);
             }
         } finally {
-            if (!disposed && !signal.aborted) {
+            if (!disposed && docsToken === token) {
                 docsLoading = false;
             }
         }

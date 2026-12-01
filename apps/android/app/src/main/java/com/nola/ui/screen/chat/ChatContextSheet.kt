@@ -64,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,7 +99,7 @@ import com.nola.ui.components.rememberReduceMotionEnabled
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-enum class ContextDisplayMode { Context, Skills }
+enum class ContextDisplayMode { Context, Skills, Sources }
 private enum class ContextPane { Overview, Knowledge, Tools }
 
 internal const val CHAT_CONTEXT_KNOWLEDGE_TEST_TAG = "chat-context-knowledge"
@@ -170,10 +171,11 @@ fun ChatContextScreen(
     uploadedDocuments: List<UploadedContent> = emptyList(),
     dataSources: List<UnifiedDataSource> = emptyList(),
     selectedDataSourceIds: List<String> = emptyList(),
+    selectableCustomSourceIds: Set<String> = emptySet(),
     onDataSourceEnabledChange: (String, Boolean) -> Unit = { _, _ -> },
     onDataSourceRestoreDefault: (String) -> Unit = {},
     onSessionMemoryChange: (String) -> Unit,
-    onConversationKnowledgeChange: (String, String) -> Unit,
+    onConversationKnowledgeChange: suspend (String, String) -> Unit,
     onLongTermMemoryChange: (String) -> Unit,
     onUserPreferencesChange: (String) -> Unit,
     onSkillToggle: (UploadedContent, Boolean) -> Unit,
@@ -191,12 +193,12 @@ fun ChatContextScreen(
 ) {
     val reduceMotion = rememberReduceMotionEnabled()
     val haptics = rememberNolaHaptics()
-    var localSessionMemory by remember(conversationId, sessionMemory) { mutableStateOf(sessionMemory) }
-    var localKnowledgePoints by remember(conversationId, knowledgePoints) { mutableStateOf(knowledgePoints) }
-    var localConversationWiki by remember(conversationId, conversationWiki) { mutableStateOf(conversationWiki) }
-    var localLongTermMemory by remember(longTermMemory) { mutableStateOf(longTermMemory) }
-    var localUserPreferences by remember(userPreferences) { mutableStateOf(userPreferences) }
-    var searchQuery by remember(conversationId) { mutableStateOf("") }
+    var localSessionMemory by rememberSaveable(conversationId, sessionMemory) { mutableStateOf(sessionMemory) }
+    var localKnowledgePoints by rememberSaveable(conversationId, knowledgePoints) { mutableStateOf(knowledgePoints) }
+    var localConversationWiki by rememberSaveable(conversationId, conversationWiki) { mutableStateOf(conversationWiki) }
+    var localLongTermMemory by rememberSaveable(longTermMemory) { mutableStateOf(longTermMemory) }
+    var localUserPreferences by rememberSaveable(userPreferences) { mutableStateOf(userPreferences) }
+    var searchQuery by rememberSaveable(conversationId) { mutableStateOf("") }
     var lastSearchedQuery by remember(conversationId) { mutableStateOf<String?>(null) }
     var searchResults by remember(conversationId) { mutableStateOf<List<MemorySearchHit>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
@@ -204,21 +206,36 @@ fun ChatContextScreen(
     var isCompacting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var noticeMessage by remember { mutableStateOf<String?>(null) }
-    var selectedContextPane by remember(displayMode) { mutableStateOf(ContextPane.Overview) }
-    var expandedSkillKey by remember { mutableStateOf<String?>(null) }
+    var selectedContextPane by rememberSaveable(displayMode) { mutableStateOf(ContextPane.Overview) }
+    var expandedSkillKey by rememberSaveable { mutableStateOf<String?>(null) }
     var expandedMcpServerIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingSkillDeletion by remember { mutableStateOf<UploadedContent?>(null) }
     var pendingDocumentDeletion by remember { mutableStateOf<UploadedContent?>(null) }
-    var showSkillEditor by remember { mutableStateOf(false) }
-    var skillEditorOriginal by remember { mutableStateOf<UploadedContent?>(null) }
-    var discard by remember(conversationId) { mutableStateOf(false) }
+    var showSkillEditor by rememberSaveable { mutableStateOf(false) }
+    var skillEditorOriginalKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val skillEditorOriginal = skillEditorOriginalKey?.let { key ->
+        uploadedSkills.firstOrNull { (it.resourceId ?: it.name) == key }
+    }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var discard by rememberSaveable(conversationId) { mutableStateOf(false) }
     val memoryDirty = localSessionMemory != sessionMemory || localLongTermMemory != longTermMemory || localUserPreferences != userPreferences
-    val leave = {
+    val leave: () -> Unit = {
         // Flush the debounced knowledge edit before disposing this screen.
         if (localKnowledgePoints != knowledgePoints || localConversationWiki != conversationWiki) {
-            onConversationKnowledgeChange(localKnowledgePoints, localConversationWiki)
+            scope.launch {
+                try {
+                    onConversationKnowledgeChange(localKnowledgePoints, localConversationWiki)
+                    onBack()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    errorMessage = e.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.chat_save_failed)
+                }
+            }
+        } else {
+            onBack()
         }
-        onBack()
     }
     val requestBack = { if (!isSaving && !isCompacting) { if (memoryDirty) discard = true else leave() } }
     LaunchedEffect(isSaving, isCompacting, memoryDirty) {
@@ -236,12 +253,13 @@ fun ChatContextScreen(
         ChatSkillEditorDialog(
             original = skillEditorOriginal,
             onSave = onSaveSkill,
-            onDismiss = { showSkillEditor = false },
+            onDismiss = {
+                showSkillEditor = false
+                skillEditorOriginalKey = null
+            },
         )
     }
 
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     pendingSkillDeletion?.let { skill ->
         val displayName = if (skill.name.isBlank()) stringResource(R.string.chat_untitled_skill) else skill.name
         AlertDialog(
@@ -308,8 +326,14 @@ fun ChatContextScreen(
             return@LaunchedEffect
         }
         delay(700)
-        onConversationKnowledgeChange(localKnowledgePoints, localConversationWiki)
-        noticeMessage = context.getString(R.string.chat_conversation_knowledge_saved)
+        try {
+            onConversationKnowledgeChange(localKnowledgePoints, localConversationWiki)
+            noticeMessage = context.getString(R.string.chat_conversation_knowledge_saved)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            errorMessage = e.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.chat_save_failed)
+        }
     }
     LaunchedEffect(conversationId) {
         errorMessage = null
@@ -351,7 +375,7 @@ fun ChatContextScreen(
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                errorMessage = e.message ?: context.getString(R.string.chat_document_import_failed)
+                errorMessage = e.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.chat_document_import_failed)
             }
         }
     }
@@ -362,7 +386,11 @@ fun ChatContextScreen(
         contentWindowInsets = WindowInsets(0),
         topBar = {
             NolaTopAppBar(
-                title = if (displayMode == ContextDisplayMode.Context) stringResource(R.string.context) else stringResource(R.string.chat_skills_title),
+                title = stringResource(when (displayMode) {
+                    ContextDisplayMode.Context -> R.string.context
+                    ContextDisplayMode.Skills -> R.string.chat_skills_title
+                    ContextDisplayMode.Sources -> R.string.chat_access_sources
+                }),
                 subtitle = conversationTitle,
                 onBack = requestBack
             ) { }
@@ -376,6 +404,13 @@ fun ChatContextScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(NolaSpacing.lg)
         ) {
+            if (displayMode == ContextDisplayMode.Sources) {
+                DataSourceCatalogSection(
+                    dataSources, selectedDataSourceIds, selectableCustomSourceIds,
+                    onDataSourceEnabledChange, onDataSourceRestoreDefault
+                )
+                return@Column
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -385,7 +420,7 @@ fun ChatContextScreen(
             ) {
                 Text(
                     text = when (displayMode) {
-                        ContextDisplayMode.Context -> stringResource(R.string.chat_context_desc)
+                        ContextDisplayMode.Sources, ContextDisplayMode.Context -> stringResource(R.string.chat_context_desc)
                         ContextDisplayMode.Skills -> stringResource(R.string.chat_skills_desc)
                     },
                     modifier = Modifier.weight(1f),
@@ -637,6 +672,7 @@ fun ChatContextScreen(
                 DataSourceCatalogSection(
                     dataSources = dataSources,
                     selectedDataSourceIds = selectedDataSourceIds,
+                    selectableCustomSourceIds = selectableCustomSourceIds,
                     onEnabledChange = onDataSourceEnabledChange,
                     onRestoreDefault = onDataSourceRestoreDefault
                 )
@@ -821,16 +857,16 @@ fun ChatContextScreen(
                                     isSaving = true
                                     errorMessage = null
                                     onSessionMemoryChange(localSessionMemory)
-                                    onConversationKnowledgeChange(localKnowledgePoints, localConversationWiki)
                                     onLongTermMemoryChange(localLongTermMemory)
                                     onUserPreferencesChange(localUserPreferences)
                                     try {
+                                        onConversationKnowledgeChange(localKnowledgePoints, localConversationWiki)
                                         onSaveMemoryProfile()
                                         noticeMessage = context.getString(R.string.chat_memory_saved)
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
-                                        errorMessage = e.message
+                                        errorMessage = e.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.chat_save_failed)
                                     }
                                     isSaving = false
                                 }
@@ -1151,7 +1187,10 @@ fun ChatContextScreen(
                             ) {
                                 Column {
                                     Spacer(Modifier.height(NolaSpacing.sm))
-                                    TextButton(onClick = { skillEditorOriginal = skill; showSkillEditor = true }) {
+                                    TextButton(onClick = {
+                                        skillEditorOriginalKey = skill.resourceId ?: skill.name
+                                        showSkillEditor = true
+                                    }) {
                                         Text(stringResource(R.string.intelligence_edit))
                                     }
                                     Spacer(Modifier.height(NolaSpacing.xs))
@@ -1175,7 +1214,7 @@ fun ChatContextScreen(
                 NolaCard {
                     Button(
                         onClick = {
-                            skillEditorOriginal = null
+                            skillEditorOriginalKey = null
                             showSkillEditor = true
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -1197,6 +1236,7 @@ fun ChatContextScreen(
 private fun DataSourceCatalogSection(
     dataSources: List<UnifiedDataSource>,
     selectedDataSourceIds: List<String>,
+    selectableCustomSourceIds: Set<String>,
     onEnabledChange: (String, Boolean) -> Unit,
     onRestoreDefault: (String) -> Unit
 ) {
@@ -1224,6 +1264,7 @@ private fun DataSourceCatalogSection(
             DataSourceCatalogRow(
                 source = source,
                 selectedDataSourceIds = selectedDataSourceIds,
+                selectableCustomSourceIds = selectableCustomSourceIds,
                 onEnabledChange = onEnabledChange,
                 onRestoreDefault = onRestoreDefault
             )
@@ -1235,6 +1276,7 @@ private fun DataSourceCatalogSection(
 internal fun DataSourceCatalogRow(
     source: UnifiedDataSource,
     selectedDataSourceIds: List<String>,
+    selectableCustomSourceIds: Set<String>,
     onEnabledChange: (String, Boolean) -> Unit,
     onRestoreDefault: (String) -> Unit
 ) {
@@ -1258,7 +1300,7 @@ internal fun DataSourceCatalogRow(
         DataSourceAccessPolicy.Blocked -> false
         null -> source.connectionState == UnifiedDataSourceConnectionState.Ready
     }
-    val canToggle = customId != null || (accessPolicy !in setOf(DataSourceAccessPolicy.DefaultEnabled, DataSourceAccessPolicy.Blocked) &&
+    val canToggle = if (customId != null) customId in selectableCustomSourceIds else (accessPolicy !in setOf(DataSourceAccessPolicy.DefaultEnabled, DataSourceAccessPolicy.Blocked) &&
         source.connectionState == UnifiedDataSourceConnectionState.Ready)
     val selectionModifier = if (accessPolicy != null) Modifier
         .testTag("chat.data-source.$selectionId")
@@ -1334,7 +1376,7 @@ internal fun DataSourceCatalogRow(
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            if (customId != null) {
+            if (customId != null && canToggle) {
                 androidx.compose.material3.TextButton(
                     onClick = { onRestoreDefault(selectionId) },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),

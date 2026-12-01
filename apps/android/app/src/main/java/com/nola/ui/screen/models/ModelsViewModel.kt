@@ -512,12 +512,17 @@ class ModelsViewModel @Inject constructor(
                 onSaved()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                val failureMessage = com.nola.ui.screen.failureMessageWithDetail(
+                    context.getString(if (savedModels != null) R.string.models_saved_not_activated else R.string.models_endpoint_save_failed),
+                    error,
+                    secrets = listOf(apiKey),
+                )
                 _uiState.update {
                     it.copy(
                         configuredApiModels = savedModels ?: it.configuredApiModels,
-                        endpointSaveError = context.getString(if (savedModels != null) R.string.models_saved_not_activated else R.string.models_endpoint_save_failed),
-                        connectionTestResult = context.getString(if (savedModels != null) R.string.models_saved_not_activated else R.string.models_endpoint_save_failed),
+                        endpointSaveError = failureMessage,
+                        connectionTestResult = failureMessage,
                         connectionTestSucceeded = false
                     )
                 }

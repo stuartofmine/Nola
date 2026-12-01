@@ -450,7 +450,7 @@
     <string name="scheduled_enabled">有効</string>
     <string name="scheduled_paused">一時停止</string>
     <string name="scheduled_url_prompt">URL + プロンプト</string>
-    <string name="scheduled_url">URL</string>
+    <string name="scheduled_url">URL（任意）</string>
     <string name="scheduled_last_run_format">最終実行 · %1$s</string>
     <string name="scheduled_action_default">スケジュールアクション</string>
     <string name="scheduled_once">1回</string>
@@ -1091,7 +1091,7 @@
     <string name="scheduled_task_instruction">タスクの指示</string>
     <string name="scheduled_result_needs_attention">確認が必要</string>
     <string name="scheduled_result_cancelled">中止済み</string>
-    <string name="scheduled_task_instruction_help">必須です。Nolaがこのソースで行うことを説明してください。</string>
+    <string name="scheduled_task_instruction_help">タスクの実行時に Nola にしてほしいことを入力してください。</string>
     <string name="permission_valid_choice">この操作、またはこの会話内の一致する操作</string>
     <string name="permission_guidance_recorded">指示を記録しました。ツールの引数は変更されていません。引き続き明示的な承認が必要です。</string>
     <string name="compaction_source_action">元のコンテキストを表示（%1$d件）</string>
@@ -1197,7 +1197,6 @@
     <string name="models_manual_setup_summary">保存すると、このモデルが有効になり既定で使用されます。検出リクエストは不要です。</string>
     <string name="models_save_and_use">保存して使用</string>
     <string name="models_service_tab">サービスのアドレス</string>
-    <string name="tab_information_short">資料</string>
     <string name="chat_edit_resend">編集して再送信</string>
     <string name="chat_edit_text">メッセージ</string>
     <string name="chat_loading_conversation">会話を読み込み中…</string>
@@ -1461,7 +1460,7 @@
     <string name="canonical_raw_details">生の詳細</string>
     <string name="chat_role_system">システム</string>
     <string name="activity_technical_details">技術的な詳細</string>
-    <string name="scheduled_required_fields_hint">保存するには名前、指示、URL、有効なスケジュール時刻を入力してください。</string>
+    <string name="scheduled_required_fields_hint">保存するには名前、指示、有効なスケジュール時刻を入力してください。</string>
     <string name="knowledge_search_hint">ナレッジを検索</string>
     <string name="knowledge_search_empty">一致するナレッジが見つかりません</string>
     <string name="expert_empty_title">エキスパートはまだありません</string>
@@ -1502,4 +1501,27 @@
     <string name="chat_v2_edit_resend_failed">メッセージを編集して再送信できませんでした</string>
     <string name="chat_missing_host_history">ペアリング済みのホストにこの会話が見つかりません。ホストで元の会話を開くか、ここで新しい会話を開始してください。</string>
     <string name="chat_edit_source_changed">会話が更新されました。会話を開き直してから、このメッセージを編集してください。</string>
+    <string name="inspector_focus_subagent">現在のフォーカス · サブエージェント</string>
+    <string name="inspector_focus_plan_step">現在のフォーカス · 計画ステップ</string>
+    <string name="inspector_focus_goal">現在のフォーカス · セッション目標</string>
+    <string name="inspector_focus_main_session">現在のフォーカス · メインセッション</string>
+    <string name="inspector_delegation_title">メインセッションと委任関係</string>
+    <string name="inspector_delegation_running_total">%1$d 件実行中 · 計 %2$d</string>
+    <string name="inspector_delegation_total">計 %1$d</string>
+    <string name="inspector_main_session_nola">メインセッション · Nola</string>
+    <string name="inspector_status_coordinating">調整中</string>
+    <string name="inspector_status_ready">準備完了</string>
+    <string name="inspector_delegated_from_main">メインセッションから委任</string>
+    <string name="expert_subagent_callable_title">サブエージェントとして呼び出し可能</string>
+    <string name="models_device_fit_best">この端末に最適</string>
+    <string name="models_device_fit_light">軽量・高速</string>
+    <string name="models_device_fit_large">大規模</string>
+    <string name="markdown_code_block_default_label">コード</string>
+    <string name="chat_access_title">会話のアクセス権</string>
+    <string name="chat_access_host">ペアリングしたホストがツールと個人データを管理します。</string>
+    <string name="chat_access_prerequisites">ウェブ検索にはツール呼び出しが有効なモデルが必要です。端末の個人データ用ツールにはエージェントモードを有効にしてください。</string>
+    <string name="chat_access_failure">アクセス権を読み込み、または保存できませんでした。</string>
+    <string name="chat_access_tools">モデルが使えるツール</string>
+    <string name="chat_access_sources">会話に追加できる資料</string>
+    <string name="chat_access_source_restricted">この資料を使うには、上で関連するツールを有効にしてください。</string>
 </resources>

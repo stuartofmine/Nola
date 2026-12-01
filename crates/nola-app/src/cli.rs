@@ -25,8 +25,8 @@ use nola_modules::code_memory::codebase_architecture;
 use nola_modules::local_models_plugins::{
     find_binary_on_path, install_plugin_package, list_desktop_plugin_pages, list_harness_plugins,
     probe_engine_status, probe_hardware, recommend_local_models, reconcile_enabled_plugins,
-    run_engine_setup, search_hub_models, ModelDownloadManager, ModelDownloadPlan,
-    KIND_LOCAL_MODEL, KIND_PLUGIN,
+    run_engine_setup, search_hub_models, ModelDownloadManager, ModelDownloadPlan, KIND_LOCAL_MODEL,
+    KIND_PLUGIN,
 };
 use nola_modules::skills::{
     discover_skills_detailed, prepare_github_skill_package, set_skill_enabled,
@@ -37,7 +37,7 @@ use nola_modules::{
     ExtendedGoalRecord, GoalWorker, ModulesSuite, RoomRuntime,
 };
 use nola_store::{Store, Vault, PROTOCOL_VERSION};
-use nola_tools::{OutputStore, SandboxMode, ToolContext, ToolRegistry};
+use nola_tools::{OutputStore, SandboxMode, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
     new_id, now_ms, sha256_hex, GoalStatus, HostCapabilities, LocalModelRecord, McpServerConfig,
     McpTransport, ModelProtocol, ModelRouteConfig, PermissionProfile, PluginRecord,
@@ -45,8 +45,8 @@ use nola_types::{
 use serde_json::{json, Value};
 
 use crate::config::{
-    apply_config_file, bind_store_vault_path, default_db_path, default_home_dir, default_vault_path,
-    discover_config_path, frozen_system_blocks_for_run, load_active_config,
+    apply_config_file, bind_store_vault_path, default_db_path, default_home_dir,
+    default_vault_path, discover_config_path, frozen_system_blocks_for_run, load_active_config,
     parse_applied_config_json, read_config_file_safe, redacted_applied_llm_config,
     resolve_fallback_routes, resolve_model_route, save_applied_config, strip_jsonc, AppliedConfig,
     ConnectionConfig, DefaultModelSelection, ModelEntry,
@@ -151,6 +151,7 @@ fn is_known_subcommand(cmd: &str) -> bool {
             | "web"
             | "server"
             | "tui"
+            | "resume"
             | "ask"
             | "chat"
     )
@@ -425,7 +426,11 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     };
     bind_store_vault_path(&store, &default_vault_path(&db_path))?;
     let home = Some(default_home_dir());
-    let suite = Arc::new(ModulesSuite::new(store.clone(), workspace.clone(), home.clone()));
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        workspace.clone(),
+        home.clone(),
+    ));
 
     if let Some(cmd) = opts.positional.first().map(String::as_str) {
         match cmd {
@@ -438,7 +443,9 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "model-siwc-bridge" => {
                 return handle_model_siwc_bridge_cmd(&store, &db_path, &opts.positional[1..])
             }
-            "mcp" => return handle_mcp_cmd(&store, &db_path, &opts.positional[1..], opts.json_mode),
+            "mcp" => {
+                return handle_mcp_cmd(&store, &db_path, &opts.positional[1..], opts.json_mode)
+            }
             "skills" | "skill" => return handle_skills_cmd(&store, &suite, &opts.positional[1..]),
             "memory" => return handle_memory_cmd(&store, &opts.positional[1..]),
             "sessions" | "session" => {
@@ -450,7 +457,9 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "modules" => return handle_modules_cmd(&suite, &opts.positional[1..]),
             "goal" => return handle_goal_cmd(&store, &suite, &opts, &opts.positional[1..]),
             "room" => return handle_room_cmd(&store, &suite, &opts, &opts.positional[1..]),
-            "scheduler" => return handle_scheduler_cmd(&store, &suite, &opts, &opts.positional[1..]),
+            "scheduler" => {
+                return handle_scheduler_cmd(&store, &suite, &opts, &opts.positional[1..])
+            }
             "wiki" => return handle_wiki_cmd(&store, &workspace, &opts, &opts.positional[1..]),
             "run" => {
                 return handle_run_subcommand(
@@ -497,11 +506,69 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
                         yes: opts.yes,
                         resume: opts.resume,
                         session_id: opts.session_id.clone(),
+                        lang: opts.lang.clone(),
                     },
                 )
             }
+            "resume" => {
+                let target_arg = opts
+                    .positional
+                    .get(1)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("latest"));
+                let resolved_sid = if let Some(raw_id) = target_arg {
+                    match resolve_session_id_prefix(&store, raw_id)? {
+                        Some(sid) => Some(sid),
+                        None => {
+                            return Err(format!(
+                                "session '{raw_id}' not found. Run 'nola sessions list' to inspect saved sessions."
+                            ));
+                        }
+                    }
+                } else {
+                    opts.session_id.clone()
+                };
+                if io::stdin().is_terminal() && opts.prompt.is_none() && !opts.json_mode {
+                    return crate::tui::run_tui(
+                        store,
+                        suite,
+                        &workspace,
+                        TuiLaunchOptions {
+                            db_path: db_path.clone(),
+                            model: opts.model.clone(),
+                            endpoint: opts.endpoint.clone(),
+                            permission_profile: opts.permission_profile,
+                            yes: opts.yes,
+                            resume: true,
+                            session_id: resolved_sid,
+                            lang: opts.lang.clone(),
+                        },
+                    );
+                }
+                let mut resume_opts = opts;
+                resume_opts.resume = true;
+                if let Some(sid) = resolved_sid {
+                    resume_opts.session_id = Some(sid);
+                }
+                resume_opts.positional.clear();
+                let Some(prompt) = resolve_prompt(&resume_opts)? else {
+                    return Err("no prompt provided for non-interactive 'nola resume' (pass --prompt or run in a terminal)".into());
+                };
+                return execute_agent_turn(
+                    &store,
+                    &suite,
+                    &db_path,
+                    &workspace,
+                    &home,
+                    &resume_opts,
+                    &prompt,
+                    None,
+                );
+            }
             other if other.starts_with("--") && opts.double_dash_pos != Some(0) => {
-                return Err(format!("unknown option '{other}'. Run 'nola --help' for usage."));
+                return Err(format!(
+                    "unknown option '{other}'. Run 'nola --help' for usage."
+                ));
             }
             _ => {}
         }
@@ -522,6 +589,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
                     yes: opts.yes,
                     resume: opts.resume,
                     session_id: opts.session_id.clone(),
+                    lang: opts.lang.clone(),
                 },
             );
         }
@@ -529,14 +597,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     };
 
     execute_agent_turn(
-        &store,
-        &suite,
-        &db_path,
-        &workspace,
-        &home,
-        &opts,
-        &prompt,
-        None,
+        &store, &suite, &db_path, &workspace, &home, &opts, &prompt, None,
     )
 }
 
@@ -597,7 +658,10 @@ fn extract_reasoning_effort_from_req(req: &Value) -> Option<String> {
             return Some(s.to_string());
         }
     }
-    if let Some(sel) = req.get("reasoning_selection").or_else(|| req.get("reasoningSelection")) {
+    if let Some(sel) = req
+        .get("reasoning_selection")
+        .or_else(|| req.get("reasoningSelection"))
+    {
         if let Some(s) = sel
             .get("effort")
             .or_else(|| sel.get("value"))
@@ -609,6 +673,65 @@ fn extract_reasoning_effort_from_req(req: &Value) -> Option<String> {
         }
     }
     None
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HostPermissionDecision {
+    allow: bool,
+    allow_in_session: bool,
+}
+
+fn parse_permission_scope_is_session(msg: &Value) -> bool {
+    let scope_is_session = msg
+        .get("scope")
+        .or_else(|| msg.pointer("/resolution/scope"))
+        .or_else(|| msg.get("grant_scope"))
+        .or_else(|| msg.get("grantScope"))
+        .and_then(|v| v.as_str())
+        .map(|s| {
+            matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "session"
+                    | "conversation"
+                    | "always"
+                    | "allow_session"
+                    | "allow_conversation"
+                    | "allow_always"
+            )
+        })
+        .unwrap_or(false);
+    if scope_is_session {
+        return true;
+    }
+    let decision_is_session = msg
+        .get("decision")
+        .or_else(|| msg.pointer("/resolution/decision"))
+        .and_then(|v| v.as_str())
+        .map(|d| {
+            matches!(
+                d.trim().to_ascii_lowercase().as_str(),
+                "allow_session" | "allow_conversation" | "allow_always" | "always"
+            )
+        })
+        .unwrap_or(false);
+    if decision_is_session {
+        return true;
+    }
+    msg.get("remember")
+        .or_else(|| msg.pointer("/resolution/remember"))
+        .or_else(|| msg.get("allow_in_session"))
+        .or_else(|| msg.get("allowInSession"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+fn parse_permission_decision(msg: &Value) -> Option<HostPermissionDecision> {
+    let allow = parse_permission_allow(msg)?;
+    let allow_in_session = allow && parse_permission_scope_is_session(msg);
+    Some(HostPermissionDecision {
+        allow,
+        allow_in_session,
+    })
 }
 
 fn parse_permission_allow(msg: &Value) -> Option<bool> {
@@ -933,8 +1056,7 @@ fn handle_run_subcommand(
                     .and_then(|v| v.as_bool())
             })
             .or_else(|| req.get("vision_input").and_then(|v| v.as_bool()));
-        let reasoning_supported = mc
-            .and_then(|c| c.get("reasoning").and_then(|v| v.as_bool()));
+        let reasoning_supported = mc.and_then(|c| c.get("reasoning").and_then(|v| v.as_bool()));
         let tool_calls_supported = mc.and_then(|c| {
             c.get("native_tool_calls")
                 .or_else(|| c.get("tool_calls"))
@@ -1113,11 +1235,9 @@ fn execute_agent_turn(
                                     .or_else(|| m.pointer("/execution_capabilities/image_input"))
                                     .and_then(|v| v.as_bool())
                                     .unwrap_or(false)
-                                    || m.get("modalities")
-                                        .and_then(|v| v.as_array())
-                                        .is_some_and(|arr| {
-                                            arr.iter().any(|x| x.as_str() == Some("image"))
-                                        });
+                                    || m.get("modalities").and_then(|v| v.as_array()).is_some_and(
+                                        |arr| arr.iter().any(|x| x.as_str() == Some("image")),
+                                    );
                                 if cat_img {
                                     route.capabilities.image_input = true;
                                 }
@@ -1142,8 +1262,19 @@ fn execute_agent_turn(
         .unwrap_or_else(|| resolve_profile(opts));
     let network_allowed = resolve_network_allowed(opts, &cfg);
 
-    let caller: Arc<dyn ModelCaller> =
-        Arc::new(HttpModelCaller::new(300).map_err(|e| e.to_string())?);
+    let fallbacks = resolve_fallback_routes(&cfg);
+    let show_cli_retry_notice =
+        !opts.json_mode && !opts.host_request_stdin && io::stderr().is_terminal();
+    let mut http_caller = HttpModelCaller::new(300)
+        .map_err(|e| e.user_friendly_message())?
+        .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
+        .with_fallbacks(fallbacks);
+    if show_cli_retry_notice {
+        http_caller = http_caller.with_retry_notice(|notice| {
+            eprintln!("\x1b[2m↻ {}\x1b[0m", notice.display_message());
+        });
+    }
+    let caller: Arc<dyn ModelCaller> = Arc::new(http_caller);
     let workspace_trusted = profile == PermissionProfile::AllowAll;
     let mut policy = EffectivePolicy::load(
         workspace,
@@ -1187,11 +1318,14 @@ fn execute_agent_turn(
         .and_then(|o| o.resume)
         .unwrap_or(opts.resume || opts.continue_last || opts.session_id.is_some());
     if session_id.is_none() && opts.continue_last {
-        if let Ok(recent) = store.list_sessions(1) {
-            if let Some(last) = recent.into_iter().next() {
-                session_id = Some(last.id);
-                resume = true;
-            }
+        let git_root = crate::tui::detect_git_root_for_resume(workspace);
+        if let Some(last) =
+            crate::tui::pick_best_resume_session(store, workspace, git_root.as_deref())
+        {
+            session_id = Some(last.id);
+            resume = true;
+        } else {
+            resume = false;
         }
     }
     let effective_session_id = session_id.unwrap_or_else(new_id);
@@ -1218,20 +1352,18 @@ fn execute_agent_turn(
         register_a2ui_tools(suite, &mut registry, &host_id, &effective_session_id);
     }
 
-    if !opts.no_tools {
-        let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
-        let _ = subagents.reconcile_orphaned_tasks();
-        subagents.configure_parent(route.clone(), policy.clone());
-        subagents.configure_runtime(hooks.clone(), Some(Arc::clone(&cancel)));
-        register_subagent_tools(&subagents, &mut registry);
-    }
+    let json_mode = opts.json_mode || opts.host_request_stdin;
+    let interactive_tty =
+        !cfg!(test) && io::stdin().is_terminal() && !opts.host_request_stdin && !json_mode;
 
     let planning = Arc::new(PlanningState::default());
     let stdout_lock = Arc::new(Mutex::new(()));
 
     let approval_cb: Option<ApprovalCallback> = if opts.host_request_stdin {
-        let pending_approvals: Arc<Mutex<BTreeMap<String, mpsc::Sender<bool>>>> =
+        let pending_approvals: Arc<Mutex<BTreeMap<String, mpsc::Sender<HostPermissionDecision>>>> =
             Arc::new(Mutex::new(BTreeMap::new()));
+        let session_grants: Arc<Mutex<BTreeSet<(String, String)>>> =
+            Arc::new(Mutex::new(BTreeSet::new()));
         let pending_user_inputs: Arc<Mutex<BTreeMap<String, mpsc::Sender<Option<String>>>>> =
             Arc::new(Mutex::new(BTreeMap::new()));
         let stdin_closed = Arc::new(AtomicBool::new(false));
@@ -1278,35 +1410,41 @@ fn execute_agent_turn(
                     | "approval_response"
                     | "permission_decision"
                     | "authorization" => {
-                        let allow = parse_permission_allow(&msg).unwrap_or(false);
-                        let mut guard = pa_reader.lock().unwrap();
-                        let sender = req_id
-                            .as_deref()
-                            .and_then(|id| guard.remove(id))
-                            .or_else(|| {
-                                if guard.len() == 1 {
-                                    guard.keys().next().cloned().and_then(|k| guard.remove(&k))
-                                } else {
-                                    None
-                                }
+                        let decision =
+                            parse_permission_decision(&msg).unwrap_or(HostPermissionDecision {
+                                allow: false,
+                                allow_in_session: false,
                             });
+                        let mut guard = pa_reader.lock().unwrap();
+                        let sender =
+                            req_id
+                                .as_deref()
+                                .and_then(|id| guard.remove(id))
+                                .or_else(|| {
+                                    if guard.len() == 1 {
+                                        guard.keys().next().cloned().and_then(|k| guard.remove(&k))
+                                    } else {
+                                        None
+                                    }
+                                });
                         if let Some(tx) = sender {
-                            let _ = tx.send(allow);
+                            let _ = tx.send(decision);
                         }
                     }
                     "user_input_response" | "user_question_response" | "user_answer" => {
                         let answer = parse_user_input_answer(&msg, req_id.as_deref()).flatten();
                         let mut guard = pu_reader.lock().unwrap();
-                        let sender = req_id
-                            .as_deref()
-                            .and_then(|id| guard.remove(id))
-                            .or_else(|| {
-                                if guard.len() == 1 {
-                                    guard.keys().next().cloned().and_then(|k| guard.remove(&k))
-                                } else {
-                                    None
-                                }
-                            });
+                        let sender =
+                            req_id
+                                .as_deref()
+                                .and_then(|id| guard.remove(id))
+                                .or_else(|| {
+                                    if guard.len() == 1 {
+                                        guard.keys().next().cloned().and_then(|k| guard.remove(&k))
+                                    } else {
+                                        None
+                                    }
+                                });
                         if let Some(tx) = sender {
                             let _ = tx.send(answer);
                         }
@@ -1351,35 +1489,45 @@ fn execute_agent_turn(
                     }
                     _ => {
                         // Accept macOS legacy / untyped control frames (e.g. `decision` / `resolution` or `answer`)
-                        if let Some(allow) = parse_permission_allow(&msg) {
+                        if let Some(decision) = parse_permission_decision(&msg) {
                             let mut guard = pa_reader.lock().unwrap();
-                            let sender = req_id
-                                .as_deref()
-                                .and_then(|id| guard.remove(id))
-                                .or_else(|| {
-                                    if guard.len() == 1 {
-                                        guard.keys().next().cloned().and_then(|k| guard.remove(&k))
-                                    } else {
-                                        None
-                                    }
-                                });
+                            let sender =
+                                req_id
+                                    .as_deref()
+                                    .and_then(|id| guard.remove(id))
+                                    .or_else(|| {
+                                        if guard.len() == 1 {
+                                            guard
+                                                .keys()
+                                                .next()
+                                                .cloned()
+                                                .and_then(|k| guard.remove(&k))
+                                        } else {
+                                            None
+                                        }
+                                    });
                             if let Some(tx) = sender {
-                                let _ = tx.send(allow);
+                                let _ = tx.send(decision);
                             }
                         } else if let Some(answer) =
                             parse_user_input_answer(&msg, req_id.as_deref())
                         {
                             let mut guard = pu_reader.lock().unwrap();
-                            let sender = req_id
-                                .as_deref()
-                                .and_then(|id| guard.remove(id))
-                                .or_else(|| {
-                                    if guard.len() == 1 {
-                                        guard.keys().next().cloned().and_then(|k| guard.remove(&k))
-                                    } else {
-                                        None
-                                    }
-                                });
+                            let sender =
+                                req_id
+                                    .as_deref()
+                                    .and_then(|id| guard.remove(id))
+                                    .or_else(|| {
+                                        if guard.len() == 1 {
+                                            guard
+                                                .keys()
+                                                .next()
+                                                .cloned()
+                                                .and_then(|k| guard.remove(&k))
+                                        } else {
+                                            None
+                                        }
+                                    });
                             if let Some(tx) = sender {
                                 let _ = tx.send(answer);
                             }
@@ -1393,6 +1541,8 @@ fn execute_agent_turn(
         });
 
         let pa_cb = Arc::clone(&pending_approvals);
+        let grants_ap = Arc::clone(&session_grants);
+        let store_ap = store.clone();
         let closed_ap = Arc::clone(&stdin_closed);
         let cancel_ap = Arc::clone(&cancel);
         let out_lock_ap = Arc::clone(&stdout_lock);
@@ -1402,14 +1552,15 @@ fn execute_agent_turn(
             if closed_ap.load(Ordering::SeqCst) || cancel_ap.load(Ordering::SeqCst) {
                 return false;
             }
+            let resource =
+                nola_engine::policy::primary_resource_pattern(&spec.schema.name, args, &ws_ap)
+                    .unwrap_or_else(|| spec.schema.name.clone());
+            let grant_key = (spec.schema.name.clone(), resource.clone());
+            if grants_ap.lock().unwrap().contains(&grant_key) {
+                return true;
+            }
             let req_id = new_id();
-            let resource = nola_engine::policy::primary_resource_pattern(
-                &spec.schema.name,
-                args,
-                &ws_ap,
-            )
-            .unwrap_or_else(|| spec.schema.name.clone());
-            let (tx, rx) = mpsc::channel::<bool>();
+            let (tx, rx) = mpsc::channel::<HostPermissionDecision>();
             pa_cb.lock().unwrap().insert(req_id.clone(), tx);
             {
                 let _g = out_lock_ap.lock().unwrap();
@@ -1432,20 +1583,41 @@ fn execute_agent_turn(
             let deadline = Instant::now() + Duration::from_secs(300);
             let decision = loop {
                 if cancel_ap.load(Ordering::SeqCst) || closed_ap.load(Ordering::SeqCst) {
-                    break false;
+                    break HostPermissionDecision {
+                        allow: false,
+                        allow_in_session: false,
+                    };
                 }
                 match rx.recv_timeout(Duration::from_millis(100)) {
-                    Ok(allow) => break allow,
+                    Ok(d) => break d,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if Instant::now() >= deadline {
-                            break false;
+                            break HostPermissionDecision {
+                                allow: false,
+                                allow_in_session: false,
+                            };
                         }
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break false,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        break HostPermissionDecision {
+                            allow: false,
+                            allow_in_session: false,
+                        };
+                    }
                 }
             };
             pa_cb.lock().unwrap().remove(&req_id);
-            decision
+            if decision.allow && decision.allow_in_session {
+                grants_ap.lock().unwrap().insert(grant_key);
+                let _ = nola_engine::policy::persist_session_target_approval(
+                    &store_ap,
+                    &sid_ap,
+                    &ws_ap,
+                    &spec.schema.name,
+                    args,
+                );
+            }
+            decision.allow
         });
 
         let pu_cb = Arc::clone(&pending_user_inputs);
@@ -1495,6 +1667,16 @@ fn execute_agent_turn(
         planning.set_user_input_callback(Some(user_input_cb));
 
         Some(approval)
+    } else if interactive_tty {
+        planning.set_user_input_callback(Some(Arc::new(|question, options| {
+            crate::tui::prompt_question_line_mode(question, options)
+        })));
+        Some(crate::tui::build_line_mode_approval_callback(
+            store.clone(),
+            effective_session_id.clone(),
+            workspace.to_path_buf(),
+            Arc::clone(&cancel),
+        ))
     } else {
         None
     };
@@ -1502,17 +1684,30 @@ fn execute_agent_turn(
     if !opts.no_tools {
         register_planning_tools(store.clone(), &planning, &mut registry);
 
+        let mut discovered_mcp_tools: Vec<Arc<dyn ToolHandler>> = Vec::new();
         if let Ok(servers) = store.list_mcp_servers() {
             let vault = Vault::open(default_vault_path(db_path)).ok().map(Arc::new);
             let mcp = Arc::new(McpManager::new(vault));
             for srv in servers.into_iter().filter(|s| s.enabled) {
                 if let Ok(tools) = mcp.discover_tools(&srv) {
                     for t in tools {
+                        discovered_mcp_tools.push(Arc::clone(&t));
                         registry.register(t);
                     }
                 }
             }
         }
+
+        let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
+        let _ = subagents.reconcile_orphaned_tasks();
+        subagents.configure_parent(route.clone(), policy.clone());
+        subagents.configure_runtime(hooks.clone(), Some(Arc::clone(&cancel)));
+        subagents.set_approval_callback(approval_cb.clone());
+        subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(
+            suite,
+            discovered_mcp_tools,
+        )));
+        register_subagent_tools(&subagents, &mut registry);
     }
 
     let mut ctx = ToolContext::new(workspace);
@@ -1521,6 +1716,7 @@ fn execute_agent_turn(
         db_path.display()
     ))));
     ctx.network_allowed = network_allowed;
+    ctx.interactive_user_input = opts.host_request_stdin || interactive_tty;
     ctx.permission_profile = profile;
     ctx.sandbox_mode = SandboxMode::from_env();
 
@@ -1599,7 +1795,6 @@ fn execute_agent_turn(
         .or(cfg.max_iterations)
         .unwrap_or(0);
     let is_eval = std::env::var("NOLA_BENCHMARK_TOKEN").is_ok();
-    let json_mode = opts.json_mode || opts.host_request_stdin;
 
     let route_endpoint = route.endpoint.clone();
     let run_cfg = AgentRunConfig {
@@ -1608,7 +1803,7 @@ fn execute_agent_turn(
         route,
         frozen_system_blocks: frozen_blocks,
         host_capabilities: HostCapabilities {
-            interactive_user_input: opts.host_request_stdin,
+            interactive_user_input: opts.host_request_stdin || interactive_tty,
             network_allowed,
         },
         policy,
@@ -1694,9 +1889,8 @@ fn execute_agent_turn(
                 let digest = nola_types::sha256_hex(
                     format!("{conv_id}:{run_id}:{assistant_msg_id}").as_bytes(),
                 );
-                let ckpt_sha = nola_types::sha256_hex(
-                    format!("checkpoint:{conv_id}:{run_id}").as_bytes(),
-                );
+                let ckpt_sha =
+                    nola_types::sha256_hex(format!("checkpoint:{conv_id}:{run_id}").as_bytes());
                 let inv = json!({
                     "conversation_id": conv_id,
                     "run_id": run_id,
@@ -1731,11 +1925,7 @@ fn execute_agent_turn(
             "run_id": run_id,
             "assistant_message_id": assistant_msg_id
         }));
-        let emit_trace = |kind: &str,
-                          status: &str,
-                          span_id: Option<&str>,
-                          payload: Value|
-         -> u64 {
+        let emit_trace = |kind: &str, status: &str, span_id: Option<&str>, payload: Value| -> u64 {
             let seq = trace_seq.fetch_add(1, Ordering::SeqCst) + 1;
             let frame = json!({
                 "type": kind,
@@ -1810,22 +2000,46 @@ fn execute_agent_turn(
         let mut last_published_text_part_id: Option<String> = None;
         let mut last_reasoning_publish =
             std::time::Instant::now() - std::time::Duration::from_secs(1);
-        let mut last_text_publish =
-            std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let mut last_text_publish = std::time::Instant::now() - std::time::Duration::from_secs(1);
         let mut tool_part_meta: std::collections::HashMap<String, (u64, String, Value, String)> =
             std::collections::HashMap::new();
-        let mut bash_ws_snapshots: std::collections::HashMap<String, std::collections::HashMap<PathBuf, (u64, std::time::SystemTime)>> =
-            std::collections::HashMap::new();
+        let mut bash_ws_snapshots: std::collections::HashMap<
+            String,
+            std::collections::HashMap<PathBuf, (u64, std::time::SystemTime)>,
+        > = std::collections::HashMap::new();
         let mut generated_deliverables: Vec<(PathBuf, String)> = Vec::new();
         let mut published_any_reasoning_part = false;
         let mut published_any_text_part = false;
 
-        let on_event = |ev: AgentEvent| match ev {
+        let host_runtime = crate::shared_conversation_runtime();
+        host_runtime.begin_turn(
+            &conv_id,
+            run_id.clone(),
+            run_cfg.route.model.clone(),
+            Arc::clone(&cancel),
+        );
+        let on_event = |ev: AgentEvent| {
+            host_runtime.apply_event(&conv_id, &ev);
+            match ev {
             AgentEvent::SessionStarted { ref session_id, .. } => {
                 if !session_id.trim().is_empty() {
                     live_session_id = session_id.clone();
                 }
                 emit_trace("run.started", "running", None, json!({}));
+            }
+            AgentEvent::StreamReset => {
+                if let Some((_, _, ref mut t_text)) = active_text_part {
+                    t_text.clear();
+                }
+                if let Some((_, _, ref mut r_text)) = active_reasoning_part {
+                    r_text.clear();
+                }
+                acc_text.clear();
+                acc_reasoning.clear();
+                emit_line(&json!({
+                    "type": "stream_reset",
+                    "session_id": conv_id
+                }));
             }
             AgentEvent::TextDelta { ref delta } => {
                 if let Some((r_pid, r_ord, r_text)) = active_reasoning_part.take() {
@@ -1928,8 +2142,7 @@ fn execute_agent_turn(
                     r_text.push_str(delta);
                     published_any_reasoning_part = true;
                     if is_first
-                        || last_reasoning_publish.elapsed()
-                            >= std::time::Duration::from_millis(160)
+                        || last_reasoning_publish.elapsed() >= std::time::Duration::from_millis(160)
                     {
                         last_reasoning_publish = std::time::Instant::now();
                         let cursor = crate::daemon::publish_journal_part(
@@ -2034,7 +2247,10 @@ fn execute_agent_turn(
                         "artifacts": "tool_artifacts",
                         "affected_resources": {"kind": "inline", "value": []}
                     }),
-                    &[("tool_input", input_body), ("tool_artifacts", artifacts_body)],
+                    &[
+                        ("tool_input", input_body),
+                        ("tool_artifacts", artifacts_body),
+                    ],
                 );
                 emit_line(&json!({
                     "type": "assistant_journal_committed_v1",
@@ -2073,8 +2289,7 @@ fn execute_agent_turn(
                     .get(call_id)
                     .cloned()
                     .unwrap_or_else(|| (alloc_ordinal(), name.clone(), json!({}), name.clone()));
-                let input_body =
-                    json!({"protocol_version": 1, "value": stored_args}).to_string();
+                let input_body = json!({"protocol_version": 1, "value": stored_args}).to_string();
                 let output_body = json!({
                     "protocol_version": 1,
                     "value": {"summary": summary, "is_error": is_error}
@@ -2139,7 +2354,11 @@ fn execute_agent_turn(
                                     "operation": op
                                 }));
                                 if is_deliverable_artifact_path(&changed_path) {
-                                    record_deliverable(&mut generated_deliverables, changed_path, op);
+                                    record_deliverable(
+                                        &mut generated_deliverables,
+                                        changed_path,
+                                        op,
+                                    );
                                 }
                             }
                         }
@@ -2225,6 +2444,7 @@ fn execute_agent_turn(
                 );
             }
             _ => {}
+            }
         };
         let run_res = engine.run_identified(
             &ctx,
@@ -2238,12 +2458,25 @@ fn execute_agent_turn(
         match run_res {
             Ok(res) => {
                 let was_cancelled = res.cancelled || cancel.load(Ordering::Relaxed);
-                let terminal_status = if was_cancelled { "cancelled" } else { "completed" };
+                let limited = res.stop_reason.as_deref() == Some("max_steps");
+                let terminal_status = if was_cancelled {
+                    "cancelled"
+                } else if limited {
+                    "incomplete"
+                } else {
+                    "completed"
+                };
                 let final_text = if !res.final_text.is_empty() {
                     res.final_text.clone()
                 } else {
                     acc_text
                 };
+                let _ = host_runtime.finish_turn_ok(
+                    &conv_id,
+                    &final_text,
+                    res.usage.clone(),
+                    was_cancelled,
+                );
                 if let Some((r_pid, r_ord, r_text)) = active_reasoning_part.take() {
                     let _ = crate::daemon::publish_journal_part(
                         store,
@@ -2374,7 +2607,13 @@ fn execute_agent_turn(
                     "through": latest_cursor
                 }));
                 let seq = emit_trace(
-                    if was_cancelled { "run.cancelled" } else { "run.completed" },
+                    if was_cancelled {
+                        "run.cancelled"
+                    } else if limited {
+                        "run.incomplete"
+                    } else {
+                        "run.completed"
+                    },
                     terminal_status,
                     None,
                     json!({}),
@@ -2403,15 +2642,20 @@ fn execute_agent_turn(
                     }));
                     return Ok(0);
                 }
-                emit_line(&json!({
-                    "type": "turn_completed",
+                let mut terminal_event = json!({
+                    "type": if limited { "turn_failed" } else { "turn_completed" },
                     "protocol_version": 1,
                     "session_id": core_session_id,
                     "turn_id": run_id,
                     "canonical_run_id": run_id,
                     "cursor": seq,
                     "revision": seq
-                }));
+                });
+                if limited {
+                    terminal_event["code"] = json!("max_steps");
+                    terminal_event["reason"] = json!("Step limit reached before completion.");
+                }
+                emit_line(&terminal_event);
                 if let Some(ref out_path) = opts.output_file {
                     reject_if_symlink(out_path)?;
                     if let Some(parent) = out_path.parent() {
@@ -2419,14 +2663,16 @@ fn execute_agent_turn(
                             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                         }
                     }
-                    fs::write(out_path, &final_text)
-                        .map_err(|e| format!("failed to write --output '{}': {e}", out_path.display()))?;
+                    fs::write(out_path, &final_text).map_err(|e| {
+                        format!("failed to write --output '{}': {e}", out_path.display())
+                    })?;
                 }
-                return Ok(0);
+                return Ok(u8::from(limited));
             }
             Err(e) => {
-                let raw_err = e.to_string();
+                let raw_err = e.user_friendly_message();
                 let err_msg = format_user_facing_run_error(&raw_err, &route_endpoint);
+                let _ = host_runtime.finish_turn_error(&conv_id, err_msg.clone());
                 let was_cancelled = cancel.load(Ordering::Relaxed);
                 let status = if was_cancelled { "cancelled" } else { "failed" };
                 if let Some((r_pid, r_ord, r_text)) = active_reasoning_part.take() {
@@ -2478,9 +2724,14 @@ fn execute_agent_turn(
         }
     }
 
-    store.append_event(
-        &effective_session_id, "chat_user", json!({"content": prompt}), nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
-    ).map_err(|err| err.to_string())?;
+    store
+        .append_event(
+            &effective_session_id,
+            "chat_user",
+            json!({"content": prompt}),
+            nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
+        )
+        .map_err(|err| err.to_string())?;
     let effective_prompt = format_turn_prompt_with_attachments(prompt, overrides.as_ref());
     let res = engine
         .run(&ctx, &effective_prompt, run_cfg, |ev| {
@@ -2500,8 +2751,11 @@ fn execute_agent_turn(
                 } = ev
                 {
                     if !is_error && (name == "render_ui_surface" || name == "delete_ui_surface") {
-                        let frames =
-                            collect_a2ui_surface_frames(store, &effective_session_id, &live_session_id);
+                        let frames = collect_a2ui_surface_frames(
+                            store,
+                            &effective_session_id,
+                            &live_session_id,
+                        );
                         if !frames.is_empty() {
                             let _g = out_lock_ev.lock().unwrap();
                             for frame in frames {
@@ -2518,6 +2772,11 @@ fn execute_agent_turn(
                     AgentEvent::TextDelta { delta } => {
                         print!("{delta}");
                         let _ = io::stdout().flush();
+                    }
+                    AgentEvent::StreamReset => {
+                        if io::stderr().is_terminal() {
+                            eprintln!("\n\x1b[2m↻ Retrying response stream…\x1b[0m");
+                        }
                     }
                     AgentEvent::ToolStarted {
                         name, arguments, ..
@@ -2544,7 +2803,11 @@ fn execute_agent_turn(
                             "spawn_agent" | "delegate_expert" | "task_control"
                         ) =>
                     {
-                        let mark = if is_error { "\x1b[31m✗\x1b[0m" } else { "\x1b[32m✓\x1b[0m" };
+                        let mark = if is_error {
+                            "\x1b[31m✗\x1b[0m"
+                        } else {
+                            "\x1b[32m✓\x1b[0m"
+                        };
                         let brief: String = summary
                             .split_whitespace()
                             .collect::<Vec<_>>()
@@ -2558,7 +2821,7 @@ fn execute_agent_turn(
                 }
             }
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.user_friendly_message())?;
 
     ctx.pty.close_all();
     if let Some(ref out_path) = opts.output_file {
@@ -2570,6 +2833,10 @@ fn execute_agent_turn(
         }
         fs::write(out_path, &res.final_text)
             .map_err(|e| format!("failed to write --output '{}': {e}", out_path.display()))?;
+    }
+    if res.stop_reason.as_deref() == Some("max_steps") {
+        eprintln!("Step limit reached before completion.");
+        return Ok(1);
     }
     if !json_mode && !res.final_text.ends_with('\n') {
         println!();
@@ -2622,9 +2889,7 @@ fn append_expert_and_host_context_blocks(
         .collect();
 
     if !raw_experts.is_empty() {
-        let mut lines = vec![
-            "Saved Nola experts:".to_string(),
-        ];
+        let mut lines = vec!["Saved Nola experts:".to_string()];
         for rec in raw_experts.iter().take(32) {
             let name = rec.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let id = rec.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -2903,7 +3168,10 @@ fn format_tool_display_title(name: &str, args: &Value) -> String {
             }
         }
         "task_control" => {
-            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("status");
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("status");
             let tid = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
             if tid.is_empty() {
                 format!("Subagent {action}")
@@ -3000,7 +3268,20 @@ fn is_deliverable_artifact_path(path: &Path) -> bool {
             .and_then(|s| s.to_str())
             .map(|s| s.to_ascii_lowercase())
             .as_deref(),
-        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "pdf" | "docx" | "xlsx" | "pptx" | "csv" | "html")
+        Some(
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "webp"
+                | "gif"
+                | "svg"
+                | "pdf"
+                | "docx"
+                | "xlsx"
+                | "pptx"
+                | "csv"
+                | "html"
+        )
     )
 }
 
@@ -3012,7 +3293,10 @@ fn record_deliverable(list: &mut Vec<(PathBuf, String)>, path: PathBuf, op: Stri
     }
 }
 
-fn format_turn_prompt_with_attachments(prompt: &str, overrides: Option<&HostRunOverrides>) -> String {
+fn format_turn_prompt_with_attachments(
+    prompt: &str,
+    overrides: Option<&HostRunOverrides>,
+) -> String {
     let Some(ov) = overrides else {
         return prompt.to_string();
     };
@@ -3121,8 +3405,8 @@ fn resolve_route_with_overrides(
             .or_else(|| std::env::var("NOLA_API_KEY").ok())
             .or_else(|| std::env::var("OPENAI_API_KEY").ok())
             .unwrap_or_default();
-        let effective_reasoning_effort = ov_reasoning_effort
-            .or_else(|| matched_entry.and_then(|e| e.reasoning_effort.clone()));
+        let effective_reasoning_effort =
+            ov_reasoning_effort.or_else(|| matched_entry.and_then(|e| e.reasoning_effort.clone()));
         let mut capabilities = matched_entry
             .and_then(|e| e.capabilities.clone())
             .unwrap_or_default();
@@ -3139,7 +3423,9 @@ fn resolve_route_with_overrides(
             protocol,
             model: m,
             api_key,
-            context_window: matched_entry.and_then(|e| e.context_window).unwrap_or(128_000),
+            context_window: matched_entry
+                .and_then(|e| e.context_window)
+                .unwrap_or(128_000),
             max_output_tokens: matched_entry.and_then(|e| e.max_output_tokens),
             temperature: matched_entry.and_then(|e| e.temperature).or(Some(0.2)),
             top_p: matched_entry.and_then(|e| e.top_p),
@@ -3219,11 +3505,7 @@ fn resolve_route_with_overrides(
 
 fn resolve_profile(opts: &CliOptions) -> PermissionProfile {
     opts.permission_profile
-        .or_else(|| {
-            opts.profile
-                .as_deref()
-                .and_then(PermissionProfile::parse)
-        })
+        .or_else(|| opts.profile.as_deref().and_then(PermissionProfile::parse))
         .or_else(|| {
             std::env::var("NOLA_PERMISSION_PROFILE")
                 .ok()
@@ -3451,7 +3733,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
                 i += 1;
                 opts.session_id = Some(args.get(i).ok_or("--session requires an id")?.clone());
             }
-            "--resume" => opts.resume = true,
+            "--resume" | "-r" => opts.resume = true,
             "--continue" | "-c" => {
                 opts.continue_last = true;
                 opts.resume = true;
@@ -3518,6 +3800,33 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
         i += 1;
     }
     Ok(opts)
+}
+
+fn resolve_session_id_prefix(store: &Store, query: &str) -> Result<Option<String>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if let Some(sess) = store
+        .get_session(trimmed)
+        .map_err(|e| format!("failed to look up session '{trimmed}': {e}"))?
+    {
+        return Ok(Some(sess.id));
+    }
+    let matches: Vec<String> = store
+        .list_sessions(200)
+        .map_err(|e| format!("failed to list sessions: {e}"))?
+        .into_iter()
+        .filter(|s| s.id.starts_with(trimmed))
+        .map(|s| s.id)
+        .collect();
+    match matches.len() {
+        0 => Ok(None),
+        1 => Ok(Some(matches.into_iter().next().unwrap())),
+        n => Err(format!(
+            "session prefix '{trimmed}' is ambiguous ({n} matches); specify more characters"
+        )),
+    }
 }
 
 fn resolve_prompt(opts: &CliOptions) -> Result<Option<String>, String> {
@@ -3605,7 +3914,10 @@ fn validate_config_file(path: &Path) -> Result<AppliedConfig, String> {
 fn reject_if_symlink(path: &Path) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
-            return Err(format!("refusing to operate on symlink '{}'", path.display()));
+            return Err(format!(
+                "refusing to operate on symlink '{}'",
+                path.display()
+            ));
         }
     }
     Ok(())
@@ -4590,7 +4902,10 @@ fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result<u8, String
                 .map(String::as_str)
                 .ok_or("usage: nola model acquire setup-engine <engine>")?;
             let setup = run_engine_setup(engine);
-            let inner_status = setup.get("status").cloned().unwrap_or_else(|| probe_engine_status(engine));
+            let inner_status = setup
+                .get("status")
+                .cloned()
+                .unwrap_or_else(|| probe_engine_status(engine));
             let status = normalize_engine_status_event(engine, &inner_status);
             emit_compact_json_line(&json!({
                 "engineStatus": status,
@@ -4732,13 +5047,8 @@ fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result<u8, String
 
             if engine.eq_ignore_ascii_case("mlx") {
                 let model_id = new_id();
-                let (artifacts, total_bytes) = download_mlx_repo_snapshot(
-                    source,
-                    &repo,
-                    rev,
-                    &plan_json,
-                    &snapshot_dir,
-                )?;
+                let (artifacts, total_bytes) =
+                    download_mlx_repo_snapshot(source, &repo, rev, &plan_json, &snapshot_dir)?;
                 write_local_snapshot_manifest(&snapshot_dir, &artifacts, total_bytes)?;
                 let rec = LocalModelRecord {
                     id: model_id.clone(),
@@ -4956,7 +5266,8 @@ fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result<u8, String
                     }
                 }
                 let _ = store.delete_module_record(KIND_LOCAL_MODEL, &rec.id);
-                let _ = remove_mac_local_model_catalog_entry(&models_root, &rec.id, Some(&rec.name));
+                let _ =
+                    remove_mac_local_model_catalog_entry(&models_root, &rec.id, Some(&rec.name));
             } else {
                 let _ = remove_mac_local_model_catalog_entry(&models_root, id, None);
                 if !id.contains("..") && !id.contains('/') && !id.contains('\\') {
@@ -5088,7 +5399,11 @@ fn parse_simple_toml(raw: &str) -> BTreeMap<String, BTreeMap<String, Value>> {
             continue;
         }
         if let Some((k_raw, v_raw)) = line.split_once('=') {
-            let key = k_raw.trim().trim_matches('"').trim_matches('\'').to_string();
+            let key = k_raw
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string();
             let v_str = v_raw.trim();
             let val = if (v_str.starts_with('"') && v_str.ends_with('"') && v_str.len() >= 2)
                 || (v_str.starts_with('\'') && v_str.ends_with('\'') && v_str.len() >= 2)
@@ -5332,7 +5647,10 @@ pub(crate) fn extract_import_candidates_with_options(
                 });
             }
         }
-        if let Some(conns) = parsed.pointer("/llm/connections").and_then(|v| v.as_array()) {
+        if let Some(conns) = parsed
+            .pointer("/llm/connections")
+            .and_then(|v| v.as_array())
+        {
             for c in conns {
                 let cid = c
                     .get("id")
@@ -5431,7 +5749,10 @@ pub(crate) fn extract_import_candidates_with_options(
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
         let top_provider = top
-            .and_then(|t| t.get("model_provider").or_else(|| t.get("default_provider")))
+            .and_then(|t| {
+                t.get("model_provider")
+                    .or_else(|| t.get("default_provider"))
+            })
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -5694,10 +6015,8 @@ fn commit_import_candidates(
             continue;
         }
         if !cand.display_name.is_empty() && cand.display_name != cid {
-            cfg.connection_extras
-                .entry(cid.clone())
-                .or_default()
-                .name = Some(cand.display_name.clone());
+            cfg.connection_extras.entry(cid.clone()).or_default().name =
+                Some(cand.display_name.clone());
         }
         imported_sources.insert(cid.clone(), cand.source.clone());
         imported_ids.push(cid);
@@ -6064,7 +6383,8 @@ fn handle_model_import_bridge_cmd(
                                 "expires_at_ms": now_ms().saturating_add(300_000)
                             });
                             plans.insert(plan_id.clone(), (include_credentials, candidates));
-                            let _ = store.set_kv(&format!("model_import_plan:{plan_id}"), &plan_obj);
+                            let _ =
+                                store.set_kv(&format!("model_import_plan:{plan_id}"), &plan_obj);
                             if let Some(ref rid) = request_id {
                                 json!({
                                     "type": "plan",
@@ -6177,7 +6497,10 @@ fn handle_model_import_bridge_cmd(
                                 if let Some(ref secret) = cand.secret {
                                     let nonce = new_id();
                                     let existing_acct = suite
-                                        .get_record::<Value>("model_connection", &cand.connection_id)
+                                        .get_record::<Value>(
+                                            "model_connection",
+                                            &cand.connection_id,
+                                        )
                                         .ok()
                                         .flatten()
                                         .and_then(|r| {
@@ -6201,8 +6524,9 @@ fn handle_model_import_bridge_cmd(
                                     let mut ack_line = String::new();
                                     match reader.read_line(&mut ack_line) {
                                         Ok(0) => {
-                                            handshake_failed =
-                                                Some("host closed pipe during credential_request".into());
+                                            handshake_failed = Some(
+                                                "host closed pipe during credential_request".into(),
+                                            );
                                             break;
                                         }
                                         Ok(_) => {
@@ -6224,8 +6548,9 @@ fn handle_model_import_bridge_cmd(
                                                         );
                                                     }
                                                 } else {
-                                                    handshake_failed =
-                                                        Some("unexpected credential_saved reply".into());
+                                                    handshake_failed = Some(
+                                                        "unexpected credential_saved reply".into(),
+                                                    );
                                                     break;
                                                 }
                                             }
@@ -6249,7 +6574,11 @@ fn handle_model_import_bridge_cmd(
                     } else {
                         // When framed (macOS Keychain holds secrets), never write raw secrets into SQLite KV config.
                         let write_plaintext_secret = request_id.is_none() && may_store_creds;
-                        match commit_import_candidates(store, &approved_to_commit, write_plaintext_secret) {
+                        match commit_import_candidates(
+                            store,
+                            &approved_to_commit,
+                            write_plaintext_secret,
+                        ) {
                             Ok(_) => {
                                 let ts = now_ms();
                                 if !saved_accounts.is_empty() {
@@ -6265,7 +6594,10 @@ fn handle_model_import_bridge_cmd(
                                 let mut results = skipped_results;
                                 for cand in &approved_to_commit {
                                     let existing_conn = suite
-                                        .get_record::<Value>("model_connection", &cand.connection_id)
+                                        .get_record::<Value>(
+                                            "model_connection",
+                                            &cand.connection_id,
+                                        )
                                         .ok()
                                         .flatten();
                                     let mut account_id_for_conn = existing_conn
@@ -6280,7 +6612,9 @@ fn handle_model_import_bridge_cmd(
                                             .get_record::<Value>("model_account", acct_id)
                                             .ok()
                                             .flatten()
-                                            .and_then(|v| v.get("revision").and_then(|r| r.as_i64()))
+                                            .and_then(|v| {
+                                                v.get("revision").and_then(|r| r.as_i64())
+                                            })
                                             .unwrap_or(0);
                                         let acct_rec = json!({
                                             "id": acct_id,
@@ -6504,7 +6838,8 @@ fn handle_model_import_bridge_cmd(
                         .unwrap_or_default();
                     let mut cred_error: Option<String> = None;
                     if api_key.is_empty() {
-                        if let (Some(ref acct_id), Some(ref rid)) = (&meta.account_id, &request_id) {
+                        if let (Some(ref acct_id), Some(ref rid)) = (&meta.account_id, &request_id)
+                        {
                             let nonce = new_id();
                             emit_compact_json_line(&json!({
                                 "type": "credential_read_request",
@@ -6672,15 +7007,16 @@ fn handle_model_import_bridge_cmd(
                                     .get("source_id")
                                     .cloned()
                                     .unwrap_or_else(|| json!(conn_id));
-                                let conn_enabled = rec
-                                    .get("enabled")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(true);
+                                let conn_enabled =
+                                    rec.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
                                 if let Some(obj) = rec.as_object_mut() {
                                     obj.insert("id".into(), json!(conn_id));
                                     obj.insert("display_name".into(), json!(meta.display_name));
                                     obj.insert("base_url".into(), json!(meta.base_url));
-                                    obj.insert("protocols".into(), Value::Array(existing_protocols.clone()));
+                                    obj.insert(
+                                        "protocols".into(),
+                                        Value::Array(existing_protocols.clone()),
+                                    );
                                     obj.insert("account_id".into(), json!(meta.account_id));
                                     obj.insert("source".into(), json!(conn_source));
                                     obj.insert("source_id".into(), conn_source_id.clone());
@@ -6775,11 +7111,7 @@ impl SiwcFlowState {
         if self.phase != "awaiting_authorization" {
             return;
         }
-        let received = self
-            .callback_result
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
+        let received = self.callback_result.lock().ok().and_then(|g| g.clone());
         if let Some(res) = received {
             match res {
                 Ok(_code) => {
@@ -6927,16 +7259,12 @@ fn resolve_probe_connection_metadata(
                     .filter(|v| v.is_object())
             })
             .or_else(|| {
-                store
-                    .get_kv("siwc_account")
-                    .ok()
-                    .flatten()
-                    .filter(|v| {
-                        v.get("account_id")
-                            .or_else(|| v.get("id"))
-                            .and_then(|s| s.as_str())
-                            == Some(aid)
-                    })
+                store.get_kv("siwc_account").ok().flatten().filter(|v| {
+                    v.get("account_id")
+                        .or_else(|| v.get("id"))
+                        .and_then(|s| s.as_str())
+                        == Some(aid)
+                })
             })
     });
 
@@ -6944,13 +7272,11 @@ fn resolve_probe_connection_metadata(
         .get("account_revision")
         .and_then(|v| v.as_i64())
         .or_else(|| {
-            account_record
-                .as_ref()
-                .and_then(|acc| {
-                    acc.get("revision")
-                        .or_else(|| acc.get("account_revision"))
-                        .and_then(|v| v.as_i64())
-                })
+            account_record.as_ref().and_then(|acc| {
+                acc.get("revision")
+                    .or_else(|| acc.get("account_revision"))
+                    .and_then(|v| v.as_i64())
+            })
         })
         .or_else(|| {
             store_conn
@@ -7231,7 +7557,14 @@ fn handle_model_siwc_bridge_cmd(
         if request_id.is_none()
             && matches!(
                 raw_type.as_str(),
-                "save" | "bind" | "connect" | "forget" | "logout" | "clear" | "disconnect" | "status"
+                "save"
+                    | "bind"
+                    | "connect"
+                    | "forget"
+                    | "logout"
+                    | "clear"
+                    | "disconnect"
+                    | "status"
             )
         {
             match run_unframed_op(&raw_type, Some(req)) {
@@ -7357,12 +7690,8 @@ fn handle_model_siwc_bridge_cmd(
                     flow.sync_callback();
                     flow.shutdown_listener();
                     let next_rev = flow.expected_account_revision.unwrap_or(0) + 1;
-                    let acct = siwc_account_snapshot(
-                        &flow.account_id,
-                        &flow.display_name,
-                        next_rev,
-                        true,
-                    );
+                    let acct =
+                        siwc_account_snapshot(&flow.account_id, &flow.display_name, next_rev, true);
                     let meta = json!({
                         "account_id": flow.account_id,
                         "display_name": flow.display_name,
@@ -7780,7 +8109,9 @@ fn handle_mcp_cmd(
                 Arc::new(Vault::open(default_vault_path(db_path)).map_err(|e| e.to_string())?);
             if status_only {
                 let mgr = McpManager::new(Some(Arc::clone(&vault)));
-                let token_info = mgr.oauth().and_then(|o| o.load_tokens(server_id).ok().flatten());
+                let token_info = mgr
+                    .oauth()
+                    .and_then(|o| o.load_tokens(server_id).ok().flatten());
                 println!(
                     "{}",
                     json!({
@@ -7803,9 +8134,7 @@ fn handle_mcp_cmd(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
-                    format!(
-                        "MCP server '{server_id}' has no HTTP/SSE URL configured for OAuth"
-                    )
+                    format!("MCP server '{server_id}' has no HTTP/SSE URL configured for OAuth")
                 })?;
 
             let on_auth_url = |auth_url: &str| {
@@ -8109,7 +8438,9 @@ fn parse_memory_cli_flags(
 fn handle_memory_cmd(store: &Store, args: &[String]) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some("list") | None => {
-            let items = store.search_memory("", None, 200).map_err(|e| e.to_string())?;
+            let items = store
+                .search_memory("", None, 200)
+                .map_err(|e| e.to_string())?;
             let records: Vec<Value> = items
                 .iter()
                 .map(|item| crate::web_api::memory_item_to_record_with_store(store, item))
@@ -8141,12 +8472,16 @@ fn handle_memory_cmd(store: &Store, args: &[String]) -> Result<u8, String> {
                 if raw.trim().is_empty() {
                     return Err(usage.to_string());
                 }
-                serde_json::from_str(raw.trim())
-                    .map_err(|e| format!("invalid memory JSON: {e}"))?
+                serde_json::from_str(raw.trim()).map_err(|e| format!("invalid memory JSON: {e}"))?
             };
             let ts = nola_types::now_ms();
             let id = explicit_id
-                .or_else(|| draft.get("id").and_then(|v| v.as_str()).map(ToString::to_string))
+                .or_else(|| {
+                    draft
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                })
                 .unwrap_or_else(new_id);
             let existing = if is_revise {
                 store
@@ -8571,10 +8906,7 @@ fn remove_mac_local_model_catalog_entry(
             let mid = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let mname = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let mrepo = m.get("repository").and_then(|v| v.as_str()).unwrap_or("");
-            mid != id
-                && mname != id
-                && mrepo != id
-                && name.is_none_or(|n| mname != n && mrepo != n)
+            mid != id && mname != id && mrepo != id && name.is_none_or(|n| mname != n && mrepo != n)
         });
     }
     let updated = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
@@ -9073,12 +9405,18 @@ fn scan_harness_desktop_plugins(db_path: &Path) -> (Vec<Value>, Vec<ScannedHarne
     (pages, profiles)
 }
 
-fn collect_desktop_plugin_pages(workspace_root: &Path, db_path: &Path) -> (Vec<Value>, Vec<ScannedHarnessProfile>) {
+fn collect_desktop_plugin_pages(
+    workspace_root: &Path,
+    db_path: &Path,
+) -> (Vec<Value>, Vec<ScannedHarnessProfile>) {
     let mut pages = list_desktop_plugin_pages(workspace_root);
     let (harness_pages, harness_profiles) = scan_harness_desktop_plugins(db_path);
     for page in harness_pages {
         let id = page.get("id").and_then(|v| v.as_str());
-        if !pages.iter().any(|p| p.get("id").and_then(|v| v.as_str()) == id) {
+        if !pages
+            .iter()
+            .any(|p| p.get("id").and_then(|v| v.as_str()) == id)
+        {
             pages.push(page);
         }
     }
@@ -9100,7 +9438,10 @@ fn merge_harness_profiles(catalog_profiles: Value, scanned: Vec<ScannedHarnessPr
             if let Some(pkgs) = existing.get_mut("packages").and_then(|v| v.as_array_mut()) {
                 for pkg in sp.packages {
                     let src = pkg.get("source").and_then(|v| v.as_str());
-                    if !pkgs.iter().any(|e| e.get("source").and_then(|v| v.as_str()) == src) {
+                    if !pkgs
+                        .iter()
+                        .any(|e| e.get("source").and_then(|v| v.as_str()) == src)
+                    {
                         pkgs.push(pkg);
                     }
                 }
@@ -9620,7 +9961,9 @@ fn handle_goal_cmd(
             Ok(0)
         }
         Some("pause") => {
-            let goal_id = args.get(1).ok_or("usage: nola goal pause <goal_id> [--note <text>]")?;
+            let goal_id = args
+                .get(1)
+                .ok_or("usage: nola goal pause <goal_id> [--note <text>]")?;
             let mut note: Option<String> = None;
             let mut i = 2;
             while i < args.len() {
@@ -9647,7 +9990,9 @@ fn handle_goal_cmd(
             Ok(0)
         }
         Some("cancel") => {
-            let goal_id = args.get(1).ok_or("usage: nola goal cancel <goal_id> [--note <text>]")?;
+            let goal_id = args
+                .get(1)
+                .ok_or("usage: nola goal cancel <goal_id> [--note <text>]")?;
             let mut note: Option<String> = None;
             let mut i = 2;
             while i < args.len() {
@@ -9868,8 +10213,11 @@ fn handle_update_cmd(args: &[String]) -> Result<u8, String> {
                     }
                     "--target" => {
                         i += 1;
-                        target_filter =
-                            Some(args.get(i).ok_or("--target requires a target name")?.clone());
+                        target_filter = Some(
+                            args.get(i)
+                                .ok_or("--target requires a target name")?
+                                .clone(),
+                        );
                     }
                     other if other.starts_with('-') => {
                         return Err(format!("unknown update verify-feed option '{other}'"));
@@ -9901,8 +10249,9 @@ fn handle_update_cmd(args: &[String]) -> Result<u8, String> {
                     .get("targets")
                     .and_then(|v| v.as_array())
                     .is_some_and(|arr| {
-                        arr.iter()
-                            .any(|t| t.get("target").and_then(|s| s.as_str()) == Some(target.as_str()))
+                        arr.iter().any(|t| {
+                            t.get("target").and_then(|s| s.as_str()) == Some(target.as_str())
+                        })
                     });
                 if !found {
                     return Err(format!(
@@ -10044,7 +10393,8 @@ fn print_help() {
            nola version [--json]\n  \
            nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json]\n  \
            nola server [--socket <path>] [--parent-pid <pid>]\n  \
-           nola tui [--db <path>] [-m <model>] [--permission-profile <profile>] [-y] [--resume]"
+           nola tui [--db <path>] [-m <model>] [--lang <locale>] [--permission-profile <profile>] [-y] [--resume]\n  \
+           nola resume [session-id|prefix] [--db <path>] [-m <model>] [--lang <locale>] [-y]"
     );
 }
 

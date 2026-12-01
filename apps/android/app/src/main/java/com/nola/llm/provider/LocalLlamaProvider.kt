@@ -84,13 +84,10 @@ class LocalLlamaProvider @Inject constructor(
                 _state.value = LocalModelRuntimeState.Ready(model.id)
             } catch (error: Throwable) {
                 if (error is CancellationException) {
-                    engine.cleanUp()
-                    activeModel = null
-                    _state.value = LocalModelRuntimeState.Stopped
+                    stopLocked()
                     throw error
                 }
-                engine.cleanUp()
-                activeModel = null
+                stopLocked()
                 _state.value = LocalModelRuntimeState.Failed(model.id, error.message ?: error::class.java.simpleName)
                 throw error
             }
@@ -123,7 +120,7 @@ class LocalLlamaProvider @Inject constructor(
 
     private fun stopLocked() {
         val engineState = engine.state.value
-        if (engineState is InferenceEngine.State.ModelReady || engineState is InferenceEngine.State.Error) {
+        if (engineState !is InferenceEngine.State.Uninitialized && engineState !is InferenceEngine.State.Initialized) {
             engine.cleanUp()
         }
         activeModel = null

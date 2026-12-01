@@ -84,8 +84,11 @@ private struct MacRoomOwnerControls: View {
             if let request = model.selectedPendingUserInputRequest {
                 MacUserInputCard(request: request, submit: { model.resolveUserInput(request: request, answers: $0) },
                     cancel: { model.resolveUserInput(request: request, answers: [], decline: true) },
-                    later: { model.deferUserInputWait(request) })
+                    later: { model.deferUserInputWait(request) },
+                    errorMessage: model.selectedUserInputSubmissionError)
                     .id(request.id).disabled(model.resolvingUserInputWaitIDs.contains(request.id))
+            } else if let error = model.selectedUserInputSubmissionError {
+                MacInlineNotice(message: error, kind: .failure, dismiss: { model.dismissUserInputSubmissionError() })
             }
             if model.hasDeferredUserInputWaits {
                 Button(String(localized: "Show pending questions")) { model.reopenUserInputWaits() }
@@ -521,6 +524,12 @@ struct MacExpertDirectoryManagementView: View {
         guard let original = try? AppleExpertConfigurationDraft(defaults: selected?.defaults ?? .object([:])) else { return true }
         return name != (selected?.name ?? "") || responsibilities != (selected?.description ?? "")
             || isEnabled != (selected?.availability == "active" || selected == nil) || configuration != original
+            || draftBubbleColor != savedBubbleColor
+    }
+
+    /// The persisted bubble color for the edited expert; the draft only persists on Save.
+    private var savedBubbleColor: AppleExpertBubbleColor {
+        selected.map { AppleExpertAppearance.selected(appearanceData, agentID: $0.id) } ?? .blue
     }
 
     var body: some View {
@@ -616,10 +625,10 @@ struct MacExpertDirectoryManagementView: View {
                                     .accessibilityIdentifier("mac-expert-name")
                                 TextField("Responsibilities and strengths", text: $responsibilities, axis: .vertical)
                                     .lineLimit(3...7).accessibilityIdentifier("mac-expert-description")
+                                Toggle("Enabled", isOn: $isEnabled)
+                                    .toggleStyle(.macSwitch)
+                                    .accessibilityIdentifier("mac-expert-enabled")
                                 if selected != nil {
-                                    Toggle("Enabled", isOn: $isEnabled)
-                                        .toggleStyle(.macSwitch)
-                                        .accessibilityIdentifier("mac-expert-enabled")
                                     Text("Changes apply to future selections. Existing conversations retain their expert snapshot.")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
@@ -1054,8 +1063,8 @@ struct MacExpertDirectoryManagementView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(configuration.allowedTools.isEmpty
-                     ? "Using all default tools"
-                     : "\(configuration.allowedTools.count) tool(s) selected")
+                     ? String(localized: "Using all default tools")
+                     : String(format: String(localized: "%lld tool(s) selected"), configuration.allowedTools.count))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -1199,6 +1208,11 @@ struct MacExpertDirectoryManagementView: View {
                 await workspace.updateAgent(original, name: editedName, description: description, isEnabled: isEnabled, defaults: defaults)
             } else {
                 savedID = await workspace.createAgent(name: editedName, description: description, defaults: defaults)
+                // A new expert honors the Enabled toggle: createAgent always yields an active agent.
+                if !isEnabled, let savedID, workspace.directoryError == nil,
+                   let created = workspace.directory.first(where: { $0.id == savedID }) {
+                    await workspace.updateAgent(created, name: editedName, description: description, isEnabled: false)
+                }
             }
             isSaving = false
             if workspace.directoryError == nil {

@@ -4,6 +4,36 @@
 
 import SwiftUI
 
+@MainActor
+final class MacModelTestRunCancellationCoordinator {
+    private(set) var activeConversationID: String?
+    private let cancelRuntime: @Sendable (String) async -> Void
+
+    init(cancelRuntime: @escaping @Sendable (String) async -> Void = { conversationID in
+        await MacAgentHostRuntime.shared.cancel(conversationID: conversationID)
+    }) {
+        self.cancelRuntime = cancelRuntime
+    }
+
+    func register(conversationID: String) {
+        activeConversationID = conversationID
+    }
+
+    func finish(conversationID: String) {
+        if activeConversationID == conversationID {
+            activeConversationID = nil
+        }
+    }
+
+    @discardableResult
+    func cancelActive() -> Task<Void, Never>? {
+        guard let conversationID = activeConversationID else { return nil }
+        activeConversationID = nil
+        let cancelRuntime = self.cancelRuntime
+        return Task { await cancelRuntime(conversationID) }
+    }
+}
+
 enum MacModelTestLayoutPolicy {
     static func usesCompactLayout(availableWidth: CGFloat) -> Bool {
         availableWidth < 820
@@ -133,6 +163,7 @@ struct MacModelTestView: View {
     @State private var totalDuration: TimeInterval?
     @State private var runTask: Task<Void, Never>?
     @State private var runGeneration = UUID()
+    @State private var cancellationCoordinator = MacModelTestRunCancellationCoordinator()
     @State private var compactPane = CompactPane.setup
     @State private var providerSummary = ProviderSummary()
     @State private var providerRefreshTask: Task<Void, Never>?
@@ -432,7 +463,14 @@ struct MacModelTestView: View {
                     )
                 }
 
+                guard runGeneration == generation, !Task.isCancelled else { return }
+                cancellationCoordinator.register(conversationID: request.conversationID)
                 let stream = await MacAgentHostRuntime.shared.run(request)
+                if runGeneration != generation || Task.isCancelled {
+                    cancellationCoordinator.finish(conversationID: request.conversationID)
+                    await MacAgentHostRuntime.shared.cancel(conversationID: request.conversationID)
+                    return
+                }
                 for try await event in stream {
                     guard runGeneration == generation else { return }
                     guard let cursor = event.assistantJournalCursor else { continue }
@@ -445,6 +483,7 @@ struct MacModelTestView: View {
                         firstTokenLatency = Date().timeIntervalSince(start)
                     }
                 }
+                cancellationCoordinator.finish(conversationID: request.conversationID)
                 guard runGeneration == generation else { return }
                 if let journalReference {
                     response = try await MacJournalTextRead.markdown(journalReference, historicalFallback: "")
@@ -452,9 +491,11 @@ struct MacModelTestView: View {
                 guard runGeneration == generation else { return }
                 totalDuration = Date().timeIntervalSince(start)
             } catch is CancellationError {
+                cancellationCoordinator.cancelActive()
                 guard runGeneration == generation else { return }
                 totalDuration = Date().timeIntervalSince(start)
             } catch {
+                cancellationCoordinator.cancelActive()
                 guard runGeneration == generation else { return }
                 errorMessage = error.localizedDescription
                 totalDuration = Date().timeIntervalSince(start)
@@ -469,6 +510,7 @@ struct MacModelTestView: View {
         runGeneration = UUID()
         runTask?.cancel()
         runTask = nil
+        cancellationCoordinator.cancelActive()
         if isRunning, let startedAt {
             totalDuration = Date().timeIntervalSince(startedAt)
         }

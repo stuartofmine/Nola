@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -48,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -173,7 +175,7 @@ private fun MarkdownTextSegments(
     val hasScrollableContent = segments.any {
         val source = it.markdown.trimStart()
         source.startsWith("```") || source.startsWith("~~~") ||
-            (source.startsWith('|') && hasEstablishedMarkdownTable(source.lines()))
+            hasEstablishedMarkdownTable(source.lines())
     }
     if (!hasScrollableContent) {
         RichMarkdownRenderer(text, modifier.clearAndSetSemantics { this.text = AnnotatedString(text) }, revealAppendedText, streamInProgress)
@@ -185,7 +187,7 @@ private fun MarkdownTextSegments(
                 val structured = remember(segment.markdown) {
                     val source = segment.markdown.trimStart()
                     if (source.startsWith("```") || source.startsWith("~~~") ||
-                        (source.startsWith('|') && hasEstablishedMarkdownTable(source.lines()))) {
+                        hasEstablishedMarkdownTable(source.lines())) {
                         parseMarkdownBlocks(source).singleOrNull()
                     } else null
                 }
@@ -545,7 +547,7 @@ private fun RichMarkdownRenderer(
     val tableEvenRowColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.04f).toArgb()
     val tableHeaderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f).toArgb()
     val density = LocalDensity.current
-    var measuredContentHeightPx by remember { mutableStateOf(0) }
+    var measuredContentHeightPx by remember { mutableIntStateOf(0) }
     val normalizedText = remember(text) { normalizeLatexForMarkwon(text) }
     val displayDensity = context.resources.displayMetrics.density
     val markwonThemeKey = remember(
@@ -686,6 +688,14 @@ private class MeasuredMarkdownTextView(
 
     private var currentRenderKey: Any? = null
     private var reportedContentHeight = 0
+    private var pendingContentHeight = 0
+    private val notifyContentHeightRunnable = Runnable {
+        val height = pendingContentHeight
+        if (height > 0 && height != reportedContentHeight) {
+            reportedContentHeight = height
+            onContentHeightChanged(height)
+        }
+    }
     private var acceptedText = ""
     private data class Ink(val start: Int, val end: Int, val time: Long,
                            val position: Float, val precedingTime: Long?)
@@ -718,6 +728,7 @@ private class MeasuredMarkdownTextView(
     }
     override fun onDetachedFromWindow() {
         removeCallbacks(inkFrame)
+        removeCallbacks(notifyContentHeightRunnable)
         super.onDetachedFromWindow()
     }
 
@@ -738,8 +749,12 @@ private class MeasuredMarkdownTextView(
             spans?.getSpans(0, spans.length, WaterInk::class.java)?.forEach { spans.removeSpan(it) }
         }
         if (currentRenderKey == renderKey) {
-            if (ink.isNotEmpty()) { removeCallbacks(inkFrame); postOnAnimation(inkFrame) }
-            invalidate(); return
+            if (ink.isNotEmpty()) {
+                removeCallbacks(inkFrame)
+                postOnAnimation(inkFrame)
+                invalidate()
+            }
+            return
         }
         currentRenderKey = renderKey
         markwon.setMarkdown(this, markdown)
@@ -803,9 +818,10 @@ private class MeasuredMarkdownTextView(
         val contentHeightSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
         super.onMeasure(widthMeasureSpec, contentHeightSpec)
         val contentHeight = measuredHeight
-        if (contentHeight > 0 && contentHeight != reportedContentHeight) {
-            reportedContentHeight = contentHeight
-            post { onContentHeightChanged(contentHeight) }
+        if (contentHeight > 0 && contentHeight != reportedContentHeight && contentHeight != pendingContentHeight) {
+            pendingContentHeight = contentHeight
+            removeCallbacks(notifyContentHeightRunnable)
+            post(notifyContentHeightRunnable)
         }
     }
 }
@@ -883,6 +899,12 @@ internal fun renderCjkLatexReadableFallback(latex: String): String {
     return out.replace("{", "").replace("}", "").replace(Regex("""\s{2,}"""), " ").trim()
 }
 
+private val SHELL_VAR_PATH_PREFIX_REGEX =
+    Regex("""^(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)(?:[/\\:.-][A-Za-z0-9_./:~-]*[/\\:.-]|[/\\:.-])$""")
+private val SHELL_ENV_IDENT_REGEX = Regex("""^[A-Z_][A-Z0-9_]{1,}$""")
+private val CURRENCY_BODY_REGEX =
+    Regex("""^\d[\d,]*(?:\.\d+)?(?:/[A-Za-z]+|\s*(?:USD|EUR|GBP|CNY|JPY|CAD|AUD|k|K|M|B|m|b)\b)?[,;:/-]$""")
+
 internal fun normalizeLatexForMarkwon(markdown: String): String {
     val builder = StringBuilder(markdown.length)
     var i = 0
@@ -893,6 +915,20 @@ internal fun normalizeLatexForMarkwon(markdown: String): String {
             val marker = markdown.substring(i, i + 3)
             builder.append(marker)
             i += 3
+            continue
+        }
+        if (!inFence && markdown[i] == '`') {
+            var tickEnd = i
+            while (tickEnd < markdown.length && markdown[tickEnd] == '`') tickEnd++
+            val tickCount = tickEnd - i
+            val closing = findClosingBackticks(markdown, tickEnd, tickCount)
+            if (closing >= tickEnd) {
+                builder.append(markdown, i, closing + tickCount)
+                i = closing + tickCount
+                continue
+            }
+            builder.append(markdown, i, tickEnd)
+            i = tickEnd
             continue
         }
         if (!inFence && markdown.startsWith("\\[", i)) {
@@ -936,17 +972,25 @@ internal fun normalizeLatexForMarkwon(markdown: String): String {
                 continue
             }
         }
-        if (!inFence && markdown[i] == '$' && !markdown.startsWith("$$", i)) {
+        if (!inFence &&
+            markdown[i] == '$' &&
+            (i == 0 || markdown[i - 1] != '\\') &&
+            !markdown.startsWith("$$", i) &&
+            i + 1 < markdown.length &&
+            !markdown[i + 1].isWhitespace()
+        ) {
             val close = findClosingSingleDollar(markdown, i + 1)
             if (close > i + 1) {
                 val body = markdown.substring(i + 1, close)
-                if (containsCjkInLatex(body)) {
-                    builder.append(renderCjkLatexReadableFallback(body))
-                } else {
-                    builder.append("$$").append(body).append("$$")
+                if (!isLikelyNonMathDollarSpan(markdown, i, close, body)) {
+                    if (containsCjkInLatex(body)) {
+                        builder.append(renderCjkLatexReadableFallback(body))
+                    } else {
+                        builder.append("$$").append(body).append("$$")
+                    }
+                    i = close + 1
+                    continue
                 }
-                i = close + 1
-                continue
             }
         }
         builder.append(markdown[i])
@@ -955,16 +999,68 @@ internal fun normalizeLatexForMarkwon(markdown: String): String {
     return builder.toString()
 }
 
-private fun findClosingSingleDollar(source: String, start: Int): Int {
+private fun findClosingBackticks(source: String, start: Int, tickCount: Int): Int {
     var i = start
     while (i < source.length) {
-        if (source[i] == '\n') return -1
-        if (source[i] == '$' && (i == 0 || source[i - 1] != '\\') && !source.startsWith("$$", i)) {
-            return i
+        if (source[i] == '\n' && i + 1 < source.length && source[i + 1] == '\n') return -1
+        if (source[i] == '`') {
+            var end = i
+            while (end < source.length && source[end] == '`') end++
+            if (end - i == tickCount) return i
+            i = end
+            continue
         }
         i++
     }
     return -1
+}
+
+private fun findClosingSingleDollar(source: String, start: Int): Int {
+    var i = start
+    while (i < source.length) {
+        if (source[i] == '\n') return -1
+        if (source[i] == '$' && (i == 0 || source[i - 1] != '\\')) {
+            // Pandoc/GitHub inline math rules:
+            // - closing $ must not be part of $$
+            // - closing $ must not be preceded by whitespace
+            // - closing $ must not be followed by a digit (currency like $10-$20)
+            // Stop at the first unescaped $ so prose like "$10 and $x+y$" never swallows "$10 and ".
+            val isDouble = source.startsWith("$$", i) || (i > 0 && source[i - 1] == '$')
+            val precededByWhitespace = i > start && source[i - 1].isWhitespace()
+            val followedByDigit = i + 1 < source.length && source[i + 1].isDigit()
+            return if (!isDouble && !precededByWhitespace && !followedByDigit) i else -1
+        }
+        i++
+    }
+    return -1
+}
+
+private fun isLikelyNonMathDollarSpan(
+    source: String,
+    openIndex: Int,
+    closeIndex: Int,
+    body: String,
+): Boolean {
+    val nextChar = source.getOrNull(closeIndex + 1)
+    val nextStartsIdent = nextChar != null && (nextChar in 'A'..'Z' || nextChar in 'a'..'z' || nextChar == '_' || nextChar == '{')
+    // Shell variables and path compositions like $HOME/$USER, ${HOME}/${USER}, $PATH:$HOME, $HOME$USER
+    if (nextStartsIdent) {
+        if (SHELL_VAR_PATH_PREFIX_REGEX.matches(body)) return true
+        if ((nextChar in 'A'..'Z' || nextChar == '_') && SHELL_ENV_IDENT_REGEX.matches(body)) {
+            return true
+        }
+    }
+    // Currency fragments like "$10,$x$" or "$10/mo-$free"
+    if (CURRENCY_BODY_REGEX.matches(body)) return true
+    if (source.getOrNull(openIndex + 1)?.isDigit() == true &&
+        nextChar != null &&
+        (nextChar in 'A'..'Z' || nextChar in 'a'..'z') &&
+        body.any { it == '/' || it == ',' } &&
+        body.none { it == '\\' || it == '=' || it == '^' || it == '_' || it == '+' }
+    ) {
+        return true
+    }
+    return false
 }
 
 val StreamingMarkdownPresentedTextKey =
@@ -1072,13 +1168,51 @@ private fun markdownOutsideFences(source: String): String = buildString {
     }
 }
 
+/**
+ * Splits a GFM table row on unescaped pipes outside inline code spans. Outer pipes are optional;
+ * `\|` yields a literal pipe.
+ */
+internal fun splitMarkdownTableRow(line: String): List<String> {
+    val text = line.trim()
+    val cells = mutableListOf<String>()
+    val current = StringBuilder()
+    var inCode = false
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        when {
+            c == '\\' && i + 1 < text.length && text[i + 1] == '|' -> { current.append('|'); i++ }
+            c == '`' -> { inCode = !inCode; current.append(c) }
+            c == '|' && !inCode -> { cells.add(current.toString().trim()); current.clear() }
+            else -> current.append(c)
+        }
+        i++
+    }
+    cells.add(current.toString().trim())
+    var from = 0
+    var to = cells.size
+    if (text.startsWith("|") && cells.isNotEmpty()) from = 1
+    if (to > from && text.endsWith("|") && !text.endsWith("\\|")) to -= 1
+    return cells.subList(from, to).toList()
+}
+
+/** Shared per-column width estimate (in dp) so every row of a table aligns. */
+internal fun markdownTableColumnWidthsDp(header: List<String>, rows: List<List<String>>): List<Int> {
+    val columns = maxOf(header.size, rows.maxOfOrNull { it.size } ?: 0)
+    return List(columns) { col ->
+        val longest = (listOf(header) + rows).maxOf { (it.getOrNull(col) ?: "").length }
+        (longest * 8 + 16).coerceIn(84, 220)
+    }
+}
+
 private fun hasEstablishedMarkdownTable(lines: List<String>): Boolean =
     lines.indices.any { index ->
         index > 0 && lines[index - 1].contains('|') && isMarkdownTableDivider(lines[index])
     }
 
-private fun isMarkdownTableDivider(line: String): Boolean {
-    val cells = line.trim().trim('|').split('|')
+internal fun isMarkdownTableDivider(line: String): Boolean {
+    if (!line.contains('|')) return false
+    val cells = splitMarkdownTableRow(line)
     return cells.isNotEmpty() && cells.all { cell ->
         val core = cell.trim().trim(':')
         core.length >= 3 && core.all { it == '-' }
@@ -1174,14 +1308,16 @@ fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
         }
 
         // Table
-        if (line.startsWith("|") && line.endsWith("|")) {
-            val header = line.split("|").drop(1).dropLast(1).map { it.trim() }
+        val tableByOuterPipes = line.startsWith("|") && line.endsWith("|")
+        val tableByDivider = line.contains('|') && i + 1 < lines.size && isMarkdownTableDivider(lines[i + 1])
+        if (tableByOuterPipes || tableByDivider) {
+            val header = splitMarkdownTableRow(line)
             i++
             // Skip separator line
-            if (i < lines.size && lines[i].contains("---")) i++
+            if (i < lines.size && isMarkdownTableDivider(lines[i])) i++
             val rows = mutableListOf<List<String>>()
-            while (i < lines.size && lines[i].trimStart().startsWith("|")) {
-                rows.add(lines[i].trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() })
+            while (i < lines.size && lines[i].isNotBlank() && lines[i].contains('|')) {
+                rows.add(splitMarkdownTableRow(lines[i]))
                 i++
             }
             blocks.add(MarkdownBlock.Table(header, rows))
@@ -1374,7 +1510,7 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    block.language ?: "code",
+                    block.language ?: stringResource(R.string.markdown_code_block_default_label),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -1383,7 +1519,7 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                     clipboard.setText(AnnotatedString(block.code))
                     haptics.success()
                     copied = true
-                }, modifier = Modifier.size(36.dp)) {
+                }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
                     AnimatedContent(
                         targetState = copied,
                         transitionSpec = {
@@ -1489,8 +1625,22 @@ fun MarkdownHR() {
 }
 
 @Composable
+private fun MarkdownTableCell(text: String, width: Int, header: Boolean) {
+    val modifier = Modifier.width(width.dp).padding(horizontal = 8.dp)
+    val style = if (header) MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+        else MaterialTheme.typography.bodySmall
+    // Ordinary labels and numeric columns need neither a native TextView nor a Markdown parser.
+    if (text.all { it.isLetterOrDigit() || it.isWhitespace() || it in ".,，。%±:：/()-" } && !text.contains("://")) {
+        Text(text, modifier = modifier, style = style)
+    } else {
+        RichMarkdownRenderer(text = if (header) "**$text**" else text, modifier = modifier, textStyle = style)
+    }
+}
+
+@Composable
 fun MarkdownTable(block: MarkdownBlock.Table) {
     val scrollState = rememberScrollState()
+    val widths = remember(block) { markdownTableColumnWidthsDp(block.header, block.rows) }
 
     Column(
         modifier = Modifier
@@ -1504,12 +1654,8 @@ fun MarkdownTable(block: MarkdownBlock.Table) {
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 .padding(vertical = 8.dp)
         ) {
-            block.header.forEach { cell ->
-                RichMarkdownRenderer(
-                    text = "**$cell**",
-                    modifier = Modifier.widthIn(min = 84.dp, max = 220.dp).padding(horizontal = 8.dp),
-                    textStyle = MaterialTheme.typography.labelMedium,
-                )
+            widths.forEachIndexed { col, w ->
+                MarkdownTableCell(block.header.getOrNull(col).orEmpty(), w, header = true)
             }
         }
         androidx.compose.material3.HorizontalDivider(
@@ -1526,12 +1672,8 @@ fun MarkdownTable(block: MarkdownBlock.Table) {
                     )
                     .padding(vertical = 6.dp)
             ) {
-                row.forEach { cell ->
-                    RichMarkdownRenderer(
-                        text = cell,
-                        modifier = Modifier.widthIn(min = 84.dp, max = 220.dp).padding(horizontal = 8.dp),
-                        textStyle = MaterialTheme.typography.bodySmall,
-                    )
+                widths.forEachIndexed { col, w ->
+                    MarkdownTableCell(row.getOrNull(col).orEmpty(), w, header = false)
                 }
             }
             if (i < block.rows.lastIndex) {

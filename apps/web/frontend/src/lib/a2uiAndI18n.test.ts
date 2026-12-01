@@ -125,18 +125,32 @@ test('A2UI golden projection applies exact delta, fences foreign owners, and pre
     );
 });
 
-test('i18n resolves 7 locales, validates cookies, persists preference, and covers all catalog keys', () => {
-    assert.equal(supportedLocales.length, 7);
+test('i18n resolves 9 locales, validates cookies, persists preference, and covers all catalog keys', () => {
+    assert.equal(supportedLocales.length, 9);
+    assert.deepEqual([...supportedLocales], ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru']);
     assert.equal(resolveLocale('ja', ['zh-CN', 'en-US']), 'ja');
     assert.equal(resolveLocale('system', ['xx', 'fr-CA', 'en']), 'fr');
+    assert.equal(resolveLocale('system', ['zh-TW', 'en']), 'zh-Hant');
+    assert.equal(resolveLocale('system', ['ko-KR', 'en']), 'ko');
     assert.equal(resolveLocale('invalid', ['de-DE']), 'de');
     assert.equal(resolveLocale(null, ['unknown']), 'en');
     assert.equal(normalizeLocale('ZH_cn'), 'zh-Hans');
+    assert.equal(normalizeLocale('zh'), 'zh-Hans');
+    assert.equal(normalizeLocale('zh-SG'), 'zh-Hans');
+    assert.equal(normalizeLocale('zh-Hans'), 'zh-Hans');
+    assert.equal(normalizeLocale('zh-TW'), 'zh-Hant');
+    assert.equal(normalizeLocale('zh-HK'), 'zh-Hant');
+    assert.equal(normalizeLocale('zh-MO'), 'zh-Hant');
+    assert.equal(normalizeLocale('zh-Hant'), 'zh-Hant');
+    assert.equal(normalizeLocale('ko'), 'ko');
+    assert.equal(normalizeLocale('ko-KR'), 'ko');
     assert.equal(normalizeLocale('pt-BR'), undefined);
     assert.equal(t('en', 'models.configureTitle', { name: '<script>{name}</script>' }), '<script>{name}</script> local model configuration');
     assert.equal(t('en', 'missing.key'), 'missing.key');
 
     assert.equal(localeFromCookie('nola_web_session=secret; nola_ui_locale=ja'), 'ja');
+    assert.equal(localeFromCookie('nola_ui_locale=zh-Hant'), 'zh-Hant');
+    assert.equal(localeFromCookie('nola_ui_locale=ko'), 'ko');
     for (const cookie of ['other_nola_ui_locale=ja', 'nola_ui_locale=zh-CN', 'nola_ui_locale=system', 'nola_ui_locale=ja; nola_ui_locale=de']) {
         assert.equal(localeFromCookie(cookie), undefined);
     }

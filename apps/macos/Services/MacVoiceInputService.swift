@@ -11,6 +11,7 @@ enum MacVoiceInputError: LocalizedError {
     case speechUnavailable
     case speechDenied
     case microphoneDenied
+    case microphoneUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -20,6 +21,8 @@ enum MacVoiceInputError: LocalizedError {
             return String(localized: "Speech recognition permission is required.")
         case .microphoneDenied:
             return String(localized: "Microphone permission is required.")
+        case .microphoneUnavailable:
+            return String(localized: "No microphone input device is available.")
         }
     }
 }
@@ -33,10 +36,26 @@ final class MacVoiceInputService {
     var errorMessage: String?
     private var generation = 0
 
-    private let audioEngine = AVAudioEngine()
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recognitionTask: SFSpeechRecognitionTask?
-    private var hasInstalledInputTap = false
+    @ObservationIgnored private nonisolated(unsafe) let audioEngine = AVAudioEngine()
+    @ObservationIgnored private nonisolated(unsafe) var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    @ObservationIgnored private nonisolated(unsafe) var recognitionTask: SFSpeechRecognitionTask?
+    @ObservationIgnored private nonisolated(unsafe) var hasInstalledInputTap = false
+
+    nonisolated static func isUsableInputFormat(_ format: AVAudioFormat) -> Bool {
+        format.sampleRate > 0 && format.channelCount > 0
+    }
+
+    deinit {
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        if hasInstalledInputTap {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            hasInstalledInputTap = false
+        }
+        recognitionRequest?.endAudio()
+        recognitionTask?.cancel()
+    }
 
     func toggle() async {
         if isRecording {
@@ -67,7 +86,13 @@ final class MacVoiceInputService {
 
             let inputNode = audioEngine.inputNode
             let format = inputNode.outputFormat(forBus: 0)
-            inputNode.removeTap(onBus: 0)
+            guard Self.isUsableInputFormat(format) else {
+                throw MacVoiceInputError.microphoneUnavailable
+            }
+            if hasInstalledInputTap {
+                inputNode.removeTap(onBus: 0)
+                hasInstalledInputTap = false
+            }
             inputNode.installTap(onBus: 0, bufferSize: 1_024, format: format) { buffer, _ in
                 request.append(buffer)
             }

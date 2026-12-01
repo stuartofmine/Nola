@@ -10,7 +10,8 @@ function editMessage(cid,index){
         mentions:message.sendContext?.mentions||[],
         mainExpertSelection:message.sendContext?.mainExpertSelection,
         model:conversation.model||defaultModel,
-        reasoningEffort:conversation.desktopEffort||conversation.reasoningEffort||'自动',
+        reasoningEffort:desktopReasoning(conversation).selected,
+        planMode:!!conversation.planMode,
         permissionMode:conversation.permissionMode||'谨慎'
     });
     const edit={cid,index,message,original:message.text,snapshot,submitted:false};

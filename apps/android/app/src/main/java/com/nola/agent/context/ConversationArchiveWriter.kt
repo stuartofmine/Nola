@@ -33,7 +33,7 @@ class ConversationArchiveWriter @Inject constructor(
                 put("input", Json.encodeToJsonElement(original))
             })
         }).jsonObject
-        var output = Json.decodeFromJsonElement<AgentCoreContextPrepareOutput>(plan.getValue("output"))
+        var output = AgentCoreContextPreparation.decodeOutput(plan.getValue("output"))
         if (output.action == "summary_required") {
             val archive = requireNotNull(output.archiveRequest)
             val instructions = plan.getValue("instructions").jsonPrimitive.content
@@ -50,7 +50,7 @@ class ConversationArchiveWriter @Inject constructor(
                 messages = messages.map { message -> buildJsonObject {
                     put("id", message.id); put("role", message.role.name); put("content", message.text)
                 } } + pending)
-            output = Json.decodeFromJsonElement(application.execute(buildJsonObject {
+            output = AgentCoreContextPreparation.decodeOutput(application.execute(buildJsonObject {
                 put("type", "context"); put("command", buildJsonObject {
                     put("type", "commit_maintenance"); put("input", buildJsonObject {
                         put("source", plan.getValue("source")); put("validated_source", validated)

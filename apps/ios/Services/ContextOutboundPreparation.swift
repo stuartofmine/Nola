@@ -24,10 +24,7 @@ public struct CorePreparedOutboundPayload {
     let messages: [AgentCoreContextPrepareMessage]
     let segments: [PromptSegment]
     let tools: [AgentCoreJSONValue]
-    /// Raw typed inputs for the Agent Turn. Provider-only callers consume the
-    /// budgeted `messages`; Core-hosted callers must pass these components
-    /// back to Core so it can preserve source kind, authorization, freshness,
-    /// and audit identity while applying the active Turn budget.
+    /// Typed metadata retained for components selected by Core's context budget.
     let contextComponents: [AgentCoreContextComponent]
     let payloadDigest: String
     let metrics: AgentCoreContextPrepareMetrics
@@ -46,6 +43,19 @@ public struct CorePreparedOutboundPayload {
                 return UUID(uuidString: String(componentID.dropFirst(prefix.count)))
             }
             .filter { seen.insert($0).inserted }
+    }
+
+    /// Only budgeted system messages with Core provenance enter the device Run.
+    /// The prompt template is already part of the composed instructions.
+    var preparedContextHistory: [AgentCoreMessage] {
+        messages.compactMap { item in
+            guard item.role == "system", let kind = item.contextKind, kind != .promptTemplate else { return nil }
+            var message = AgentCoreMessage(role: item.role, content: item.content)
+            message.contextKind = kind
+            message.contextSourceID = item.contextSourceID
+            message.contextSystemSource = item.contextSystemSource
+            return message
+        }
     }
 
     private struct ProviderEnvelope: Encodable {
@@ -80,7 +90,16 @@ public struct CorePreparedOutboundPayload {
         messages = response.messages
         segments = response.messages.map { PromptSegment(role: $0.role, content: $0.content) }
         tools = response.tools
-        self.contextComponents = contextComponents
+        let selected = Dictionary(response.messages.compactMap { item -> (String, AgentCoreContextPrepareMessage)? in
+            guard item.contextKind != nil else { return nil }
+            return (item.id, item)
+        }, uniquingKeysWith: { first, _ in first })
+        self.contextComponents = contextComponents.compactMap { original in
+            guard let selected = selected[original.id], selected.contextKind == original.kind else { return nil }
+            var bounded = original
+            bounded.content = .string(selected.content)
+            return bounded
+        }
         payloadDigest = response.payloadDigest
         metrics = response.metrics
         componentMetrics = response.componentMetrics

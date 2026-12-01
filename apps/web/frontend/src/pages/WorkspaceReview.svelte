@@ -44,8 +44,9 @@
             const res = action === 'undo' ? await undoV2Workspace(id) : await redoV2Workspace(id);
             if (!mounted || id !== selected) return;
             if (res.ok) {
-                checkpointNotice = res.message || t($locale, action === 'undo' ? 'chatInspector.undo' : 'chatInspector.redo');
+                const notice = res.message || t($locale, action === 'undo' ? 'chatInspector.undo' : 'chatInspector.redo');
                 await load();
+                if (mounted && id === selected) checkpointNotice = notice;
             } else {
                 checkpointError = res.message || t($locale, 'chatInspector.reviewUnavailable');
             }

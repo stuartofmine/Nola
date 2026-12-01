@@ -347,6 +347,8 @@ nonisolated public struct HostAgentToolEvent: Identifiable, Codable, Equatable {
 
 public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable {
     public let allowConversation: Bool
+    public let supportsIntervention: Bool?
+    public var allowsIntervention: Bool { deviceBridge != true && supportsIntervention != false }
     public let id: String
     public let toolName: String
     public let argsPreview: String
@@ -368,6 +370,7 @@ public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable {
     public init(
         id: String,
         allowConversation: Bool,
+        supportsIntervention: Bool? = nil,
         toolName: String,
         argsPreview: String = "",
         match: String = "*",
@@ -387,6 +390,7 @@ public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable {
     ) {
         self.id = id
         self.allowConversation = allowConversation
+        self.supportsIntervention = supportsIntervention
         self.toolName = toolName
         self.argsPreview = argsPreview
         self.match = match
@@ -525,7 +529,7 @@ public enum WebAgentStreamEvent {
     case v2ToolFinished(callID: String, name: String, isError: Bool, summary: String)
     case v2Compacted(summary: String)
     case v2UiSurface(AgentCoreJSONValue)
-    case v2PermissionRequested(requestID: String, tool: String, reason: String)
+    case v2PermissionRequested(requestID: String, tool: String, reason: String, supportsIntervention: Bool?)
     case v2UserQuestion(requestID: String, question: String, options: [String])
     case v2TurnCompleted(sessionID: String, finalText: String)
     case error(String)
@@ -3117,6 +3121,11 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             "timezone": TimeZone.current.identifier,
             "language": Locale.current.identifier,
         ]
+        if !input.attachments.isEmpty {
+            payload["attachments"] = input.attachments.map {
+                ["name": $0.name, "mimeType": $0.mimeType, "data_base64": $0.base64Data]
+            }
+        }
         if let selected = input.selectedExperts, !selected.isEmpty {
             if let mentions = input.expertMentions {
                 payload["expert_mentions"] = ["version": mentions.version, "segments": mentions.segments.map { segment in
@@ -3242,7 +3251,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 return .v2PermissionRequested(
                     requestID: object["request_id"] as? String ?? "",
                     tool: object["tool"] as? String ?? "tool",
-                    reason: object["reason"] as? String ?? ""
+                    reason: object["reason"] as? String ?? "",
+                    supportsIntervention: object["supports_intervention"] as? Bool
                 )
             case "user_question":
                 return .v2UserQuestion(
@@ -3414,6 +3424,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return HostAgentPermissionRequest(
             id: id,
             allowConversation: allowConversation,
+            supportsIntervention: object["supports_intervention"] as? Bool,
             toolName: toolName,
             argsPreview: argsPreview,
             match: object["match"] as? String ?? "*",

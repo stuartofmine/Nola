@@ -156,6 +156,12 @@ final class MacSecurityScopedBookmarkStore {
             + (record.confirmedDirectories ?? []).map { URL(fileURLWithPath: $0) }
     }
 
+    func cachedWorkspaceURL(conversationID: String? = nil) -> URL? {
+        let key = key(conversationID)
+        guard let id = read(key).primaryID else { return nil }
+        return active[key]?[id]
+    }
+
     func restoreWorkspace(conversationID: String? = nil) -> URL? {
         _ = authorizedWorkspaceURLs(conversationID: conversationID)
         let key = key(conversationID)

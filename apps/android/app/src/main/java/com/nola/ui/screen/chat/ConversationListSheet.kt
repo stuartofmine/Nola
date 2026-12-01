@@ -229,7 +229,7 @@ fun ConversationListScreen(
                 Text(error, Modifier.padding(horizontal = nolaPageGutter(), vertical = 8.dp), color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
             }
-            val waitingCount = conversations.count { activity[it.id]?.permissionRequest != null }
+            val waitingCount = conversations.count { activity[it.id]?.isWaitingForUser == true }
             val chipColors = FilterChipDefaults.filterChipColors(
                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                 selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -259,8 +259,9 @@ fun ConversationListScreen(
                 )
             }
             val visible = conversations.filter {
-                (!needsResponseOnly || activity[it.id]?.permissionRequest != null) &&
-                    (search.isBlank() || it.title.orEmpty().contains(search.trim(), true) || drafts[it.id].orEmpty().contains(search.trim(), true))
+                (!needsResponseOnly || activity[it.id]?.isWaitingForUser == true) &&
+                    (search.isBlank() || it.title.orEmpty().contains(search.trim(), true) || drafts[it.id].orEmpty().contains(search.trim(), true) ||
+                        previews[it.id].orEmpty().contains(search.trim(), true))
             }
             LazyColumn(
                 state = listState,
@@ -302,7 +303,7 @@ fun ConversationListScreen(
                             val draft = drafts[conv.id].orEmpty()
                             val status = when {
                                 draft.isNotBlank() -> stringResource(R.string.chat_draft)
-                                live?.permissionRequest != null -> stringResource(R.string.conversations_waiting)
+                                live?.isWaitingForUser == true -> stringResource(R.string.conversations_waiting)
                                 live?.processingState?.blocksInput == true -> stringResource(R.string.conversations_running)
                                 else -> null
                             }

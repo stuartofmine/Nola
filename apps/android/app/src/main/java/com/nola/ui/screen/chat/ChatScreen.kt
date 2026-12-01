@@ -148,6 +148,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -264,6 +265,7 @@ internal fun ChatScreen(
     intelligenceViewModel: IntelligenceViewModel = hiltViewModel(),
     attachmentImporter: AndroidAttachmentImporter = rememberAndroidAttachmentImporter(),
     onOpenModels: () -> Unit = {},
+    onOpenHost: () -> Unit = onOpenModels,
     onOpenPlans: () -> Unit = {},
     onDetailVisibilityChanged: (Boolean) -> Unit = {},
     requestedConversationId: String? = null,
@@ -344,7 +346,9 @@ internal fun ChatScreen(
     }
     val retryMessage = if (state.error != null) state.messages.lastOrNull { it.role == ChatRole.user && it.text.isNotEmpty() } else null
     var inputText by composerDraft.text
-    var showModelMenu by remember { mutableStateOf(false) }
+    val accessOwner = composerDrafts.ownerKey(state.conversationId)
+    var showModelMenu by remember(accessOwner) { mutableStateOf(false) }
+    var showAccess by rememberSaveable(accessOwner, state.executionHostBinding, state.currentModel?.source) { mutableStateOf(false) }
     var showIMSearch by rememberSaveable { mutableStateOf(false) }
     var imSearch by rememberSaveable { mutableStateOf("") }
     var pendingScrollToMessageId by remember(state.conversationId) { mutableStateOf<String?>(null) }
@@ -533,7 +537,11 @@ internal fun ChatScreen(
             ComposerCommand.permissions -> inspector = ConversationInspector.Settings
             ComposerCommand.plan -> onOpenPlans()
             ComposerCommand.search -> { conversationSearch = parsed.second; showConversations = true; dismissNavigationKeyboard() }
-            ComposerCommand.stop -> if (state.hostGoalInProgress) inspector = ConversationInspector.Progress else viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), state.activeResponseId)
+            ComposerCommand.stop -> if (state.processingState.isGenerating) {
+                viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), state.activeResponseId)
+            } else if (state.hostGoalInProgress) {
+                inspector = ConversationInspector.Progress
+            }
             ComposerCommand.help -> inputText = "/"
         }
         return true
@@ -585,7 +593,6 @@ internal fun ChatScreen(
             } }
         )
     }
-    var launchedAgentPermission by remember { mutableStateOf<AndroidAgentPermissionAction?>(null) }
     var showRuntimePermissionSettings by rememberSaveable { mutableStateOf(false) }
     if (showRuntimePermissionSettings) {
         androidx.compose.material3.AlertDialog(
@@ -646,7 +653,9 @@ internal fun ChatScreen(
     val agentRuntimePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
-        val action = launchedAgentPermission as? AndroidAgentPermissionAction.RuntimePermissions
+        val action = viewModel.consumeLaunchedAgentPermission(
+            AndroidAgentPermissionAction.RuntimePermissions::class.java
+        )
         if (action != null) {
             viewModel.completeLocalRuntimePermission(action.requestId, grants)
             val activity = context.permissionRecoveryActivity()
@@ -654,21 +663,23 @@ internal fun ChatScreen(
                     androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, it)
                 }) showRuntimePermissionSettings = true
         }
-        launchedAgentPermission = null
     }
     val agentDocumentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        val action = launchedAgentPermission as? AndroidAgentPermissionAction.OpenDocument
+        val action = viewModel.consumeLaunchedAgentPermission(
+            AndroidAgentPermissionAction.OpenDocument::class.java
+        )
         if (action != null) {
             viewModel.completeLocalScopedResource(action.requestId, uri, action.write)
         }
-        launchedAgentPermission = null
     }
     val agentPhotoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        val action = launchedAgentPermission as? AndroidAgentPermissionAction.PickVisualMedia
+        val action = viewModel.consumeLaunchedAgentPermission(
+            AndroidAgentPermissionAction.PickVisualMedia::class.java
+        )
         if (action != null) {
             viewModel.completeLocalScopedResource(
                 requestId = action.requestId,
@@ -677,43 +688,63 @@ internal fun ChatScreen(
                 persistable = false
             )
         }
-        launchedAgentPermission = null
     }
     val agentHealthLauncher = rememberLauncherForActivityResult(
         AndroidHealthDataSource.permissionContract()
     ) { granted ->
-        val action = launchedAgentPermission as? AndroidAgentPermissionAction.HealthConnect
+        val action = viewModel.consumeLaunchedAgentPermission(
+            AndroidAgentPermissionAction.HealthConnect::class.java
+        )
         if (action != null) {
             viewModel.completeLocalHealthPermission(
                 action.requestId,
                 granted.containsAll(AndroidHealthDataSource.readPermissions)
             )
         }
-        launchedAgentPermission = null
     }
 
     val visiblePermissionAction = state.agentPermissionAction ?: expertReplies.values.flatten().firstNotNullOfOrNull { it.permissionAction }
-    LaunchedEffect(visiblePermissionAction) {
-        when (val action = visiblePermissionAction) {
-            is AndroidAgentPermissionAction.RuntimePermissions -> {
-                launchedAgentPermission = action
-                agentRuntimePermissionLauncher.launch(action.permissions.toTypedArray())
+    LaunchedEffect(visiblePermissionAction?.requestId) {
+        val action = visiblePermissionAction ?: return@LaunchedEffect
+        if (!viewModel.beginLaunchedAgentPermission(action)) return@LaunchedEffect
+        try {
+            when (action) {
+                is AndroidAgentPermissionAction.RuntimePermissions -> {
+                    agentRuntimePermissionLauncher.launch(action.permissions.toTypedArray())
+                }
+                is AndroidAgentPermissionAction.OpenDocument -> {
+                    agentDocumentLauncher.launch(action.mimeTypes.toTypedArray())
+                }
+                is AndroidAgentPermissionAction.PickVisualMedia -> {
+                    agentPhotoLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
+                is AndroidAgentPermissionAction.HealthConnect -> {
+                    agentHealthLauncher.launch(AndroidHealthDataSource.readPermissions)
+                }
+                else -> viewModel.clearLaunchedAgentPermission(action.requestId)
             }
-            is AndroidAgentPermissionAction.OpenDocument -> {
-                launchedAgentPermission = action
-                agentDocumentLauncher.launch(action.mimeTypes.toTypedArray())
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            viewModel.clearLaunchedAgentPermission(action.requestId)
+            when (action) {
+                is AndroidAgentPermissionAction.RuntimePermissions ->
+                    viewModel.completeLocalRuntimePermission(action.requestId, emptyMap())
+                is AndroidAgentPermissionAction.OpenDocument ->
+                    viewModel.completeLocalScopedResource(action.requestId, null, action.write)
+                is AndroidAgentPermissionAction.PickVisualMedia ->
+                    viewModel.completeLocalScopedResource(
+                        requestId = action.requestId,
+                        uri = null,
+                        write = false,
+                        persistable = false,
+                    )
+                is AndroidAgentPermissionAction.HealthConnect ->
+                    viewModel.completeLocalHealthPermission(action.requestId, false)
+                else -> Unit
             }
-            is AndroidAgentPermissionAction.PickVisualMedia -> {
-                launchedAgentPermission = action
-                agentPhotoLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            }
-            is AndroidAgentPermissionAction.HealthConnect -> {
-                launchedAgentPermission = action
-                agentHealthLauncher.launch(AndroidHealthDataSource.readPermissions)
-            }
-            else -> Unit
         }
     }
 
@@ -852,6 +883,7 @@ internal fun ChatScreen(
                     uploadedDocuments = state.uploadedDocuments,
                     dataSources = state.dataSources,
                     selectedDataSourceIds = state.selectedDataSourceIds,
+                    selectableCustomSourceIds = state.selectableCustomSourceIds,
                     onDataSourceEnabledChange = viewModel::setConversationDataSourceEnabled,
                     onDataSourceRestoreDefault = viewModel::restoreConversationDataSourceDefault,
                     onSessionMemoryChange = { viewModel.updateSessionMemory(it) },
@@ -976,6 +1008,30 @@ internal fun ChatScreen(
     }
 
 
+    if (showAccess) key(accessOwner, state.executionHostBinding, state.currentModel?.source) {
+        ConversationAccessSheet(
+            remote = isWebHostModel || state.executionHostBinding != null,
+            agentMode = state.agentMode,
+            supportsTools = state.currentModel?.executionCapabilities?.toolCalls == true,
+            openModels = { showAccess = false; onOpenModels() },
+            load = { viewModel.conversationAccess(accessOwner) },
+            change = { group, allowed -> viewModel.conversationAccess(accessOwner, group, allowed) },
+            loadSources = { viewModel.conversationAccessSources(accessOwner) },
+            changeSource = { id, allowed -> viewModel.conversationAccessSources(accessOwner, id, allowed) },
+            openDataSources = {
+                showAccess = false
+                showContextSheet = ContextDisplayMode.Sources
+                showContextSheetOpen = true
+            },
+            openSettings = {
+                showAccess = false
+                viewModel.beginParameterEditing()
+                inspector = ConversationInspector.Settings
+            },
+            openHost = { showAccess = false; onOpenHost() },
+            dismiss = { showAccess = false },
+        )
+    }
     if (showIMSearch) {
         ModalBottomSheet(
             modifier = Modifier.dismissImeOnBlankTap(),
@@ -1167,9 +1223,17 @@ internal fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 NolaIconButton(
+                    label = stringResource(R.string.chat_access_title),
+                    onClick = { showAccess = true },
+                    enabled = presentationReady && !composerDrafts.initializing.value,
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("chat.topbar.access")
+                ) {
+                    Icon(Icons.Outlined.Shield, stringResource(R.string.chat_access_title), modifier = Modifier.size(20.dp))
+                }
+                NolaIconButton(
                     label = stringResource(R.string.chat_search_loaded_title),
                     onClick = { showIMSearch = true },
-                    modifier = Modifier.size(44.dp).testTag("chat.topbar.search")
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("chat.topbar.search")
                 ) {
                     Box(
                         modifier = Modifier
@@ -1190,7 +1254,7 @@ internal fun ChatScreen(
                     NolaIconButton(
                         label = stringResource(R.string.common_more),
                         onClick = { showActions = true },
-                        modifier = Modifier.size(44.dp).testTag("chat.topbar.more")
+                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("chat.topbar.more")
                     ) {
                         Box(
                             modifier = Modifier
@@ -1341,9 +1405,13 @@ internal fun ChatScreen(
             },
             onOpenModels = onOpenModels,
             onLongPress = { actionMessage = it },
-            onResolveHostPermission = viewModel::resolvePermission,
+            onResolveHostPermission = { request, allow, remember ->
+                if (hasCurrentDraftScope()) viewModel.resolvePermission(request, allow, remember)
+            },
             onResolveLocalPermission = viewModel::resolveLocalAgentPermission,
-            onHostPermissionInstruction = viewModel::provideHostPermissionInstruction,
+            onHostPermissionInstruction = { request, instruction ->
+                if (hasCurrentDraftScope()) viewModel.provideHostPermissionInstruction(request, instruction)
+            },
             onLocalPermissionInstruction = viewModel::provideLocalPermissionInstruction,
             onRespondV2UserQuestion = viewModel::respondToV2UserQuestion,
             onSubmitV2UiInteraction = { convId, interaction -> viewModel.submitV2UiInteraction(convId, interaction) },
@@ -1365,9 +1433,19 @@ internal fun ChatScreen(
                 }
             } else null,
             onSwitchModel = {
-                if (viewModel.dismissError(state)) onOpenModels()
+                if (hasCurrentDraftScope()) {
+                    if (state.availableModels.isEmpty()) onOpenModels() else showModelMenu = true
+                }
             },
             onDismissError = { viewModel.dismissError(state) },
+            onRefreshHost = if (state.currentModel?.source == ModelInfo.ModelSource.WebHost &&
+                state.processingState == ProcessingState.AwaitingRecovery) state.conversationId?.let { id ->
+                { viewModel.recheckHostTurn(id) }
+            } else null,
+            onStopHost = if (state.currentModel?.source == ModelInfo.ModelSource.WebHost &&
+                state.processingState == ProcessingState.AwaitingRecovery) state.activeResponseId?.let { responseId ->
+                { viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), responseId) }
+            } else null,
             onInspectUnknownEffects = viewModel::inspectUnknownEffects,
             onUnknownEffectDecision = viewModel::resolveUnknownEffects,
             onCompactionSourceRequested = viewModel::locateCompactionSource,
@@ -1554,7 +1632,7 @@ internal fun ChatScreen(
                                     contentColor = MaterialTheme.colorScheme.onSurface,
                                 ),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.heightIn(min = 36.dp).testTag("chat.modelPicker"),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("chat.modelPicker"),
                             ) {
                                 Text(state.currentModel?.name ?: stringResource(R.string.chat_no_model_configured), maxLines = 1,
                                     modifier = Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, overflow = TextOverflow.Ellipsis)
@@ -1635,6 +1713,11 @@ internal fun ChatScreen(
                             if (state.availableModels.isNotEmpty()) {
                                 HorizontalDivider()
                             }
+                            DropdownMenuItem(
+                                modifier = Modifier.testTag("chat.modelPicker.manageHost"),
+                                text = { Text(stringResource(R.string.models_web_host)) },
+                                onClick = { showModelMenu = false; onOpenHost() }
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.chat_add_model_cta), style = MaterialTheme.typography.bodyMedium) },
                                 leadingIcon = {
@@ -1749,6 +1832,12 @@ internal fun ChatScreen(
                 },
                 onRemoveAttachment = { id -> if (canMutateDraft()) attachments = attachments.filterNot { it.id == id } },
                 onSendOrStop = sendOrStop@ {
+                    val canStopGeneration = presentationReady && state.processingState.isGenerating && !inputText.startsWith("/")
+                    if (canStopGeneration) {
+                        if (!hasCurrentDraftScope()) return@sendOrStop
+                        viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), state.activeResponseId)
+                        return@sendOrStop
+                    }
                     if (state.hostGoalInProgress) { inspector = ConversationInspector.Progress; return@sendOrStop }
                     if (!hasCurrentDraftScope()) return@sendOrStop
                     // Stopping an exact active owner must remain available even
@@ -1809,8 +1898,19 @@ internal fun ChatScreen(
                 { statement, appliesToFuture ->
                     val appContext = context.applicationContext
                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                        runCatching {
+                        try {
                             recordLearningFeedback(PersonalIntelligenceCore.from(appContext), message, statement, appliesToFuture)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
+                            val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                android.widget.Toast.makeText(
+                                    appContext,
+                                    appContext.getString(R.string.chat_save_failed, detail),
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
+                            }
                         }
                     }
                     if (appliesToFuture) {
@@ -1911,6 +2011,8 @@ internal fun ChatTranscript(
     onEditAndRetry: (() -> Unit)? = null,
     onSwitchModel: () -> Unit = {},
     onDismissError: () -> Unit = {},
+    onRefreshHost: (() -> Unit)? = null,
+    onStopHost: (() -> Unit)? = null,
     onInspectUnknownEffects: () -> Unit = {},
     onUnknownEffectDecision: (UnknownEffectRecoveryPresentation, com.nola.data.local.UnknownEffectRecoveryDecision?) -> Unit = { _, _ -> },
     onCompactionSourceRequested: (CompactionSourceNavigator.Request) -> Unit = {},
@@ -1953,7 +2055,10 @@ internal fun ChatTranscript(
     var userScrollSession by remember(listState) { mutableStateOf(false) }
     val reduceMotion = rememberReduceMotionEnabled()
     val currentReduceMotion by rememberUpdatedState(reduceMotion)
-    val permissionNavigation = state.pendingPermissionNavigation(timelineMessages.size)
+    val permissionNavigation = state.pendingPermissionNavigation(
+        messageCount = timelineMessages.size,
+        hasUiSurfaceFailure = uiSurfaceFailure != null,
+    )
     val currentPermissionNavigation by rememberUpdatedState(permissionNavigation)
     val permissionScope = rememberCoroutineScope()
 
@@ -2104,8 +2209,13 @@ internal fun ChatTranscript(
         ((state.toolEvents.lastOrNull()?.resultSummary?.length ?: 0) +
             (state.toolEvents.lastOrNull()?.detailPreview?.length ?: 0)) / 24,
         state.processingState.isGenerating,
-        state.permissionRequest?.id,
+        state.v2CompactionSummary,
+        state.v2UiSurfaces.size,
+        state.userQuestionQueue.firstOrNull()?.requestId,
+        state.hostPermissionQueue.firstOrNull()?.id,
         state.agentPermissionRequest?.requestId,
+        state.unknownEffectRecovery?.snapshotId,
+        state.error,
     ) {
         followRequests.trySend(Unit)
     }
@@ -2277,18 +2387,6 @@ internal fun ChatTranscript(
                 }
             }
 
-            // The final message changes height throughout streaming and Markdown
-            // parsing, so it is not a stable scroll target. This dedicated anchor
-            // gives every presentation phase the same bottom-of-transcript target.
-            item(key = "chat-transcript-tail") {
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(12.dp)
-                        .testTag(CHAT_TRANSCRIPT_TAIL_TEST_TAG)
-                )
-            }
-
             state.v2CompactionSummary?.takeIf { it.isNotBlank() }?.let { summary ->
                 item(key = "v2_compaction_summary") {
                     V2CompactionSummaryBanner(
@@ -2316,16 +2414,19 @@ internal fun ChatTranscript(
                 }
             }
 
-            state.pendingUserQuestion?.let { prompt ->
+            val questionQueue = state.userQuestionQueue
+            questionQueue.firstOrNull()?.let { prompt ->
                 item(key = "v2_user_question_${prompt.requestId}") {
                     V2UserQuestionCard(
                         prompt = prompt,
+                        isSubmitting = state.submittingUserQuestionId == prompt.requestId,
+                        pendingCount = questionQueue.size,
                         onRespond = onRespondV2UserQuestion,
                     )
                 }
             }
 
-            state.permissionRequest?.let { request ->
+            state.hostPermissionQueue.firstOrNull()?.let { request ->
                 val taskAttribution = request.taskId?.let { taskId ->
                     state.coreTaskProjection.tasks[taskId]?.lineage?.title?.takeIf { it.isNotBlank() } ?: taskId
                 }
@@ -2362,9 +2463,21 @@ internal fun ChatTranscript(
                         editingCurrentDraft = editingCurrentDraft,
                         onEditAndRetry = onEditAndRetry,
                         onSwitchModel = onSwitchModel,
-                        onDismiss = onDismissError
+                        onDismiss = onDismissError, onRefreshHost = onRefreshHost, onStopHost = onStopHost,
                     )
                 }
+            }
+
+            // Place the bottom tail anchor after all messages, V2 cards, permission cards,
+            // and error recovery cards so scrollToLatestContent brings bottom action buttons
+            // fully into view without leaving canScrollForward stuck true.
+            item(key = "chat-transcript-tail") {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(12.dp)
+                        .testTag(CHAT_TRANSCRIPT_TAIL_TEST_TAG)
+                )
             }
         }
         androidx.compose.animation.AnimatedVisibility(
@@ -2391,7 +2504,7 @@ internal fun ChatTranscript(
                     0.5.dp,
                     MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
                 ),
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 IconButton(
                     onClick = {
@@ -2463,7 +2576,9 @@ internal fun ChatErrorRecoveryCard(
     editingCurrentDraft: Boolean,
     onEditAndRetry: (() -> Unit)?,
     onSwitchModel: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onRefreshHost: (() -> Unit)? = null,
+    onStopHost: (() -> Unit)? = null,
 ) {
     var expanded by remember(message) { mutableStateOf(false) }
     var truncated by remember(message) { mutableStateOf(false) }
@@ -2493,7 +2608,7 @@ internal fun ChatErrorRecoveryCard(
                     onTextLayout = { if (!expanded) truncated = it.hasVisualOverflow },
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                if (onRefreshHost == null) IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = stringResource(R.string.chat_error_dismiss),
@@ -2508,8 +2623,12 @@ internal fun ChatErrorRecoveryCard(
                         Text(stringResource(if (editingCurrentDraft) R.string.chat_continue_draft else R.string.chat_error_edit_retry), color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
-                TextButton(onClick = onSwitchModel, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(stringResource(R.string.chat_error_switch_model), color = MaterialTheme.colorScheme.onSurface)
+                TextButton(onClick = onRefreshHost ?: onSwitchModel, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(stringResource(if (onRefreshHost != null) R.string.common_refresh else R.string.chat_error_switch_model),
+                        color = MaterialTheme.colorScheme.onSurface)
+                }
+                if (onStopHost != null) TextButton(onClick = onStopHost, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.chat_stop))
                 }
                 if (expanded || truncated) {
                     TextButton(onClick = { expanded = !expanded }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -2829,6 +2948,9 @@ internal fun ChatComposerBar(
             ),
             label = "chat-composer-border",
         )
+        val canSend = inputText.trim().isNotEmpty() || attachments.isNotEmpty()
+        val canKeyboardSend = !isGenerating && draftWritable &&
+            (inputText.startsWith("/") || (enabled && !isImportingAttachments && canSend))
         Column(Modifier.fillMaxWidth().nolaSurface(radius = 24.dp, raised = true,
             fill = MaterialTheme.colorScheme.surface,
             border = composerBorder).padding(horizontal = 8.dp, vertical = 6.dp)) {
@@ -2854,7 +2976,19 @@ internal fun ChatComposerBar(
                             val ref = inlineMentions.first { if (event.key == Key.DirectionLeft) it.end == currentEditor.selection.start else it.start == currentEditor.selection.start }
                             onEditorChange(currentEditor.copy(selection = TextRange(if (event.key == Key.DirectionLeft) ref.start else ref.end))); true
                         } else if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isShiftPressed && !event.isAltPressed && currentEditor.composition == null && onMentionKey(event.key)) true
-                        else event.type == KeyEventType.KeyDown &&
+                        else if (event.type == KeyEventType.KeyDown &&
+                            (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                            !event.isShiftPressed &&
+                            !event.isAltPressed &&
+                            currentEditor.composition == null &&
+                            event.nativeKeyEvent.repeatCount == 0
+                        ) {
+                            if (canKeyboardSend) {
+                                haptics.primaryAction()
+                                onSendOrStop()
+                            }
+                            true
+                        } else event.type == KeyEventType.KeyDown &&
                             event.key == Key.V &&
                             (event.isCtrlPressed || event.isMetaPressed) &&
                             !event.isAltPressed && !event.isShiftPressed &&
@@ -2909,7 +3043,6 @@ internal fun ChatComposerBar(
 
                 Box(Modifier.weight(1f)) { modelControl() }
 
-                val canSend = inputText.trim().isNotEmpty() || attachments.isNotEmpty()
                 val sendEnabled = showGoalProgress || isGenerating || (draftWritable && (inputText.startsWith("/") || (enabled && !isImportingAttachments && canSend)))
                 val sendBackground = when {
                     isGenerating -> MaterialTheme.colorScheme.error
@@ -2931,8 +3064,8 @@ internal fun ChatComposerBar(
                     }
                 ) {
                     val iconState = when {
-                        showGoalProgress -> 0
                         isGenerating -> 1
+                        showGoalProgress -> 0
                         else -> 2
                     }
                     Box(modifier = Modifier.testTag("chat.composer.send")) {
@@ -3282,7 +3415,7 @@ private fun HostPermissionCard(
         onAllow = { onDecision(request.id, true, false) }, onDeny = { onDecision(request.id, false, false) },
         permissionIdentity = request.id, permissionInstructions = request.permissionInstructions,
         taskAttribution = taskAttribution, pendingCount = pendingCount,
-        onProvideInstruction = if (!request.deviceBridge && request.nonce != null) ({ instruction -> onInstruction(request.id, instruction) }) else null)
+        onProvideInstruction = if (request.supportsIntervention && !request.deviceBridge && request.nonce != null) ({ instruction -> onInstruction(request.id, instruction) }) else null)
 }
 
 private val v2UiSnapshotJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true; isLenient = true }
@@ -3338,10 +3471,11 @@ private fun V2CompactionSummaryBanner(
 @Composable
 private fun V2UserQuestionCard(
     prompt: V2UserQuestionPrompt,
+    isSubmitting: Boolean = false,
+    pendingCount: Int = 1,
     onRespond: (String, String?) -> Unit,
 ) {
-    var answerText by remember(prompt.requestId) { mutableStateOf("") }
-    var submitting by remember(prompt.requestId) { mutableStateOf(false) }
+    var answerText by rememberSaveable(prompt.requestId) { mutableStateOf("") }
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -3358,6 +3492,7 @@ private fun V2UserQuestionCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -3371,7 +3506,22 @@ private fun V2UserQuestionCard(
                     text = prompt.question,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
                 )
+                if (pendingCount > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.testTag("chat.v2.userQuestionCountBadge"),
+                    ) {
+                        Text(
+                            text = "1/$pendingCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
             }
             if (prompt.options.isNotEmpty()) {
                 androidx.compose.foundation.layout.FlowRow(
@@ -3381,10 +3531,9 @@ private fun V2UserQuestionCard(
                     prompt.options.forEach { option ->
                         FilterChip(
                             selected = answerText == option,
-                            enabled = !submitting,
+                            enabled = !isSubmitting,
                             onClick = {
-                                if (!submitting) {
-                                    submitting = true
+                                if (!isSubmitting) {
                                     onRespond(prompt.requestId, option)
                                 }
                             },
@@ -3396,7 +3545,7 @@ private fun V2UserQuestionCard(
             androidx.compose.material3.OutlinedTextField(
                 value = answerText,
                 onValueChange = { answerText = it },
-                enabled = !submitting,
+                enabled = !isSubmitting,
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text(stringResource(R.string.chat_v2_question_placeholder)) },
                 singleLine = false,
@@ -3408,11 +3557,10 @@ private fun V2UserQuestionCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 androidx.compose.material3.TextButton(
-                    enabled = !submitting,
+                    enabled = !isSubmitting,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
-                        if (!submitting) {
-                            submitting = true
+                        if (!isSubmitting) {
                             onRespond(prompt.requestId, null)
                         }
                     },
@@ -3420,15 +3568,22 @@ private fun V2UserQuestionCard(
                     Text(stringResource(R.string.chat_v2_question_skip))
                 }
                 androidx.compose.material3.Button(
-                    enabled = !submitting && answerText.isNotBlank(),
+                    enabled = !isSubmitting && answerText.isNotBlank(),
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
-                        if (!submitting) {
-                            submitting = true
+                        if (!isSubmitting) {
                             onRespond(prompt.requestId, answerText.trim())
                         }
                     },
                 ) {
+                    if (isSubmitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Text(stringResource(R.string.chat_v2_question_submit))
                 }
             }

@@ -1154,6 +1154,128 @@ export async function hasConfiguredChatModel(signal?: AbortSignal): Promise<bool
     return hasRemote || hasLocal;
 }
 
+export function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+        return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    }
+    return new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(new DOMException('Aborted', 'AbortError'));
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
+}
+
+export function dispatchV2StreamFrame(
+    frame: string,
+    callbacks: V2StreamCallbacks & { onSnapshot?: (obs: V2TurnObservation) => void },
+    allowSnapshots = false,
+): void {
+    const dataLines = frame
+        .split(/\r?\n/)
+        .filter(line => line.startsWith('data:'))
+        .map(line => line.slice(5).trimStart());
+    if (!dataLines.length) return;
+    const payload = dataLines.join('\n').trim();
+    if (!payload || payload === '[DONE]') return;
+    let ev: Record<string, unknown>;
+    try {
+        ev = JSON.parse(payload) as Record<string, unknown>;
+    } catch {
+        return;
+    }
+    const type = String(ev.type ?? '');
+    if (allowSnapshots && (type === 'snapshot' || type === 'progress' || (!type && ('active' in ev || 'status' in ev)))) {
+        callbacks.onSnapshot?.(parseTurnObservation(ev));
+        return;
+    }
+    switch (type) {
+        case 'session_started':
+            if (typeof ev.session_id === 'string') callbacks.onSessionStarted?.(ev.session_id);
+            break;
+        case 'text_delta':
+            if (typeof ev.delta === 'string') callbacks.onTextDelta?.(ev.delta);
+            break;
+        case 'reasoning_delta':
+            if (typeof ev.delta === 'string') callbacks.onReasoningDelta?.(ev.delta);
+            break;
+        case 'tool_started':
+            callbacks.onToolStarted?.(
+                String(ev.call_id ?? ''),
+                String(ev.name ?? 'tool'),
+                ev.arguments,
+            );
+            break;
+        case 'tool_finished':
+            callbacks.onToolFinished?.(
+                String(ev.call_id ?? ''),
+                String(ev.name ?? 'tool'),
+                ev.is_error !== true && ev.ok !== false,
+                String(ev.summary ?? ''),
+            );
+            break;
+        case 'ui_surface':
+            if (ev.snapshot && typeof ev.snapshot === 'object') {
+                callbacks.onUiSurface?.(ev.snapshot as UiSnapshot);
+            }
+            break;
+        case 'permission_requested':
+            if (typeof ev.request_id === 'string') {
+                callbacks.onPermissionRequested?.({
+                    requestId: ev.request_id,
+                    tool: String(ev.tool ?? 'tool'),
+                    reason: typeof ev.reason === 'string' ? ev.reason : '',
+                    arguments: ev.arguments,
+                });
+            }
+            break;
+        case 'user_question':
+            if (typeof ev.request_id === 'string') {
+                callbacks.onUserQuestion?.({
+                    requestId: ev.request_id,
+                    question: String(ev.question ?? ''),
+                    options: Array.isArray(ev.options) ? ev.options.map(String) : [],
+                });
+            }
+            break;
+        case 'compacted':
+            callbacks.onCompacted?.(String(ev.summary ?? ''));
+            break;
+        case 'expert_reply':
+        case 'room_reply': {
+            const payloadObj = (ev.reply && typeof ev.reply === 'object' ? ev.reply : ev) as Record<string, unknown>;
+            const content = String(payloadObj.content ?? payloadObj.text ?? payloadObj.reply ?? '');
+            const expertName = String(payloadObj.expertName ?? payloadObj.expert_name ?? payloadObj.name ?? 'Expert');
+            if (content || expertName) {
+                callbacks.onExpertReply?.({
+                    expertId: typeof payloadObj.expertId === 'string' ? payloadObj.expertId : typeof payloadObj.expert_id === 'string' ? payloadObj.expert_id : undefined,
+                    expertName,
+                    role: typeof payloadObj.role === 'string' ? payloadObj.role : undefined,
+                    content,
+                    status: typeof payloadObj.status === 'string' ? payloadObj.status : 'completed',
+                    color: typeof payloadObj.color === 'string' ? payloadObj.color : undefined,
+                    createdAtMs: Date.now(),
+                });
+            }
+            break;
+        }
+        case 'turn_completed':
+            callbacks.onTurnCompleted?.(
+                typeof ev.final_text === 'string' ? ev.final_text : undefined,
+                parseV2TokenUsage(ev.usage) ?? undefined,
+            );
+            break;
+        case 'error':
+            callbacks.onError?.(String(ev.message ?? ev.error ?? 'Unknown error'));
+            break;
+    }
+}
+
 export async function streamV2ChatMessage(
     conversationId: string,
     content: string,
@@ -1191,102 +1313,7 @@ export async function streamV2ChatMessage(
     const decoder = new TextDecoder();
     let buffer = '';
 
-    const handleFrame = (frame: string) => {
-        const dataLines = frame
-            .split(/\r?\n/)
-            .filter(line => line.startsWith('data:'))
-            .map(line => line.slice(5).trimStart());
-        if (!dataLines.length) return;
-        const payload = dataLines.join('\n').trim();
-        if (!payload || payload === '[DONE]') return;
-        let ev: Record<string, unknown>;
-        try {
-            ev = JSON.parse(payload) as Record<string, unknown>;
-        } catch {
-            return;
-        }
-        const type = String(ev.type ?? '');
-        switch (type) {
-            case 'session_started':
-                if (typeof ev.session_id === 'string') callbacks.onSessionStarted?.(ev.session_id);
-                break;
-            case 'text_delta':
-                if (typeof ev.delta === 'string') callbacks.onTextDelta?.(ev.delta);
-                break;
-            case 'reasoning_delta':
-                if (typeof ev.delta === 'string') callbacks.onReasoningDelta?.(ev.delta);
-                break;
-            case 'tool_started':
-                callbacks.onToolStarted?.(
-                    String(ev.call_id ?? ''),
-                    String(ev.name ?? 'tool'),
-                    ev.arguments,
-                );
-                break;
-            case 'tool_finished':
-                callbacks.onToolFinished?.(
-                    String(ev.call_id ?? ''),
-                    String(ev.name ?? 'tool'),
-                    ev.is_error !== true && ev.ok !== false,
-                    String(ev.summary ?? ''),
-                );
-                break;
-            case 'ui_surface':
-                if (ev.snapshot && typeof ev.snapshot === 'object') {
-                    callbacks.onUiSurface?.(ev.snapshot as UiSnapshot);
-                }
-                break;
-            case 'permission_requested':
-                if (typeof ev.request_id === 'string') {
-                    callbacks.onPermissionRequested?.({
-                        requestId: ev.request_id,
-                        tool: String(ev.tool ?? 'tool'),
-                        reason: typeof ev.reason === 'string' ? ev.reason : '',
-                        arguments: ev.arguments,
-                    });
-                }
-                break;
-            case 'user_question':
-                if (typeof ev.request_id === 'string') {
-                    callbacks.onUserQuestion?.({
-                        requestId: ev.request_id,
-                        question: String(ev.question ?? ''),
-                        options: Array.isArray(ev.options) ? ev.options.map(String) : [],
-                    });
-                }
-                break;
-            case 'compacted':
-                callbacks.onCompacted?.(String(ev.summary ?? ''));
-                break;
-            case 'expert_reply':
-            case 'room_reply': {
-                const payloadObj = (ev.reply && typeof ev.reply === 'object' ? ev.reply : ev) as Record<string, unknown>;
-                const content = String(payloadObj.content ?? payloadObj.text ?? payloadObj.reply ?? '');
-                const expertName = String(payloadObj.expertName ?? payloadObj.expert_name ?? payloadObj.name ?? 'Expert');
-                if (content || expertName) {
-                    callbacks.onExpertReply?.({
-                        expertId: typeof payloadObj.expertId === 'string' ? payloadObj.expertId : typeof payloadObj.expert_id === 'string' ? payloadObj.expert_id : undefined,
-                        expertName,
-                        role: typeof payloadObj.role === 'string' ? payloadObj.role : undefined,
-                        content,
-                        status: typeof payloadObj.status === 'string' ? payloadObj.status : 'completed',
-                        color: typeof payloadObj.color === 'string' ? payloadObj.color : undefined,
-                        createdAtMs: Date.now(),
-                    });
-                }
-                break;
-            }
-            case 'turn_completed':
-                callbacks.onTurnCompleted?.(
-                    typeof ev.final_text === 'string' ? ev.final_text : undefined,
-                    parseV2TokenUsage(ev.usage) ?? undefined,
-                );
-                break;
-            case 'error':
-                callbacks.onError?.(String(ev.message ?? ev.error ?? 'Unknown error'));
-                break;
-        }
-    };
+    const handleFrame = (frame: string) => dispatchV2StreamFrame(frame, callbacks, false);
 
     try {
         while (true) {
@@ -2499,10 +2526,7 @@ export async function streamV2ConversationObserve(
         let obs = parseTurnObservation(await response.json().catch(() => ({})));
         callbacks.onSnapshot?.(obs);
         while (obs.active && !signal?.aborted) {
-            await new Promise<void>((resolve, reject) => {
-                const timer = setTimeout(resolve, 900);
-                signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
-            });
+            await sleepWithAbort(900, signal);
             if (signal?.aborted) break;
             obs = await observeV2ConversationProgress(conversationId, signal);
             callbacks.onSnapshot?.(obs);
@@ -2518,39 +2542,7 @@ export async function streamV2ConversationObserve(
     const decoder = new TextDecoder();
     let buffer = '';
 
-    const handleFrame = (frame: string) => {
-        const dataLines = frame
-            .split(/\r?\n/)
-            .filter(line => line.startsWith('data:'))
-            .map(line => line.slice(5).trimStart());
-        if (!dataLines.length) return;
-        const payload = dataLines.join('\n').trim();
-        if (!payload || payload === '[DONE]') return;
-        let ev: Record<string, unknown>;
-        try {
-            ev = JSON.parse(payload) as Record<string, unknown>;
-        } catch {
-            return;
-        }
-        const type = String(ev.type ?? '');
-        if (type === 'snapshot' || type === 'progress' || (!type && ('active' in ev || 'status' in ev))) {
-            callbacks.onSnapshot?.(parseTurnObservation(ev));
-            return;
-        }
-        if (type === 'text_delta' && typeof ev.delta === 'string') callbacks.onTextDelta?.(ev.delta);
-        else if (type === 'reasoning_delta' && typeof ev.delta === 'string') callbacks.onReasoningDelta?.(ev.delta);
-        else if (type === 'tool_started') callbacks.onToolStarted?.(String(ev.call_id ?? ''), String(ev.name ?? 'tool'), ev.arguments);
-        else if (type === 'tool_finished') callbacks.onToolFinished?.(String(ev.call_id ?? ''), String(ev.name ?? 'tool'), ev.is_error !== true && ev.ok !== false, String(ev.summary ?? ''));
-        else if (type === 'permission_requested' && typeof ev.request_id === 'string') {
-            callbacks.onPermissionRequested?.({ requestId: ev.request_id, tool: String(ev.tool ?? 'tool'), reason: typeof ev.reason === 'string' ? ev.reason : '', arguments: ev.arguments });
-        } else if (type === 'user_question' && typeof ev.request_id === 'string') {
-            callbacks.onUserQuestion?.({ requestId: ev.request_id, question: String(ev.question ?? ''), options: Array.isArray(ev.options) ? ev.options.map(String) : [] });
-        } else if (type === 'turn_completed') {
-            callbacks.onTurnCompleted?.(typeof ev.final_text === 'string' ? ev.final_text : undefined, parseV2TokenUsage(ev.usage) ?? undefined);
-        } else if (type === 'error') {
-            callbacks.onError?.(String(ev.message ?? ev.error ?? 'Unknown error'));
-        }
-    };
+    const handleFrame = (frame: string) => dispatchV2StreamFrame(frame, callbacks, true);
 
     try {
         while (true) {
@@ -2589,4 +2581,191 @@ export async function getV2BrowserState(signal?: AbortSignal): Promise<V2Browser
     } catch {
         return fallback;
     }
+}
+
+export type V2ConversationPhase = 'idle' | 'running' | 'waiting_interaction' | 'cancelling' | 'failed';
+
+export interface V2ConversationControlState {
+    draft_text: string;
+    draft_attachments: unknown[];
+    permission_profile: V2PermissionProfile;
+    plan_mode: boolean;
+    projection_cursor: number;
+    model_override?: string | null;
+    reasoning_effort?: string | null;
+    updated_at_ms: number;
+}
+
+export interface V2ConversationControlPatch {
+    draft_text?: string;
+    draft_attachments?: unknown[];
+    permission_profile?: V2PermissionProfile;
+    plan_mode?: boolean;
+    projection_cursor?: number;
+    model_override?: string | null;
+    reasoning_effort?: string | null;
+}
+
+export interface V2RuntimePendingInteraction {
+    kind: 'approval' | 'user_question' | 'device_tool';
+    request_id: string;
+    conversation_id: string;
+    tool_name?: string;
+    reason?: string;
+    arguments?: unknown;
+    question?: string;
+    options?: string[];
+    expires_at_ms?: number;
+}
+
+export interface V2LiveTurnSnapshot {
+    run_id: string;
+    model: string;
+    text: string;
+    reasoning: string;
+    tool_calls: Array<{
+        call_id: string;
+        name: string;
+        arguments?: unknown;
+        status: 'running' | 'completed' | 'failed';
+        is_error?: boolean;
+        summary?: string;
+    }>;
+    ui_surfaces: unknown[];
+    expert_replies: unknown[];
+    compaction_notice?: string | null;
+    usage?: V2TokenUsage;
+    started_at_ms: number;
+    updated_at_ms: number;
+}
+
+export interface V2ConversationRuntimeSnapshot {
+    schema_version: number;
+    conversation_id: string;
+    revision: number;
+    phase: V2ConversationPhase;
+    active_run_id?: string | null;
+    live_turn?: V2LiveTurnSnapshot | null;
+    pending_interactions: V2RuntimePendingInteraction[];
+    control: V2ConversationControlState;
+    last_error?: string | null;
+    updated_at_ms: number;
+}
+
+export function extractPendingInteractionsFromSnapshot(
+    snapshot: V2ConversationRuntimeSnapshot | null | undefined,
+): { permissions: V2PermissionPrompt[]; questions: V2UserQuestion[] } {
+    const permissions: V2PermissionPrompt[] = [];
+    const questions: V2UserQuestion[] = [];
+    if (!snapshot || !Array.isArray(snapshot.pending_interactions)) {
+        return { permissions, questions };
+    }
+    for (const item of snapshot.pending_interactions) {
+        if (!item || typeof item !== 'object' || !item.request_id) continue;
+        if (item.kind === 'approval') {
+            permissions.push({
+                requestId: item.request_id,
+                tool: item.tool_name ?? 'tool',
+                reason: item.reason ?? '',
+                arguments: item.arguments ?? {},
+            });
+        } else if (item.kind === 'user_question') {
+            questions.push({
+                requestId: item.request_id,
+                question: item.question ?? '',
+                options: Array.isArray(item.options) ? item.options.map(String) : [],
+            });
+        }
+    }
+    return { permissions, questions };
+}
+
+export async function getV2ConversationRuntimeSnapshot(
+    conversationId: string,
+    signal?: AbortSignal,
+): Promise<V2ConversationRuntimeSnapshot> {
+    const raw = await api<Record<string, unknown>>(
+        `${conversationUrl(conversationId)}/runtime-snapshot`,
+        { signal },
+    );
+    return parseRuntimeSnapshot(conversationId, raw);
+}
+
+export async function patchV2ConversationRuntimeState(
+    conversationId: string,
+    patch: V2ConversationControlPatch,
+    signal?: AbortSignal,
+): Promise<V2ConversationRuntimeSnapshot> {
+    const raw = await api<Record<string, unknown>>(
+        `${conversationUrl(conversationId)}/runtime-state`,
+        {
+            method: 'PATCH',
+            body: JSON.stringify(patch),
+            signal,
+        },
+    );
+    return parseRuntimeSnapshot(conversationId, raw);
+}
+
+export function parseRuntimeSnapshot(
+    fallbackConversationId: string,
+    raw: Record<string, unknown>,
+): V2ConversationRuntimeSnapshot {
+    const ctrlRaw = (raw.control && typeof raw.control === 'object'
+        ? (raw.control as Record<string, unknown>)
+        : {}) as Record<string, unknown>;
+    const rawPhase = String(raw.phase ?? 'idle');
+    const phase: V2ConversationPhase =
+        rawPhase === 'running' ||
+        rawPhase === 'waiting_interaction' ||
+        rawPhase === 'cancelling' ||
+        rawPhase === 'failed'
+            ? rawPhase
+            : 'idle';
+    const pendingRaw = Array.isArray(raw.pending_interactions) ? raw.pending_interactions : [];
+    const pending_interactions: V2RuntimePendingInteraction[] = [];
+    for (const item of pendingRaw) {
+        if (!item || typeof item !== 'object') continue;
+        const o = item as Record<string, unknown>;
+        const kind = o.kind;
+        const request_id = String(o.request_id ?? '').trim();
+        if (!request_id) continue;
+        if (kind === 'approval' || kind === 'user_question' || kind === 'device_tool') {
+            pending_interactions.push({
+                kind,
+                request_id,
+                conversation_id: String(o.conversation_id ?? fallbackConversationId),
+                tool_name: typeof o.tool_name === 'string' ? o.tool_name : undefined,
+                reason: typeof o.reason === 'string' ? o.reason : undefined,
+                arguments: o.arguments,
+                question: typeof o.question === 'string' ? o.question : undefined,
+                options: Array.isArray(o.options) ? o.options.map(String) : undefined,
+                expires_at_ms: typeof o.expires_at_ms === 'number' ? o.expires_at_ms : undefined,
+            });
+        }
+    }
+    return {
+        schema_version: Number(raw.schema_version ?? 1),
+        conversation_id: String(raw.conversation_id ?? fallbackConversationId),
+        revision: Number(raw.revision ?? 0),
+        phase,
+        active_run_id: typeof raw.active_run_id === 'string' ? raw.active_run_id : null,
+        live_turn:
+            raw.live_turn && typeof raw.live_turn === 'object'
+                ? (raw.live_turn as V2LiveTurnSnapshot)
+                : null,
+        pending_interactions,
+        control: {
+            draft_text: typeof ctrlRaw.draft_text === 'string' ? ctrlRaw.draft_text : '',
+            draft_attachments: Array.isArray(ctrlRaw.draft_attachments) ? ctrlRaw.draft_attachments : [],
+            permission_profile: normalizeV2PermissionProfile(ctrlRaw.permission_profile),
+            plan_mode: ctrlRaw.plan_mode === true,
+            projection_cursor: Number(ctrlRaw.projection_cursor ?? 0),
+            model_override: typeof ctrlRaw.model_override === 'string' ? ctrlRaw.model_override : null,
+            reasoning_effort: typeof ctrlRaw.reasoning_effort === 'string' ? ctrlRaw.reasoning_effort : null,
+            updated_at_ms: Number(ctrlRaw.updated_at_ms ?? 0),
+        },
+        last_error: typeof raw.last_error === 'string' ? raw.last_error : null,
+        updated_at_ms: Number(raw.updated_at_ms ?? 0),
+    };
 }

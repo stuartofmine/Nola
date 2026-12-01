@@ -1,0 +1,1288 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Single Authoritative Rust Session, Tool & Interaction State Machine (`ConversationRuntime`).
+//!
+//! Converges duplicated client-side state machines (macOS `MacWorkspaceModel`, iOS `ChatManager`,
+//! Android `ChatViewModel`, Web `Chat.svelte`, CLI/TUI, and internal `web_server`/`daemon`/`ffi`
+//! adapters) onto one deterministic Rust source of truth:
+//! - `InteractionHub`: per-conversation FIFO queues for `Approval`, `UserQuestion`, and
+//!   `DeviceToolRequest` with strict `(conversation_id, request_id)` verification, expiration
+//!   pruning, session-scoped grants, and atomic cancellation/deletion draining.
+//! - `ConversationRuntime`: monotonic-revision `ConversationSnapshot` reducer driven by
+//!   `AgentEvent`, guaranteeing clean `StreamReset`, partial-output preservation on errors,
+//!   deterministic `Running -> Completed | Failed` tool transitions, and canonical `meta`
+//!   encoding of reasoning + tool cards on turn completion.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+
+use nola_types::{now_ms, TokenUsage};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::loop_runner::AgentEvent;
+
+pub const RUNTIME_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+const DEFAULT_INTERACTION_TTL_MS: i64 = 120_000;
+
+/// Resolution outcome for a pending tool permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalResolution {
+    AllowOnce,
+    AllowSession,
+    Deny,
+}
+
+impl ApprovalResolution {
+    pub fn from_allow_and_scope(allow: bool, scope: &str) -> Self {
+        if !allow {
+            Self::Deny
+        } else if scope.eq_ignore_ascii_case("session") {
+            Self::AllowSession
+        } else {
+            Self::AllowOnce
+        }
+    }
+
+    pub fn is_allowed(self) -> bool {
+        matches!(self, Self::AllowOnce | Self::AllowSession)
+    }
+}
+
+/// Serializable, client-agnostic view of a pending human-in-the-loop interaction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PendingInteractionView {
+    Approval {
+        request_id: String,
+        conversation_id: String,
+        tool_name: String,
+        target_key: String,
+        reason: String,
+        arguments: Value,
+        created_at_ms: i64,
+        expires_at_ms: i64,
+    },
+    UserQuestion {
+        request_id: String,
+        conversation_id: String,
+        question: String,
+        options: Vec<String>,
+        created_at_ms: i64,
+        expires_at_ms: i64,
+    },
+    DeviceTool {
+        request_id: String,
+        conversation_id: String,
+        tool_name: String,
+        capability: String,
+        arguments: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
+        created_at_ms: i64,
+        expires_at_ms: i64,
+    },
+}
+
+impl PendingInteractionView {
+    pub fn request_id(&self) -> &str {
+        match self {
+            Self::Approval { request_id, .. }
+            | Self::UserQuestion { request_id, .. }
+            | Self::DeviceTool { request_id, .. } => request_id,
+        }
+    }
+
+    pub fn conversation_id(&self) -> &str {
+        match self {
+            Self::Approval {
+                conversation_id, ..
+            }
+            | Self::UserQuestion {
+                conversation_id, ..
+            }
+            | Self::DeviceTool {
+                conversation_id, ..
+            } => conversation_id,
+        }
+    }
+
+    pub fn expires_at_ms(&self) -> i64 {
+        match self {
+            Self::Approval { expires_at_ms, .. }
+            | Self::UserQuestion { expires_at_ms, .. }
+            | Self::DeviceTool { expires_at_ms, .. } => *expires_at_ms,
+        }
+    }
+}
+
+enum InteractionResponder {
+    Approval {
+        tool_name: String,
+        target_key: String,
+        tx: mpsc::Sender<bool>,
+    },
+    UserQuestion {
+        tx: mpsc::Sender<Option<String>>,
+    },
+    DeviceTool {
+        tx: mpsc::Sender<Value>,
+    },
+}
+
+struct PendingInteractionRecord {
+    view: PendingInteractionView,
+    responder: InteractionResponder,
+}
+
+#[derive(Default)]
+struct InteractionHubState {
+    /// Per-conversation FIFO queues preserving exact arrival order.
+    queues: BTreeMap<String, VecDeque<PendingInteractionRecord>>,
+    /// Narrow session-scoped grants: `(conversation_id, tool_name, target_key)`.
+    session_grants: HashSet<(String, String, String)>,
+}
+
+/// Unified, thread-safe, per-conversation FIFO hub for approvals, user questions,
+/// and hybrid device-tool callbacks.
+#[derive(Default)]
+pub struct InteractionHub {
+    state: Mutex<InteractionHubState>,
+}
+
+impl InteractionHub {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn prune_expired_locked(state: &mut InteractionHubState, now: i64) {
+        let mut empty_convs = Vec::new();
+        for (conv_id, queue) in &mut state.queues {
+            let mut kept = VecDeque::with_capacity(queue.len());
+            while let Some(rec) = queue.pop_front() {
+                if rec.view.expires_at_ms() <= now {
+                    Self::notify_cancelled(rec.responder, "interaction_expired");
+                } else {
+                    kept.push_back(rec);
+                }
+            }
+            *queue = kept;
+            if queue.is_empty() {
+                empty_convs.push(conv_id.clone());
+            }
+        }
+        for conv_id in empty_convs {
+            state.queues.remove(&conv_id);
+        }
+    }
+
+    fn notify_cancelled(responder: InteractionResponder, reason: &str) {
+        match responder {
+            InteractionResponder::Approval { tx, .. } => {
+                let _ = tx.send(false);
+            }
+            InteractionResponder::UserQuestion { tx } => {
+                let _ = tx.send(None);
+            }
+            InteractionResponder::DeviceTool { tx } => {
+                let _ = tx.send(json!({
+                    "ok": false,
+                    "error": reason,
+                }));
+            }
+        }
+    }
+
+    pub fn has_session_grant(&self, conv_id: &str, tool_name: &str, target_key: &str) -> bool {
+        self.state.lock().unwrap().session_grants.contains(&(
+            conv_id.to_string(),
+            tool_name.to_string(),
+            target_key.to_string(),
+        ))
+    }
+
+    pub fn grant_session(&self, conv_id: &str, tool_name: &str, target_key: &str) {
+        self.state.lock().unwrap().session_grants.insert((
+            conv_id.to_string(),
+            tool_name.to_string(),
+            target_key.to_string(),
+        ));
+    }
+
+    pub fn register_approval(
+        &self,
+        request_id: String,
+        conversation_id: String,
+        tool_name: String,
+        target_key: String,
+        reason: String,
+        arguments: Value,
+        expires_at_ms: i64,
+    ) -> mpsc::Receiver<bool> {
+        let (tx, rx) = mpsc::channel();
+        let now = now_ms();
+        let rec = PendingInteractionRecord {
+            view: PendingInteractionView::Approval {
+                request_id,
+                conversation_id: conversation_id.clone(),
+                tool_name: tool_name.clone(),
+                target_key: target_key.clone(),
+                reason,
+                arguments,
+                created_at_ms: now,
+                expires_at_ms,
+            },
+            responder: InteractionResponder::Approval {
+                tool_name,
+                target_key,
+                tx,
+            },
+        };
+        let mut st = self.state.lock().unwrap();
+        Self::prune_expired_locked(&mut st, now);
+        st.queues.entry(conversation_id).or_default().push_back(rec);
+        rx
+    }
+
+    pub fn register_question(
+        &self,
+        request_id: String,
+        conversation_id: String,
+        question: String,
+        options: Vec<String>,
+        expires_at_ms: Option<i64>,
+    ) -> mpsc::Receiver<Option<String>> {
+        let (tx, rx) = mpsc::channel();
+        let now = now_ms();
+        let rec = PendingInteractionRecord {
+            view: PendingInteractionView::UserQuestion {
+                request_id,
+                conversation_id: conversation_id.clone(),
+                question,
+                options,
+                created_at_ms: now,
+                expires_at_ms: expires_at_ms.unwrap_or_else(|| now.saturating_add(DEFAULT_INTERACTION_TTL_MS)),
+            },
+            responder: InteractionResponder::UserQuestion { tx },
+        };
+        let mut st = self.state.lock().unwrap();
+        Self::prune_expired_locked(&mut st, now);
+        st.queues.entry(conversation_id).or_default().push_back(rec);
+        rx
+    }
+
+    pub fn register_device_tool(
+        &self,
+        request_id: String,
+        conversation_id: String,
+        tool_name: String,
+        capability: String,
+        arguments: Value,
+        client_id: Option<String>,
+        expires_at_ms: Option<i64>,
+    ) -> mpsc::Receiver<Value> {
+        let (tx, rx) = mpsc::channel();
+        let now = now_ms();
+        let rec = PendingInteractionRecord {
+            view: PendingInteractionView::DeviceTool {
+                request_id,
+                conversation_id: conversation_id.clone(),
+                tool_name,
+                capability,
+                arguments,
+                client_id,
+                created_at_ms: now,
+                expires_at_ms: expires_at_ms.unwrap_or_else(|| now.saturating_add(DEFAULT_INTERACTION_TTL_MS)),
+            },
+            responder: InteractionResponder::DeviceTool { tx },
+        };
+        let mut st = self.state.lock().unwrap();
+        Self::prune_expired_locked(&mut st, now);
+        st.queues.entry(conversation_id).or_default().push_back(rec);
+        rx
+    }
+
+    /// Remove a specific pending interaction (e.g. when a waiter times out or cancels locally).
+    pub fn remove_interaction(&self, conversation_id: &str, request_id: &str) -> bool {
+        let mut st = self.state.lock().unwrap();
+        let Some(queue) = st.queues.get_mut(conversation_id) else {
+            return false;
+        };
+        let Some(pos) = queue.iter().position(|r| r.view.request_id() == request_id) else {
+            return false;
+        };
+        queue.remove(pos);
+        if queue.is_empty() {
+            st.queues.remove(conversation_id);
+        }
+        true
+    }
+
+    /// Resolve an approval strictly matching BOTH `conversation_id` and `request_id`.
+    pub fn resolve_approval(
+        &self,
+        conversation_id: &str,
+        request_id: &str,
+        resolution: ApprovalResolution,
+    ) -> bool {
+        let now = now_ms();
+        let (tool_name, target_key, tx) = {
+            let mut st = self.state.lock().unwrap();
+            Self::prune_expired_locked(&mut st, now);
+            let Some(queue) = st.queues.get_mut(conversation_id) else {
+                return false;
+            };
+            let Some(pos) = queue.iter().position(|r| {
+                r.view.request_id() == request_id
+                    && matches!(r.responder, InteractionResponder::Approval { .. })
+            }) else {
+                return false;
+            };
+            let rec = queue.remove(pos).unwrap();
+            if queue.is_empty() {
+                st.queues.remove(conversation_id);
+            }
+            match rec.responder {
+                InteractionResponder::Approval {
+                    tool_name,
+                    target_key,
+                    tx,
+                } => (tool_name, target_key, tx),
+                _ => return false,
+            }
+        };
+        if tx.send(resolution.is_allowed()).is_err() {
+            return false;
+        }
+        if resolution == ApprovalResolution::AllowSession {
+            self.grant_session(conversation_id, &tool_name, &target_key);
+        }
+        true
+    }
+
+    /// Resolve a user question strictly matching `request_id` (and optional `conversation_id`).
+    pub fn resolve_question(
+        &self,
+        conversation_id: Option<&str>,
+        request_id: &str,
+        answer: Option<String>,
+    ) -> bool {
+        let now = now_ms();
+        let tx = {
+            let mut st = self.state.lock().unwrap();
+            Self::prune_expired_locked(&mut st, now);
+            let target_conv = match conversation_id {
+                Some(cid) => Some(cid.to_string()),
+                None => st
+                    .queues
+                    .iter()
+                    .find(|(_, q)| {
+                        q.iter().any(|r| {
+                            r.view.request_id() == request_id
+                                && matches!(r.responder, InteractionResponder::UserQuestion { .. })
+                        })
+                    })
+                    .map(|(cid, _)| cid.clone()),
+            };
+            let Some(cid) = target_conv else {
+                return false;
+            };
+            let Some(queue) = st.queues.get_mut(&cid) else {
+                return false;
+            };
+            let Some(pos) = queue.iter().position(|r| {
+                r.view.request_id() == request_id
+                    && matches!(r.responder, InteractionResponder::UserQuestion { .. })
+            }) else {
+                return false;
+            };
+            let rec = queue.remove(pos).unwrap();
+            if queue.is_empty() {
+                st.queues.remove(&cid);
+            }
+            match rec.responder {
+                InteractionResponder::UserQuestion { tx } => tx,
+                _ => return false,
+            }
+        };
+        tx.send(answer).is_ok()
+    }
+
+    /// Resolve a device-tool request strictly matching `request_id` (and optional `conversation_id`).
+    pub fn resolve_device_tool(
+        &self,
+        conversation_id: Option<&str>,
+        request_id: &str,
+        payload: Value,
+    ) -> bool {
+        let now = now_ms();
+        let tx = {
+            let mut st = self.state.lock().unwrap();
+            Self::prune_expired_locked(&mut st, now);
+            let target_conv = match conversation_id {
+                Some(cid) => Some(cid.to_string()),
+                None => st
+                    .queues
+                    .iter()
+                    .find(|(_, q)| {
+                        q.iter().any(|r| {
+                            r.view.request_id() == request_id
+                                && matches!(r.responder, InteractionResponder::DeviceTool { .. })
+                        })
+                    })
+                    .map(|(cid, _)| cid.clone()),
+            };
+            let Some(cid) = target_conv else {
+                return false;
+            };
+            let Some(queue) = st.queues.get_mut(&cid) else {
+                return false;
+            };
+            let Some(pos) = queue.iter().position(|r| {
+                r.view.request_id() == request_id
+                    && matches!(r.responder, InteractionResponder::DeviceTool { .. })
+            }) else {
+                return false;
+            };
+            let rec = queue.remove(pos).unwrap();
+            if queue.is_empty() {
+                st.queues.remove(&cid);
+            }
+            match rec.responder {
+                InteractionResponder::DeviceTool { tx } => tx,
+                _ => return false,
+            }
+        };
+        tx.send(payload).is_ok()
+    }
+
+    /// Cancel & unblock ALL pending interactions for `conversation_id` (e.g. on Stop or Delete).
+    pub fn cancel_conversation(&self, conversation_id: &str, clear_grants: bool) -> usize {
+        let drained = {
+            let mut st = self.state.lock().unwrap();
+            if clear_grants {
+                st.session_grants.retain(|(cid, _, _)| cid != conversation_id);
+            }
+            st.queues.remove(conversation_id).unwrap_or_default()
+        };
+        let count = drained.len();
+        for rec in drained {
+            Self::notify_cancelled(rec.responder, "conversation_cancelled");
+        }
+        count
+    }
+
+    /// Ordered FIFO snapshot of all active pending interactions for `conversation_id`.
+    pub fn pending_for_conversation(&self, conversation_id: &str) -> Vec<PendingInteractionView> {
+        let now = now_ms();
+        let mut st = self.state.lock().unwrap();
+        Self::prune_expired_locked(&mut st, now);
+        st.queues
+            .get(conversation_id)
+            .map(|q| q.iter().map(|r| r.view.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn conversation_needs_response(&self, conversation_id: &str) -> bool {
+        let now = now_ms();
+        let mut st = self.state.lock().unwrap();
+        Self::prune_expired_locked(&mut st, now);
+        st.queues
+            .get(conversation_id)
+            .is_some_and(|q| !q.is_empty())
+    }
+
+    pub fn any_needs_response(&self) -> bool {
+        let now = now_ms();
+        let mut st = self.state.lock().unwrap();
+        Self::prune_expired_locked(&mut st, now);
+        !st.queues.is_empty()
+    }
+}
+
+// ============================================================================
+// Phase 2: Deterministic Conversation & Tool Execution State Machine
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationPhase {
+    Idle,
+    Running,
+    WaitingInteraction,
+    Cancelling,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallStatus {
+    Running,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCallRecord {
+    pub call_id: String,
+    pub name: String,
+    pub arguments: Value,
+    pub status: ToolCallStatus,
+    pub is_error: bool,
+    pub summary: String,
+    pub started_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveTurnSnapshot {
+    pub run_id: String,
+    pub model: String,
+    pub text: String,
+    pub reasoning: String,
+    pub tool_calls: Vec<ToolCallRecord>,
+    pub ui_surfaces: Vec<Value>,
+    pub expert_replies: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_notice: Option<String>,
+    pub usage: TokenUsage,
+    pub started_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+fn default_permission_profile() -> String {
+    "cautious".to_string()
+}
+
+/// Persisted + live control plane state for a conversation (drafts, permission profile,
+/// plan mode, projection cursor, and per-conversation model overrides).
+/// Converging this into Rust eliminates divergent client-local draft/mode state across
+/// Web, macOS, iOS, Android, and CLI/TUI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationControlState {
+    #[serde(default)]
+    pub draft_text: String,
+    #[serde(default)]
+    pub draft_attachments: Vec<Value>,
+    #[serde(default = "default_permission_profile")]
+    pub permission_profile: String,
+    #[serde(default)]
+    pub plan_mode: bool,
+    #[serde(default)]
+    pub projection_cursor: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
+impl Default for ConversationControlState {
+    fn default() -> Self {
+        Self {
+            draft_text: String::new(),
+            draft_attachments: Vec::new(),
+            permission_profile: default_permission_profile(),
+            plan_mode: false,
+            projection_cursor: 0,
+            model_override: None,
+            reasoning_effort: None,
+            updated_at_ms: 0,
+        }
+    }
+}
+
+/// Complete, client-agnostic snapshot of a conversation's live execution state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationSnapshot {
+    pub schema_version: u32,
+    pub conversation_id: String,
+    pub revision: u64,
+    pub phase: ConversationPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_turn: Option<LiveTurnSnapshot>,
+    pub pending_interactions: Vec<PendingInteractionView>,
+    #[serde(default)]
+    pub control: ConversationControlState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// Deterministic artifact produced when a turn completes, fails, or is cancelled,
+/// ensuring reasoning blocks, tool call cards, and partial streamed text are NEVER lost.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompletedTurnArtifact {
+    pub run_id: String,
+    pub text: String,
+    pub reasoning: String,
+    pub tool_calls: Vec<ToolCallRecord>,
+    pub ui_surfaces: Vec<Value>,
+    pub expert_replies: Vec<Value>,
+    pub usage: TokenUsage,
+    pub cancelled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl CompletedTurnArtifact {
+    /// Canonical JSON `meta` block preserving reasoning + tool calls for message persistence
+    /// across Web, macOS, iOS, Android, and CLI/TUI.
+    pub fn to_canonical_meta(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        if !self.reasoning.trim().is_empty() {
+            obj.insert("reasoning".into(), Value::String(self.reasoning.clone()));
+            obj.insert("thinking".into(), Value::String(self.reasoning.clone()));
+        }
+        if !self.tool_calls.is_empty() {
+            obj.insert("tool_calls".into(), json!(self.tool_calls));
+        }
+        if !self.ui_surfaces.is_empty() {
+            obj.insert("ui_surfaces".into(), Value::Array(self.ui_surfaces.clone()));
+        }
+        if !self.expert_replies.is_empty() {
+            obj.insert(
+                "expert_replies".into(),
+                Value::Array(self.expert_replies.clone()),
+            );
+        }
+        if self.cancelled {
+            obj.insert("cancelled".into(), Value::Bool(true));
+        }
+        if let Some(ref err) = self.error {
+            obj.insert("error".into(), Value::String(err.clone()));
+        }
+        Value::Object(obj)
+    }
+}
+
+struct ConversationEntry {
+    revision: u64,
+    phase: ConversationPhase,
+    active_run_id: Option<String>,
+    cancel_flag: Option<Arc<AtomicBool>>,
+    live_turn: Option<LiveTurnSnapshot>,
+    control: ConversationControlState,
+    last_error: Option<String>,
+    updated_at_ms: i64,
+}
+
+impl ConversationEntry {
+    fn new() -> Self {
+        Self {
+            revision: 0,
+            phase: ConversationPhase::Idle,
+            active_run_id: None,
+            cancel_flag: None,
+            live_turn: None,
+            control: ConversationControlState::default(),
+            last_error: None,
+            updated_at_ms: now_ms(),
+        }
+    }
+
+    fn touch(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+        self.updated_at_ms = now_ms();
+    }
+}
+
+/// Process-wide authoritative runtime managing conversation lifecycles, tool states,
+/// stream resets, and pending interactions.
+pub struct ConversationRuntime {
+    interactions: Arc<InteractionHub>,
+    conversations: Mutex<BTreeMap<String, ConversationEntry>>,
+}
+
+impl Default for ConversationRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ConversationRuntime {
+    pub fn new() -> Self {
+        Self {
+            interactions: Arc::new(InteractionHub::new()),
+            conversations: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    pub fn interactions(&self) -> Arc<InteractionHub> {
+        Arc::clone(&self.interactions)
+    }
+
+    /// Start a new turn on `conversation_id`, binding a cooperative cancellation flag.
+    pub fn begin_turn(
+        &self,
+        conversation_id: &str,
+        run_id: String,
+        model: String,
+        cancel_flag: Arc<AtomicBool>,
+    ) -> u64 {
+        let now = now_ms();
+        let mut map = self.conversations.lock().unwrap();
+        let entry = map
+            .entry(conversation_id.to_string())
+            .or_insert_with(ConversationEntry::new);
+        entry.phase = ConversationPhase::Running;
+        entry.active_run_id = Some(run_id.clone());
+        entry.cancel_flag = Some(cancel_flag);
+        entry.last_error = None;
+        entry.live_turn = Some(LiveTurnSnapshot {
+            run_id,
+            model,
+            text: String::new(),
+            reasoning: String::new(),
+            tool_calls: Vec::new(),
+            ui_surfaces: Vec::new(),
+            expert_replies: Vec::new(),
+            compaction_notice: None,
+            usage: TokenUsage::default(),
+            started_at_ms: now,
+            updated_at_ms: now,
+        });
+        entry.touch();
+        entry.revision
+    }
+
+    /// Deterministically reduce an `AgentEvent` into the conversation's live state.
+    pub fn apply_event(&self, conversation_id: &str, event: &AgentEvent) -> u64 {
+        let now = now_ms();
+        let mut map = self.conversations.lock().unwrap();
+        let entry = map
+            .entry(conversation_id.to_string())
+            .or_insert_with(ConversationEntry::new);
+        match event {
+            AgentEvent::SessionStarted { model, .. } => {
+                if let Some(ref mut turn) = entry.live_turn {
+                    if !model.is_empty() {
+                        turn.model = model.clone();
+                    }
+                    turn.updated_at_ms = now;
+                }
+                if entry.phase == ConversationPhase::Idle {
+                    entry.phase = ConversationPhase::Running;
+                }
+            }
+            AgentEvent::StreamReset => {
+                // Atomically discard partial streamed text/reasoning from a retried or
+                // fallback-switched attempt so clients NEVER concatenate duplicate output.
+                if let Some(ref mut turn) = entry.live_turn {
+                    turn.text.clear();
+                    turn.reasoning.clear();
+                    turn.updated_at_ms = now;
+                }
+            }
+            AgentEvent::TextDelta { delta } => {
+                if let Some(ref mut turn) = entry.live_turn {
+                    turn.text.push_str(delta);
+                    turn.updated_at_ms = now;
+                }
+            }
+            AgentEvent::ReasoningDelta { delta } => {
+                if let Some(ref mut turn) = entry.live_turn {
+                    turn.reasoning.push_str(delta);
+                    turn.updated_at_ms = now;
+                }
+            }
+            AgentEvent::ToolStarted {
+                call_id,
+                name,
+                arguments,
+            } => {
+                if let Some(ref mut turn) = entry.live_turn {
+                    if let Some(existing) = turn.tool_calls.iter_mut().find(|t| t.call_id == *call_id)
+                    {
+                        existing.status = ToolCallStatus::Running;
+                        existing.arguments = arguments.clone();
+                    } else {
+                        turn.tool_calls.push(ToolCallRecord {
+                            call_id: call_id.clone(),
+                            name: name.clone(),
+                            arguments: arguments.clone(),
+                            status: ToolCallStatus::Running,
+                            is_error: false,
+                            summary: String::new(),
+                            started_at_ms: now,
+                            finished_at_ms: None,
+                        });
+                    }
+                    turn.updated_at_ms = now;
+                }
+            }
+            AgentEvent::ToolFinished {
+                call_id,
+                name,
+                is_error,
+                summary,
+                ..
+            } => {
+                if let Some(ref mut turn) = entry.live_turn {
+                    let status = if *is_error {
+                        ToolCallStatus::Failed
+                    } else {
+                        ToolCallStatus::Completed
+                    };
+                    if let Some(existing) = turn.tool_calls.iter_mut().find(|t| t.call_id == *call_id)
+                    {
+                        existing.status = status;
+                        existing.is_error = *is_error;
+                        existing.summary = summary.clone();
+                        existing.finished_at_ms = Some(now);
+                    } else {
+                        turn.tool_calls.push(ToolCallRecord {
+                            call_id: call_id.clone(),
+                            name: name.clone(),
+                            arguments: Value::Null,
+                            status,
+                            is_error: *is_error,
+                            summary: summary.clone(),
+                            started_at_ms: now,
+                            finished_at_ms: Some(now),
+                        });
+                    }
+                    turn.updated_at_ms = now;
+                }
+            }
+            AgentEvent::Compacted {
+                tokens_before,
+                tokens_after,
+                ..
+            } => {
+                if let Some(ref mut turn) = entry.live_turn {
+                    turn.compaction_notice = Some(format!(
+                        "Context compacted: {tokens_before} -> {tokens_after} tokens"
+                    ));
+                    turn.updated_at_ms = now;
+                }
+            }
+            AgentEvent::TurnCompleted { usage, .. } => {
+                if let Some(ref mut turn) = entry.live_turn {
+                    turn.usage = usage.clone();
+                    turn.updated_at_ms = now;
+                }
+            }
+        }
+        entry.touch();
+        entry.revision
+    }
+
+    pub fn record_ui_surface(&self, conversation_id: &str, surface: Value) -> u64 {
+        let mut map = self.conversations.lock().unwrap();
+        let entry = map
+            .entry(conversation_id.to_string())
+            .or_insert_with(ConversationEntry::new);
+        if let Some(ref mut turn) = entry.live_turn {
+            turn.ui_surfaces.push(surface);
+            turn.updated_at_ms = now_ms();
+        }
+        entry.touch();
+        entry.revision
+    }
+
+    pub fn record_expert_reply(&self, conversation_id: &str, reply: Value) -> u64 {
+        let mut map = self.conversations.lock().unwrap();
+        let entry = map
+            .entry(conversation_id.to_string())
+            .or_insert_with(ConversationEntry::new);
+        if let Some(ref mut turn) = entry.live_turn {
+            turn.expert_replies.push(reply);
+            turn.updated_at_ms = now_ms();
+        }
+        entry.touch();
+        entry.revision
+    }
+
+    /// Request cooperative cancellation for `conversation_id`, immediately unblocking
+    /// any pending approvals/questions/device-tool waits.
+    pub fn request_cancel(&self, conversation_id: &str) -> bool {
+        let flag = {
+            let mut map = self.conversations.lock().unwrap();
+            let Some(entry) = map.get_mut(conversation_id) else {
+                return false;
+            };
+            if matches!(
+                entry.phase,
+                ConversationPhase::Running | ConversationPhase::WaitingInteraction
+            ) {
+                entry.phase = ConversationPhase::Cancelling;
+                entry.touch();
+            }
+            entry.cancel_flag.clone()
+        };
+        self.interactions.cancel_conversation(conversation_id, false);
+        if let Some(f) = flag {
+            f.store(true, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Finalize a completed turn cleanly, preserving reasoning + tool calls in `CompletedTurnArtifact`
+    /// and guaranteeing NO tool call remains stuck in `Running`.
+    pub fn finish_turn_ok(
+        &self,
+        conversation_id: &str,
+        final_text: &str,
+        usage: TokenUsage,
+        cancelled: bool,
+    ) -> Option<CompletedTurnArtifact> {
+        self.interactions.cancel_conversation(conversation_id, false);
+        let now = now_ms();
+        let mut map = self.conversations.lock().unwrap();
+        let entry = map.get_mut(conversation_id)?;
+        let mut turn = entry.live_turn.take()?;
+        for tc in &mut turn.tool_calls {
+            if tc.status == ToolCallStatus::Running {
+                tc.status = if cancelled {
+                    ToolCallStatus::Failed
+                } else {
+                    ToolCallStatus::Completed
+                };
+                tc.is_error = cancelled;
+                tc.finished_at_ms = Some(now);
+            }
+        }
+        let text = if !final_text.is_empty() {
+            final_text.to_string()
+        } else {
+            turn.text
+        };
+        entry.phase = ConversationPhase::Idle;
+        entry.active_run_id = None;
+        entry.cancel_flag = None;
+        entry.last_error = None;
+        entry.touch();
+        Some(CompletedTurnArtifact {
+            run_id: turn.run_id,
+            text,
+            reasoning: turn.reasoning,
+            tool_calls: turn.tool_calls,
+            ui_surfaces: turn.ui_surfaces,
+            expert_replies: turn.expert_replies,
+            usage,
+            cancelled,
+            error: None,
+        })
+    }
+
+    /// Finalize a failed turn while preserving all already-streamed partial text/reasoning
+    /// and marking any still-running tool calls as `Failed` (never leaving spinners stuck!).
+    pub fn finish_turn_error(
+        &self,
+        conversation_id: &str,
+        error_message: String,
+    ) -> Option<CompletedTurnArtifact> {
+        self.interactions.cancel_conversation(conversation_id, false);
+        let now = now_ms();
+        let mut map = self.conversations.lock().unwrap();
+        let entry = map.get_mut(conversation_id)?;
+        let mut turn = entry.live_turn.take()?;
+        for tc in &mut turn.tool_calls {
+            if tc.status == ToolCallStatus::Running {
+                tc.status = ToolCallStatus::Failed;
+                tc.is_error = true;
+                if tc.summary.is_empty() {
+                    tc.summary = "interrupted by turn error".into();
+                }
+                tc.finished_at_ms = Some(now);
+            }
+        }
+        entry.phase = ConversationPhase::Failed;
+        entry.active_run_id = None;
+        entry.cancel_flag = None;
+        entry.last_error = Some(error_message.clone());
+        entry.touch();
+        Some(CompletedTurnArtifact {
+            run_id: turn.run_id,
+            text: turn.text,
+            reasoning: turn.reasoning,
+            tool_calls: turn.tool_calls,
+            ui_surfaces: turn.ui_surfaces,
+            expert_replies: turn.expert_replies,
+            usage: turn.usage,
+            cancelled: false,
+            error: Some(error_message),
+        })
+    }
+
+    /// Delete all runtime state, cancel any active run, and drain/unblock all pending
+    /// interactions + session grants for `conversation_id`.
+    pub fn delete_conversation(&self, conversation_id: &str) {
+        let flag = {
+            let mut map = self.conversations.lock().unwrap();
+            map.remove(conversation_id).and_then(|e| e.cancel_flag)
+        };
+        if let Some(f) = flag {
+            f.store(true, Ordering::SeqCst);
+        }
+        self.interactions.cancel_conversation(conversation_id, true);
+    }
+
+    /// Replace the control plane state for `conversation_id` and bump revision if it changed.
+    pub fn set_control_state(
+        &self,
+        conversation_id: &str,
+        mut control: ConversationControlState,
+    ) -> u64 {
+        let mut map = self.conversations.lock().unwrap();
+        let entry = map
+            .entry(conversation_id.to_string())
+            .or_insert_with(ConversationEntry::new);
+        if control.updated_at_ms == 0 {
+            control.updated_at_ms = now_ms();
+        }
+        if entry.control != control {
+            entry.control = control;
+            entry.touch();
+        }
+        entry.revision
+    }
+
+    /// Mutate the control plane state in place and bump revision.
+    pub fn update_control_state<F>(
+        &self,
+        conversation_id: &str,
+        f: F,
+    ) -> (u64, ConversationControlState)
+    where
+        F: FnOnce(&mut ConversationControlState),
+    {
+        let mut map = self.conversations.lock().unwrap();
+        let entry = map
+            .entry(conversation_id.to_string())
+            .or_insert_with(ConversationEntry::new);
+        f(&mut entry.control);
+        entry.control.updated_at_ms = now_ms();
+        entry.touch();
+        (entry.revision, entry.control.clone())
+    }
+
+    /// Read a consistent, client-agnostic `ConversationSnapshot` for `conversation_id`,
+    /// hydrating `control` from durable storage without losing live execution state.
+    pub fn snapshot_with_control(
+        &self,
+        conversation_id: &str,
+        control: ConversationControlState,
+    ) -> ConversationSnapshot {
+        let mut snap = self.snapshot(conversation_id);
+        snap.control = control;
+        snap
+    }
+
+    /// Read a consistent, client-agnostic `ConversationSnapshot` for `conversation_id`.
+    pub fn snapshot(&self, conversation_id: &str) -> ConversationSnapshot {
+        let pending = self.interactions.pending_for_conversation(conversation_id);
+        let map = self.conversations.lock().unwrap();
+        if let Some(entry) = map.get(conversation_id) {
+            let phase = if entry.phase == ConversationPhase::Running && !pending.is_empty() {
+                ConversationPhase::WaitingInteraction
+            } else {
+                entry.phase
+            };
+            ConversationSnapshot {
+                schema_version: RUNTIME_SNAPSHOT_SCHEMA_VERSION,
+                conversation_id: conversation_id.to_string(),
+                revision: entry.revision,
+                phase,
+                active_run_id: entry.active_run_id.clone(),
+                live_turn: entry.live_turn.clone(),
+                pending_interactions: pending,
+                control: entry.control.clone(),
+                last_error: entry.last_error.clone(),
+                updated_at_ms: entry.updated_at_ms,
+            }
+        } else {
+            ConversationSnapshot {
+                schema_version: RUNTIME_SNAPSHOT_SCHEMA_VERSION,
+                conversation_id: conversation_id.to_string(),
+                revision: 0,
+                phase: if pending.is_empty() {
+                    ConversationPhase::Idle
+                } else {
+                    ConversationPhase::WaitingInteraction
+                },
+                active_run_id: None,
+                live_turn: None,
+                pending_interactions: pending,
+                control: ConversationControlState::default(),
+                last_error: None,
+                updated_at_ms: now_ms(),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interaction_hub_preserves_fifo_order_isolates_conversations_and_unblocks_on_delete() {
+        let hub = InteractionHub::new();
+        let exp = now_ms() + 60_000;
+
+        // Register two concurrent approvals in conv-A (with UUIDs out of alphabetical order!)
+        let rx_a1 = hub.register_approval(
+            "zzz_first".into(),
+            "conv-A".into(),
+            "bash".into(),
+            "cargo test".into(),
+            "run tests".into(),
+            json!({"command": "cargo test"}),
+            exp,
+        );
+        let rx_a2 = hub.register_approval(
+            "aaa_second".into(),
+            "conv-A".into(),
+            "write_file".into(),
+            "src/lib.rs".into(),
+            "edit file".into(),
+            json!({"path": "src/lib.rs"}),
+            exp,
+        );
+        // And a concurrent device tool in conv-B
+        let rx_b1 = hub.register_device_tool(
+            "dev_1".into(),
+            "conv-B".into(),
+            "device_get_location".into(),
+            "location".into(),
+            json!({}),
+            Some("ios-1".into()),
+            Some(exp),
+        );
+
+        // FIFO order in conv-A MUST put zzz_first BEFORE aaa_second (not alphabetical!)
+        let pending_a = hub.pending_for_conversation("conv-A");
+        assert_eq!(pending_a.len(), 2);
+        assert_eq!(pending_a[0].request_id(), "zzz_first");
+        assert_eq!(pending_a[1].request_id(), "aaa_second");
+
+        // Cross-conversation resolution MUST be rejected!
+        assert!(!hub.resolve_approval("conv-B", "zzz_first", ApprovalResolution::AllowOnce));
+        assert!(!hub.resolve_device_tool(Some("conv-A"), "dev_1", json!({"ok": true})));
+
+        // Resolve zzz_first with AllowSession -> grants session scope & unblocks rx_a1
+        assert!(hub.resolve_approval("conv-A", "zzz_first", ApprovalResolution::AllowSession));
+        assert_eq!(rx_a1.try_recv().unwrap(), true);
+        assert!(hub.has_session_grant("conv-A", "bash", "cargo test"));
+        assert!(!hub.has_session_grant("conv-B", "bash", "cargo test"));
+
+        // Deleting conv-A immediately unblocks remaining rx_a2 with Deny and clears grants!
+        assert_eq!(hub.cancel_conversation("conv-A", true), 1);
+        assert_eq!(rx_a2.try_recv().unwrap(), false);
+        assert!(!hub.has_session_grant("conv-A", "bash", "cargo test"));
+        assert!(!hub.conversation_needs_response("conv-A"));
+
+        // conv-B is completely unaffected and resolves cleanly by strict (conv-B, dev_1)
+        assert!(hub.conversation_needs_response("conv-B"));
+        assert!(hub.resolve_device_tool(Some("conv-B"), "dev_1", json!({"ok": true, "lat": 1.0})));
+        assert_eq!(rx_b1.try_recv().unwrap()["lat"], json!(1.0));
+        assert!(!hub.any_needs_response());
+    }
+
+    #[test]
+    fn conversation_runtime_handles_stream_reset_tool_lifecycle_error_preservation_and_cancel() {
+        let rt = ConversationRuntime::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let rev0 = rt.begin_turn("conv-1", "run-1".into(), "gpt-5".into(), Arc::clone(&cancel));
+        assert!(rev0 > 0);
+
+        rt.apply_event(
+            "conv-1",
+            &AgentEvent::ReasoningDelta {
+                delta: "bad attempt thinking".into(),
+            },
+        );
+        rt.apply_event(
+            "conv-1",
+            &AgentEvent::TextDelta {
+                delta: "bad attempt text".into(),
+            },
+        );
+        // StreamReset MUST clear partial text & reasoning cleanly!
+        rt.apply_event("conv-1", &AgentEvent::StreamReset);
+        rt.apply_event(
+            "conv-1",
+            &AgentEvent::ReasoningDelta {
+                delta: "clean reasoning".into(),
+            },
+        );
+        rt.apply_event(
+            "conv-1",
+            &AgentEvent::TextDelta {
+                delta: "partial good answer".into(),
+            },
+        );
+        rt.apply_event(
+            "conv-1",
+            &AgentEvent::ToolStarted {
+                call_id: "tc-1".into(),
+                name: "bash".into(),
+                arguments: json!({"command": "cargo test"}),
+            },
+        );
+
+        // Registering an approval automatically reflects WaitingInteraction in snapshot!
+        let rx = rt.interactions().register_approval(
+            "req-1".into(),
+            "conv-1".into(),
+            "bash".into(),
+            "cargo test".into(),
+            "cautious".into(),
+            json!({"command": "cargo test"}),
+            now_ms() + 60_000,
+        );
+        let snap = rt.snapshot("conv-1");
+        assert_eq!(snap.phase, ConversationPhase::WaitingInteraction);
+        assert_eq!(snap.pending_interactions.len(), 1);
+        assert_eq!(snap.live_turn.as_ref().unwrap().text, "partial good answer");
+        assert_eq!(
+            snap.live_turn.as_ref().unwrap().tool_calls[0].status,
+            ToolCallStatus::Running
+        );
+
+        // Failing the turn mid-stream MUST:
+        // 1) unblock pending approval with Deny
+        // 2) preserve partial streamed text & reasoning
+        // 3) mark still-running tool call as Failed (never stuck Running!)
+        // 4) transition phase to Failed (never stuck Running!)
+        let artifact = rt
+            .finish_turn_error("conv-1", "upstream 502".into())
+            .expect("artifact");
+        assert_eq!(rx.try_recv().unwrap(), false);
+        assert_eq!(artifact.text, "partial good answer");
+        assert_eq!(artifact.reasoning, "clean reasoning");
+        assert_eq!(artifact.tool_calls[0].status, ToolCallStatus::Failed);
+        assert!(artifact.tool_calls[0].is_error);
+        let meta = artifact.to_canonical_meta();
+        assert_eq!(meta["reasoning"], json!("clean reasoning"));
+        assert_eq!(meta["tool_calls"][0]["status"], json!("failed"));
+
+        let after_err = rt.snapshot("conv-1");
+        assert_eq!(after_err.phase, ConversationPhase::Failed);
+        assert!(after_err.live_turn.is_none());
+        assert!(after_err.pending_interactions.is_empty());
+        assert_eq!(after_err.last_error.as_deref(), Some("upstream 502"));
+        assert!(after_err.revision > snap.revision);
+
+        // Next turn cancellation unblocks immediately and sets cancel flag
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        rt.begin_turn("conv-1", "run-2".into(), "gpt-5".into(), Arc::clone(&cancel2));
+        assert!(rt.request_cancel("conv-1"));
+        assert!(cancel2.load(Ordering::SeqCst));
+        assert_eq!(rt.snapshot("conv-1").phase, ConversationPhase::Cancelling);
+        let cancelled_art = rt
+            .finish_turn_ok("conv-1", "", TokenUsage::default(), true)
+            .unwrap();
+        assert!(cancelled_art.cancelled);
+        assert_eq!(rt.snapshot("conv-1").phase, ConversationPhase::Idle);
+    }
+}

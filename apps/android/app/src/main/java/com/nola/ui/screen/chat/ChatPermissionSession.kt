@@ -11,8 +11,8 @@ import com.nola.domain.model.HostAgentPermissionRequest
  */
 internal class ChatPermissionSession {
     private val hostRequests = ArrayDeque<HostAgentPermissionRequest>()
-    private var deviceToolRequest: SseEvent.DeviceToolRequest? = null
-    private var instructionSubmissionId: String? = null
+    private val deviceToolRequests = LinkedHashMap<String, SseEvent.DeviceToolRequest>()
+    private val instructionSubmissions = mutableSetOf<String>()
     private var rememberLocalGrant = false
 
     fun hostRequest(): HostAgentPermissionRequest? = hostRequests.firstOrNull()
@@ -57,26 +57,29 @@ internal class ChatPermissionSession {
         return if (index >= 0) hostRequests.removeAt(index) else null
     }
 
-    fun deviceToolRequest(): SseEvent.DeviceToolRequest? = deviceToolRequest
+    fun deviceToolRequest(requestId: String): SseEvent.DeviceToolRequest? =
+        deviceToolRequests[requestId]
 
-    fun setDeviceToolRequest(request: SseEvent.DeviceToolRequest?) {
-        deviceToolRequest = request
+    fun hasDeviceToolRequest(requestId: String): Boolean =
+        deviceToolRequests.containsKey(requestId)
+
+    fun deviceToolRequests(): List<SseEvent.DeviceToolRequest> =
+        deviceToolRequests.values.toList()
+
+    fun putDeviceToolRequest(request: SseEvent.DeviceToolRequest) {
+        deviceToolRequests[request.id] = request
     }
 
-    fun takeDeviceToolRequest(): SseEvent.DeviceToolRequest? =
-        deviceToolRequest.also { deviceToolRequest = null }
+    fun takeDeviceToolRequest(requestId: String): SseEvent.DeviceToolRequest? =
+        deviceToolRequests.remove(requestId)
 
-    fun beginInstruction(requestId: String): Boolean {
-        if (instructionSubmissionId == requestId) return false
-        instructionSubmissionId = requestId
-        return true
-    }
+    fun beginInstruction(requestId: String): Boolean = instructionSubmissions.add(requestId)
 
     fun finishInstruction(requestId: String) {
-        if (instructionSubmissionId == requestId) instructionSubmissionId = null
+        instructionSubmissions.remove(requestId)
     }
 
-    fun isSubmittingInstruction(requestId: String): Boolean = instructionSubmissionId == requestId
+    fun isSubmittingInstruction(requestId: String): Boolean = requestId in instructionSubmissions
 
     fun rememberLocalGrant(remember: Boolean) {
         rememberLocalGrant = remember
@@ -90,8 +93,8 @@ internal class ChatPermissionSession {
 
     fun clear() {
         hostRequests.clear()
-        deviceToolRequest = null
-        instructionSubmissionId = null
+        deviceToolRequests.clear()
+        instructionSubmissions.clear()
         rememberLocalGrant = false
     }
 }

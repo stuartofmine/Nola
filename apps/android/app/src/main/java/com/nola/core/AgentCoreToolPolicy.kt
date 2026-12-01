@@ -502,7 +502,8 @@ internal object AndroidAgentToolPolicyPlanner {
         identity: AgentCoreRuntimeIdentity = AgentCoreRuntimeIdentity(),
         resultEgressAuthorization: AndroidAgentResultEgressAuthorization?,
         resolver: AgentCoreToolPolicyResolver = nativeResolver,
-        uiToolSchema: JsonElement? = null
+        uiToolSchema: JsonElement? = null,
+        blockedTools: Set<String> = emptySet(),
     ): AgentCoreAndroidToolPlan {
         val nowMs = maxOf(snapshot.capturedAtMs, System.currentTimeMillis())
         val issuedAtMs = nowMs
@@ -517,6 +518,7 @@ internal object AndroidAgentToolPolicyPlanner {
             candidate.manifest(
                 route = "device",
                 available = executionMode.supportsDeviceExecution && snapshot.isForeground &&
+                    candidate.toolId !in blockedTools &&
                     candidate.handlerId in handlerIds &&
                     AndroidAgentToolRegistry.canHandle(candidate.toolId, candidate.handlerId)
             )

@@ -168,6 +168,7 @@ internal const val MODEL_HOST_CONNECTION_TEST_TAG = "models.connection.host"
 @Composable
 fun ModelsScreen(
     viewModel: ModelsViewModel = hiltViewModel(),
+    openHost: Boolean = false,
     onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -179,7 +180,7 @@ fun ModelsScreen(
     }
     val reduceMotion = rememberReduceMotionEnabled()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var sourceTab by rememberSaveable { mutableStateOf(0) }
+    var sourceTab by rememberSaveable { mutableStateOf(if (openHost) 2 else 0) }
     var confirmDisconnectAddress by rememberSaveable { mutableStateOf<String?>(null) }
     var showWebHostSheet by rememberSaveable { mutableStateOf(false) }
     var capabilityTarget by remember { mutableStateOf<ModelInfo?>(null) }
@@ -721,11 +722,10 @@ private fun DeviceModelCatalogRow(
     onCancelDownload: () -> Unit,
 ) {
     val fit = entry.fitForRam(deviceRamBytes)
-    val isZh = java.util.Locale.getDefault().language.equals("zh", ignoreCase = true)
     val fitLabel = when (fit) {
-        DeviceModelFit.Best -> if (isZh) "最适合本机" else "Best fit"
-        DeviceModelFit.Light -> if (isZh) "轻量流畅" else "Fast & light"
-        DeviceModelFit.Large -> if (isZh) "大参数" else "Large"
+        DeviceModelFit.Best -> stringResource(R.string.models_device_fit_best)
+        DeviceModelFit.Light -> stringResource(R.string.models_device_fit_light)
+        DeviceModelFit.Large -> stringResource(R.string.models_device_fit_large)
     }
     val fitTint = when (fit) {
         DeviceModelFit.Best -> MaterialTheme.colorScheme.primary
@@ -1596,14 +1596,15 @@ fun WebHostConfigSheet(
     onCancelConnection: () -> Unit = {},
     onVerified: (String) -> Unit = { onDismiss() }
 ) {
-    var url by remember { mutableStateOf(currentUrl) }
-    var token by remember { mutableStateOf("") }
-    var certificateSha256 by remember { mutableStateOf(currentCertificateSha256) }
-    var showDiscardDialog by remember { mutableStateOf(false) }
+    var url by rememberSaveable { mutableStateOf(currentUrl) }
+    var token by rememberSaveable { mutableStateOf("") }
+    var certificateSha256 by rememberSaveable { mutableStateOf(currentCertificateSha256) }
+    var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
     var isConnecting by remember { mutableStateOf(false) }
     var connectionGeneration by remember { mutableIntStateOf(0) }
-    var inlineError by remember { mutableStateOf<String?>(null) }
-    var importedSetup by remember { mutableStateOf<WebHostConnectionSetup?>(null) }
+    var inlineError by rememberSaveable { mutableStateOf<String?>(null) }
+    var importedSetupOrigin by rememberSaveable { mutableStateOf<String?>(null) }
+    var importedSetupHostId by rememberSaveable { mutableStateOf<String?>(null) }
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val showCertificate = certificateSha256.isNotBlank() || Uri.parse(url.trim()).scheme.equals("https", ignoreCase = true)
@@ -1631,7 +1632,7 @@ fun WebHostConfigSheet(
             inlineError = null
             isConnecting = true
             val generation = ++connectionGeneration
-            val expectedIdentity = importedSetup?.takeIf { sameWebHostOrigin(it.origin, url) }?.hostId
+            val expectedIdentity = importedSetupOrigin?.takeIf { sameWebHostOrigin(it, url) }?.let { importedSetupHostId }
             onSave(url.trim(), webHostConnectionToken(currentUrl, currentToken, url, token), certificateSha256.trim(), expectedIdentity) { succeeded, message ->
                 if (generation == connectionGeneration) {
                     isConnecting = false
@@ -1663,7 +1664,8 @@ fun WebHostConfigSheet(
                     else {
                         focus.clearFocus()
                         keyboard?.hide()
-                        importedSetup = setup
+                        importedSetupOrigin = setup.origin
+                        importedSetupHostId = setup.hostId
                         url = setup.origin
                         token = setup.token
                         certificateSha256 = ""
@@ -1692,7 +1694,8 @@ fun WebHostConfigSheet(
                         if (!sameWebHostDestination(url, it)) {
                             token = ""
                             certificateSha256 = ""
-                            importedSetup = null
+                            importedSetupOrigin = null
+                            importedSetupHostId = null
                         }
                         url = it
                         inlineError = null
@@ -1704,8 +1707,8 @@ fun WebHostConfigSheet(
                     modifier = Modifier.fillMaxWidth().testTag("models.host.url"),
                     singleLine = true
                 )
-                var showToken by remember { mutableStateOf(false) }
-                var showAdvancedTls by remember { mutableStateOf(certificateSha256.isNotBlank()) }
+                var showToken by rememberSaveable { mutableStateOf(false) }
+                var showAdvancedTls by rememberSaveable { mutableStateOf(certificateSha256.isNotBlank()) }
                 val tlsReduceMotion = rememberReduceMotionEnabled()
                 OutlinedTextField(
                     value = token,

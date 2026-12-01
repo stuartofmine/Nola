@@ -43,6 +43,7 @@ interface ConversationRepository {
         permissionMode: String? = null,
         parameters: com.nola.domain.model.ModelParameters? = null,
         hostBinding: com.nola.domain.model.ExecutionHostBinding? = null,
+        id: String = UUID.randomUUID().toString(),
     ): Conversation
     suspend fun getConversation(id: String): Conversation?
     suspend fun getAllConversations(): List<Conversation>
@@ -95,11 +96,10 @@ class ConversationRepositoryImpl @Inject constructor(
     private val json = Json { ignoreUnknownKeys = true }
     private val sourceOverrides = CanonicalDataSourceOverrides { applicationRuntime.execute(it.jsonObject) }
 
-    override suspend fun createConversation(title: String?, language: String?, modelInfo: ModelInfo?, promptResponseStyle: String?, permissionMode: String?, parameters: com.nola.domain.model.ModelParameters?, hostBinding: com.nola.domain.model.ExecutionHostBinding?): Conversation = withContext(Dispatchers.IO) {
+    override suspend fun createConversation(title: String?, language: String?, modelInfo: ModelInfo?, promptResponseStyle: String?, permissionMode: String?, parameters: com.nola.domain.model.ModelParameters?, hostBinding: com.nola.domain.model.ExecutionHostBinding?, id: String): Conversation = withContext(Dispatchers.IO) {
         com.nola.domain.model.requireValidPromptResponseStyle(promptResponseStyle)
         permissionMode?.let(::requireValidConversationPermissionMode)
         val now = System.currentTimeMillis()
-        val id = UUID.randomUUID().toString()
         val isHost = modelInfo?.source == ModelInfo.ModelSource.WebHost
         require(!isHost || hostBinding != null) { "Host connection binding is missing" }
         require(isHost || hostBinding == null)
@@ -126,7 +126,8 @@ class ConversationRepositoryImpl @Inject constructor(
             .loadConversation(id)
             ?.let { it.toDomain(resolveModel(it.settings().modelSelectionID, it.settings().executionHostBinding)) }
             ?.let { conversation ->
-                val selected = sourceOverrides.resolve(id, System.currentTimeMillis())
+                val selected = sourceOverrides.resolve(id, System.currentTimeMillis(),
+                    conversation.selectedModelInfo?.source != ModelInfo.ModelSource.Local)
                     .filter { it.enabled }.map { "data_source:${it.sourceId}" }
                 conversation.copy(dataSourceIds = conversation.dataSourceIds
                     .filterNot { it.startsWith("data_source:") } + selected)

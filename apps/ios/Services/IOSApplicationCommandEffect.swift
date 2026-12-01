@@ -16,6 +16,7 @@ extension IOSApplicationRuntime {
             let kind = (arguments["command"] as? [String: Any])?["type"] as? String
             return kind == "inspect" || kind == "inspect_source"
         case "health", "sessions_list", "events_after", "projection_snapshot",
+             "conversation_runtime_snapshot", "conversation_control_get",
              "projection_event_suffix", "projection_cursor_wait", "module_list", "memory_search",
              "read_expert_exchange_capability", "read_ui_authority", "read_ui_capability", "read_ui_surface", "read_ui_surface_revision", "read_ui_surface_changes", "list_ui_surfaces", "command_receipt", "load_run_identity", "load_conversation", "list_conversations", "list_root_conversations", "load_conversation_settings",
              "load_committed_host_requests", "load_runtime_effect_work_schedule", "load_host_execution_state",
@@ -29,7 +30,7 @@ extension IOSApplicationRuntime {
              "load_conversation_tail_snapshot_v1", "load_conversation_context_usage_v1",
              "load_conversation_permission_projection_v1", "load_conversation_task_projection_v1",
              "load_prepared_in_place_resend", "load_prepared_edited_resend", "load_today_facts", "list_recoverable_runs", "list_open_user_input_waits", "list_owned_task_user_input_waits",
-             "inspect_run_recovery", "validate_run_recovery_authority", "encode_host_worker_identity", "inspect_cancellation_process_owners", "validate_cancellation_process_observations", "inspect_run_process_owners", "validate_run_process_observations", "read_permission_configuration", "inspect_owned_task_recovery", "inspect_unknown_effect_recovery", "load_exact_run_invocation", "load_exact_run_trace_replay",
+             "inspect_run_recovery", "validate_run_recovery_authority", "encode_host_worker_identity", "inspect_cancellation_process_owners", "validate_cancellation_process_observations", "inspect_run_process_owners", "validate_run_process_observations", "get_conversation_access", "get_conversation_system_sources", "read_permission_configuration", "inspect_owned_task_recovery", "inspect_unknown_effect_recovery", "load_exact_run_invocation", "load_exact_run_trace_replay",
              "canonical_run_terminal", "active_run", "local_assistant_run_terminal_seal",
              "local_assistant_journal_head", "local_run_assistant_journal_heads", "local_run_context_usage",
              "read_assistant_journal", "read_assistant_journal_range", "read_assistant_journal_parts",

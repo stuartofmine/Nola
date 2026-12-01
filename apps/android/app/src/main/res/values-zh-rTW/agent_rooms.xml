@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="room_sent_to">你 → %1$s</string>
+    <string name="room_stop">停止</string>
+    <string name="room_agent_name">專家名稱</string>
+    <string name="room_create_agent">建立專家</string>
+    <string name="room_controls">模型與權限</string>
+    <string name="room_send">傳送</string>
+    <string name="room_title">Agent 群組對話</string>
+    <string name="room_back">返回</string>
+    <string name="room_members">成員</string>
+    <string name="room_name">群組名稱</string>
+    <string name="room_create">建立群組對話</string>
+    <string name="room_independent_context">獨立上下文</string>
+    <string name="room_left">已退出 · 保留歷史記錄</string>
+    <string name="room_leave">移除</string>
+    <string name="room_add">加入 Agent</string>
+    <string name="room_no_agents">尚未設定 Agent。</string>
+    <string name="room_choose_recipient">傳送給…</string>
+    <string name="room_member_count">%1$d 位 Agent · 成員</string>
+    <string name="room_message_placeholder">輸入訊息</string>
+    <string name="room_needs_attention">需要處理</string>
+</resources>

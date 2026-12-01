@@ -17,7 +17,10 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
     assert!(bad.is_null());
     let err_ptr = nola_core_application_last_open_error();
     assert!(!err_ptr.is_null());
-    let err_str = unsafe { CStr::from_ptr(err_ptr) }.to_str().unwrap().to_string();
+    let err_str = unsafe { CStr::from_ptr(err_ptr) }
+        .to_str()
+        .unwrap()
+        .to_string();
     assert!(err_str.contains("empty database path"));
 
     let dir = tempfile::tempdir().unwrap();
@@ -35,10 +38,8 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
     .to_string();
     let submit_ptr =
         unsafe { nola_core_application_submit(app, submit_req.as_ptr(), submit_req.len()) };
-    let submit_val: Value = serde_json::from_str(
-        unsafe { CStr::from_ptr(submit_ptr) }.to_str().unwrap(),
-    )
-    .unwrap();
+    let submit_val: Value =
+        serde_json::from_str(unsafe { CStr::from_ptr(submit_ptr) }.to_str().unwrap()).unwrap();
     unsafe { nola_core_free_c_string(submit_ptr) };
     assert_eq!(submit_val["ok"], true);
     let receipt = &submit_val["result"];
@@ -97,8 +98,29 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
     assert_eq!(tp_val["enabled_tools"].as_array().unwrap().len(), 1);
     assert_eq!(tp_val["enabled_tools"][0]["tool_id"], "device_read_file");
     assert_eq!(tp_val["disabled_tools"][0]["tool_id"], "device_write_file");
-    assert_eq!(tp_val["disabled_tools"][0]["reason"], "risk_exceeds_user_policy");
+    assert_eq!(
+        tp_val["disabled_tools"][0]["reason"],
+        "risk_exceeds_user_policy"
+    );
     assert_eq!(tp_val["policy_digest"].as_str().unwrap().len(), 64);
+    for (mode, requires_forwarding) in [("device_local", false), ("hybrid", true)] {
+        let mut policy: Value = serde_json::from_str(&tp_req).unwrap();
+        policy["conversation"] = json!({"mode": mode});
+        policy["runtime"]["authorizations"]["network"] = json!("granted");
+        policy["runtime"]["tools"] = json!([{
+            "tool_id": "web_search", "route": "device", "available": true,
+            "schema": {"type": "function", "function": {"name": "web_search"}}
+        }]);
+        let request = policy.to_string();
+        let pointer = unsafe { nola_core_tool_policy_resolve(request.as_ptr(), request.len()) };
+        let result: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(pointer) }.to_str().unwrap()).unwrap();
+        unsafe { nola_core_free_c_string(pointer) };
+        assert_eq!(
+            result["enabled_tools"][0]["requires_result_egress"],
+            requires_forwarding
+        );
+    }
     let mcp_empty = b"{}";
     assert!(!unsafe { nola_core_tool_policy_mcp_allowed(mcp_empty.as_ptr(), mcp_empty.len()) });
 
@@ -165,17 +187,15 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
         "outcomes": [{"id": "o1", "task_type": "code", "route": "local", "model": "m1", "success": true}]
     })
     .to_string();
-    let ing_ptr = unsafe {
-        nola_core_application_intelligence_ingest(app, ing_req.as_ptr(), ing_req.len())
-    };
+    let ing_ptr =
+        unsafe { nola_core_application_intelligence_ingest(app, ing_req.as_ptr(), ing_req.len()) };
     let ing_val: Value =
         serde_json::from_str(unsafe { CStr::from_ptr(ing_ptr) }.to_str().unwrap()).unwrap();
     unsafe { nola_core_free_c_string(ing_ptr) };
     assert_eq!(ing_val["ingested_memories"], 1);
     let rec_req = json!({"query": "Rust", "limit": 5}).to_string();
-    let rec_ptr = unsafe {
-        nola_core_application_intelligence_recall(app, rec_req.as_ptr(), rec_req.len())
-    };
+    let rec_ptr =
+        unsafe { nola_core_application_intelligence_recall(app, rec_req.as_ptr(), rec_req.len()) };
     let rec_val: Value =
         serde_json::from_str(unsafe { CStr::from_ptr(rec_ptr) }.to_str().unwrap()).unwrap();
     unsafe { nola_core_free_c_string(rec_ptr) };
@@ -245,7 +265,10 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
     unsafe { nola_core_free_c_string(att_ptr) };
     assert_eq!(att_val["ok"], true);
     assert_eq!(att_val["result"]["attested"], true);
-    assert_eq!(att_val["result"]["policy_digest"].as_str().unwrap().len(), 64);
+    assert_eq!(
+        att_val["result"]["policy_digest"].as_str().unwrap().len(),
+        64
+    );
 
     // Missing conversation MUST be rejected by attest_resend_host_policy
     let bad_target = b"missing-conv-999";
@@ -264,9 +287,8 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
     assert_eq!(bad_att_val["ok"], false);
     assert_eq!(bad_att_val["error"]["code"], "resend_host_policy_rejected");
 
-    let pump = unsafe {
-        nola_core_child_pump_start(app, std::ptr::null(), 0, std::ptr::null_mut())
-    };
+    let pump =
+        unsafe { nola_core_child_pump_start(app, std::ptr::null(), 0, std::ptr::null_mut()) };
     assert!(!pump.is_null());
     let poll_ptr = unsafe { nola_core_child_pump_poll(pump, 10) };
     let poll_val: Value =
@@ -321,7 +343,10 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
 
     let cmd = r#"{"request_id":"r1","client_id":"c1","command":{"type":"health","arguments":{}}}"#;
     let out_ptr = unsafe { nola_core_application_submit(app, cmd.as_ptr(), cmd.len()) };
-    let out_str = unsafe { CStr::from_ptr(out_ptr) }.to_str().unwrap().to_string();
+    let out_str = unsafe { CStr::from_ptr(out_ptr) }
+        .to_str()
+        .unwrap()
+        .to_string();
     unsafe { nola_core_free_c_string(out_ptr) };
     assert!(out_str.contains("\"status\":\"committed\""));
 
@@ -354,8 +379,7 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
         "arguments": {"msg": "hello"}
     })
     .to_string();
-    let prep_ptr =
-        unsafe { nola_core_mobile_mcp_host(app, prep_req.as_ptr(), prep_req.len()) };
+    let prep_ptr = unsafe { nola_core_mobile_mcp_host(app, prep_req.as_ptr(), prep_req.len()) };
     let prep_val: Value =
         serde_json::from_str(unsafe { CStr::from_ptr(prep_ptr) }.to_str().unwrap()).unwrap();
     unsafe { nola_core_free_c_string(prep_ptr) };
@@ -371,8 +395,7 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
         "tool_name": "echo"
     })
     .to_string();
-    let exec_ptr =
-        unsafe { nola_core_mobile_mcp_host(app, exec_req.as_ptr(), exec_req.len()) };
+    let exec_ptr = unsafe { nola_core_mobile_mcp_host(app, exec_req.as_ptr(), exec_req.len()) };
     let exec_val: Value =
         serde_json::from_str(unsafe { CStr::from_ptr(exec_ptr) }.to_str().unwrap()).unwrap();
     unsafe { nola_core_free_c_string(exec_ptr) };
@@ -383,7 +406,10 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
     let prompt_in = r#"{"schema_version":1,"fragments":[{"id":"sys","layer":"identity","trust":"host_instruction","cacheable":true,"content":"You are Nola."},{"id":"dyn","layer":"runtime_state","trust":"host_fact","cacheable":false,"content":"Now"}]}"#;
     let comp_ptr =
         unsafe { nola_core_compose_agent_prompt_json(prompt_in.as_ptr(), prompt_in.len()) };
-    let comp_str = unsafe { CStr::from_ptr(comp_ptr) }.to_str().unwrap().to_string();
+    let comp_str = unsafe { CStr::from_ptr(comp_ptr) }
+        .to_str()
+        .unwrap()
+        .to_string();
     unsafe { nola_core_free_c_string(comp_ptr) };
     let comp_val: Value = serde_json::from_str(&comp_str).unwrap();
     assert_eq!(comp_val["composition"]["stable_prefix"], "You are Nola.");
@@ -393,9 +419,15 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
     let stitch_in = r#"{"accumulated":"Hello world","continuation":"world!"}"#;
     let st_ptr =
         unsafe { nola_core_stitch_agent_model_continuation(stitch_in.as_ptr(), stitch_in.len()) };
-    let st_str = unsafe { CStr::from_ptr(st_ptr) }.to_str().unwrap().to_string();
+    let st_str = unsafe { CStr::from_ptr(st_ptr) }
+        .to_str()
+        .unwrap()
+        .to_string();
     unsafe { nola_core_free_c_string(st_ptr) };
-    assert_eq!(serde_json::from_str::<Value>(&st_str).unwrap()["append"], "!");
+    assert_eq!(
+        serde_json::from_str::<Value>(&st_str).unwrap()["append"],
+        "!"
+    );
 
     // Privacy redaction (4-arg + credential scrub)
     let payload = r#"{"prompt":"key=sk-1234567890abcdefghijklmnop token=custom-secret-999"}"#;
@@ -408,13 +440,13 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
             cred.len(),
         )
     };
-    let red_str = unsafe { CStr::from_ptr(red_ptr) }.to_str().unwrap().to_string();
+    let red_str = unsafe { CStr::from_ptr(red_ptr) }
+        .to_str()
+        .unwrap()
+        .to_string();
     unsafe { nola_model_privacy_free(red_ptr) };
     let parsed: Value = serde_json::from_str(&red_str).unwrap();
-    assert_eq!(
-        parsed["prompt"],
-        "key=[CREDENTIAL] token=[CREDENTIAL]"
-    );
+    assert_eq!(parsed["prompt"], "key=[CREDENTIAL] token=[CREDENTIAL]");
 
     let wire = br#"{"messages":[{"content":"hi user@example.com"}],"tools":[{"function":{"parameters":{"properties":{"password":{"type":"string"}}}}}]}"#;
     for (address, visible) in [("http://localhost", true), ("https://example.org", false)] {
@@ -622,7 +654,10 @@ fn child_pump_real_host_roundtrip_and_cancellation() {
         serde_json::from_str(unsafe { CStr::from_ptr(p2_ptr) }.to_str().unwrap()).unwrap();
     unsafe { nola_core_free_c_string(p2_ptr) };
     assert_eq!(p2["result"]["kind"], "turn_completed");
-    assert_eq!(p2["result"]["event"]["final_text"], "Child summary complete.");
+    assert_eq!(
+        p2["result"]["event"]["final_text"],
+        "Child summary complete."
+    );
 
     let p3_ptr = unsafe { nola_core_child_pump_poll(pump, 1000) };
     let p3: Value =
@@ -684,8 +719,7 @@ fn mobile_mcp_host_prepare_nested_execute_and_cancel() {
         "policy": {"user_policy": {"deny_tools": ["blocked_op"]}}
     })
     .to_string();
-    let prep_ptr =
-        unsafe { nola_core_mobile_mcp_host(app, prep_req.as_ptr(), prep_req.len()) };
+    let prep_ptr = unsafe { nola_core_mobile_mcp_host(app, prep_req.as_ptr(), prep_req.len()) };
     let prep: Value =
         serde_json::from_str(unsafe { CStr::from_ptr(prep_ptr) }.to_str().unwrap()).unwrap();
     unsafe { nola_core_free_c_string(prep_ptr) };
@@ -739,6 +773,10 @@ fn context_prepare_preserves_tool_pairs_and_emits_component_metrics() {
             {"role": "user", "content": "follow up"},
             {"role": "assistant", "content": "done"}
         ],
+        "components": [
+            {"id":"source","kind":"platform_data","context_source_id":"registered","content":"Selected source"},
+            {"id":"calendar","kind":"platform_data","context_system_source":"system:calendars","content":"Selected calendar"}
+        ],
         "tools": [{"name": "read", "parameters": {}}],
         "budget": {"prompt_token_limit": 80, "keep_recent_messages": 2}
     })
@@ -754,6 +792,12 @@ fn context_prepare_preserves_tool_pairs_and_emits_component_metrics() {
     assert!(!msgs
         .iter()
         .any(|m| m.get("tool_calls").and_then(|v| v.as_array()).is_some()));
+    let source = msgs.iter().find(|m| m["id"] == "source").unwrap();
+    assert_eq!(source["context_kind"], "platform_data");
+    assert_eq!(source["context_source_id"], "registered");
+    assert!(source.get("context_system_source").is_none());
+    let calendar = msgs.iter().find(|m| m["id"] == "calendar").unwrap();
+    assert_eq!(calendar["context_system_source"], "system:calendars");
     assert!(!val["component_metrics"].as_array().unwrap().is_empty());
 }
 
@@ -773,7 +817,10 @@ fn compose_agent_prompt_enforces_layer_order_and_trust_invariants() {
     let val: Value =
         serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
     unsafe { nola_core_free_c_string(ptr) };
-    assert_eq!(val["composition"]["fragment_ids"], json!(["ident", "style", "rt"]));
+    assert_eq!(
+        val["composition"]["fragment_ids"],
+        json!(["ident", "style", "rt"])
+    );
 
     // 2. Reject ReferenceMarkedCacheable
     let bad_ref = json!({
@@ -821,7 +868,8 @@ fn compose_agent_prompt_enforces_layer_order_and_trust_invariants() {
 }
 
 #[test]
-fn intelligence_recall_without_items_queries_store_and_strategies_and_policy_ignores_tool_id_keywords() {
+fn intelligence_recall_without_items_queries_store_and_strategies_and_policy_ignores_tool_id_keywords(
+) {
     let dir = tempfile::tempdir().unwrap();
     let db_str = dir.path().join("intel.db").display().to_string();
     let app = unsafe { nola_core_application_open(db_str.as_ptr(), db_str.len()) };
@@ -859,8 +907,7 @@ fn intelligence_recall_without_items_queries_store_and_strategies_and_policy_ign
         "db_path": db_str
     })
     .to_string();
-    let r_ptr =
-        unsafe { nola_core_intelligence_recall(recall_req.as_ptr(), recall_req.len()) };
+    let r_ptr = unsafe { nola_core_intelligence_recall(recall_req.as_ptr(), recall_req.len()) };
     let r_val: Value =
         serde_json::from_str(unsafe { CStr::from_ptr(r_ptr) }.to_str().unwrap()).unwrap();
     unsafe { nola_core_free_c_string(r_ptr) };
@@ -898,7 +945,10 @@ fn intelligence_recall_without_items_queries_store_and_strategies_and_policy_ign
     assert_eq!(tp["enabled_tools"].as_array().unwrap().len(), 1);
     assert_eq!(tp["enabled_tools"][0]["tool_id"], "write_delete_exec_name");
     assert_eq!(tp["disabled_tools"][0]["tool_id"], "read_list_get_name");
-    assert_eq!(tp["disabled_tools"][0]["reason"], "risk_exceeds_user_policy");
+    assert_eq!(
+        tp["disabled_tools"][0]["reason"],
+        "risk_exceeds_user_policy"
+    );
 
     unsafe { nola_core_application_free(app) };
 }
@@ -999,8 +1049,7 @@ fn ffi_second_pass_contracts_context_expert_updater_mcp_and_child_pump() {
     let formatted_ptr =
         format_update_check_response(fake_update, "2.0.0", 200, "stable", "android-store");
     let formatted: Value =
-        serde_json::from_str(unsafe { CStr::from_ptr(formatted_ptr) }.to_str().unwrap())
-            .unwrap();
+        serde_json::from_str(unsafe { CStr::from_ptr(formatted_ptr) }.to_str().unwrap()).unwrap();
     unsafe { nola_core_free_c_string(formatted_ptr) };
     assert_eq!(formatted["value"]["release"]["artifact"]["kind"], "store");
 
@@ -1104,8 +1153,7 @@ fn ffi_second_pass_contracts_context_expert_updater_mcp_and_child_pump() {
     })
     .to_string();
     let tp = unsafe { nola_core_child_pump_respond(pump, term.as_ptr(), term.len()) };
-    let tv: Value =
-        serde_json::from_str(unsafe { CStr::from_ptr(tp) }.to_str().unwrap()).unwrap();
+    let tv: Value = serde_json::from_str(unsafe { CStr::from_ptr(tp) }.to_str().unwrap()).unwrap();
     unsafe { nola_core_free_c_string(tp) };
     assert_eq!(tv["ok"], true);
 
@@ -1185,8 +1233,14 @@ fn mobile_web_search_and_web_fetch_resolve_under_network_read_only_policy() {
         let out: Value =
             serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
         unsafe { nola_core_free_c_string(ptr) };
-        let enabled = out["enabled_tools"].as_array().expect("enabled_tools array");
-        assert_eq!(enabled.len(), 2, "both web_search and web_fetch must be enabled on {platform}: {out}");
+        let enabled = out["enabled_tools"]
+            .as_array()
+            .expect("enabled_tools array");
+        assert_eq!(
+            enabled.len(),
+            2,
+            "both web_search and web_fetch must be enabled on {platform}: {out}"
+        );
         for tool in enabled {
             assert_eq!(tool["capability"], "network");
             assert_eq!(tool["permission"], "none");

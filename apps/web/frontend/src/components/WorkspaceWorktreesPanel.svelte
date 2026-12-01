@@ -1,7 +1,9 @@
 <script lang="ts">
     import { onDestroy } from 'svelte';
     import { errorMessage } from '../lib/api';
+    import type { ConfirmationHandle } from '../lib/confirmation';
     import { locale, t } from '../lib/i18n';
+    import ConfirmationDialog from './ConfirmationDialog.svelte';
     import {
         createV2WorkspaceWorktree,
         integrateV2WorkspaceWorktree,
@@ -28,6 +30,7 @@
     let pathDraft = $state('');
     let notice = $state('');
     let error = $state('');
+    let confirmation = $state<ConfirmationHandle>();
     let disposed = false;
     let controller: AbortController | null = null;
 
@@ -94,6 +97,15 @@
 
     async function handleRemove(wt: V2GitWorktree) {
         if (busyId || wt.isMain) return;
+        const confirmed = confirmation
+            ? await confirmation.ask({
+                  title: t($locale, 'chatInspector.worktreeRemove'),
+                  description: t($locale, 'chatInspector.worktreeRemoveConfirm', { name: wt.branch || wt.path }),
+                  confirmLabel: t($locale, 'chatInspector.worktreeRemove'),
+                  destructive: true,
+              })
+            : false;
+        if (!confirmed || disposed || busyId) return;
         busyId = wt.id;
         error = '';
         notice = '';
@@ -120,6 +132,8 @@
         controller?.abort();
     });
 </script>
+
+<ConfirmationDialog bind:this={confirmation} />
 
 <section class="worktrees-panel" class:compact aria-label={t($locale, 'chatInspector.worktrees')}>
     <div class="wt-head">

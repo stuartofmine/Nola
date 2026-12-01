@@ -131,7 +131,7 @@ class LocalizationCoverageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             resources = root / "apps/android/app/src/main/res"
-            locale_dirs = ("de", "es", "fr", "ja", "ru", "zh")
+            locale_dirs = ("de", "es", "fr", "ja", "ko", "ru", "zh", "zh-rTW")
             default = resources / "values/strings.xml"
             default.parent.mkdir(parents=True)
             default.write_text(

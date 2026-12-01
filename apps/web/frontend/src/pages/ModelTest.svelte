@@ -14,6 +14,7 @@
         type V2TokenUsage,
     } from '../lib/v2Chat';
     import { conversationUrl } from '../lib/chatConversations';
+    import { isImeComposingKeyEvent } from '../lib/ime';
     import Markdown from '../components/Markdown.svelte';
 
     const api = workspacePageApi(unscopedApi);
@@ -36,6 +37,7 @@
     let selectedRemoteId = $state('');
     let activeConversationId: string | null = null;
     let controller: AbortController | null = null;
+    let lastCompositionEndMs = 0;
     let disposed = false;
 
     const installedLocalModels = $derived(localModels.filter(m => m.installed));
@@ -109,7 +111,7 @@
     }
 
     function handlePromptKeydown(event: KeyboardEvent) {
-        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.isComposing) {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !isImeComposingKeyEvent(event, lastCompositionEndMs)) {
             event.preventDefault();
             if (canRun) void run();
         }
@@ -148,7 +150,8 @@
         totalMs = null;
         lastUsage = null;
         const startedAt = Date.now();
-        controller = new AbortController();
+        const runController = new AbortController();
+        controller = runController;
         try {
             const conv = await createV2Conversation(
                 {
@@ -156,7 +159,7 @@
                     selectedModelSource: target === 'local' ? 'local' : 'remote',
                     selectedModelId: model.id,
                 },
-                controller.signal,
+                runController.signal,
             );
             activeConversationId = conv.conversationId;
             await streamV2ChatMessage(
@@ -174,15 +177,15 @@
                         error = msg;
                     },
                 },
-                controller.signal,
+                runController.signal,
             );
             totalMs = Date.now() - startedAt;
         } catch (cause) {
-            if (!controller?.signal.aborted) error = errorMessage(cause);
+            if (!runController.signal.aborted) error = errorMessage(cause);
         } finally {
             const toDelete = activeConversationId;
             activeConversationId = null;
-            controller = null;
+            if (controller === runController) controller = null;
             busy = false;
             if (toDelete) {
                 void api(conversationUrl(toDelete), { method: 'DELETE' }).catch(() => {});
@@ -194,16 +197,16 @@
 
     async function stop() {
         if (stopping) return;
+        const targetController = controller;
         const convId = activeConversationId;
         if (!convId) {
-            controller?.abort();
+            targetController?.abort();
             return;
         }
         stopping = true;
         error = '';
         try {
             await cancelV2Turn(convId);
-            controller?.abort();
         } catch (cause) {
             if (!disposed) {
                 const msg = errorMessage(cause);
@@ -211,6 +214,7 @@
                 pushToast(msg, 'error');
             }
         } finally {
+            targetController?.abort();
             if (!disposed) stopping = false;
         }
     }
@@ -336,6 +340,7 @@
                 bind:value={prompt}
                 disabled={busy}
                 rows="8"
+                oncompositionend={() => (lastCompositionEndMs = Date.now())}
                 onkeydown={handlePromptKeydown}
             ></textarea>
             <p class="muted shortcut-hint">{t($locale, 'chatInspector.shortcutSendHint')}</p>

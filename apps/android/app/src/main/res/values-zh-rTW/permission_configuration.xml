@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_permission_state_saving">正在切換權限…</string>
+    <string name="chat_permission_state_saved">權限已儲存</string>
+    <string name="chat_permission_state_pending">已儲存，等待目前任務生效</string>
+    <string name="chat_permission_state_checking">正在確認任務權限…</string>
+    <string name="chat_permission_state_active">目前任務已生效</string>
+    <string name="chat_permission_state_failed">尚未確認儲存；已保留你的選擇以供重試。</string>
+    <string name="chat_context_estimated_request">預估下次請求</string>
+    <string name="chat_context_measured_request">請求實測上下文</string>
+    <string name="chat_cache_conversation_rate">對話累計快取命中率</string>
+    <string name="chat_cache_request_identity">請求：%1$s</string>
+    <string name="chat_cache_coverage">已回報：%1$d · 未回報：%2$d</string>
+</resources>

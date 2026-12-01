@@ -128,3 +128,17 @@ dialog:modal::backdrop{opacity:1}
 .skeleton-line::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--muted) 16%,transparent),transparent);animation:skeleton-sweep 1.4s ease-in-out infinite}
 @keyframes skeleton-sweep{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
 @media(prefers-reduced-motion:reduce){.skeleton-line::after{animation:none;display:none}}
+
+/* Current conversation access sheet, shared across prototype surfaces. */
+.access-owner { color:var(--muted); margin:0 0 1em; overflow-wrap:anywhere }
+.access-preview fieldset { border:0; margin:0 0 1.25em; padding:0; min-width:0 }
+.access-preview legend { font-weight:650; margin-bottom:.3em; padding:0 }
+.access-preview .access-choice { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:44px; margin:0; padding:4px 0; border-bottom:1px solid var(--line); color:var(--fg); cursor:pointer }
+.access-choice small { display:block; color:var(--muted) }
+.access-preview input[role=switch] { appearance:none; flex:none; width:38px; height:22px; min-height:0; margin:0; padding:2px; border:1px solid var(--edge); border-radius:20px; background:var(--surface); cursor:inherit }
+.access-preview input[role=switch]::before { content:''; display:block; width:16px; height:16px; border-radius:50%; background:var(--muted) }
+.access-preview input[role=switch]:checked { background:var(--button); border-color:var(--button) }
+.access-preview input[role=switch]:checked::before { transform:translateX(16px); background:var(--inverse) }
+.access-choice:has(input:disabled) { cursor:default }
+.access-preview input:disabled { opacity:.55 }
+.im-access-action { display:inline-flex; align-items:center; justify-content:center; min-width:44px; min-height:44px; font:inherit; color:inherit; background:none; border:0 }

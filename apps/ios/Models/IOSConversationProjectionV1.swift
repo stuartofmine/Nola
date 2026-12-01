@@ -20,10 +20,11 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
         let state: MessageState
         let revision: UInt64
         let createdAtMs: Int64
+        let error: String?
         let parts: [Part]
 
         private enum CodingKeys: String, CodingKey {
-            case role, state, revision, parts
+            case role, state, revision, parts, error
             case messageID = "message_id"
             case createdAtMs = "created_at_ms"
         }
@@ -35,6 +36,7 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
             state = try v.decode(MessageState.self, forKey: .state)
             revision = try v.decode(UInt64.self, forKey: .revision)
             createdAtMs = try v.decode(Int64.self, forKey: .createdAtMs)
+            error = try v.decodeIfPresent(String.self, forKey: .error)
             parts = try v.decode([Part].self, forKey: .parts)
             for case .tool(let tool) in parts {
                 if let owner = tool.fullOutput, owner.messageID != messageID || owner.partID != tool.partID || owner.toolCallID != tool.toolCallID {

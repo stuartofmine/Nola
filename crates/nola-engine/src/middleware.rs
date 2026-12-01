@@ -61,6 +61,21 @@ impl ToolExecutionMiddleware {
         self
     }
 
+    fn blocked_groups(&self) -> Result<std::collections::BTreeSet<String>, ToolExecutionResult> {
+        match (&self.store, &self.session_id) {
+            (Some(store), Some(id)) => {
+                nola_store::conversation_access::blocked(store, id).map_err(|e| {
+                    ToolExecutionResult::err_structured(
+                        "conversation_access_unavailable",
+                        e.to_string(),
+                        None,
+                    )
+                })
+            }
+            _ => Ok(Default::default()),
+        }
+    }
+
     pub fn execute(
         &self,
         registry: &ToolRegistry,
@@ -151,7 +166,10 @@ impl ToolExecutionMiddleware {
         }
 
         // Stage 4: Execute tool handler
-        let result = registry.execute(tool_name, ctx, args.clone());
+        let result = match self.blocked_groups() {
+            Ok(groups) => registry.execute_scoped(tool_name, ctx, args.clone(), &groups),
+            Err(error) => error,
+        };
 
         // Stage 5: Trusted PostToolUse hooks
         let post_payload = json!({
@@ -193,6 +211,17 @@ impl ToolExecutionMiddleware {
         args: &Value,
         workspace_root: &std::path::Path,
     ) -> Option<ToolExecutionResult> {
+        match self.blocked_groups() {
+            Ok(groups) if nola_types::conversation_access::spec_blocked(&groups, spec) => {
+                return Some(ToolExecutionResult::err_structured(
+                    "conversation_access_denied",
+                    "This tool is disabled for this conversation.",
+                    None,
+                ))
+            }
+            Err(error) => return Some(error),
+            _ => {}
+        }
         let effective = self.effective_policy_snapshot();
         let decision = effective.evaluate(spec, args, workspace_root);
         match decision.action {
@@ -210,19 +239,30 @@ impl ToolExecutionMiddleware {
                 ))
             }
             PermissionAction::Ask => {
-                let approved = self
-                    .approval
-                    .as_ref()
-                    .map(|cb| cb(spec, args, &decision.reason))
-                    .unwrap_or(false);
+                let (approved, has_callback) = match self.approval.as_ref() {
+                    Some(cb) => (cb(spec, args, &decision.reason), true),
+                    None => (false, false),
+                };
                 if approved {
                     // A boolean response approves this call only. Clients persist explicit session choices.
                     None
-                } else {
+                } else if has_callback {
                     Some(ToolExecutionResult::err_structured(
                         "approval_required",
                         format!("user approval denied or unavailable: {}", decision.reason),
                         Some(json!({"domain": decision.domain})),
+                    ))
+                } else {
+                    Some(ToolExecutionResult::err_structured(
+                        "approval_required",
+                        format!(
+                            "user approval unavailable in non-interactive mode: {} (hint: run in an interactive TTY or pass --yes / --permission-profile allow_all)",
+                            decision.reason
+                        ),
+                        Some(json!({
+                            "domain": decision.domain,
+                            "hint": "Run in an interactive TTY or pass --yes / --permission-profile allow_all"
+                        })),
                     ))
                 }
             }

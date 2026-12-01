@@ -33,12 +33,13 @@ struct IOSConversationWorkTools: View {
     let modelLabel: String
     let hasOwner: Bool
     var onRename: (() -> Void)? = nil
-    var onConfirmRename: ((String) -> Void)? = nil
+    var onConfirmRename: ((String) throws -> Void)? = nil
     var select: ((IOSConversationWorkDestination) -> Void)? = nil
     var destination: ((IOSConversationWorkDestination) -> AnyView)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var showingRenameAlert = false
     @State private var renameDraft = ""
+    @State private var renameError: String? = nil
 
     var body: some View {
         NavigationStack {
@@ -53,6 +54,7 @@ struct IOSConversationWorkTools: View {
                         Spacer(minLength: 8)
                         if hasOwner, onConfirmRename != nil || onRename != nil {
                             Button {
+                                renameError = nil
                                 if onConfirmRename != nil {
                                     renameDraft = conversationTitle
                                     showingRenameAlert = true
@@ -71,6 +73,14 @@ struct IOSConversationWorkTools: View {
                     .padding(.vertical, 4)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("chat.work_tools.summary")
+
+                    if let renameError, !renameError.isEmpty {
+                        Label(renameError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(DesignTokens.dangerColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("chat.work_tools.rename.error")
+                    }
                 }
                 Section {
                     ForEach(IOSConversationWorkDestination.allCases) { item in
@@ -120,7 +130,12 @@ struct IOSConversationWorkTools: View {
                 TextField(String(localized: "chat.conversations.title_field", defaultValue: "Title"), text: $renameDraft)
                 Button(L10n.cancel, role: .cancel) {}
                 Button(L10n.done) {
-                    onConfirmRename?(renameDraft)
+                    do {
+                        renameError = nil
+                        try onConfirmRename?(renameDraft)
+                    } catch {
+                        renameError = error.localizedDescription
+                    }
                 }
             }
         }

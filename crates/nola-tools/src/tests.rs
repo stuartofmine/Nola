@@ -2182,4 +2182,155 @@ fn web_search_query_relaxation_strips_quotes_and_boolean_operators() {
         "one two three four five six seven eight nine ten",
     );
     assert_eq!(long.as_deref(), Some("one two three four five six seven"));
+    let ddg = crate::web_search::parse_duckduckgo_html(
+        r#"<div class="result"><a class="result__a" href="/l/?uddg=https%3A%2F%2Fwww.rust-lang.org%2F">Rust</a></div>"#, 1);
+    assert_eq!(ddg[0]["url"], "https://www.rust-lang.org/");
+    let rss = r#"<rss><channel><item><title>Bad</title><link>file:///x</link></item>
+        <item><title>A &amp; B</title><link>https://example.org/page</link><description><![CDATA[Coverage]]></description></item></channel></rss>"#;
+    let hits = crate::web_search::parse_bing_rss(rss, 1).unwrap();
+    assert_eq!(hits, vec![json!({"title":"A & B", "url":"https://example.org/page","snippet":"Coverage"})]);
+    assert!(crate::web_search::parse_bing_rss("<html>Unavailable</html>", 3).is_err());
+    assert_eq!(crate::web_search::parse_bing_rss("<rss><channel/></rss>", 3).unwrap().len(), 0);
+
+}
+
+#[test]
+fn strict_schema_zero_sentinels_do_not_truncate_read_search_or_git_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let sample = dir.path().join("sample.txt");
+    let content = "line 1 hello\nline 2 world\nline 3 alpha\nline 4 beta\n";
+    std::fs::write(&sample, content).unwrap();
+    std::fs::write(dir.path().join("other.txt"), "hello again\n").unwrap();
+
+    let reg = ToolRegistry::with_builtin_tools();
+    let ctx = ToolContext::new(dir.path());
+
+    // read_file with strict-schema 0 sentinels must read lines (NOT 1 byte!).
+    let r = reg.execute(
+        "read_file",
+        &ctx,
+        json!({
+            "path": sample.to_string_lossy(),
+            "start_line": 1,
+            "end_line": 100,
+            "start_byte": 0,
+            "max_bytes": 0,
+            "page": 0
+        }),
+    );
+    assert!(!r.is_error, "read_file failed: {:?}", r.payload);
+    let data = r.payload.to_model_value();
+    let text = data["content"].as_str().unwrap_or("");
+    assert!(text.contains("line 1 hello") && text.contains("line 4 beta"), "got: {text:?}");
+
+    // read_file with end_line: 0 must default to full line range, not 1 single line.
+    let r2 = reg.execute(
+        "read_file",
+        &ctx,
+        json!({
+            "path": sample.to_string_lossy(),
+            "start_line": 1,
+            "end_line": 0,
+            "start_byte": 0,
+            "max_bytes": 0
+        }),
+    );
+    assert!(!r2.is_error);
+    assert!(r2.payload.to_model_value()["content"].as_str().unwrap_or("").contains("line 4 beta"));
+
+    // list_dir / glob / grep with 0 limits must use defaults rather than clamping to 1.
+    let ld = reg.execute("list_dir", &ctx, json!({"path": "", "max_depth": 0, "max_entries": 0}));
+    assert!(!ld.is_error);
+    assert!(ld.payload.to_model_value()["count"].as_u64().unwrap_or(0) >= 2);
+
+    let gl = reg.execute("glob", &ctx, json!({"pattern": "*.txt", "path": "", "max_results": 0}));
+    assert!(!gl.is_error);
+    assert_eq!(gl.payload.to_model_value()["count"].as_u64().unwrap_or(0), 2);
+
+    let gr = reg.execute("grep", &ctx, json!({"pattern": "hello", "path": "", "max_matches": 0}));
+    assert!(!gr.is_error);
+    assert_eq!(gr.payload.to_model_value()["count"].as_u64().unwrap_or(0), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn file_tools_reject_fifo_named_pipes_without_hanging() {
+    use std::ffi::CString;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fifo_path = dir.path().join(".env_fifo");
+    let c_path = CString::new(fifo_path.to_string_lossy().as_bytes()).unwrap();
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo failed");
+
+    let reg = ToolRegistry::with_builtin_tools();
+    let ctx = ToolContext::new(dir.path());
+
+    // read_file MUST fail immediately with not_regular_file instead of blocking forever on FIFO!
+    let r = reg.execute("read_file", &ctx, json!({"path": ".env_fifo"}));
+    assert!(r.is_error, "read_file must reject FIFO");
+    assert_eq!(r.payload.to_model_value()["error"], "not_regular_file");
+
+    // write_file / edit_file / append_file / delete_file MUST also refuse FIFOs cleanly!
+    let w = reg.execute("write_file", &ctx, json!({"path": ".env_fifo", "content": "x"}));
+    assert!(w.is_error);
+    assert_eq!(w.payload.to_model_value()["error"], "not_regular_file");
+
+    let e = reg.execute(
+        "edit_file",
+        &ctx,
+        json!({"path": ".env_fifo", "old_text": "a", "new_text": "b"}),
+    );
+    assert!(e.is_error);
+    assert_eq!(e.payload.to_model_value()["error"], "not_regular_file");
+
+    let a = reg.execute("append_file", &ctx, json!({"path": ".env_fifo", "content": "x"}));
+    assert!(a.is_error);
+    assert_eq!(a.payload.to_model_value()["error"], "not_regular_file");
+
+    let d = reg.execute("delete_file", &ctx, json!({"path": ".env_fifo"}));
+    assert!(d.is_error);
+}
+
+#[test]
+fn p0_6_bash_tool_context_cancel_kills_process_group_immediately() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+
+    // 1. Pre-cancelled context aborts before spawning any child process
+    let pre_cancel = Arc::new(AtomicBool::new(true));
+    let pre_ctx = ToolContext::new(dir.path()).with_cancel(pre_cancel);
+    let pre_res = reg.execute("bash", &pre_ctx, json!({"command": "echo should-not-run"}));
+    assert!(pre_res.is_error);
+    assert_eq!(pre_res.payload.to_model_value()["error"], "cancelled");
+
+    // 2. Active long-running bash command terminates promptly when cancel flips mid-run
+    let cancel = Arc::new(AtomicBool::new(false));
+    let ctx = ToolContext::new(dir.path()).with_cancel(Arc::clone(&cancel));
+    let trigger_cancel = Arc::clone(&cancel);
+    let trigger = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        trigger_cancel.store(true, Ordering::SeqCst);
+    });
+    let started = Instant::now();
+    let res = reg.execute(
+        "bash",
+        &ctx,
+        json!({"command": "sleep 30", "timeout_secs": 30}),
+    );
+    trigger.join().unwrap();
+    let elapsed = started.elapsed();
+    assert!(res.is_error, "cancelled bash must return error result");
+    let v = res.payload.to_model_value();
+    assert_eq!(v["error"], "cancelled");
+    assert_eq!(v["cancelled"], true);
+    assert_eq!(v["local_stop"], true);
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "expected cancelled bash to terminate promptly, took {elapsed:?}"
+    );
 }

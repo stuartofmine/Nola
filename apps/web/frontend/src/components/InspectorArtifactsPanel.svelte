@@ -1,12 +1,15 @@
 <script lang="ts">
     import { onDestroy } from 'svelte';
     import { errorMessage } from '../lib/api';
+    import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, t } from '../lib/i18n';
+    import { pushToast } from '../lib/toast';
     import {
         listV2ConversationArtifacts,
         type V2Artifact,
         type V2Message,
     } from '../lib/v2Chat';
+    import { attachmentItemKey } from '../lib/interactionQueue';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
 
     let {
@@ -27,18 +30,21 @@
     let copiedId = $state<string | null>(null);
     let disposed = false;
     let controller: AbortController | null = null;
+    let loadToken = 0;
 
     // Combine persisted server artifacts with attachment/tool outputs observed in the transcript
     const allArtifacts = $derived.by(() => {
         const list: V2Artifact[] = [...serverArtifacts];
         const seen = new Set(list.map(a => `${a.title}:${a.path ?? a.id}`));
         for (const msg of messages) {
-            for (const att of msg.attachments ?? []) {
-                const key = `${att.name}:att`;
-                if (seen.has(key)) continue;
-                seen.add(key);
+            const msgAttachments = msg.attachments ?? [];
+            for (let attIdx = 0; attIdx < msgAttachments.length; attIdx++) {
+                const att = msgAttachments[attIdx];
+                const attKey = attachmentItemKey(msg.id, attIdx, att.name);
+                if (seen.has(attKey)) continue;
+                seen.add(attKey);
                 list.push({
-                    id: `att-${msg.id}-${att.name}`,
+                    id: `att:${attKey}`,
                     title: att.name,
                     kind: att.mimeType.startsWith('image/') ? 'image' : 'attachment',
                     mimeType: att.mimeType,
@@ -79,19 +85,20 @@
         controller?.abort();
         controller = new AbortController();
         const signal = controller.signal;
+        const token = ++loadToken;
         loading = true;
         error = '';
         try {
             const items = await listV2ConversationArtifacts(id, signal);
-            if (!disposed && !signal.aborted && conversationId === id) {
+            if (!disposed && !signal.aborted && conversationId === id && loadToken === token) {
                 serverArtifacts = items;
             }
         } catch (cause) {
-            if (!disposed && !signal.aborted && conversationId === id) {
+            if (!disposed && !signal.aborted && conversationId === id && loadToken === token) {
                 error = errorMessage(cause);
             }
         } finally {
-            if (!disposed && !signal.aborted && conversationId === id) {
+            if (!disposed && loadToken === token) {
                 loading = false;
             }
         }
@@ -99,15 +106,15 @@
 
     async function copyArtifact(art: V2Artifact) {
         const text = art.content || art.preview || art.path || art.title;
-        try {
-            await navigator.clipboard?.writeText(text);
-            copiedId = art.id;
-            setTimeout(() => {
-                if (copiedId === art.id) copiedId = null;
-            }, 1600);
-        } catch {
-            /* Clipboard unavailable */
+        const ok = await copyTextToClipboard(text);
+        if (!ok) {
+            pushToast(t($locale, 'chatPage.copyFailed'), 'error');
+            return;
         }
+        copiedId = art.id;
+        setTimeout(() => {
+            if (copiedId === art.id) copiedId = null;
+        }, 1600);
     }
 
     function openPreview(art: V2Artifact) {

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="intelligence_editor_save_failed">暫時無法確認變更結果，草稿仍保留在此。重試前，請先另存要保留的編輯內容，再關閉並重新開啟此項目以核對最新內容。</string>
+    <string name="intelligence_profile_load_failed">無法載入最新資料，現有資料未被修改。請重試後再進行編輯。</string>
+</resources>

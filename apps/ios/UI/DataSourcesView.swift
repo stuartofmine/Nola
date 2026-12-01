@@ -395,7 +395,7 @@ struct DataSourcesView: View {
 
     private func systemPolicy(for type: DataSourceType) -> URLDataSourceAccessPolicy {
         _ = policyRefreshNonce
-        return SystemDataSourceAccessPolicyStore.shared.policy(for: type)
+        return SystemDataSourceAccessPolicyStore(applicationRuntime: container.applicationRuntime).policy(for: type)
     }
     
     var body: some View {

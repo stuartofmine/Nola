@@ -27,5 +27,17 @@ import kotlinx.serialization.Serializable
         return this
     }
 }
-fun expertRoleText(value: Map<String, String>, languageTag: String): String =
-    value[languageTag] ?: value[languageTag.substringBefore('-')] ?: value["en"] ?: value.values.firstOrNull().orEmpty()
+fun expertRoleText(value: Map<String, String>, languageTag: String): String {
+    val normalized = languageTag.replace('_', '-')
+    val lower = normalized.lowercase(java.util.Locale.ROOT)
+    val scriptFallback = when {
+        lower.startsWith("zh-hant") || lower == "zh-tw" || lower == "zh-hk" || lower == "zh-mo" -> "zh-Hant"
+        lower.startsWith("zh-hans") || lower == "zh-cn" || lower == "zh-sg" -> "zh-Hans"
+        else -> null
+    }
+    return value[normalized]
+        ?: scriptFallback?.let { value[it] }
+        ?: value[normalized.substringBefore('-')]
+        ?: value["en"]
+        ?: value.values.firstOrNull().orEmpty()
+}

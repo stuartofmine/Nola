@@ -246,8 +246,34 @@ private struct MacLocalActivitySummariesView: View {
 
     private func activityList(compact: Bool = false) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                activityFilterControl
+            VStack(spacing: 8) {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField(String(localized: "Search activity"), text: $query)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5))
+                        .accessibilityIdentifier("activity.localSummaries.search")
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(MacInlineIconButtonStyle(size: 20))
+                        .accessibilityLabel(String(localized: "Clear search"))
+                    }
+                }
+                .padding(.leading, 10)
+                .padding(.trailing, query.isEmpty ? 10 : 4)
+                .frame(height: 30)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+
+                HStack(spacing: 10) {
+                    activityFilterControl
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -288,11 +314,6 @@ private struct MacLocalActivitySummariesView: View {
                 }
             }
         }
-        .searchable(
-            text: $query,
-            placement: .automatic,
-            prompt: Text("Search activity")
-        )
         .background(MacDesignColor.chrome.opacity(0.54))
     }
 

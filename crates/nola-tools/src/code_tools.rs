@@ -585,6 +585,9 @@ impl ToolHandler for MultiEditFileTool {
         let path_lock = ctx.file_locks.lock_for(&path);
         let _guard = path_lock.lock().unwrap();
 
+        if let Err(e) = crate::file_pipeline::ensure_regular_file(&path) {
+            return ToolExecutionResult::err_structured("not_regular_file", e, None);
+        }
         let original = match fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) => return ToolExecutionResult::err_structured("read_error", e.to_string(), None),
@@ -788,13 +791,23 @@ impl ToolHandler for MoveFileTool {
                 })),
             );
         }
+        if let Err(e) = crate::file_pipeline::ensure_regular_file(&src) {
+            return ToolExecutionResult::err_structured("not_regular_file", e, None);
+        }
         let bytes = match fs::read(&src) {
             Ok(b) => b,
             Err(e) => return ToolExecutionResult::err_structured("read_error", e.to_string(), None),
         };
-        let dst_before = fs::read(&dst)
-            .ok()
-            .map(|b| ContentVersion::Sha256(sha256_hex(&b)));
+        let dst_before = if dst.symlink_metadata().is_ok() {
+            if let Err(e) = crate::file_pipeline::ensure_regular_file(&dst) {
+                return ToolExecutionResult::err_structured("not_regular_file", e, None);
+            }
+            fs::read(&dst)
+                .ok()
+                .map(|b| ContentVersion::Sha256(sha256_hex(&b)))
+        } else {
+            None
+        };
         let sha_hex = sha256_hex(&bytes);
         let sha = ContentVersion::Sha256(sha_hex.clone());
         if let Some(parent) = dst.parent() {
@@ -902,6 +915,9 @@ impl ToolHandler for AppendFileTool {
         let _guard = path_lock.lock().unwrap();
 
         let mut combined = if path.exists() {
+            if let Err(e) = crate::file_pipeline::ensure_regular_file(&path) {
+                return ToolExecutionResult::err_structured("not_regular_file", e, None);
+            }
             match fs::read(&path) {
                 Ok(b) => b,
                 Err(e) => {

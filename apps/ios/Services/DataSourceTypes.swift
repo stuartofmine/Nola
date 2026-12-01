@@ -25,6 +25,9 @@ public enum DataSourceType: String, CaseIterable, Codable, Hashable, Sendable {
     case health
     case url
 
+    static let systemSources: [Self] = [.contacts, .calendars, .reminders, .health]
+    var conversationSourceKey: String { "system:\(rawValue)" }
+
     public var displayName: String {
         switch self {
         case .contacts: return NSLocalizedString("autogen.DataSourceTypes.9070cb0e", comment: "AUTOGEN")
@@ -95,7 +98,7 @@ public struct SystemDataSourceAccessPolicyStore {
     }
 
     public var configurableTypes: [DataSourceType] {
-        [.contacts, .calendars, .reminders, .health]
+        DataSourceType.systemSources
     }
 
     public func policy(for type: DataSourceType) -> URLDataSourceAccessPolicy {
@@ -122,7 +125,7 @@ public struct SystemDataSourceAccessPolicyStore {
     }
 
     public func conversationOverrideKey(for type: DataSourceType) -> String {
-        "system:\(type.rawValue)"
+        type.conversationSourceKey
     }
 
     private func canonicalKey(for type: DataSourceType) -> String {

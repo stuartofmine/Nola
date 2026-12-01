@@ -468,6 +468,23 @@ pub fn test_data_source_connection(record: &Value) -> Value {
     }
 }
 
+fn increment_source_usage(
+    store: &Store,
+    id: &str,
+) -> Result<Option<Value>, nola_store::StoreError> {
+    store.update_module_record(KIND_DATA_SOURCE, id, |record: &mut Value| {
+        if !record.is_object() {
+            return false;
+        }
+        record["usage_count"] = json!(record["usage_count"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_add(1));
+        record["updated_at_ms"] = json!(now_ms());
+        true
+    })
+}
+
 /// Record a provenance entry when a conversation uses a DataSource.
 pub fn record_data_source_usage(
     store: &Store,
@@ -486,12 +503,7 @@ pub fn record_data_source_usage(
         .put_module_record(KIND_DATA_SOURCE_USAGE, &rec.id, &rec)
         .map_err(|e| e.to_string())?;
 
-    if let Ok(Some(mut ds)) = store.get_module_record::<DataSourceRecord>(KIND_DATA_SOURCE, source_id)
-    {
-        ds.usage_count = ds.usage_count.saturating_add(1);
-        ds.updated_at_ms = now_ms();
-        let _ = store.put_module_record(KIND_DATA_SOURCE, &ds.id, &ds);
-    }
+    increment_source_usage(store, source_id).map_err(|e| e.to_string())?;
 
     serde_json::to_value(&rec).map_err(|e| e.to_string())
 }
@@ -641,7 +653,7 @@ fn collect_source_files(kind: &str, location: &Path) -> Result<Vec<(String, Path
 /// Extracts UTF-8, PDF, DOCX, and XLSX via `nola_tools::extract_document_text_from_bytes`,
 /// splits into overlapping ~1,200-char chunks, and replaces chunks atomically in `Store`.
 pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String> {
-    let mut ds = store
+    let ds = store
         .get_module_record::<DataSourceRecord>(KIND_DATA_SOURCE, source_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("data source '{source_id}' not found"))?;
@@ -699,16 +711,21 @@ pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String
         .replace_source_chunks(source_id, &chunks)
         .map_err(|e| e.to_string())?;
 
-    if !ds.metadata.is_object() {
-        ds.metadata = json!({});
-    }
-    if let Some(obj) = ds.metadata.as_object_mut() {
-        obj.insert("indexed_files".into(), json!(indexed_files));
-        obj.insert("indexed_chunks".into(), json!(chunk_count));
-        obj.insert("indexed_at_ms".into(), json!(ts));
-    }
-    ds.updated_at_ms = ts;
-    let _ = store.put_module_record(KIND_DATA_SOURCE, &ds.id, &ds);
+    store
+        .update_module_record(KIND_DATA_SOURCE, source_id, |record: &mut Value| {
+            if !record.is_object() {
+                return false;
+            }
+            if !record["metadata"].is_object() {
+                record["metadata"] = json!({});
+            }
+            record["metadata"]["indexed_files"] = json!(indexed_files);
+            record["metadata"]["indexed_chunks"] = json!(chunk_count);
+            record["metadata"]["indexed_at_ms"] = json!(ts);
+            record["updated_at_ms"] = json!(ts);
+            true
+        })
+        .map_err(|e| e.to_string())?;
     Ok(chunk_count)
 }
 
@@ -755,7 +772,7 @@ impl ToolHandler for DocumentSearchTool {
         }
     }
 
-    fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let query = args
             .get("query")
             .and_then(|v| v.as_str())
@@ -794,8 +811,43 @@ impl ToolHandler for DocumentSearchTool {
                 source_ids.push(single.to_string());
             }
         }
-        let filter_slice = (!source_ids.is_empty()).then_some(source_ids.as_slice());
-        match self.suite.store.search_doc_chunks(filter_slice, query, limit) {
+        let explicit = args.get("source_ids").is_some() || args.get("source_id").is_some();
+        let search = || -> Result<_, String> {
+            if ctx.session_id.is_empty() {
+                return Ok(Vec::new());
+            }
+            let access = crate::source_access::SourceAccess::load(
+                &self.suite.store,
+                Some(&ctx.session_id),
+                ctx.model_discloses_externally(),
+            )
+            .map_err(|(_, message)| message)?;
+            let records = self
+                .suite
+                .list_records::<Value>(KIND_DATA_SOURCE)
+                .map_err(|e| e.to_string())?;
+            let mut eligible = Vec::new();
+            for record in &records {
+                let Some(id) = record["id"].as_str() else {
+                    continue;
+                };
+                if (!explicit || source_ids.iter().any(|requested| requested == id))
+                    && crate::source_access::source_validation_ready(record)
+                    && access
+                        .disabled_reason(record)
+                        .map_err(|(_, message)| message)?
+                        .is_none()
+                {
+                    eligible.push(id.to_owned());
+                }
+            }
+            // Some(empty) is a denial. None means the user's interactive global search.
+            self.suite
+                .store
+                .search_doc_chunks(Some(&eligible), query, limit)
+                .map_err(|e| e.to_string())
+        };
+        match search() {
             Ok(hits) => {
                 let count = hits.len();
                 let results: Vec<Value> = hits
@@ -864,7 +916,26 @@ impl ToolHandler for DataSourceManageTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        match args.get("action").and_then(|v| v.as_str()).unwrap_or("") {
+        let action = args["action"].as_str().unwrap_or("");
+        if matches!(action, "test" | "index" | "touch" | "delete") {
+            let allowed = args["id"].as_str().is_some_and(|id| {
+                crate::source_access::conversation_source_allowed(
+                    &self.suite.store,
+                    &ctx.session_id,
+                    id,
+                    ctx.model_discloses_externally(),
+                )
+                .unwrap_or(false)
+            });
+            if !allowed {
+                return ToolExecutionResult::err_structured(
+                    "source_access_denied",
+                    "Choose a registered source enabled for this conversation.",
+                    None,
+                );
+            }
+        }
+        match action {
             "create" => {
                 let rec = DataSourceRecord {
                     id: args
@@ -891,24 +962,50 @@ impl ToolHandler for DataSourceManageTool {
                     usage_count: 0,
                     updated_at_ms: now_ms(),
                 };
-                match self.suite.upsert_record(KIND_DATA_SOURCE, &rec.id, &rec) {
-                    Ok(()) => ToolExecutionResult::ok_structured(
+                match self
+                    .suite
+                    .store
+                    .insert_module_record(KIND_DATA_SOURCE, &rec.id, &rec)
+                {
+                    Ok(false) => ToolExecutionResult::err_structured(
+                        "conflict",
+                        "Source ID already exists",
+                        None,
+                    ),
+                    Ok(true) => ToolExecutionResult::ok_structured(
                         serde_json::to_value(&rec).unwrap_or(json!({})),
                         format!("Registered data source '{}'", rec.name),
                     ),
                     Err(e) => ToolExecutionResult::err_structured("ds_error", e.to_string(), None),
                 }
             }
-            "list" => match self.suite.list_records::<DataSourceRecord>(KIND_DATA_SOURCE) {
-                Ok(items) => {
-                    let count = items.len();
-                    ToolExecutionResult::ok_structured(
-                        json!({"count": count, "data_sources": items}),
-                        format!("Listed {count} data source(s)"),
-                    )
+            "list" => {
+                let access = match crate::source_access::SourceAccess::load(
+                    &self.suite.store,
+                    Some(&ctx.session_id),
+                    ctx.model_discloses_externally(),
+                ) {
+                    Ok(access) => access,
+                    Err((code, message)) => {
+                        return ToolExecutionResult::err_structured(code, message, None)
+                    }
+                };
+                match self.suite.list_records::<Value>(KIND_DATA_SOURCE) {
+                    Ok(records) => {
+                        let items: Vec<DataSourceRecord> = records
+                            .into_iter()
+                            .filter(|r| matches!(access.disabled_reason(r), Ok(None)))
+                            .filter_map(|r| serde_json::from_value(r).ok())
+                            .collect();
+                        let count = items.len();
+                        ToolExecutionResult::ok_structured(
+                            json!({"count":count,"data_sources":items}),
+                            format!("Listed {count} data source(s)"),
+                        )
+                    }
+                    Err(e) => ToolExecutionResult::err_structured("ds_error", e.to_string(), None),
                 }
-                Err(e) => ToolExecutionResult::err_structured("ds_error", e.to_string(), None),
-            },
+            }
             "index" => {
                 let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
                     return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
@@ -931,19 +1028,13 @@ impl ToolHandler for DataSourceManageTool {
                 DocumentSearchTool::new(Arc::clone(&self.suite)).execute(ctx, search_args)
             }
             "test" => {
-                let record = if let Some(id) = args.get("id").and_then(|v| v.as_str()) {
-                    match self.suite.get_record::<Value>(KIND_DATA_SOURCE, id) {
-                        Ok(Some(v)) => v,
-                        _ => {
-                            return ToolExecutionResult::err_structured(
-                                "not_found",
-                                format!("data source '{id}' not found"),
-                                None,
-                            );
-                        }
-                    }
-                } else {
-                    args.clone()
+                let id = args["id"].as_str().unwrap_or("");
+                let Ok(Some(record)) = self.suite.get_record::<Value>(KIND_DATA_SOURCE, id) else {
+                    return ToolExecutionResult::err_structured(
+                        "not_found",
+                        "Data source not found",
+                        None,
+                    );
                 };
                 let probe = test_data_source_connection(&record);
                 let ok = probe.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -960,28 +1051,55 @@ impl ToolHandler for DataSourceManageTool {
             }
             "touch" => {
                 let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                    return ToolExecutionResult::err_structured(
+                        "missing_param",
+                        "missing 'id'",
+                        None,
+                    );
                 };
-                let Ok(Some(mut rec)) = self.suite.get_record::<DataSourceRecord>(KIND_DATA_SOURCE, id) else {
-                    return ToolExecutionResult::err_structured("not_found", format!("data source '{id}' not found"), None);
-                };
-                rec.usage_count = rec.usage_count.saturating_add(1);
-                rec.updated_at_ms = now_ms();
-                let _ = self.suite.upsert_record(KIND_DATA_SOURCE, &rec.id, &rec);
-                if let Some(conv_id) = args.get("conversation_id").and_then(|v| v.as_str()) {
+                let updated = if args.get("conversation_id").is_some() {
                     let summary = args
                         .get("summary")
                         .and_then(|v| v.as_str())
                         .unwrap_or("Accessed data source");
-                    let _ = record_data_source_usage(&self.suite.store, conv_id, &rec.id, summary);
+                    record_data_source_usage(&self.suite.store, &ctx.session_id, id, summary)
+                        .and_then(|_| {
+                            self.suite
+                                .get_record::<Value>(KIND_DATA_SOURCE, id)
+                                .map_err(|e| e.to_string())
+                        })
+                } else {
+                    increment_source_usage(&self.suite.store, id).map_err(|e| e.to_string())
+                };
+                match updated {
+                    Ok(Some(record)) => ToolExecutionResult::ok_structured(
+                        json!({"id":id,"usage_count":record["usage_count"]}),
+                        format!("Incremented usage count for '{id}'"),
+                    ),
+                    Ok(None) => ToolExecutionResult::err_structured(
+                        "not_found",
+                        format!("data source '{id}' not found"),
+                        None,
+                    ),
+                    Err(e) => ToolExecutionResult::err_structured("ds_error", e, None),
                 }
-                ToolExecutionResult::ok_structured(
-                    serde_json::to_value(&rec).unwrap_or(json!({})),
-                    format!("Incremented usage count for '{}'", rec.name),
-                )
             }
             "usage" => {
-                let usage = list_data_source_usage(&self.suite.store);
+                let usage: Vec<_> = list_data_source_usage(&self.suite.store)
+                    .into_iter()
+                    .filter(|v| {
+                        v["conversation_id"] == ctx.session_id
+                            && v["source_id"].as_str().is_some_and(|id| {
+                                crate::source_access::conversation_source_allowed(
+                                    &self.suite.store,
+                                    &ctx.session_id,
+                                    id,
+                                    ctx.model_discloses_externally(),
+                                )
+                                .unwrap_or(false)
+                            })
+                    })
+                    .collect();
                 let count = usage.len();
                 ToolExecutionResult::ok_structured(
                     json!({"count": count, "usage": usage}),
@@ -990,10 +1108,23 @@ impl ToolHandler for DataSourceManageTool {
             }
             "delete" => {
                 let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                    return ToolExecutionResult::err_structured(
+                        "missing_param",
+                        "missing 'id'",
+                        None,
+                    );
                 };
-                let _ = self.suite.store.delete_source_chunks(id);
-                match self.suite.delete_record(KIND_DATA_SOURCE, id) {
+                let deleted =
+                    self.suite
+                        .store
+                        .update_module_record(KIND_DATA_SOURCE, id, |r: &mut Value| {
+                            r["deleted_at_ms"] = json!(now_ms());
+                            true
+                        });
+                match deleted
+                    .map(|record| record.is_some())
+                    .and_then(|found| self.suite.store.delete_source_chunks(id).map(|_| found))
+                {
                     Ok(deleted) => ToolExecutionResult::ok_structured(
                         json!({"id": id, "deleted": deleted}),
                         format!("Deleted data source '{id}'"),
@@ -1105,6 +1236,20 @@ mod tests {
         );
         assert!(!created.is_error);
 
+        assert!(
+            reg.execute(
+                "data_source_manage",
+                &ctx,
+                json!({"action":"test","id":"ds-docs"})
+            )
+            .is_error
+        );
+        store
+            .set_kv(
+                &format!("ds_override:{}:ds-docs", ctx.session_id),
+                &json!(true),
+            )
+            .unwrap();
         let indexed = reg.execute(
             "data_source_manage",
             &ctx,
@@ -1115,6 +1260,64 @@ mod tests {
             .as_u64()
             .unwrap();
         assert!(chunk_count >= 3, "expected overlapping chunks, got {chunk_count}");
+
+        // A source exists and is indexed, but only a user binding permits model retrieval.
+        let search = |ctx: &ToolContext| {
+            reg.execute(
+                "document_search",
+                ctx,
+                json!({"query":"QuantumFluxCalibrationProtocol"}),
+            )
+            .payload
+            .to_model_value()
+        };
+        store
+            .delete_kv(&format!("ds_override:{}:ds-docs", ctx.session_id))
+            .unwrap();
+        assert_eq!(search(&ctx)["count"], 0);
+        store
+            .set_kv(
+                &format!("ds_override:{}:ds-docs", ctx.session_id),
+                &json!(true),
+            )
+            .unwrap();
+        let child = ctx.clone().with_session_id("expert");
+        nola_store::conversation_access::bind_child(&store, "expert", &ctx.session_id).unwrap();
+        store
+            .set_kv("ds_override:expert:ds-docs", &json!(true))
+            .unwrap();
+        assert_eq!(search(&child)["count"], 1);
+        store
+            .set_kv(
+                &format!("conversation_access:{}", ctx.session_id),
+                &json!(["files"]),
+            )
+            .unwrap();
+        assert_eq!(search(&child)["count"], 0);
+        store
+            .delete_kv(&format!("conversation_access:{}", ctx.session_id))
+            .unwrap();
+        store
+            .update_module_record(KIND_DATA_SOURCE, "ds-docs", |source: &mut Value| {
+                source["privacy"] = json!("local-only");
+                true
+            })
+            .unwrap();
+        index_data_source(&store, "ds-docs").unwrap();
+        record_data_source_usage(&store, "expert", "ds-docs", "test").unwrap();
+        assert_eq!(search(&child)["count"], 0);
+        let ctx = ctx.with_route_disclosure(|| false);
+        assert_eq!(search(&ctx)["count"], 1);
+        assert_eq!(
+            reg.execute(
+                "document_search",
+                &ctx,
+                json!({"query":"QuantumFluxCalibrationProtocol","source_ids":[]})
+            )
+            .payload
+            .to_model_value()["count"],
+            0
+        );
 
         // Search via document_search tool
         let hit = reg.execute(

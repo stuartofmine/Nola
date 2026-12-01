@@ -247,9 +247,9 @@ struct MacInspectorBrowserView: View {
         case .connected:
             return NSLocalizedString("mac.extensions.chrome.detail.connected", value: "Nola can inspect and operate your active Chrome tabs.", comment: "Chrome connection detail")
         case .browserNotRunning:
-            return String(localized: "浏览器未运行，打开浏览器后将自动连接", table: "Chat")
+            return String(localized: "Browser is not running. It will connect automatically when opened.", table: "Chat")
         case .extensionIdle:
-            return String(localized: "浏览器扩展休眠或等待唤醒", table: "Chat")
+            return String(localized: "Browser extension is idle or waiting to wake.", table: "Chat")
         case .browserUnavailable:
             return String(localized: "Install Chrome, Edge, Brave, or Arc to use the browser extension.", table: "Chat")
         case .failed:

@@ -2,6 +2,7 @@
 //! Lean SQLite WAL + FTS5 persistence, AES-256-GCM secret vault, and
 //! single-writer service lock/discovery for Nola v2.
 
+pub mod conversation_access;
 pub mod db;
 pub mod service_lock;
 pub mod vault;
@@ -9,7 +10,8 @@ pub mod vault;
 pub use db::{
     CodeEdgeRow, CodeFileRow, CodeIndexStats, CodeSymbolRow, DocChunkHit, DocChunkRecord,
     EventPage, HistoryBoundary, Store, StoreError, StoreTx, StoredEvent, SyncChangeRecord,
-    DEFAULT_MAX_EVENTS_PER_SCOPE, NOLA_SQLITE_APPLICATION_ID, NOLA_SQLITE_USER_VERSION,
+    CONVERSATIONS_PROJECTION_SCOPE, DEFAULT_MAX_EVENTS_PER_SCOPE, NOLA_SQLITE_APPLICATION_ID,
+    NOLA_SQLITE_USER_VERSION,
 };
 pub use service_lock::{
     database_identity_hash, default_socket_path, discovery_path, read_discovery, ServiceDiscovery,

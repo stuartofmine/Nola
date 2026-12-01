@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use crate::catalog::ForceToolSet;
 use crate::hooks::HookRunner;
 use crate::loop_runner::{AgentEngine, AgentEvent, AgentRunConfig, ModelCaller};
+use crate::middleware::ApprovalCallback;
 use crate::policy::EffectivePolicy;
 
 const MAX_CONCURRENT_SUBAGENTS: usize = 8;
@@ -115,6 +116,7 @@ pub struct SubagentManager {
     base_hooks: Mutex<HookRunner>,
     parent_cancel: Mutex<Option<Arc<AtomicBool>>>,
     parent_inbox: Mutex<Option<Arc<Mutex<Vec<String>>>>>,
+    approval_callback: Mutex<Option<ApprovalCallback>>,
     tool_factory: Mutex<Option<SubagentToolFactory>>,
     observer: Mutex<Option<SubagentObserver>>,
     tasks: Mutex<BTreeMap<String, Arc<SubagentEntry>>>,
@@ -131,6 +133,7 @@ impl SubagentManager {
             base_hooks: Mutex::new(HookRunner::default()),
             parent_cancel: Mutex::new(None),
             parent_inbox: Mutex::new(None),
+            approval_callback: Mutex::new(None),
             tool_factory: Mutex::new(None),
             observer: Mutex::new(None),
             tasks: Mutex::new(BTreeMap::new()),
@@ -189,6 +192,17 @@ impl SubagentManager {
     pub fn configure_runtime(&self, hooks: HookRunner, parent_cancel: Option<Arc<AtomicBool>>) {
         *self.base_hooks.lock().unwrap() = hooks;
         *self.parent_cancel.lock().unwrap() = parent_cancel;
+    }
+
+    /// Attach an interactive approval callback inherited by child subagents in builder style.
+    pub fn with_approval_callback(self, approval: ApprovalCallback) -> Self {
+        *self.approval_callback.lock().unwrap() = Some(approval);
+        self
+    }
+
+    /// Replace or clear the interactive approval callback forwarded to spawned child subagents.
+    pub fn set_approval_callback(&self, approval: Option<ApprovalCallback>) {
+        *self.approval_callback.lock().unwrap() = approval;
     }
 
     /// Reconcile stale `"running"` `durable_task` records in SQLite left over from a prior
@@ -309,8 +323,15 @@ impl SubagentManager {
                 plan_mode: false,
             });
         let hooks = self.base_hooks.lock().unwrap().clone();
-        let parent_cancel = self.parent_cancel.lock().unwrap().clone();
+        // Background subagents own an independent cancel token: a foreground Esc/Ctrl+C on the
+        // parent turn must not kill them (only an explicit stop/task_control does).
+        let parent_cancel = if background {
+            None
+        } else {
+            self.parent_cancel.lock().unwrap().clone()
+        };
         let parent_inbox = self.parent_inbox.lock().unwrap().clone();
+        let approval_callback = self.approval_callback.lock().unwrap().clone();
         let tool_factory = self.tool_factory.lock().unwrap().clone();
 
         let active_count = self
@@ -328,6 +349,11 @@ impl SubagentManager {
 
         let task_id = format!("task_{}", &new_id()[..8]);
         let session_id = format!("sub_{task_id}");
+
+        if !ctx.session_id.trim().is_empty() {
+            nola_store::conversation_access::bind_child(&self.store, &session_id, &ctx.session_id)
+                .map_err(|e| format!("Could not bind expert conversation: {e}"))?;
+        }
 
         // Optional isolated Git worktree creation when workspace is a git repo
         let (worktree_path, branch) = if options.worktree && is_git_repo(&ctx.workspace_root) {
@@ -531,7 +557,7 @@ impl SubagentManager {
                     },
                     policy,
                     hooks,
-                    approval: None,
+                    approval: approval_callback,
                     max_steps: if max_steps == 0 { 24 } else { max_steps },
                     force_tool_set: ForceToolSet::Auto,
                     stream: false,
@@ -599,7 +625,7 @@ impl SubagentManager {
                 });
                 let final_snap = match run_res {
                     Ok(res) => {
-                        let mut snap = child_entry.snapshot.lock().unwrap();
+                        let mut snap = child_entry.snapshot.lock().unwrap().clone();
                         snap.output = res.final_text;
                         snap.steps = res.steps.max(snap.steps);
                         snap.active_tool = None;
@@ -618,10 +644,10 @@ impl SubagentManager {
                             snap.last_event_summary = Some("Completed".into());
                         }
                         snap.ended_at_ms.get_or_insert_with(now_ms);
-                        snap.clone()
+                        snap
                     }
                     Err(e) => {
-                        let mut snap = child_entry.snapshot.lock().unwrap();
+                        let mut snap = child_entry.snapshot.lock().unwrap().clone();
                         snap.active_tool = None;
                         snap.cancelling = false;
                         if timed_out.load(Ordering::SeqCst) {
@@ -639,7 +665,7 @@ impl SubagentManager {
                             snap.last_event_summary = Some("Failed".into());
                         }
                         snap.ended_at_ms.get_or_insert_with(now_ms);
-                        snap.clone()
+                        snap
                     }
                 };
                 let _ =
@@ -658,22 +684,15 @@ impl SubagentManager {
                     let mut snap = panic_entry
                         .snapshot
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner());
+                        .unwrap_or_else(|e| e.into_inner()).clone();
                     snap.cancelling = false;
                     snap.status = TaskStatus::Failed;
                     snap.error = Some(format!("subagent panic: {panic_msg}"));
                     snap.ended_at_ms.get_or_insert_with(now_ms);
-                    let snap_clone = snap.clone();
-                    drop(snap);
-                    let _ =
-                        panic_store.put_module_record("durable_task", &panic_task_id, &snap_clone);
-                    snap_clone
+                    let _ = panic_store.put_module_record("durable_task", &panic_task_id, &snap);
+                    snap
                 }
             };
-
-            if let Some(ref obs) = done_observer {
-                obs(completed_snap.clone());
-            }
 
             if let Some(ref p_inbox) = notify_parent_inbox {
                 let preview: String = completed_snap.output.chars().take(400).collect();
@@ -694,6 +713,13 @@ impl SubagentManager {
                         serde_json::to_string(&notice).unwrap_or_default()
                     ));
                 }
+            }
+
+            // wait_many can observe terminal status even before its Condvar wakes.
+            // Publish it only after the corresponding parent notification exists.
+            *panic_entry.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = completed_snap.clone();
+            if let Some(ref obs) = done_observer {
+                obs(completed_snap);
             }
 
             let (lock, cvar) = &*signal_done;
@@ -1087,7 +1113,7 @@ impl ToolHandler for SpawnAgentTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "spawn_agent".into(),
-                description: "Spawn a real child subagent (foreground or background=true) to execute an independent subtask, optionally targeting a saved Expert persona (inheriting its editable prompt, tool suite, and model) or running inside an isolated git worktree.".into(),
+                description: "Spawn a real child subagent (foreground or background=true) to execute an independent subtask, optionally targeting a saved Expert persona (inheriting its editable prompt, tool suite, and model) or running inside an isolated git worktree. When launching multiple subagents in parallel, set background=true on each call and then collect results with task_control(action='wait').".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -1193,12 +1219,19 @@ impl ToolHandler for SpawnAgentTool {
             .get("background")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let max_steps = args.get("max_steps").and_then(|v| v.as_u64()).unwrap_or(24) as usize;
+        let max_steps = args
+            .get("max_steps")
+            .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0)
+            .unwrap_or(24) as usize;
         let worktree = args
             .get("worktree")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64());
+        let timeout_secs = args
+            .get("timeout_secs")
+            .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0);
         match self.mgr.spawn_with_full_options(
             ctx,
             role,
@@ -1396,7 +1429,10 @@ impl ToolHandler for DelegateExpertTool {
             .get("worktree")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64());
+        let timeout_secs = args
+            .get("timeout_secs")
+            .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0);
         match self.mgr.spawn_with_full_options(
             ctx,
             expert.name.clone(),

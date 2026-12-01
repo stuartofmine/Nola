@@ -135,15 +135,21 @@ fn expert_mentions_host_context_attachments_and_lan_error_formatting_work() {
     let mut blocks = Vec::new();
     append_expert_and_host_context_blocks(&store, "@雷军 你能做什么", Some(&ov), &mut blocks);
     assert!(
-        blocks.iter().any(|b| b.id == "saved_experts_directory" && b.text.contains("雷军")),
+        blocks
+            .iter()
+            .any(|b| b.id == "saved_experts_directory" && b.text.contains("雷军")),
         "saved_experts_directory block should list 雷军"
     );
     assert!(
-        blocks.iter().any(|b| b.id == "active_expert_mentions" && b.text.contains("雷军") && b.text.contains("小米创始人")),
+        blocks.iter().any(|b| b.id == "active_expert_mentions"
+            && b.text.contains("雷军")
+            && b.text.contains("小米创始人")),
         "active_expert_mentions block should inject matched @雷军 persona"
     );
     assert!(
-        blocks.iter().any(|b| b.id == "host_context_components" && b.text.contains("Product Review")),
+        blocks
+            .iter()
+            .any(|b| b.id == "host_context_components" && b.text.contains("Product Review")),
         "host_context_components block should include Calendar context"
     );
     assert!(
@@ -160,7 +166,10 @@ fn expert_mentions_host_context_attachments_and_lan_error_formatting_work() {
         "llm error: http error: error trying to connect: tcp connect error: No route to host (os error 65)",
         "http://192.168.31.18:8081/v1",
     );
-    assert!(friendly.contains("本地网络"), "expected friendly Local Network guidance: {friendly}");
+    assert!(
+        friendly.contains("本地网络"),
+        "expected friendly Local Network guidance: {friendly}"
+    );
 }
 
 #[test]
@@ -233,7 +242,9 @@ fn host_stdin_parsers_handle_v2_and_macos_legacy_shapes() {
         Some("high".to_string())
     );
     assert_eq!(
-        extract_reasoning_effort_from_req(&json!({ "reasoning_selection": { "kind": "effort", "value": "low" } })),
+        extract_reasoning_effort_from_req(
+            &json!({ "reasoning_selection": { "kind": "effort", "value": "low" } })
+        ),
         Some("low".to_string())
     );
 }
@@ -243,7 +254,11 @@ fn desktop_manage_supports_macos_runtime_profile_action_order_and_shorthand() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_in_memory().unwrap();
     bind_store_vault_path(&store, &dir.path().join("vault.json")).unwrap();
-    let suite = Arc::new(ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None));
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
 
     let plugin_src = dir.path().join("demo-plugin");
     fs::create_dir_all(&plugin_src).unwrap();
@@ -358,10 +373,18 @@ fn desktop_manage_supports_macos_runtime_profile_action_order_and_shorthand() {
 #[test]
 fn goal_lifecycle_and_sessions_and_wiki_subcommands_work() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("lib.rs"), "pub fn greet() -> &'static str { \"hi\" }\n").unwrap();
+    fs::write(
+        dir.path().join("lib.rs"),
+        "pub fn greet() -> &'static str { \"hi\" }\n",
+    )
+    .unwrap();
     let store = Store::open_in_memory().unwrap();
     bind_store_vault_path(&store, &dir.path().join("vault.json")).unwrap();
-    let suite = Arc::new(ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None));
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
     let opts = CliOptions::default();
 
     // Goal create -> status -> pause -> cancel
@@ -474,7 +497,10 @@ fn goal_lifecycle_and_sessions_and_wiki_subcommands_work() {
         .expect("flag-created memory must persist");
     assert_eq!(created_mem.title, "CLI Fact");
     assert_eq!(created_mem.namespace, "project:fact");
-    assert_eq!(created_mem.tags, vec!["cli".to_string(), "audit".to_string()]);
+    assert_eq!(
+        created_mem.tags,
+        vec!["cli".to_string(), "audit".to_string()]
+    );
 
     handle_memory_cmd(
         &store,
@@ -921,9 +947,12 @@ impl MockSseServer {
                 let (mut stream, _) = listener.accept().unwrap();
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
                 let raw_body = read_http_request_body(&mut stream);
-                assert!(!raw_body.is_empty(), "received {idx} of {expected_requests} model requests");
-                let parsed: Value =
-                    serde_json::from_slice(&raw_body).unwrap_or_else(|_| json!({"raw": String::from_utf8_lossy(&raw_body)}));
+                assert!(
+                    !raw_body.is_empty(),
+                    "received {idx} of {expected_requests} model requests"
+                );
+                let parsed: Value = serde_json::from_slice(&raw_body)
+                    .unwrap_or_else(|_| json!({"raw": String::from_utf8_lossy(&raw_body)}));
                 rec_clone.lock().unwrap().push(parsed.clone());
 
                 let (status, content_type, chunks) = handler(idx, &parsed);
@@ -1052,7 +1081,11 @@ fn real_scenario_canonical_mac_host_e2e_streaming_sse_journal_and_attachments() 
     let ws = dir.path().join("workspace");
     fs::create_dir_all(&ws).unwrap();
     let doc_path = ws.join("design_doc.md");
-    fs::write(&doc_path, "# Nola v2\nArchitecture v2 uses SQLite WAL + FTS5.\n").unwrap();
+    fs::write(
+        &doc_path,
+        "# Nola v2\nArchitecture v2 uses SQLite WAL + FTS5.\n",
+    )
+    .unwrap();
 
     let db_path = dir.path().join("nola-e2e.db");
     let store = Store::open(&db_path).unwrap();
@@ -1167,10 +1200,7 @@ fn real_scenario_canonical_mac_host_e2e_streaming_sse_journal_and_attachments() 
         !sys_text.contains("[Attached files]") && !sys_text.contains(&doc_path_str),
         "per-turn attachment path must NOT leak into system prompt"
     );
-    let user_msg_text = msgs0
-        .iter()
-        .find(|m| m["role"] == "user")
-        .unwrap()["content"]
+    let user_msg_text = msgs0.iter().find(|m| m["role"] == "user").unwrap()["content"]
         .as_str()
         .unwrap();
     assert!(user_msg_text.contains("Summarize the attached design doc"));
@@ -1432,12 +1462,7 @@ fn real_scenario_expert_mentions_selected_experts_list_and_delegate_expert_e2e()
         ..Default::default()
     };
     let mut blocks = Vec::new();
-    append_expert_and_host_context_blocks(
-        &store,
-        "@雷军 请给出建议",
-        Some(&ov_check),
-        &mut blocks,
-    );
+    append_expert_and_host_context_blocks(&store, "@雷军 请给出建议", Some(&ov_check), &mut blocks);
     let dir_block = blocks
         .iter()
         .find(|b| b.id == "saved_experts_directory")
@@ -1449,7 +1474,9 @@ fn real_scenario_expert_mentions_selected_experts_list_and_delegate_expert_e2e()
         .find(|b| b.id == "active_expert_mentions")
         .expect("active_expert_mentions expected");
     assert!(active_block.text.contains("雷军") && active_block.text.contains("RustReviewer"));
-    assert!(active_block.text.contains("Check lifetimes and unsafe blocks."));
+    assert!(active_block
+        .text
+        .contains("Check lifetimes and unsafe blocks."));
 
     // 2. Full E2E run over local HTTP SSE: parent calls list_experts -> delegate_expert -> child answers -> parent summarizes
     let server = MockSseServer::spawn(4, |idx, req| {
@@ -1539,7 +1566,11 @@ fn real_scenario_expert_mentions_selected_experts_list_and_delegate_expert_e2e()
     assert_eq!(rc, 0);
 
     let bodies = server.join_and_take_bodies();
-    assert_eq!(bodies.len(), 4, "expected 3 parent calls + 1 child delegate_expert call");
+    assert_eq!(
+        bodies.len(),
+        4,
+        "expected 3 parent calls + 1 child delegate_expert call"
+    );
     // Parent call #0 system prompt has both experts injected
     let sys0 = bodies[0]["messages"][0]["content"].as_str().unwrap();
     assert!(sys0.contains("雷军") && sys0.contains("RustReviewer"));
@@ -1842,7 +1873,9 @@ fn real_scenario_canonical_mac_host_upstream_http_error_commits_failed_seal_and_
         nola_store::EventPage::Events(e) => e,
         other => panic!("unexpected event page: {other:?}"),
     };
-    assert!(evts.iter().any(|e| e.kind == "run_error" && e.payload["status"] == "failed"));
+    assert!(evts
+        .iter()
+        .any(|e| e.kind == "run_error" && e.payload["status"] == "failed"));
 
     let seal = crate::daemon::dispatch_command(
         &store,
@@ -1867,11 +1900,11 @@ fn real_scenario_canonical_mac_host_chronological_text_vision_artifacts_and_host
 
     // Create a valid 1x1 PNG in workspace so bash/read_file can inspect it
     let tiny_png: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
-        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
-        0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
-        0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
-        0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
     fs::write(ws.join("seed.png"), tiny_png).unwrap();
 
@@ -1881,24 +1914,40 @@ fn real_scenario_canonical_mac_host_chronological_text_vision_artifacts_and_host
         let sse = |v: Value| format!("data: {v}\n\n");
         if idx == 0 {
             let events = vec![
-                sse(json!({"id":"c1","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"First I will create paper-figure.png and inspect it visually."},"finish_reason":null}]})),
-                sse(json!({"id":"c1","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{"content":"Starting figure generation now."},"finish_reason":null}]})),
-                sse(json!({"id":"c1","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"tc_fig","type":"function","function":{"name":"bash","arguments":"{\"command\":\"cp seed.png paper-figure.png\"}"}}]},"finish_reason":null}]})),
-                sse(json!({"id":"c1","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":40,"total_tokens":140}})),
+                sse(
+                    json!({"id":"c1","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"First I will create paper-figure.png and inspect it visually."},"finish_reason":null}]}),
+                ),
+                sse(
+                    json!({"id":"c1","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{"content":"Starting figure generation now."},"finish_reason":null}]}),
+                ),
+                sse(
+                    json!({"id":"c1","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"tc_fig","type":"function","function":{"name":"bash","arguments":"{\"command\":\"cp seed.png paper-figure.png\"}"}}]},"finish_reason":null}]}),
+                ),
+                sse(
+                    json!({"id":"c1","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":40,"total_tokens":140}}),
+                ),
                 "data: [DONE]\n\n".into(),
             ];
             (200, "text/event-stream", events)
         } else if idx == 1 {
             let events = vec![
-                sse(json!({"id":"c2","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"tc_read","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"paper-figure.png\"}"}}]},"finish_reason":null}]})),
-                sse(json!({"id":"c2","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":150,"completion_tokens":20,"total_tokens":170}})),
+                sse(
+                    json!({"id":"c2","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"tc_read","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"paper-figure.png\"}"}}]},"finish_reason":null}]}),
+                ),
+                sse(
+                    json!({"id":"c2","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":150,"completion_tokens":20,"total_tokens":170}}),
+                ),
                 "data: [DONE]\n\n".into(),
             ];
             (200, "text/event-stream", events)
         } else {
             let events = vec![
-                sse(json!({"id":"c3","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{"role":"assistant","content":"Figure paper-figure.png is ready and verified!"},"finish_reason":null}]})),
-                sse(json!({"id":"c3","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":200,"completion_tokens":18,"total_tokens":218}})),
+                sse(
+                    json!({"id":"c3","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{"role":"assistant","content":"Figure paper-figure.png is ready and verified!"},"finish_reason":null}]}),
+                ),
+                sse(
+                    json!({"id":"c3","object":"chat.completion.chunk","model":"qwen-vl","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":200,"completion_tokens":18,"total_tokens":218}}),
+                ),
                 "data: [DONE]\n\n".into(),
             ];
             (200, "text/event-stream", events)
@@ -1947,7 +1996,10 @@ fn real_scenario_canonical_mac_host_chronological_text_vision_artifacts_and_host
         .find(|e| e.kind == "turn_completed")
         .expect("turn_completed event missing");
     assert!(
-        done_evt.payload["usage"]["reasoning_tokens"].as_u64().unwrap_or(0) > 0,
+        done_evt.payload["usage"]["reasoning_tokens"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
         "reasoning_tokens should be estimated when reasoning content is present: {:?}",
         done_evt.payload["usage"]
     );
@@ -1998,12 +2050,26 @@ fn real_scenario_canonical_mac_host_chronological_text_vision_artifacts_and_host
         2,
         "pre-tool text and post-tool answer must be separate chronological text parts, got: {text_parts:?}"
     );
-    let first_text_pos: u64 = text_parts[0]["order_key"]["position"].as_str().unwrap().parse().unwrap();
-    let final_text_pos: u64 = text_parts[1]["order_key"]["position"].as_str().unwrap().parse().unwrap();
+    let first_text_pos: u64 = text_parts[0]["order_key"]["position"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let final_text_pos: u64 = text_parts[1]["order_key"]["position"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let max_tool_pos: u64 = parts
         .iter()
         .filter(|p| p["metadata"]["kind"] == "tool")
-        .map(|p| p["order_key"]["position"].as_str().unwrap().parse::<u64>().unwrap())
+        .map(|p| {
+            p["order_key"]["position"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        })
         .max()
         .unwrap();
     assert!(
@@ -2014,19 +2080,27 @@ fn real_scenario_canonical_mac_host_chronological_text_vision_artifacts_and_host
     // 4. Bash tool creating paper-figure.png must carry real tool_artifacts + affected_resources + human title!
     let bash_tool = parts
         .iter()
-        .find(|p| p["metadata"]["kind"] == "tool" && p["metadata"]["data"]["capability_id"] == "bash")
+        .find(|p| {
+            p["metadata"]["kind"] == "tool" && p["metadata"]["data"]["capability_id"] == "bash"
+        })
         .expect("bash tool part missing");
     assert_ne!(
-        bash_tool["metadata"]["data"]["title"]["value"],
-        "bash",
+        bash_tool["metadata"]["data"]["title"]["value"], "bash",
         "tool title should be human-readable, not raw capability id"
     );
     assert!(
-        bash_tool["bodies"].as_array().unwrap().iter().any(|b| b["field"] == "tool_artifacts"),
+        bash_tool["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["field"] == "tool_artifacts"),
         "bash tool that created paper-figure.png must emit tool_artifacts body"
     );
     assert!(
-        !bash_tool["metadata"]["data"]["affected_resources"]["value"].as_array().unwrap().is_empty(),
+        !bash_tool["metadata"]["data"]["affected_resources"]["value"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
         "bash tool that created paper-figure.png must populate affected_resources"
     );
 
@@ -2035,8 +2109,14 @@ fn real_scenario_canonical_mac_host_chronological_text_vision_artifacts_and_host
         .iter()
         .find(|p| p["metadata"]["kind"] == "attachment")
         .expect("deliverable paper-figure.png must emit canonical attachment part");
-    assert_eq!(attachment["metadata"]["data"]["name"]["value"], "paper-figure.png");
-    assert_eq!(attachment["metadata"]["data"]["mime_type"]["value"], "image/png");
+    assert_eq!(
+        attachment["metadata"]["data"]["name"]["value"],
+        "paper-figure.png"
+    );
+    assert_eq!(
+        attachment["metadata"]["data"]["mime_type"]["value"],
+        "image/png"
+    );
 
     // 6. exact_run_invocation.host_invocation must be populated!
     let exact_inv: Value = store
@@ -2047,8 +2127,63 @@ fn real_scenario_canonical_mac_host_chronological_text_vision_artifacts_and_host
         exact_inv["host_invocation"]["primary"]["model_id"],
         "qwen-vl"
     );
-    assert_eq!(
-        exact_inv["host_invocation"]["permission_mode"],
-        "allow_all"
-    );
+    assert_eq!(exact_inv["host_invocation"]["permission_mode"], "allow_all");
+}
+
+#[test]
+fn p1_12_host_permission_decision_parses_session_scope_variants() {
+    // 1. Explicit scope: "session"
+    let d1 = parse_permission_decision(&json!({
+        "type": "permission_response",
+        "request_id": "req-1",
+        "allow": true,
+        "scope": "session"
+    }))
+    .unwrap();
+    assert!(d1.allow);
+    assert!(d1.allow_in_session);
+
+    // 2. decision: "allow_session"
+    let d2 = parse_permission_decision(&json!({
+        "type": "permission_response",
+        "decision": "allow_session"
+    }))
+    .unwrap();
+    assert!(d2.allow);
+    assert!(d2.allow_in_session);
+
+    // 3. resolution.scope: "conversation"
+    let d3 = parse_permission_decision(&json!({
+        "resolution": { "allow": true, "scope": "conversation" }
+    }))
+    .unwrap();
+    assert!(d3.allow);
+    assert!(d3.allow_in_session);
+
+    // 4. remember: true
+    let d4 = parse_permission_decision(&json!({
+        "allow": true,
+        "remember": true
+    }))
+    .unwrap();
+    assert!(d4.allow);
+    assert!(d4.allow_in_session);
+
+    // 5. scope: "once" must NOT grant session-wide approval
+    let d5 = parse_permission_decision(&json!({
+        "allow": true,
+        "scope": "once"
+    }))
+    .unwrap();
+    assert!(d5.allow);
+    assert!(!d5.allow_in_session);
+
+    // 6. Denied response with scope: "session" must NEVER grant session approval
+    let d6 = parse_permission_decision(&json!({
+        "allow": false,
+        "scope": "session"
+    }))
+    .unwrap();
+    assert!(!d6.allow);
+    assert!(!d6.allow_in_session);
 }

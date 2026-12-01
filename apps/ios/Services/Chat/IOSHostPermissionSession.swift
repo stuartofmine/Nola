@@ -27,6 +27,8 @@ final class IOSHostPermissionSession {
 
     private var request: HostAgentPermissionRequest?
     private var conversationID: UUID?
+    private var activeRequest: HostAgentPermissionRequest?
+    private var activeConversationID: UUID?
     private var submissionError: String?
     private var isActiveSubmitting = false
     private var continuation: CheckedContinuation<HostAgentPermissionDecision, Error>?
@@ -37,14 +39,14 @@ final class IOSHostPermissionSession {
     func resolve(requestID: String, decision: HostAgentPermissionDecision) {
         guard let request, request.id == requestID, let continuation else { return }
         if case .provideInstruction(let instruction) = decision {
-            guard request.deviceBridge != true,
+            guard request.allowsIntervention,
                   HostAgentPermissionDecision.validatedInstruction(
                     instruction,
                     requestID: request.id,
                     existing: request.permissionInstructions ?? []
                   ) != nil else { return }
         } else if case .returnToComposer = decision {
-            guard request.deviceBridge != true else { return }
+            guard request.allowsIntervention else { return }
         }
         self.continuation = nil
         self.isActiveSubmitting = true
@@ -83,7 +85,7 @@ final class IOSHostPermissionSession {
         guard isCurrent() else { return Task {} }
         // A renewed challenge can retain the logical request ID while changing
         // its nonce, expiry or review content. Only an exact replay is inert.
-        if self.request == request, self.conversationID == conversationID,
+        if let active = self.activeRequest, active == request, self.activeConversationID == conversationID,
            let interactionTask { return interactionTask }
         if pendingQueue.contains(where: { $0.request == request && $0.conversationID == conversationID }) {
             return Task {}
@@ -101,10 +103,10 @@ final class IOSHostPermissionSession {
             return Task {}
         }
         // Queue concurrent distinct requests (e.g. multiple subagents) in FIFO order
-        // when the active card is still waiting for the user's decision.
-        // If the active request has the same ID (renewed nonce) or is already submitting
-        // (e.g. successor arrived while an earlier HTTP reply is in flight), replace active.
-        if let active = self.request, active.id != request.id, !isActiveSubmitting {
+        // whenever another request is active, including while its approval HTTP call
+        // is in flight. The next queued request promotes only after the active
+        // interaction settles.
+        if let active = self.activeRequest, active.id != request.id {
             pendingQueue.append(QueuedInteraction(
                 request: request,
                 conversationID: conversationID,
@@ -113,7 +115,9 @@ final class IOSHostPermissionSession {
                 onSubmitted: onSubmitted,
                 onSubmissionFailure: onSubmissionFailure
             ))
-            publish(request: active, conversationID: self.conversationID, error: submissionError, isSubmitting: false)
+            if let published = self.request {
+                publish(request: published, conversationID: self.conversationID, error: submissionError, isSubmitting: isActiveSubmitting)
+            }
             return Task {}
         }
         return activate(
@@ -137,6 +141,8 @@ final class IOSHostPermissionSession {
         cancelActiveOnly()
         let token = UUID()
         interactionToken = token
+        activeRequest = request
+        activeConversationID = conversationID
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -164,7 +170,7 @@ final class IOSHostPermissionSession {
         if let requestID {
             let removedQueued = pendingQueue.contains { $0.request.id == requestID }
             pendingQueue.removeAll { $0.request.id == requestID }
-            if request?.id != requestID {
+            if activeRequest?.id != requestID && request?.id != requestID {
                 if removedQueued, let active = request {
                     publish(request: active, conversationID: conversationID, error: submissionError, isSubmitting: isActiveSubmitting)
                 }
@@ -179,13 +185,16 @@ final class IOSHostPermissionSession {
     }
 
     private func cancelActiveOnly() {
+        let activeID = activeRequest?.id ?? request?.id
         interactionToken = nil
         interactionTask?.cancel()
         interactionTask = nil
+        activeRequest = nil
+        activeConversationID = nil
         isActiveSubmitting = false
         continuation?.resume(throwing: CancellationError())
         continuation = nil
-        clear(requestID: request?.id)
+        clear(requestID: activeID)
     }
 
     func submit(
@@ -244,7 +253,12 @@ final class IOSHostPermissionSession {
     }
 
     func clear(requestID: String?) {
-        guard let requestID, request?.id == requestID else { return }
+        guard let requestID else { return }
+        if activeRequest?.id == requestID {
+            activeRequest = nil
+            activeConversationID = nil
+        }
+        guard request?.id == requestID else { return }
         isActiveSubmitting = false
         publish(request: nil, conversationID: nil, error: nil)
     }
@@ -253,12 +267,14 @@ final class IOSHostPermissionSession {
         guard interactionToken == token else { return }
         interactionTask = nil
         interactionToken = nil
+        activeRequest = nil
+        activeConversationID = nil
         isActiveSubmitting = false
         promoteNextQueuedIfNeeded()
     }
 
     private func promoteNextQueuedIfNeeded() {
-        guard request == nil else { return }
+        guard request == nil, activeRequest == nil else { return }
         while !pendingQueue.isEmpty {
             let next = pendingQueue.removeFirst()
             guard next.isCurrent() else { continue }

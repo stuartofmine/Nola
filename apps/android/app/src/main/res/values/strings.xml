@@ -547,8 +547,8 @@
     <string name="scheduled_task_instruction">Task instructions</string>
     <string name="scheduled_result_needs_attention">Needs attention</string>
     <string name="scheduled_result_cancelled">Cancelled</string>
-    <string name="scheduled_task_instruction_help">Required. Describe what Nola should do with this source.</string>
-    <string name="scheduled_url">URL</string>
+    <string name="scheduled_task_instruction_help">Describe what Nola should do when the task runs.</string>
+    <string name="scheduled_url">URL (optional)</string>
     <string name="scheduled_last_run_format">Last run · %1$s</string>
     <string name="scheduled_action_default">Scheduled action</string>
     <string name="scheduled_once">Once</string>
@@ -1469,7 +1469,7 @@
     <string name="canonical_raw_details">Raw details</string>
     <string name="chat_role_system">System</string>
     <string name="activity_technical_details">Technical details</string>
-    <string name="scheduled_required_fields_hint">Fill in the name, instruction, URL, and a valid schedule time to save.</string>
+    <string name="scheduled_required_fields_hint">Fill in the name, instructions, and a valid schedule time to save.</string>
     <string name="knowledge_search_hint">Search knowledge</string>
     <string name="knowledge_search_empty">No matching knowledge found</string>
     <string name="expert_empty_title">No experts yet</string>
@@ -1510,4 +1510,27 @@
     <string name="chat_v2_edit_resend_failed">Could not truncate and resend message</string>
     <string name="chat_missing_host_history">This conversation is unavailable on the paired host. Open the original conversation on the host, or start a new chat here.</string>
     <string name="chat_edit_source_changed">The conversation changed. Reopen it before editing this message.</string>
+    <string name="inspector_focus_subagent">Current focus · Subagent</string>
+    <string name="inspector_focus_plan_step">Current focus · Plan step</string>
+    <string name="inspector_focus_goal">Current focus · Session goal</string>
+    <string name="inspector_focus_main_session">Current focus · Main session</string>
+    <string name="inspector_delegation_title">Main session &amp; delegations</string>
+    <string name="inspector_delegation_running_total">%1$d running · %2$d total</string>
+    <string name="inspector_delegation_total">%1$d total</string>
+    <string name="inspector_main_session_nola">Main session · Nola</string>
+    <string name="inspector_status_coordinating">Coordinating</string>
+    <string name="inspector_status_ready">Ready</string>
+    <string name="inspector_delegated_from_main">Delegated from main session</string>
+    <string name="expert_subagent_callable_title">Callable as subagent</string>
+    <string name="models_device_fit_best">Best fit</string>
+    <string name="models_device_fit_light">Fast &amp; light</string>
+    <string name="models_device_fit_large">Large</string>
+    <string name="markdown_code_block_default_label">Code</string>
+    <string name="chat_access_title">Conversation access</string>
+    <string name="chat_access_host">The paired host manages its tools and private data.</string>
+    <string name="chat_access_prerequisites">Web search requires a model with tool calling enabled. Turn on Agent Mode for private device tools.</string>
+    <string name="chat_access_failure">Could not load or save access settings.</string>
+    <string name="chat_access_tools">Tools the model can use</string>
+    <string name="chat_access_sources">Data to include in this conversation</string>
+    <string name="chat_access_source_restricted">Enable the related tool above to use this source.</string>
 </resources>

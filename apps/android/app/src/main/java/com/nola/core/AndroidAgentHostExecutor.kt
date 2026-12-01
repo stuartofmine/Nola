@@ -16,6 +16,7 @@ import android.system.Os
 import androidx.core.content.ContextCompat
 import com.nola.data.local.datastore.MemoryProfileDataStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
@@ -649,30 +650,38 @@ class AndroidAgentHostExecutor(
             val maxResults = (request.arguments.longValue("max_results")?.toInt() ?: 6).coerceIn(1, 10)
             val encoded = URLEncoder.encode(query, Charsets.UTF_8.name())
             var provider = "duckduckgo_html"
-            var hits: List<AndroidMobileWebGuard.SearchHit> = emptyList()
-
-            runCatching {
-                val (status, _, body) = fetchPublicUrlBytes(
-                    rawUrl = "https://html.duckduckgo.com/html/?q=$encoded",
-                    accept = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-                    timeoutMs = 12_000,
+            val hits = try {
+                val (status, _, bytes) = fetchPublicUrlBytes(
+                    "https://html.duckduckgo.com/html/?q=$encoded", "text/html", 12_000,
                 )
-                if (status in 200..399) {
-                    hits = AndroidMobileWebGuard.parseDuckDuckGoHtml(body.decodeToString(), maxResults)
-                }
-            }
-
-            if (hits.isEmpty()) {
-                provider = "bing_rss"
-                runCatching {
-                    val (status, _, body) = fetchPublicUrlBytes(
-                        rawUrl = "https://www.bing.com/search?format=rss&q=$encoded",
-                        accept = "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.1",
-                        timeoutMs = 12_000,
-                    )
-                    if (status in 200..399) {
-                        hits = AndroidMobileWebGuard.parseBingRss(body.decodeToString(), maxResults)
+                check(status == 200) { "DuckDuckGo HTTP $status" }
+                val html = bytes.decodeToString()
+                AndroidMobileWebGuard.parseDuckDuckGoHtml(html, maxResults).also {
+                    check(it.isNotEmpty() || html.contains("class=\"no-results", ignoreCase = true)) {
+                        "DuckDuckGo returned an unrecognized result page"
                     }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (first: Exception) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                provider = "bing_rss"
+                try {
+                    val (status, _, bytes) = fetchPublicUrlBytes(
+                        "https://www.bing.com/search?format=rss&q=$encoded", "application/rss+xml, application/xml, text/xml", 12_000,
+                    )
+                    check(status == 200) { "Bing HTTP $status" }
+                    val xml = bytes.decodeToString()
+                    check(xml.contains("<rss", true) && xml.contains("</channel>", true)) {
+                        "Bing returned an unrecognized result page"
+                    }
+                    AndroidMobileWebGuard.parseBingRss(xml, maxResults).also {
+                        check(it.isNotEmpty() || !xml.contains("<item", true)) { "Bing results could not be read" }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (last: Exception) {
+                    error("Web search unavailable. DuckDuckGo: ${first.message}. Bing: ${last.message}")
                 }
             }
 
@@ -835,7 +844,7 @@ internal object AndroidMobileWebGuard {
     private val whitespaceRegex = Regex("[ \\t\\r\\u000C\\u000B]+")
     private val multiNewlineRegex = Regex("\\n{3,}")
     private val ddgAnchorRegex = Regex(
-        "<a\\b[^>]*class=\"[^\"]*result__a[^\"]*\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>",
+        """<a\b(?=[^>]*\bclass=["'][^"']*\bresult__a\b[^"']*["'])(?=[^>]*\bhref=["']([^"']+)["'])[^>]*>(.*?)</a>""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
     private val ddgSnippetRegex = Regex(

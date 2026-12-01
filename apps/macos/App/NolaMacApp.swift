@@ -8,6 +8,27 @@ import AppKit
 import Darwin
 import ServiceManagement
 
+enum MacHostURLDraftEdit {
+    static func apply(
+        newURL: String,
+        hostURL: inout String,
+        hostToken: inout String,
+        hostExpectedID: inout String,
+        importedHostOrigin: inout URL?
+    ) -> Bool {
+        guard newURL != hostURL else { return false }
+        if let origin = importedHostOrigin,
+           AppleHostConnectionSetup.endpoint(newURL).map({ AppleHostConnectionSetup.sameOrigin($0, origin) }) != true {
+            // A setup link authorizes this token for its original host only.
+            hostToken = ""
+            importedHostOrigin = nil
+            hostExpectedID = ""
+        }
+        hostURL = newURL
+        return true
+    }
+}
+
 private func macSettingsText(_ key: String, _ fallback: String) -> String {
     let keyed = Bundle.main.localizedString(forKey: key, value: nil, table: nil)
     guard keyed == key else { return keyed }
@@ -577,6 +598,7 @@ struct MacCommandActions {
     let toggleInspector: () -> Void
     let stop: () -> Void
     let openConversationWindow: () -> Void
+    let findInConversation: () -> Void
 }
 
 private enum MacWindowMetrics {
@@ -637,6 +659,12 @@ private struct NolaMacCommands: Commands {
                 actions?.focusComposer()
             }
             .keyboardShortcut("l", modifiers: .command)
+            .disabled(actions == nil)
+
+            Button("Search Conversation") {
+                actions?.findInConversation()
+            }
+            .keyboardShortcut("f", modifiers: .command)
             .disabled(actions == nil)
 
             Divider()
@@ -1283,21 +1311,21 @@ struct MacSettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Toggle(
                 macSettingsText("mac.settings.server.toggle", "Share this Mac as a Nola Server"),
-                isOn: $managedServerEnabled
+                isOn: Binding(get: { managedServerEnabled }, set: { enabled in
+                    managedServerEnabled = enabled
+                    if enabled {
+                        Task {
+                            guard managedServerEnabled else { return }
+                            await managedServer.start()
+                        }
+                    } else {
+                        managedServer.stop()
+                    }
+                })
             )
             .font(.callout.weight(.semibold))
             .toggleStyle(.macSwitch)
             .accessibilityIdentifier("mac.server.sharing")
-            .onChange(of: managedServerEnabled) { _, enabled in
-                if enabled {
-                    Task {
-                        guard managedServerEnabled else { return }
-                        await managedServer.start()
-                    }
-                } else {
-                    managedServer.stop()
-                }
-            }
 
             HStack(alignment: .top, spacing: 12) {
                 ZStack {
@@ -1427,7 +1455,7 @@ struct MacSettingsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Toggle(
-                        macSettingsText("mac.settings.server.tailcat.title", "Tailcat 远程隧道"),
+                        macSettingsText("mac.settings.server.tailcat.title", "Tailcat Remote Tunnel"),
                         isOn: $managedServerTailcatEnabled
                     )
                     .font(.callout)
@@ -1451,7 +1479,7 @@ struct MacSettingsView: View {
                         .foregroundStyle(.red)
                 } else if case .ready(let info) = managedServer.state, info.tailcatIngressActive {
                     Label(
-                        macSettingsText("mac.settings.server.tailcat.status_active", "Tailcat 远程隧道已启用。"),
+                        macSettingsText("mac.settings.server.tailcat.status_active", "Tailcat remote tunnel is active."),
                         systemImage: "checkmark.circle"
                     )
                     .font(.caption)
@@ -1460,7 +1488,7 @@ struct MacSettingsView: View {
                             managedServerTailcatHelperPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(macSettingsText(
                         "mac.settings.server.tailcat.bundled_note",
-                        "使用应用内置的 nola-tailcat 助手，开启后即可接受远程客户端的加密隧道连接，无需手动配置。停止服务后可切换。"
+                        "Uses the built-in nola-tailcat helper to accept encrypted remote tunnel connections without manual setup. Stop the server to change."
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1468,14 +1496,14 @@ struct MacSettingsView: View {
                 } else {
                     Text(macSettingsText(
                         "mac.settings.server.tailcat.note",
-                        "可选。开启后通过已校验的 Tailcat 助手接受远程客户端的加密隧道连接。停止服务后可修改设置。"
+                        "Optional. Accepts encrypted remote tunnel connections via a verified Tailcat helper. Stop the server to edit settings."
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
 
-                DisclosureGroup(macSettingsText("mac.settings.server.tailcat.advanced", "高级：自定义 Tailcat 助手")) {
+                DisclosureGroup(macSettingsText("mac.settings.server.tailcat.advanced", "Advanced: Custom Tailcat Helper")) {
                     VStack(alignment: .leading, spacing: 10) {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(macSettingsText("mac.settings.server.tailcat.helper_path", "Helper executable path"))
@@ -1520,7 +1548,7 @@ struct MacSettingsView: View {
                                 .controlSize(.small)
                                 .disabled(!managedServerPermissionModeIsEditable || managedServerTailcatHelperPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 if !managedServerTailcatHelperPath.isEmpty || !managedServerTailcatHelperSHA256.isEmpty {
-                                    Button(macSettingsText("mac.settings.server.tailcat.clear", "恢复内置")) {
+                                    Button(macSettingsText("mac.settings.server.tailcat.clear", "Use Built-in")) {
                                         managedServerTailcatHelperPath = ""
                                         managedServerTailcatHelperSHA256 = ""
                                         managedServerTailcatError = nil
@@ -1558,13 +1586,19 @@ struct MacSettingsView: View {
     private func computeTailcatHelperSHA256() {
         let path = managedServerTailcatHelperPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.isEmpty else { return }
-        do {
-            managedServerTailcatHelperSHA256 = try MacManagedTailcatConfiguration.computeSHA256(
-                forFileAt: URL(fileURLWithPath: path)
-            )
-            managedServerTailcatError = nil
-        } catch {
-            managedServerTailcatError = error.localizedDescription
+        // Hash off the main actor: helper binaries are large and hashing blocks the UI.
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<String, Error> in
+                Result { try MacManagedTailcatConfiguration.computeSHA256(forFileAt: URL(fileURLWithPath: path)) }
+            }.value
+            guard managedServerTailcatHelperPath.trimmingCharacters(in: .whitespacesAndNewlines) == path else { return }
+            switch result {
+            case .success(let digest):
+                managedServerTailcatHelperSHA256 = digest
+                managedServerTailcatError = nil
+            case .failure(let error):
+                managedServerTailcatError = error.localizedDescription
+            }
         }
     }
 
@@ -1768,6 +1802,7 @@ struct MacSettingsView: View {
             hostToken = ""
             savedHostURL = url
             hasSavedHostToken = true
+            importedHostOrigin = nil
             hostExpectedID = report.hostID
             withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.reveal) {
                 hostConnectionState = .connected(report)
@@ -2068,11 +2103,13 @@ struct MacSettingsView: View {
                     Text(macSettingsText("mac.settings.host.url", "Nola Server URL"))
                         .font(.callout.weight(.semibold))
                     TextField(macSettingsText("mac.settings.host.url", "Nola Server URL"), text: Binding(get: { hostURL }, set: { value in
-                        guard value != hostURL else { return }
-                        hostToken = ""
-                        hostExpectedID = ""
-                        importedHostOrigin = nil
-                        hostURL = value
+                        guard MacHostURLDraftEdit.apply(
+                            newURL: value,
+                            hostURL: &hostURL,
+                            hostToken: &hostToken,
+                            hostExpectedID: &hostExpectedID,
+                            importedHostOrigin: &importedHostOrigin
+                        ) else { return }
                         markHostConfigurationEdited()
                     }), prompt: Text("https://studio-mac.local:5001"))
                         .labelsHidden()
@@ -2089,6 +2126,7 @@ struct MacSettingsView: View {
                     Text(macSettingsText("mac.settings.host.token", "Access token"))
                         .font(.callout.weight(.semibold))
                     SecureField(macSettingsText("mac.settings.host.token", "Access token"), text: Binding(get: { hostToken }, set: { value in
+                            if value != hostToken { importedHostOrigin = nil; hostExpectedID = "" }
                             hostToken = value
                             markHostConfigurationEdited()
                         }),
@@ -2496,10 +2534,10 @@ struct MacSettingsDefaultChatModelSummary: View {
         .onReceive(NotificationCenter.default.publisher(for: .macDefaultChatModelDidChange)) { notification in
             guard let databaseURL = notification.object as? URL,
                   databaseURL == preference.store.application.databaseURL else { return }
-            preference.reload()
+            preference.scheduleReload()
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
-            preference.reload()
+            preference.scheduleReload()
         }
     }
 }

@@ -6,7 +6,7 @@ const environment = require('../../../apps/web/playwright_runtime/test_environme
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), net = require('node:net');
 const assert = require('node:assert/strict');
 const base = process.env.PROTOTYPE_URL || 'http://127.0.0.1:8071';
-const output = environment.artifactPath('ios-ui-protocol/prototype');
+const output = process.env.PROTOTYPE_OUT || environment.artifactPath('ios-ui-protocol/prototype');
 (async () => {
     fs.mkdirSync(output, {recursive: true});
     const socket = net.createServer(); await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
@@ -23,7 +23,7 @@ const output = environment.artifactPath('ios-ui-protocol/prototype');
         executor = await BrowserUseExecutor.attach(`http://127.0.0.1:${port}`, context);
         async function act(locator, operation = 'click', args = {}) {
             const element = await locator.elementHandle(); assert.ok(element);
-            try { await executor.perform(page, operation, args, element); } finally { await element.dispose(); }
+            try { await executor.perform(page, operation, args, element); } catch (error) { throw new Error(`${operation} ${locator}: ${error.message}`, {cause:error}); } finally { await element.dispose(); }
         }
         async function area(label, id) {
             const control = page.locator(`[data-action="sn-group:${label}"]`);
@@ -44,7 +44,8 @@ const output = environment.artifactPath('ios-ui-protocol/prototype');
                 await page.screenshot({path: path.join(output, `${scheme}-${id}.png`)});
                 receipt.cases.push({scheme, id});
             }
-            await act(page.locator('.inspector-knowledge summary').filter({hasText: /^会话 Wiki$/}));
+            await act(page.locator('[data-action="dk-knowledge-tab:wiki"]'));
+            await act(page.locator('[data-action="dk-knowledge-edit:on"]'));
             await act(page.getByLabel('Wiki草稿', {exact: true}), 'type_text', {text: '保留独立区域中的未保存草稿'});
             await area('任务', 'task'); await area('上下文', 'context');
             assert.equal(await page.getByLabel('Wiki草稿', {exact: true}).inputValue(), '保留独立区域中的未保存草稿');

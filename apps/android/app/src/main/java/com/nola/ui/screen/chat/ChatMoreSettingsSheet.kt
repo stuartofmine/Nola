@@ -224,8 +224,12 @@ fun ChatMoreSettingsScreen(
         mutableStateOf(generationOverride.maxOutputTokens?.toString().orEmpty())
     }
     var parameterSaving by remember(selectedModel?.selectionId) { mutableStateOf(false) }
+    var parameterDirty by remember(selectedModel?.selectionId) { mutableStateOf(false) }
     var parameterError by remember(selectedModel?.selectionId) { mutableStateOf<String?>(null) }
     var parameterDraftVersion by remember(selectedModel?.selectionId) { mutableStateOf(0L) }
+    LaunchedEffect(showModelParameters) {
+        if (!showModelParameters) parameterDirty = false
+    }
     val currentModelId by rememberUpdatedState(selectedModel?.selectionId)
     var localResponseStyle by remember(responseStyleOverride) { mutableStateOf(responseStyleOverride) }
     var localAgentMode by remember(agentModeEnabled) { mutableStateOf(agentModeEnabled) }
@@ -250,16 +254,17 @@ fun ChatMoreSettingsScreen(
         localSessionMemory != sessionMemory ||
         localLongTermMemory != longTermMemory ||
         localUserPreferences != userPreferences
+    val effectiveDirty = hasUnsavedChanges || (showModelParameters && parameterDirty)
     val requestLeave: (() -> Unit) -> Unit = { action ->
         if (!isSaving && !parameterSaving && !conversationLimitsSaving && !permissionSaving) {
-            if (hasUnsavedChanges) pendingDiscardAction = action else action()
+            if (effectiveDirty) pendingDiscardAction = action else action()
         }
     }
     val requestBack = { requestLeave(onBack) }
-    LaunchedEffect(isSaving, parameterSaving, conversationLimitsSaving, permissionSaving, hasUnsavedChanges) {
+    LaunchedEffect(isSaving, parameterSaving, conversationLimitsSaving, permissionSaving, effectiveDirty) {
         onDismissGuardStateChange(
             isSaving || parameterSaving || conversationLimitsSaving || permissionSaving,
-            hasUnsavedChanges
+            effectiveDirty
         )
     }
     DisposableEffect(Unit) {
@@ -405,8 +410,14 @@ fun ChatMoreSettingsScreen(
                 draftVersion = parameterDraftVersion,
                 dismissOnSubmit = false,
                 showBackTopBar = true,
+                onDirtyChange = { parameterDirty = it },
                 modifier = Modifier.fillMaxSize(),
-                onDismiss = { if (!parameterSaving) showModelParameters = false },
+                onDismiss = {
+                    if (!parameterSaving) {
+                        parameterDirty = false
+                        showModelParameters = false
+                    }
+                },
                 onReload = {
                     if (!parameterSaving) {
                         if (onReloadParameters()) {
@@ -422,7 +433,10 @@ fun ChatMoreSettingsScreen(
                         scope.launch {
                             try {
                                 onSaveParameters(parameters)
-                                if (currentModelId == editingModel.selectionId) showModelParameters = false
+                                if (currentModelId == editingModel.selectionId) {
+                                    parameterDirty = false
+                                    showModelParameters = false
+                                }
                             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {

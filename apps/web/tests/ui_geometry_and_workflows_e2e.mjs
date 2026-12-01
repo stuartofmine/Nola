@@ -16,7 +16,7 @@ const NOLA_BIN = process.env.NOLA_BIN || path.join(REPO_ROOT, 'target/debug/nola
 const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const SCREENSHOT_DIR = path.resolve(
     process.env.NOLA_WEB_GEOMETRY_SCREENSHOT_DIR ||
-        '/Users/gaojc/.gemini/antigravity-cli/brain/0758e831-b598-4682-bd58-904f47af48c3/scratch',
+        path.join(os.tmpdir(), 'nola-web-geometry'),
 );
 const HEADLESS = process.env.NOLA_E2E_HEADED !== '1';
 const NOTES_MARKER = 'NOLA_GEOMETRY_MARKER_7742';
@@ -1505,9 +1505,10 @@ async function run() {
             narrowInspectorRect.rect.right <= narrowInspectorRect.innerWidth + 2 && narrowInspectorRect.rect.width >= 260,
             `Narrow viewport inspector out of bounds: ${JSON.stringify(narrowInspectorRect)}`,
         );
-        const inspectorBadgeTexts = await page
-            .locator('[data-testid="conversation-inspector"] .task-list .status-pill')
-            .allInnerTexts();
+        await page.locator('#inspector-tab-tasks').click();
+        const taskBadges = page.locator('[data-testid="inspector-delegation-tree"] .delegation-node .status-pill');
+        await taskBadges.first().waitFor({ state: 'visible' });
+        const inspectorBadgeTexts = await taskBadges.allInnerTexts();
         assert.ok(inspectorBadgeTexts.length >= 2, `Expected task status badges in inspector, got ${JSON.stringify(inspectorBadgeTexts)}`);
         assert.ok(
             inspectorBadgeTexts.every(txt => !/^(completed|failed|running|pending)$/i.test(txt.trim())),

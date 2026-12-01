@@ -145,21 +145,7 @@ class IntelligenceViewModel @Inject constructor(
 
     fun deleteEntry(kind: IntelligenceEntryKind, index: Int, expectedValue: String? = null) {
         mutateMemory { profile ->
-            val currentEntries = when (kind) {
-                IntelligenceEntryKind.Preference -> profile.userPreferences
-                IntelligenceEntryKind.Memory -> profile.longTermMemory
-            }
-            if (expectedValue != null && currentEntries.getOrNull(index) != expectedValue) {
-                throw IllegalStateException("The selected entry changed; reload before deleting")
-            }
-            when (kind) {
-                IntelligenceEntryKind.Preference -> profile.copy(
-                    userPreferences = profile.userPreferences.filterIndexed { itemIndex, _ -> itemIndex != index }
-                )
-                IntelligenceEntryKind.Memory -> profile.copy(
-                    longTermMemory = profile.longTermMemory.filterIndexed { itemIndex, _ -> itemIndex != index }
-                )
-            }
+            deleteIntelligenceEntry(profile, kind, index, expectedValue)
         }
     }
 
@@ -280,23 +266,15 @@ class IntelligenceViewModel @Inject constructor(
     private fun mutateMemory(onCommitted: () -> Unit = {}, transform: (ChatMemoryProfile) -> ChatMemoryProfile) {
         val state = _uiState.value
         if (state.isSaving || state.isLoadingProfile || state.profileLoadError != null) return
-        val draft = transform(state.profile)
         _uiState.update { it.copy(isSaving = true, errorMessage = null) }
         viewModelScope.launch {
-            saveMutex.withLock {
-                try {
-                    memoryProfileDataStore.saveMemoryText(draft)
-                    _uiState.update { state ->
-                        state.copy(saveRevision = state.saveRevision + 1)
-                    }
-                    onCommitted()
-                } catch (error: Exception) {
-                    if (error is kotlinx.coroutines.CancellationException) throw error
-                    _uiState.update { it.copy(errorMessage = error.localizedMessage ?: error.javaClass.simpleName) }
-                } finally {
-                    _uiState.update { it.copy(isSaving = false) }
-                }
-            }
+            applyMemoryMutation(
+                uiState = _uiState,
+                saveMutex = saveMutex,
+                save = memoryProfileDataStore::saveMemoryText,
+                onCommitted = onCommitted,
+                transform = transform,
+            )
         }
     }
 
@@ -418,4 +396,55 @@ class IntelligenceViewModel @Inject constructor(
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.encodeToByteArray())
         .joinToString("") { byte -> "%02x".format(byte) }
+}
+
+internal fun deleteIntelligenceEntry(
+    profile: ChatMemoryProfile,
+    kind: IntelligenceEntryKind,
+    index: Int,
+    expectedValue: String? = null,
+): ChatMemoryProfile {
+    val currentEntries = when (kind) {
+        IntelligenceEntryKind.Preference -> profile.userPreferences
+        IntelligenceEntryKind.Memory -> profile.longTermMemory
+    }
+    if (expectedValue != null && currentEntries.getOrNull(index) != expectedValue) {
+        throw IllegalStateException("The selected entry changed; reload before deleting")
+    }
+    return when (kind) {
+        IntelligenceEntryKind.Preference -> profile.copy(
+            userPreferences = profile.userPreferences.filterIndexed { itemIndex, _ -> itemIndex != index }
+        )
+        IntelligenceEntryKind.Memory -> profile.copy(
+            longTermMemory = profile.longTermMemory.filterIndexed { itemIndex, _ -> itemIndex != index }
+        )
+    }
+}
+
+internal suspend fun applyMemoryMutation(
+    uiState: MutableStateFlow<IntelligenceUiState>,
+    saveMutex: Mutex,
+    save: suspend (ChatMemoryProfile) -> Unit,
+    onCommitted: () -> Unit = {},
+    transform: (ChatMemoryProfile) -> ChatMemoryProfile,
+) {
+    saveMutex.withLock {
+        var committed = false
+        try {
+            val currentState = uiState.value
+            if (currentState.isLoadingProfile || currentState.profileLoadError != null) return@withLock
+            val draft = transform(currentState.profile)
+            save(draft)
+            uiState.update { latest ->
+                latest.copy(saveRevision = latest.saveRevision + 1)
+            }
+            committed = true
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            uiState.update { it.copy(errorMessage = error.localizedMessage ?: error.javaClass.simpleName) }
+        } finally {
+            uiState.update { it.copy(isSaving = false) }
+        }
+        if (committed) onCommitted()
+    }
 }

@@ -142,17 +142,42 @@ struct MacPromptLibraryView: View {
     }
 
     private var promptTemplateList: some View {
-        List {
-            promptTemplateListContent
+        VStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                TextField(String(localized: "Search templates"), text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .accessibilityIdentifier("prompt.library.search")
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(MacInlineIconButtonStyle(size: 20))
+                    .accessibilityLabel(String(localized: "Clear search"))
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, query.isEmpty ? 10 : 4)
+            .frame(height: 30)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            Divider().opacity(0.5)
+
+            List {
+                promptTemplateListContent
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
         }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
         .background(MacDesignColor.sidebar)
-        .searchable(
-            text: $query,
-            placement: .automatic,
-            prompt: Text(verbatim: String(localized: "Search templates"))
-        )
     }
 
     private var promptLibrarySplitView: some View {
@@ -571,7 +596,7 @@ private struct MacPromptTemplateEditor: View {
                     )) } catch { saveError = error.localizedDescription }
                 }
                 .buttonStyle(.nolaProminent)
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(.return, modifiers: .command)
                 .disabled(validationMessage != nil)
                 .accessibilityIdentifier("mac.prompt.save")
             }

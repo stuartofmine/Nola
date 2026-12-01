@@ -450,7 +450,7 @@
     <string name="scheduled_enabled">Включено</string>
     <string name="scheduled_paused">Пауза</string>
     <string name="scheduled_url_prompt">URL + промпт</string>
-    <string name="scheduled_url">URL</string>
+    <string name="scheduled_url">URL (необязательно)</string>
     <string name="scheduled_last_run_format">Последний запуск · %1$s</string>
     <string name="scheduled_action_default">Запланированное действие</string>
     <string name="scheduled_once">Один раз</string>
@@ -1091,7 +1091,7 @@
     <string name="scheduled_task_instruction">Инструкции задачи</string>
     <string name="scheduled_result_needs_attention">Требует внимания</string>
     <string name="scheduled_result_cancelled">отменено</string>
-    <string name="scheduled_task_instruction_help">Обязательно. Опишите, что Nola должна сделать с этим источником.</string>
+    <string name="scheduled_task_instruction_help">Опишите, что должна сделать Nola при запуске задачи.</string>
     <string name="permission_valid_choice">Эта операция или соответствующие операции в этом разговоре</string>
     <string name="permission_guidance_recorded">Указание сохранено. Аргументы инструмента не изменились; явное разрешение по-прежнему необходимо.</string>
     <string name="compaction_source_action">Показать исходный контекст (%1$d элементов)</string>
@@ -1195,7 +1195,6 @@
     <string name="models_manual_setup_summary">Сохраните, чтобы включить эту модель и использовать её по умолчанию. Запрос поиска моделей не требуется.</string>
     <string name="models_save_and_use">Save and use</string>
     <string name="models_service_tab">Service address</string>
-    <string name="tab_information_short">Материалы</string>
     <string name="chat_edit_resend">Изменить и отправить</string>
     <string name="chat_edit_text">Сообщение</string>
     <string name="chat_loading_conversation">Загрузка диалога…</string>
@@ -1459,7 +1458,7 @@
     <string name="canonical_raw_details">Исходные данные</string>
     <string name="chat_role_system">Система</string>
     <string name="activity_technical_details">Технические детали</string>
-    <string name="scheduled_required_fields_hint">Заполните название, инструкцию, URL и корректное время для сохранения.</string>
+    <string name="scheduled_required_fields_hint">Заполните название, инструкцию и корректное время для сохранения.</string>
     <string name="knowledge_search_hint">Поиск по знаниям</string>
     <string name="knowledge_search_empty">Подходящие знания не найдены</string>
     <string name="expert_empty_title">Экспертов пока нет</string>
@@ -1500,4 +1499,27 @@
     <string name="chat_v2_edit_resend_failed">Не удалось обрезать и повторно отправить сообщение</string>
     <string name="chat_missing_host_history">На сопряжённом хосте этот чат недоступен. Откройте исходный чат на хосте или начните новый здесь.</string>
     <string name="chat_edit_source_changed">Беседа изменилась. Откройте её заново, прежде чем редактировать сообщение.</string>
+    <string name="inspector_focus_subagent">Текущий фокус · Субагент</string>
+    <string name="inspector_focus_plan_step">Текущий фокус · Шаг плана</string>
+    <string name="inspector_focus_goal">Текущий фокус · Цель сессии</string>
+    <string name="inspector_focus_main_session">Текущий фокус · Основная сессия</string>
+    <string name="inspector_delegation_title">Основная сессия и делегирования</string>
+    <string name="inspector_delegation_running_total">%1$d выполняется · всего %2$d</string>
+    <string name="inspector_delegation_total">Всего %1$d</string>
+    <string name="inspector_main_session_nola">Основная сессия · Nola</string>
+    <string name="inspector_status_coordinating">Координация</string>
+    <string name="inspector_status_ready">Готово</string>
+    <string name="inspector_delegated_from_main">Делегировано из основной сессии</string>
+    <string name="expert_subagent_callable_title">Доступен как субагент</string>
+    <string name="models_device_fit_best">Оптимально</string>
+    <string name="models_device_fit_light">Лёгкая и быстрая</string>
+    <string name="models_device_fit_large">Крупная</string>
+    <string name="markdown_code_block_default_label">Код</string>
+    <string name="chat_access_title">Доступ в беседе</string>
+    <string name="chat_access_host">Подключённый хост управляет своими инструментами и личными данными.</string>
+    <string name="chat_access_prerequisites">Для веб-поиска нужна модель с включённым вызовом инструментов. Для инструментов с личными данными включите режим агента.</string>
+    <string name="chat_access_failure">Не удалось загрузить или сохранить настройки доступа.</string>
+    <string name="chat_access_tools">Инструменты модели</string>
+    <string name="chat_access_sources">Данные для этой беседы</string>
+    <string name="chat_access_source_restricted">Чтобы использовать источник, включите соответствующий инструмент выше.</string>
 </resources>

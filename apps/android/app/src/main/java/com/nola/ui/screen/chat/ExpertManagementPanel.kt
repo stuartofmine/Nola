@@ -237,6 +237,12 @@ internal fun ExpertManagementPanel(
             else effectiveModel?.let { model -> dataSource.reasoningEfforts(model) }.orEmpty()
         declaredEfforts = readable.filter { it in listOf("none", "minimal", "low", "medium", "high", "xhigh", "max") }.distinct()
     }
+    var baselineSnapshot by rememberSaveable { mutableStateOf("") }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+    fun editorSnapshot(): String = listOf(
+        name, description, effort, inheritModel.toString(), modelID.orEmpty(), templateID.orEmpty(),
+        draftColorKey, systemPrompt, selectedTools.joinToString(","), subagentCallable.toString(),
+    ).joinToString("\u0000")
     fun editAgent(agent: PersistentAgent) {
         editorOwnerKey = sourceKey
         resetModelParameters = null
@@ -260,6 +266,7 @@ internal fun ExpertManagementPanel(
         draftColorKey = context.getSharedPreferences("nola.expert-presentation", android.content.Context.MODE_PRIVATE)
             .getString("agent.${agent.id}.bubble-color", null) ?: ExpertBubbleColor.Blue.key
         templateID = originalTemplateSelection; templateSelectionTouched = false; templateMenu = false; editing = true
+        baselineSnapshot = editorSnapshot()
     }
     fun perform(action: suspend () -> Unit) {
         if (busy) return
@@ -287,7 +294,27 @@ internal fun ExpertManagementPanel(
         catch (_: Exception) { templateCatalogFailed = true }
     }
     LaunchedEffect(state.conversationId, state.executionHostBinding) { perform { loadCatalog() } }
-    fun back() { if (editing) { editing = false; editingID = null } else onBack() }
+    fun back() {
+        if (editing) {
+            if (editorSnapshot() != baselineSnapshot) showDiscardConfirm = true
+            else { editing = false; editingID = null }
+        } else onBack()
+    }
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text(stringResource(R.string.scheduled_discard_title)) },
+            text = { Text(stringResource(R.string.ui_unsaved_changes)) },
+            confirmButton = {
+                TextButton(onClick = { showDiscardConfirm = false; editing = false; editingID = null }) {
+                    Text(stringResource(R.string.scheduled_discard_changes), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) { Text(stringResource(R.string.scheduled_keep_editing)) }
+            },
+        )
+    }
     BackHandler { if (!busy) back() }
     directory?.agents?.firstOrNull { it.id == colorID }?.let {
         ExpertBubbleColorEditor(it.id, it.name, onDismiss = { colorID = null })
@@ -303,6 +330,7 @@ internal fun ExpertManagementPanel(
         selectedTools = emptyList(); originalSelectedTools = emptyList()
         subagentCallable = true; originalSubagentCallable = true
         editorOwnerKey = sourceKey; editing = true
+        baselineSnapshot = editorSnapshot()
     }
     val startCreateFromRole: (ExpertRoleTemplate, ExpertBubbleColor) -> Unit = { role, suggestedColor ->
         editingID = null; executorJSON = null; newAgentID = java.util.UUID.randomUUID().toString()
@@ -316,6 +344,7 @@ internal fun ExpertManagementPanel(
         selectedTools = role.toolPack.tools; originalSelectedTools = emptyList()
         subagentCallable = true; originalSubagentCallable = true
         editorOwnerKey = sourceKey; editing = true
+        baselineSnapshot = editorSnapshot()
     }
     Column(
         modifier = Modifier
@@ -427,14 +456,22 @@ internal fun ExpertManagementPanel(
                             )
                         }
                     }
-                    Row(
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
                         ExpertBubbleColor.entries.forEach { swatch ->
                             val selectedSwatch = swatch == draftColor
                             Box(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clickable(enabled = !busy) { draftColorKey = swatch.key }
+                                    .testTag("expert.editor.color.${swatch.key}"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                              Box(
                                 modifier = Modifier
                                     .size(28.dp)
                                     .clip(CircleShape)
@@ -443,11 +480,9 @@ internal fun ExpertManagementPanel(
                                         width = if (selectedSwatch) 2.dp else 0.75.dp,
                                         color = if (selectedSwatch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                                         shape = CircleShape,
-                                    )
-                                    .clickable(enabled = !busy) { draftColorKey = swatch.key }
-                                    .testTag("expert.editor.color.${swatch.key}"),
+                                    ),
                                 contentAlignment = Alignment.Center,
-                            ) {
+                              ) {
                                 if (selectedSwatch) {
                                     Icon(
                                         Icons.Filled.Check,
@@ -456,6 +491,7 @@ internal fun ExpertManagementPanel(
                                         modifier = Modifier.size(14.dp),
                                     )
                                 }
+                              }
                             }
                         }
                     }
@@ -715,7 +751,7 @@ internal fun ExpertManagementPanel(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Subagent",
+                            text = stringResource(R.string.expert_subagent_callable_title),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -917,7 +953,12 @@ internal fun ExpertManagementPanel(
                 }
             }
 
-            if (directory != null && filteredAgents.isEmpty() && !busy) {
+            if (directory != null && filteredAgents.isEmpty() && !busy && needle.isNotEmpty() && agents.isNotEmpty()) {
+                NolaEmptyState(
+                    icon = Icons.Filled.Search,
+                    title = stringResource(R.string.chat_no_matching_experts),
+                )
+            } else if (directory != null && filteredAgents.isEmpty() && !busy) {
                 NolaEmptyState(
                     icon = Icons.Filled.Person,
                     title = stringResource(R.string.expert_empty_title),

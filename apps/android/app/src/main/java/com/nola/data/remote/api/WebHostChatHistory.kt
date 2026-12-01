@@ -50,7 +50,9 @@ internal fun decodeWebHostChatHistory(
     val pending = buildList {
         (progress["pendingPermission"] as? JsonObject)?.let {
             add(SseEvent.V2PermissionRequested(it.getValue("requestId").jsonPrimitive.content,
-                it.getValue("tool").jsonPrimitive.content, it["reason"]?.jsonPrimitive?.contentOrNull.orEmpty(), it["arguments"]))
+                it.getValue("tool").jsonPrimitive.content, it["reason"]?.jsonPrimitive?.contentOrNull.orEmpty(), it["arguments"],
+                it["safe_review_text"]?.jsonPrimitive?.contentOrNull,
+                it["supports_intervention"]?.jsonPrimitive?.contentOrNull != "false"))
         }
         (progress["pendingQuestion"] as? JsonObject)?.let {
             add(SseEvent.V2UserQuestion(it.getValue("requestId").jsonPrimitive.content,

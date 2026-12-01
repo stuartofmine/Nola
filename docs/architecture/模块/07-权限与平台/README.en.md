@@ -23,3 +23,24 @@ Test a denied permission, a revoked grant, an obsolete approval and a tool unava
 ## Detailed references
 
 [Git Inspection Authority](GIT_INSPECTION_AUTHORITY.md) · [Language Service](LANGUAGE_SERVICE.md) · [Permission Boundary Contract](PERMISSION_BOUNDARY_CONTRACT.md) · [Permission Closure](PERMISSION_CLOSURE.md) · [Remote Host Tool Plan](REMOTE_HOST_TOOL_PLAN.md) · [Terminal Session](TERMINAL_SESSION.md)
+
+### Data and tool access in a mobile conversation
+
+Conversation access is available inside the chat. Source settings control which data can be added to future requests. Tool settings cover web search and page retrieval, memory, files, clipboard, location, and calendar. Confirmation preferences are separate. An enabled tool still requires device authorization, an available handler, and model support. Changes cannot recall content already delivered to a provider.
+
+Device clients read effective restrictions with `get_conversation_access` and change one tool group with `set_conversation_access`. Drafts with stable IDs can save choices before the first message. Each main conversation has its own settings. Delegated experts inherit their parent’s restrictions. Core filters tool schemas at model delivery and checks queued tool requests before their first delivery to the device. Revoking web access while a model is generating therefore covers the resulting search call. Context preparation applies source selections. At model delivery Core checks tagged references against the conversation and the destination again. Paired hosts enforce their own access controls, and the client should identify which device a setting affects.
+
+The source access policy takes precedence over the default-enabled flag on older records. An opt-in source requires an explicit selection in this conversation, and a blocked source is always excluded. The device sends the references selected and prepared for the current turn. Acceptance checks use synthetic markers in the actual provider input and compare a second conversation that has not selected the source.
+
+#### Ownership during a conversation run
+
+| Decision | Owner |
+|---|---|
+| Draft identity, run ownership, and expert parentage | Rust persists ownership and rejects responses submitted against a different conversation |
+| Restricted tools and kinds of context | Rust reads the conversation and its ancestors in one database snapshot and projects `blocked_tools` and `blocked_context_kinds`. A mutation returns the result of its own transaction |
+| Eligibility of a selected source for a model request | Core rechecks the registered source ID, authorization and cloud destination at delivery, including requests queued before revocation |
+| OS location permission, file pickers, and device effects | Native clients report OS state, present platform interactions, and execute permitted calls |
+
+Budgeted references retain `context_kind` and, where available, `context_source_id` on the local wire. Provider adapters encode the message role, content, and tool calls. Ordinary user-authored text keeps its conversation message semantics.
+
+`nola-types` defines the tool groups. `nola-store` persists conversation ownership and parentage. `nola-modules` evaluates source selection and cloud disclosure. `nola-engine` applies the results to Host and CLI model and tool calls, and `nola-app` exposes the same rules to mobile clients. Model-initiated document search resolves the permitted source IDs before querying FTS. Process sandboxing, external MCP services, and OS grants have separate permission boundaries.

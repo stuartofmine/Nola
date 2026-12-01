@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use nola_llm::{adapter_for, CallParams, LlmClient, LlmError};
+use nola_llm::{adapter_for, CallParams, LlmClient, LlmError, RetryNotice};
 use nola_store::{EventPage, Store, StoreError, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{CodeModeDispatcher, ToolContext, ToolRegistry};
 use nola_types::{
@@ -45,14 +45,39 @@ pub enum AgentError {
     Llm(#[from] LlmError),
     #[error("store error: {0}")]
     Store(#[from] StoreError),
+    #[error("corrupted or incompatible session state for '{session_id}': {reason}")]
+    CorruptedSessionState { session_id: String, reason: String },
+    #[error("concurrent session update conflict for '{session_id}': {reason}")]
+    ConcurrentSessionConflict { session_id: String, reason: String },
     #[error("schema validation error: {0}")]
     SchemaValidation(String),
     #[error("cancelled")]
     Cancelled,
 }
 
+impl AgentError {
+    /// Human-friendly, actionable error message safe for CLI, TUI, and Web UI display.
+    pub fn user_friendly_message(&self) -> String {
+        match self {
+            AgentError::Llm(err) => err.user_friendly_message(),
+            AgentError::Store(err) => format!("Storage error: {err}"),
+            AgentError::CorruptedSessionState { session_id, reason } => {
+                format!("Saved state for session '{session_id}' is unreadable: {reason}")
+            }
+            AgentError::ConcurrentSessionConflict { session_id, .. } => format!(
+                "Session '{session_id}' was updated concurrently by another client; stopped to avoid overwriting newer turns. Reload and retry."
+            ),
+            AgentError::SchemaValidation(msg) => format!("Output schema validation failed: {msg}"),
+            AgentError::Cancelled => "Turn cancelled.".to_string(),
+        }
+    }
+}
+
 /// Trait abstracting LLM execution (production uses `HttpModelCaller`; tests inject mocks).
 pub trait ModelCaller: Send + Sync {
+    /// Unknown destinations, including loopback proxies, may transmit data externally.
+    fn discloses_externally(&self, _route: &ModelRouteConfig) -> bool { true }
+
     fn call(
         &self,
         route: &ModelRouteConfig,
@@ -88,25 +113,36 @@ pub type LlmClientModelCaller = HttpModelCaller;
 /// Production `ModelCaller` backed by `nola-llm::LlmClient`.
 pub struct HttpModelCaller {
     client: LlmClient,
+    verified_local: Option<fn(&ModelRouteConfig) -> bool>,
     fallbacks: Vec<ModelRouteConfig>,
     generation: GenerationParams,
+    on_retry: Option<Arc<dyn Fn(RetryNotice) + Send + Sync>>,
 }
 
 impl HttpModelCaller {
     pub fn new(timeout_secs: u64) -> Result<Self, LlmError> {
         Ok(Self {
             client: LlmClient::new(timeout_secs)?,
+            verified_local: None,
             fallbacks: Vec::new(),
             generation: GenerationParams::default(),
+            on_retry: None,
         })
     }
 
     pub fn from_client(client: LlmClient) -> Self {
         Self {
             client,
+            verified_local: None,
             fallbacks: Vec::new(),
             generation: GenerationParams::default(),
+            on_retry: None,
         }
+    }
+
+    pub fn with_local_runtime_verifier(mut self, verify: fn(&ModelRouteConfig) -> bool) -> Self {
+        self.verified_local = Some(verify);
+        self
     }
 
     pub fn with_fallbacks(mut self, fallbacks: Vec<ModelRouteConfig>) -> Self {
@@ -119,12 +155,25 @@ impl HttpModelCaller {
         self
     }
 
+    pub fn with_retry_notice<F>(mut self, on_retry: F) -> Self
+    where
+        F: Fn(RetryNotice) + Send + Sync + 'static,
+    {
+        self.on_retry = Some(Arc::new(on_retry));
+        self
+    }
+
     pub fn client(&self) -> &LlmClient {
         &self.client
     }
 }
 
 impl ModelCaller for HttpModelCaller {
+    fn discloses_externally(&self, route: &ModelRouteConfig) -> bool {
+        let Some(local) = self.verified_local else { return true };
+        !(local(route) && self.fallbacks.iter().all(local))
+    }
+
     fn call(
         &self,
         route: &ModelRouteConfig,
@@ -135,6 +184,7 @@ impl ModelCaller for HttpModelCaller {
         let params = CallParams {
             generation: self.generation.clone(),
             fallbacks: self.fallbacks.clone(),
+            on_retry: self.on_retry.clone(),
             ..Default::default()
         };
         self.client
@@ -158,6 +208,9 @@ impl ModelCaller for HttpModelCaller {
         {
             effective.generation = self.generation.clone();
         }
+        if effective.on_retry.is_none() && self.on_retry.is_some() {
+            effective.on_retry = self.on_retry.clone();
+        }
         self.client
             .complete_with_call_params(route, req, &effective, stream, on_delta)
     }
@@ -177,6 +230,9 @@ pub enum AgentEvent {
     ReasoningDelta {
         delta: String,
     },
+    /// Emitted when a mid-stream retry or fallback switch discards previously streamed deltas
+    /// for the current step so clients clear partial buffers instead of concatenating duplicates.
+    StreamReset,
     ToolStarted {
         call_id: String,
         name: String,
@@ -202,6 +258,8 @@ pub enum AgentEvent {
         steps: usize,
         usage: TokenUsage,
         final_text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<String>,
     },
 }
 
@@ -353,6 +411,9 @@ pub struct AgentRunResult {
     pub usage: TokenUsage,
     pub effects: Vec<ResourceEffect>,
     pub cancelled: bool,
+    /// Why the loop stopped early (e.g. `"max_steps"`); `None` for a natural completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<VerificationSummary>,
 }
@@ -364,6 +425,8 @@ struct PersistedSessionState {
     activated_tools: Vec<String>,
     #[serde(default)]
     usage: TokenUsage,
+    #[serde(default)]
+    revision: u64,
 }
 
 /// Deterministic workspace-scoped memory namespace (`ws:<16-hex-sha256>`).
@@ -446,11 +509,18 @@ pub fn compact_session_now(
         )
     });
 
+    let expected_rev = state.revision;
+    state.revision = expected_rev.saturating_add(1);
     let persisted = serde_json::to_value(&state)
         .map_err(|e| format!("failed to serialize compacted session state: {e}"))?;
-    store
-        .set_kv(&state_key, &persisted)
+    let committed = store
+        .set_kv_cas_json_revision(&state_key, &persisted, Some(expected_rev))
         .map_err(|e| e.to_string())?;
+    if !committed {
+        return Err(format!(
+            "concurrent session update conflict while compacting '{session_id}' (expected revision {expected_rev})"
+        ));
+    }
     let _ = store.append_event(
         session_id,
         "compaction_marker",
@@ -476,7 +546,10 @@ pub fn compact_session_now(
     }))
 }
 
+type SourceDeliveryCheck = fn(&Store, &str, &str, bool) -> Result<bool, StoreError>;
+
 pub struct AgentEngine {
+    check_source: Option<SourceDeliveryCheck>,
     store: Store,
     registry: Arc<ToolRegistry>,
     caller: Arc<dyn ModelCaller>,
@@ -488,7 +561,13 @@ impl AgentEngine {
             store,
             registry,
             caller,
+            check_source: None,
         }
+    }
+
+    pub fn with_source_delivery_check(mut self, check: SourceDeliveryCheck) -> Self {
+        self.check_source = Some(check);
+        self
     }
 
     pub fn registry(&self) -> &Arc<ToolRegistry> {
@@ -580,7 +659,14 @@ impl AgentEngine {
         now: i64,
     ) -> Result<AgentRunResult, AgentError> {
         let session_id = session_id.to_owned();
-        let run_ctx = ctx.clone().with_session_id(session_id.clone());
+        let disclosure_caller = Arc::clone(&self.caller);
+        let disclosure_route = cfg.route.clone();
+        let run_ctx = ctx
+            .clone()
+            .with_route_disclosure(move || disclosure_caller.discloses_externally(&disclosure_route))
+            .with_session_id(session_id.clone())
+            .with_cancel(Arc::clone(&cfg.cancel));
+
 
         // Restore history + EffectivePolicy + activated tools + cumulative usage when resuming!
         // Preserve stricter User/CliOverride rules and network restrictions from the new invocation.
@@ -592,38 +678,56 @@ impl AgentEngine {
             cfg.force_tool_set,
         );
         let mut session_usage = TokenUsage::default();
+        let mut state_revision: u64 = 0;
         let mut history: Vec<HistoryMessage> = if cfg.resume {
             if let Some(val) = self.store.get_kv(&state_key)? {
-                if let Ok(saved) = serde_json::from_value::<PersistedSessionState>(val) {
-                    let mut merged_policy = saved.policy;
-                    // Always honor the caller's explicit current permission profile and workspace
-                    // trust (so switching between Cautious <-> AllowAll in the composer or CLI
-                    // immediately takes effect on the next turn), while retaining stricter
-                    // User/CliOverride rules and network restrictions.
-                    merged_policy.profile = cfg.policy.profile;
-                    merged_policy.workspace_trusted = cfg.policy.workspace_trusted;
-                    merged_policy.plan_mode = cfg.policy.plan_mode;
-                    merged_policy.network_allowed =
-                        merged_policy.network_allowed && cfg.policy.network_allowed;
-                    // Reload allowed targets from current configuration and explicit grants.
-                    // An older saved policy may include a one-time approval as an Allow rule.
-                    merged_policy.rules.retain(|r| r.action != nola_types::PermissionAction::Allow);
-                    for r in &cfg.policy.rules {
-                        if !merged_policy.rules.contains(r) {
-                            merged_policy.rules.push(r.clone());
+                match serde_json::from_value::<PersistedSessionState>(val) {
+                    Ok(saved) => {
+                        let mut merged_policy = saved.policy;
+                        // Always honor the caller's explicit current permission profile and workspace
+                        // trust (so switching between Cautious <-> AllowAll in the composer or CLI
+                        // immediately takes effect on the next turn), while retaining stricter
+                        // User/CliOverride rules and network restrictions.
+                        merged_policy.profile = cfg.policy.profile;
+                        merged_policy.workspace_trusted = cfg.policy.workspace_trusted;
+                        merged_policy.plan_mode = cfg.policy.plan_mode;
+                        merged_policy.network_allowed =
+                            merged_policy.network_allowed && cfg.policy.network_allowed;
+                        // Reload allowed targets from current configuration and explicit grants.
+                        // An older saved policy may include a one-time approval as an Allow rule.
+                        merged_policy
+                            .rules
+                            .retain(|r| r.action != nola_types::PermissionAction::Allow);
+                        for r in &cfg.policy.rules {
+                            if !merged_policy.rules.contains(r) {
+                                merged_policy.rules.push(r.clone());
+                            }
                         }
+                        active_policy = merged_policy;
+                        catalog.restore_activated(&saved.activated_tools, &self.registry);
+                        session_usage = saved.usage;
+                        state_revision = saved.revision;
+                        saved.history
                     }
-                    active_policy = merged_policy;
-                    catalog.restore_activated(&saved.activated_tools, &self.registry);
-                    session_usage = saved.usage;
-                    saved.history
-                } else {
-                    Vec::new()
+                    Err(err) => {
+                        return Err(AgentError::CorruptedSessionState {
+                            session_id: session_id.clone(),
+                            reason: format!(
+                                "stored state at '{state_key}' failed to deserialize ({err}); refusing to reset or overwrite existing session data"
+                            ),
+                        });
+                    }
                 }
             } else {
                 Vec::new()
             }
         } else {
+            if let Some(val) = self.store.get_kv(&state_key)? {
+                state_revision = val
+                    .get("revision")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+            }
             Vec::new()
         };
 
@@ -650,10 +754,19 @@ impl AgentEngine {
         } else {
             default_title()
         };
+        let workspace_root: String = if cfg.resume {
+            existing_session
+                .as_ref()
+                .map(|s| s.workspace_root.clone())
+                .filter(|w| !w.trim().is_empty())
+                .unwrap_or_else(|| run_ctx.workspace_root.display().to_string())
+        } else {
+            run_ctx.workspace_root.display().to_string()
+        };
         self.store.upsert_session(&Session {
             id: session_id.clone(),
             title,
-            workspace_root: run_ctx.workspace_root.display().to_string(),
+            workspace_root,
             model_connection: Some(cfg.route.connection_id.clone()),
             model_id: Some(cfg.route.model.clone()),
             created_at_ms: existing_created,
@@ -773,7 +886,7 @@ impl AgentEngine {
         // Automatic FTS5 memory recall injected ONLY as an ephemeral tail reminder (0 KV prefix drift!)
         // Strictly scoped to workspace/session/default namespaces — NEVER recalls `code_memory` or
         // items belonging to other workspaces.
-        if cfg.auto_recall_memory {
+        if cfg.auto_recall_memory && !nola_store::conversation_access::blocked(&self.store,&session_id)?.contains("memory") {
             let recall_query = extract_recall_keywords(user_prompt);
             if !recall_query.is_empty() {
                 let recalled = recall_scoped_memories(
@@ -805,6 +918,7 @@ impl AgentEngine {
         let mut consecutive_output_limits = 0usize;
         let mut consecutive_empty_responses = 0usize;
         let mut cancelled = false;
+        let mut stop_reason: Option<String> = None;
         // Real server-token calibration ratio (actual_input / estimated_input), clamped to [1.0, 2.5].
         let mut token_calibration: f64 = 1.0;
         // Optional execution deadline (e.g. NOLA_EXECUTION_DEADLINE_UNIX_MS from supervisor) for
@@ -820,6 +934,19 @@ impl AgentEngine {
             if cfg.cancel.load(Ordering::Relaxed)
             {
                 cancelled = true;
+                if steps == 0 {
+                    // Cancelled before the first step: still persist the user prompt so
+                    // /resume keeps it.
+                    self.persist_state(
+                        &session_id,
+                        &state_key,
+                        &history,
+                        &active_policy,
+                        catalog.active_names(),
+                        &session_usage,
+                        &mut state_revision,
+                    )?;
+                }
                 break;
             }
             // Inject at most two one-shot ephemeral wrap-up reminders as execution deadline nears.
@@ -859,6 +986,13 @@ impl AgentEngine {
                 }
             }
             if cfg.max_steps > 0 && steps >= cfg.max_steps {
+                stop_reason = Some("max_steps".to_string());
+                let _ = self.store.append_event(
+                    &session_id,
+                    "max_steps_reached",
+                    json!({"session_id": session_id, "steps": steps, "max_steps": cfg.max_steps}),
+                    DEFAULT_MAX_EVENTS_PER_SCOPE,
+                );
                 break;
             }
             steps += 1;
@@ -932,6 +1066,32 @@ impl AgentEngine {
                 max_output_tokens: budget.reserved_output_tokens,
                 json_schema: cfg.json_schema.clone(),
             };
+            // Compaction and approvals can take time. Read the effective parent/child
+            // restrictions immediately before each outbound request, including retries.
+            let restrict = |request: &mut StructuredModelRequest| -> Result<(), StoreError> {
+                // Frozen source text is an upper bound. Revocation may remove a
+                // block, but this turn must not acquire newly enabled sources.
+                let external = std::cell::OnceCell::new();
+                for block in std::mem::take(&mut request.frozen_system_prefix) {
+                    if let Some(source) = block.conversation_source_id() {
+                        let Some(check) = self.check_source else { continue };
+                        let route_is_external = external.get_or_init(|| run_ctx.model_discloses_externally());
+                        if !check(&self.store, &session_id, source, *route_is_external)? {
+                            continue;
+                        }
+                    }
+                    request.frozen_system_prefix.push(block);
+                }
+                let groups = nola_store::conversation_access::blocked(&self.store, &session_id)?;
+                if !groups.is_empty() {
+                    request.prefix_stable_tools.retain(|schema| self.registry.get(&schema.name).is_some_and(|h| !nola_types::conversation_access::spec_blocked(&groups,&h.spec())));
+                    if groups.contains("memory") {
+                        request.ephemeral_tail_reminders.retain(|reminder| reminder.tag != "recalled_memory");
+                    }
+                }
+                Ok(())
+            };
+            restrict(&mut request)?;
             let estimated_req_tokens = estimate_request_tokens(&request);
 
             let stream_reset_flag = Arc::new(AtomicBool::new(false));
@@ -943,6 +1103,7 @@ impl AgentEngine {
                 on_stream_reset: Some(Arc::new(move || {
                     stream_reset_cb.store(true, Ordering::SeqCst);
                 })),
+                on_retry: None,
             };
 
             let mut step_streamed_text = false;
@@ -956,6 +1117,7 @@ impl AgentEngine {
                     if stream_reset_flag.swap(false, Ordering::SeqCst) {
                         step_streamed_text = false;
                         step_streamed_trailing_newlines = 0;
+                        on_event(AgentEvent::StreamReset);
                     }
                     match delta {
                         ModelStreamDelta::Text(t) => emit_step_text_delta(
@@ -973,7 +1135,14 @@ impl AgentEngine {
                     }
                 },
             ) {
-                Ok(r) => r,
+                Ok(r) => {
+                    if stream_reset_flag.swap(false, Ordering::SeqCst) {
+                        step_streamed_text = false;
+                        step_streamed_trailing_newlines = 0;
+                        on_event(AgentEvent::StreamReset);
+                    }
+                    r
+                }
                 Err(LlmError::Cancelled) => {
                     cancelled = true;
                     break;
@@ -990,6 +1159,9 @@ impl AgentEngine {
                     if forced.saved_tokens() == 0 {
                         return Err(AgentError::Llm(err));
                     }
+                    if step_streamed_text {
+                        on_event(AgentEvent::StreamReset);
+                    }
                     self.emit_and_persist(
                         &session_id,
                         AgentEvent::Compacted {
@@ -1002,6 +1174,7 @@ impl AgentEngine {
                     );
                     token_calibration = (token_calibration * 1.25).clamp(1.0, 2.5);
                     request.history = history.clone();
+                    restrict(&mut request)?;
                     step_streamed_text = false;
                     step_streamed_trailing_newlines = 0;
                     stream_reset_flag.store(false, Ordering::SeqCst);
@@ -1014,6 +1187,7 @@ impl AgentEngine {
                             if stream_reset_flag.swap(false, Ordering::SeqCst) {
                                 step_streamed_text = false;
                                 step_streamed_trailing_newlines = 0;
+                                on_event(AgentEvent::StreamReset);
                             }
                             match delta {
                                 ModelStreamDelta::Text(t) => emit_step_text_delta(
@@ -1031,7 +1205,14 @@ impl AgentEngine {
                             }
                         },
                     ) {
-                        Ok(r) => r,
+                        Ok(r) => {
+                            if stream_reset_flag.swap(false, Ordering::SeqCst) {
+                                step_streamed_text = false;
+                                step_streamed_trailing_newlines = 0;
+                                on_event(AgentEvent::StreamReset);
+                            }
+                            r
+                        }
                         Err(LlmError::Cancelled) => {
                             cancelled = true;
                             break;
@@ -1101,11 +1282,13 @@ impl AgentEngine {
                         join_assistant_segments(&accumulated_text_segments)
                     };
                     self.persist_state(
+                        &session_id,
                         &state_key,
                         &history,
                         &active_policy,
                         catalog.active_names(),
                         &session_usage,
+                        &mut state_revision,
                     )?;
                     break;
                 }
@@ -1114,11 +1297,13 @@ impl AgentEngine {
                     text: "Your previous response reached max_output_tokens and was truncated. Any partial tool call was safely discarded. Continue cleanly using smaller, focused edits.".into(),
                 });
                 self.persist_state(
+                    &session_id,
                     &state_key,
                     &history,
                     &active_policy,
                     catalog.active_names(),
                     &session_usage,
+                    &mut state_revision,
                 )?;
                 continue;
             }
@@ -1136,11 +1321,13 @@ impl AgentEngine {
                             text: "Your previous turn produced only internal reasoning with empty visible output and no tool calls. Continue directly by invoking the next tool call or providing your final answer.".into(),
                         });
                         self.persist_state(
+                            &session_id,
                             &state_key,
                             &history,
                             &active_policy,
                             catalog.active_names(),
                             &session_usage,
+                            &mut state_revision,
                         )?;
                         continue;
                     }
@@ -1154,11 +1341,13 @@ impl AgentEngine {
                     join_assistant_segments(&accumulated_text_segments)
                 };
                 self.persist_state(
+                    &session_id,
                     &state_key,
                     &history,
                     &active_policy,
                     catalog.active_names(),
                     &session_usage,
+                    &mut state_revision,
                 )?;
                 break;
             }
@@ -1413,22 +1602,26 @@ impl AgentEngine {
                         continuation: None,
                     });
                     self.persist_state(
+                        &session_id,
                         &state_key,
                         &history,
                         &active_policy,
                         catalog.active_names(),
                         &session_usage,
+                        &mut state_revision,
                     )?;
                     break;
                 }
             }
 
             self.persist_state(
+                &session_id,
                 &state_key,
                 &history,
                 &active_policy,
                 catalog.active_names(),
                 &session_usage,
+                &mut state_revision,
             )?;
         }
 
@@ -1455,6 +1648,7 @@ impl AgentEngine {
             "session_id": session_id,
             "steps": steps,
             "cancelled": cancelled,
+            "stop_reason": stop_reason,
             "final_text_len": final_text.len(),
             "verification": verification_summary,
         });
@@ -1469,6 +1663,7 @@ impl AgentEngine {
                 steps,
                 usage: total_usage.clone(),
                 final_text: final_text.clone(),
+                stop_reason: stop_reason.clone(),
             },
             &mut on_event,
         );
@@ -1480,6 +1675,7 @@ impl AgentEngine {
             usage: total_usage,
             effects: all_effects,
             cancelled,
+            stop_reason,
             verification: verification_summary,
         })
     }
@@ -1490,20 +1686,36 @@ impl AgentEngine {
 
     fn persist_state(
         &self,
+        session_id: &str,
         key: &str,
         history: &[HistoryMessage],
         policy: &EffectivePolicy,
         activated_tools: &[String],
         usage: &TokenUsage,
-    ) -> Result<(), StoreError> {
+        expected_revision: &mut u64,
+    ) -> Result<(), AgentError> {
+        let next_revision = expected_revision.saturating_add(1);
         let val = serde_json::to_value(PersistedSessionState {
             history: history.to_vec(),
             policy: policy.clone(),
             activated_tools: activated_tools.to_vec(),
             usage: usage.clone(),
+            revision: next_revision,
         })
         .unwrap_or(json!({}));
-        self.store.set_kv(key, &val)
+        let committed =
+            self.store
+                .set_kv_cas_json_revision(key, &val, Some(*expected_revision))?;
+        if !committed {
+            return Err(AgentError::ConcurrentSessionConflict {
+                session_id: session_id.to_string(),
+                reason: format!(
+                    "stored state at '{key}' advanced past expected revision {expected_revision}"
+                ),
+            });
+        }
+        *expected_revision = next_revision;
+        Ok(())
     }
 
     fn emit_and_persist(
@@ -1799,14 +2011,17 @@ fn recall_scoped_memories(
     out
 }
 
-fn build_compaction_summary_request(slice: &[HistoryMessage]) -> StructuredModelRequest {
-    const MAX_TRANSCRIPT_CHARS: usize = 24_000;
+fn build_compaction_summary_request(
+    slice: &[HistoryMessage],
+    concise_retry: bool,
+) -> StructuredModelRequest {
+    let max_transcript_chars = if concise_retry { 12_000 } else { 24_000 };
     let mut lines = Vec::new();
     let mut total_chars = 0usize;
     for msg in slice {
         let entry = match msg {
             HistoryMessage::User { content, .. } => {
-                let snippet: String = content.chars().take(1_200).collect();
+                let snippet: String = content.chars().take(if concise_retry { 600 } else { 1_200 }).collect();
                 format!("USER: {snippet}")
             }
             HistoryMessage::Assistant {
@@ -1814,7 +2029,7 @@ fn build_compaction_summary_request(slice: &[HistoryMessage]) -> StructuredModel
                 tool_calls,
                 ..
             } => {
-                let snippet: String = content.chars().take(1_000).collect();
+                let snippet: String = content.chars().take(if concise_retry { 500 } else { 1_000 }).collect();
                 if tool_calls.is_empty() {
                     format!("ASSISTANT: {snippet}")
                 } else {
@@ -1828,22 +2043,27 @@ fn build_compaction_summary_request(slice: &[HistoryMessage]) -> StructuredModel
                 is_error,
                 ..
             } => {
-                let snippet: String = payload.to_model_string().chars().take(600).collect();
+                let snippet: String = payload.to_model_string().chars().take(if concise_retry { 300 } else { 600 }).collect();
                 let status = if *is_error { "ERR" } else { "OK" };
                 format!("TOOL({tool_name}, {status}): {snippet}")
             }
         };
-        if total_chars.saturating_add(entry.len()) > MAX_TRANSCRIPT_CHARS {
+        if total_chars.saturating_add(entry.len()) > max_transcript_chars {
             break;
         }
         total_chars = total_chars.saturating_add(entry.len());
         lines.push(entry);
     }
     let transcript = lines.join("\n");
+    let sys_text = if concise_retry {
+        "Previous summary exceeded output length or emitted no final text. Output ONLY a terse plain-text handoff under 400 words directly in the main response (no reasoning preamble) covering: (1) Goal, (2) Files Modified, (3) Active Errors/output_ids, (4) Next Step."
+    } else {
+        "You are a concise working-state compactor. Summarize the earlier conversation history into a compact, factual handoff preserving: (1) original user goal & constraints, (2) files read/modified (exact paths), (3) key commands/outputs/errors and any output_id references, and (4) current progress and next steps. Do not invent facts."
+    };
     StructuredModelRequest {
         frozen_system_prefix: vec![FrozenSystemBlock {
             id: "compaction_summarizer".into(),
-            text: "You are a concise working-state compactor. Summarize the earlier conversation history into a compact, factual handoff preserving: (1) original user goal & constraints, (2) files read/modified (exact paths), (3) key commands/outputs/errors and any output_id references, and (4) current progress and next steps. Do not invent facts.".into(),
+            text: sys_text.into(),
         }],
         prefix_stable_tools: Vec::new(),
         history: vec![HistoryMessage::User {
@@ -1875,6 +2095,19 @@ fn compaction_summary_call_params(cancel: Option<Arc<AtomicBool>>) -> CallParams
         fallbacks: Vec::new(),
         cancel,
         on_stream_reset: None,
+        on_retry: None,
+    }
+}
+
+fn accept_compaction_summary(resp: &NormalizedModelResponse) -> Option<String> {
+    if resp.stop_reason == ModelStopReason::OutputLimit {
+        return None;
+    }
+    let trimmed = resp.content.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
     }
 }
 
@@ -1887,18 +2120,18 @@ fn summarize_history_with_caller(
     if slice.is_empty() {
         return None;
     }
-    let req = build_compaction_summary_request(slice);
     let summary_route = compaction_summary_route(route);
-    let params = compaction_summary_call_params(cancel);
-    let resp = caller
-        .call_cancellable(&summary_route, &req, &params, false, &mut |_| {})
-        .ok()?;
-    let trimmed = resp.content.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
+    for concise_retry in [false, true] {
+        let req = build_compaction_summary_request(slice, concise_retry);
+        let params = compaction_summary_call_params(cancel.clone());
+        let resp = caller
+            .call_cancellable(&summary_route, &req, &params, false, &mut |_| {})
+            .ok()?;
+        if let Some(summary) = accept_compaction_summary(&resp) {
+            return Some(summary);
+        }
     }
+    None
 }
 
 fn summarize_history_with_llm_client(
@@ -1909,18 +2142,18 @@ fn summarize_history_with_llm_client(
     if slice.is_empty() || route.model.trim().is_empty() || route.endpoint.trim().is_empty() {
         return None;
     }
-    let req = build_compaction_summary_request(slice);
     let summary_route = compaction_summary_route(route);
-    let params = compaction_summary_call_params(None);
-    let resp = client
-        .complete_with_call_params(&summary_route, &req, &params, false, &mut |_| {})
-        .ok()?;
-    let trimmed = resp.content.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
+    for concise_retry in [false, true] {
+        let req = build_compaction_summary_request(slice, concise_retry);
+        let params = compaction_summary_call_params(None);
+        let resp = client
+            .complete_with_call_params(&summary_route, &req, &params, false, &mut |_| {})
+            .ok()?;
+        if let Some(summary) = accept_compaction_summary(&resp) {
+            return Some(summary);
+        }
     }
+    None
 }
 
 fn extract_compacted_summary(history: &[HistoryMessage]) -> Option<String> {

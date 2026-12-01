@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="permission_add_instruction">補充說明</string>
+    <string name="permission_instruction_label">補充指示</string>
+    <string name="permission_instruction_limit">補充本次操作的說明。操作仍需你明確核准後才會執行。</string>
+    <string name="permission_send_instruction">傳送說明</string>
+    <string name="permission_instruction_history_full">說明記錄已達上限，請明確核准或拒絕以繼續。</string>
+</resources>

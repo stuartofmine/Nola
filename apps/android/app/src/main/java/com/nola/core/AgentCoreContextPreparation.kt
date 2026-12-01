@@ -42,6 +42,8 @@ data class AgentCoreContextComponent(
     val id: String,
     val content: JsonElement,
     val source: AgentCoreContextComponentSource? = null,
+    @SerialName("context_source_id") val contextSourceId: String? = null,
+    @SerialName("context_system_source") val contextSystemSource: String? = null,
 )
 
 @Serializable
@@ -141,6 +143,9 @@ object AgentCoreContextPreparation {
 
     fun encodeInput(input: AgentCoreContextPrepareInput): ByteArray =
         json.encodeToString(input).encodeToByteArray()
+
+    fun decodeOutput(output: JsonElement): AgentCoreContextPrepareOutput =
+        json.decodeFromJsonElement(AgentCoreContextPrepareOutput.serializer(), output)
 
     fun decodeOutput(output: ByteArray): AgentCoreContextPrepareOutput =
         json.decodeFromString(AgentCoreContextPrepareOutput.serializer(), output.decodeToString())

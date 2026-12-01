@@ -13,6 +13,7 @@ struct IOSRoomComposerField: UIViewRepresentable {
     func makeUIView(context: Context) -> IOSRoomComposerTextView {
         let input = IOSRoomComposerTextView()
         input.backgroundColor = .clear
+        input.textColor = .label
         input.font = .preferredFont(forTextStyle: .body)
         input.adjustsFontForContentSizeCategory = true
         input.delegate = context.coordinator
@@ -25,15 +26,42 @@ struct IOSRoomComposerField: UIViewRepresentable {
         input.mentionsVisible = mentionsVisible
         input.mentionCommand = command
         input.sendMessage = send
+        if input.textColor != .label { input.textColor = .label }
         if input.text != text, input.markedTextRange == nil { input.text = text }
-        if focused, !input.isFirstResponder { input.becomeFirstResponder() }
+        let desiredFocus = focused
+        if desiredFocus != input.isFirstResponder, input.window != nil {
+            DispatchQueue.main.async { [weak input] in
+                guard let input, input.window != nil else { return }
+                if desiredFocus {
+                    if !input.isFirstResponder { input.becomeFirstResponder() }
+                } else {
+                    if input.isFirstResponder { input.resignFirstResponder() }
+                }
+            }
+        }
     }
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: IOSRoomComposerField
         init(_ parent: IOSRoomComposerField) { self.parent = parent }
-        func textViewDidChange(_ textView: UITextView) { parent.text = textView.text }
-        func textViewDidBeginEditing(_ textView: UITextView) { parent.focused = true }
-        func textViewDidEndEditing(_ textView: UITextView) { parent.focused = false }
+        func textViewDidChange(_ textView: UITextView) {
+            let updated = textView.text ?? ""
+            guard parent.text != updated else { return }
+            parent.text = updated
+        }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            guard !parent.focused else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.parent.focused else { return }
+                self.parent.focused = true
+            }
+        }
+        func textViewDidEndEditing(_ textView: UITextView) {
+            guard parent.focused else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.parent.focused else { return }
+                self.parent.focused = false
+            }
+        }
     }
 }
 

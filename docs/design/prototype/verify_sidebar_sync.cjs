@@ -63,9 +63,11 @@ const out = process.env.PROTOTYPE_OUT || env.artifactPath('nola-sidebar-prototyp
 
             await click('dk-select:design');
             assert.equal(await page.locator('[data-action^="sn-group:"]').count(), 3);
-            assert.equal(await page.locator('.studio-inspector').count(), 1);
+            assert.equal(await page.locator('.studio-inspector').count(), 0);
             assert.equal(await page.locator('[data-inspector-section]').count(), 0);
-            assert.equal(await page.locator('.conversation-controls>button').count(), 3);
+            assert.equal(await page.locator('.composer-above-strip>button').count(), 2);
+            await click('composer-plan');
+            assert.equal(await page.locator('[data-action="composer-plan"]').getAttribute('aria-pressed'), 'true');
             assert.ok(!await page.evaluate(() => document.body.innerText.includes('会话沙盒') || document.body.innerText.includes('执行单元')));
 
             const owner = await page.evaluate(() => activeId);
@@ -86,10 +88,11 @@ const out = process.env.PROTOTYPE_OUT || env.artifactPath('nola-sidebar-prototyp
 
             await click('sn-group:上下文');
             await page.locator('[data-inspector-area="context"]').waitFor();
-            assert.equal(await page.locator('.inspector-knowledge details[open]').count(), 0);
-            const countsText = await page.locator('.knowledge-counts').innerText();
-            assert.ok(countsText.includes('条原始消息') && countsText.includes('份摘要'));
-            await page.locator('.inspector-knowledge summary').filter({hasText: /^会话 Wiki$/}).click();
+            assert.equal(await page.locator('.inspector-knowledge [role=tab]').count(), 3);
+            const countsText = await page.locator('.inspector-knowledge .inspector-row-head').innerText();
+            assert.ok(countsText.includes('条消息') && countsText.includes('份摘要'));
+            await click('dk-knowledge-tab:wiki');
+            await click('dk-knowledge-edit:on');
             await page.getByLabel('Wiki草稿', {exact: true}).fill('SIDEBAR-DRAFT');
             await click('sn-group:任务');
             await click('sn-group:上下文');

@@ -5,6 +5,7 @@ import com.nola.domain.model.ContextUsage
 import com.nola.domain.model.ModelInput
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 enum class AndroidContextRoute {
     Cloud,
@@ -33,6 +34,27 @@ data class AndroidPreparedContext(
     val output: AgentCoreContextPrepareOutput,
     val turnContextComponents: List<AgentCoreContextComponent> = emptyList(),
 )
+
+/** Only forward Core-budgeted material from this turn. Imported system history cannot supply a reference. */
+internal fun AndroidPreparedContext.modelReferences(): List<AgentCoreMessage> {
+    val currentComponents = turnContextComponents.filter { it.kind != "system" }.associateBy { it.id }
+    val admitted = output.componentMetrics.flatMap { it.usedIds + it.truncatedIds }.toSet()
+    return output.messages.mapNotNull { message ->
+        if (message["role"] != JsonPrimitive("system")) return@mapNotNull null
+        val id = (message["id"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+        val component = currentComponents[id] ?: return@mapNotNull null
+        val original = (component.content as? JsonPrimitive)?.content ?: return@mapNotNull null
+        val bounded = (message["content"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+        val truncation = "\n...[truncated]"
+        val approvedPrefix = bounded.endsWith(truncation) && original.startsWith(bounded.removeSuffix(truncation))
+        if (id !in admitted || (bounded != original && !approvedPrefix)) return@mapNotNull null
+        val kind = (message["context_kind"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+        val sourceId = (message["context_source_id"] as? JsonPrimitive)?.content
+        val systemSource = (message["context_system_source"] as? JsonPrimitive)?.content
+        if (kind != component.kind || sourceId != component.contextSourceId || systemSource != component.contextSystemSource) return@mapNotNull null
+        id to AgentCoreMessage(role = "system", content = bounded, contextKind = kind, contextSourceId = sourceId, contextSystemSource = systemSource)
+    }.distinctBy { it.first }.map { it.second }
+}
 
 class AndroidContextCoordinator(
     private val corePrepare: (AgentCoreContextPrepareInput) -> AgentCoreContextPrepareOutput? =

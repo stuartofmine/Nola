@@ -515,7 +515,10 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
     assert_eq!(r1["applied"], 2);
     assert_eq!(r1["skipped"], 0);
     assert_eq!(r1["cursor"], 55);
-    assert_eq!(store.get_kv("synced_key").unwrap().unwrap()["hello"], "world");
+    assert_eq!(
+        store.get_kv("synced_key").unwrap().unwrap()["hello"],
+        "world"
+    );
 
     // Re-applying same page MUST skip idempotently!
     let r2 = dispatch_command(&store, &suite, "apply_remote_sync_page", &page).unwrap();
@@ -534,13 +537,28 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
     };
     store.upsert_session(&sess).unwrap();
     let e1 = store
-        .append_event("conv-src", "user_message", json!({"id": "u1", "role": "user", "content": "first"}), 50_000)
+        .append_event(
+            "conv-src",
+            "user_message",
+            json!({"id": "u1", "role": "user", "content": "first"}),
+            50_000,
+        )
         .unwrap();
     let e2 = store
-        .append_event("conv-src", "assistant_message", json!({"id": "a1", "role": "assistant", "content": "second"}), 50_000)
+        .append_event(
+            "conv-src",
+            "assistant_message",
+            json!({"id": "a1", "role": "assistant", "content": "second"}),
+            50_000,
+        )
         .unwrap();
     let _e3 = store
-        .append_event("conv-src", "user_message", json!({"id": "u2", "role": "user", "content": "third"}), 50_000)
+        .append_event(
+            "conv-src",
+            "user_message",
+            json!({"id": "u2", "role": "user", "content": "third"}),
+            50_000,
+        )
         .unwrap();
     store
         .set_kv(
@@ -566,7 +584,10 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
     )
     .unwrap();
     let new_id = branched["conversation"]["id"].as_str().unwrap().to_string();
-    let new_state = store.get_kv(&format!("session_state:{new_id}")).unwrap().unwrap();
+    let new_state = store
+        .get_kv(&format!("session_state:{new_id}"))
+        .unwrap()
+        .unwrap();
     assert_eq!(new_state["pinned"], true);
     assert_eq!(new_state["history"].as_array().unwrap().len(), 4);
     assert_eq!(
@@ -595,26 +616,53 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
         {"identity":{"conversation_id":"conv-src","assistant_message_id":"a1"}},
         {"identity":{"conversation_id":"conv-src","assistant_message_id":"failed:assistant"}}
     ])).unwrap();
-    let failed = store.append_event("conv-src", "run_error", json!({
-        "run_id":"failed","status":"failed","error":"upstream unavailable"
-    }), 50_000).unwrap();
+    let failed = store
+        .append_event(
+            "conv-src",
+            "run_error",
+            json!({
+                "run_id":"failed","status":"failed","error":"upstream unavailable"
+            }),
+            50_000,
+        )
+        .unwrap();
     let projection_scope = Store::conversation_projection_scope("conv-src");
     for _ in 0..10 {
-        store.append_event(&projection_scope, "projection", json!({}), 100).unwrap();
+        store
+            .append_event(&projection_scope, "projection", json!({}), 100)
+            .unwrap();
     }
-    let window = dispatch_command(&store, &suite, "load_conversation_projection_window_v1",
-        &json!({"conversation_id":"conv-src","limit":1})).unwrap();
-    assert_eq!(window["assistant_journal_heads"].as_array().unwrap().len(), 1);
+    let window = dispatch_command(
+        &store,
+        &suite,
+        "load_conversation_projection_window_v1",
+        &json!({"conversation_id":"conv-src","limit":1}),
+    )
+    .unwrap();
+    assert_eq!(
+        window["assistant_journal_heads"].as_array().unwrap().len(),
+        1
+    );
     let reply = &window["projection"]["messages"][0];
     assert_eq!(reply["message_id"], "failed:assistant");
     assert_eq!(reply["state"], "failed");
     assert_eq!(reply["parts"][0]["kind"], "error");
     assert_eq!(reply["parts"][0]["message"], "upstream unavailable");
     store.truncate_events_from("conv-src", failed.seq).unwrap();
-    let updated = dispatch_command(&store, &suite, "load_conversation_projection_window_update_v1",
-        &json!({"conversation_id":"conv-src","after_sequence":window["event_sequence"],"limit":1})).unwrap();
-    assert!(updated["event_sequence"].as_u64().unwrap() > window["event_sequence"].as_u64().unwrap());
-    assert!(updated["assistant_journal_heads"].as_array().unwrap().is_empty());
+    let updated = dispatch_command(
+        &store,
+        &suite,
+        "load_conversation_projection_window_update_v1",
+        &json!({"conversation_id":"conv-src","after_sequence":window["event_sequence"],"limit":1}),
+    )
+    .unwrap();
+    assert!(
+        updated["event_sequence"].as_u64().unwrap() > window["event_sequence"].as_u64().unwrap()
+    );
+    assert!(updated["assistant_journal_heads"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     // 3. Active run tracking, durable permission_grant projection, & recovery inspection
     store
@@ -767,7 +815,10 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
     )
     .unwrap();
     assert_eq!(exact["run_id"], "run-q-1");
-    assert_eq!(exact["invocation_config_digest"].as_str().unwrap().len(), 64);
+    assert_eq!(
+        exact["invocation_config_digest"].as_str().unwrap().len(),
+        64
+    );
 
     let staged = dispatch_command(
         &store,
@@ -857,7 +908,10 @@ fn daemon_expert_room_fixes_and_mobile_delegated_task_lifecycle() {
         }),
     )
     .unwrap();
-    assert_eq!(cleared["expert"]["description"], "Careful Rust code reviewer");
+    assert_eq!(
+        cleared["expert"]["description"],
+        "Careful Rust code reviewer"
+    );
     assert!(cleared["expert"]["model_override"].is_null());
 
     let del_agent = dispatch_agent_room_command(
@@ -966,7 +1020,10 @@ fn daemon_expert_room_fixes_and_mobile_delegated_task_lifecycle() {
         .unwrap()
         .to_string();
     assert_eq!(prepared["response"]["type"], "task_promoted");
-    assert_eq!(prepared["prepared"]["task"]["owner_session_id"], "parent-sess-1");
+    assert_eq!(
+        prepared["prepared"]["task"]["owner_session_id"],
+        "parent-sess-1"
+    );
 
     let child_cfg = dispatch_command(
         &store,
@@ -1118,7 +1175,13 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
     // 2. Capabilities + strict core_config validation + strict 2-key load_run_identity + permission projection control owner
     let ui_cap = dispatch_command(&store, &suite, "read_ui_capability", &json!({})).unwrap();
     assert_eq!(ui_cap["descriptor"]["id"], "render_ui");
-    let peer_cap = dispatch_command(&store, &suite, "read_expert_exchange_capability", &json!({})).unwrap();
+    let peer_cap = dispatch_command(
+        &store,
+        &suite,
+        "read_expert_exchange_capability",
+        &json!({}),
+    )
+    .unwrap();
     assert_eq!(peer_cap["tool"]["function"]["name"], "delegate_expert");
     assert!(dispatch_command(
         &store,
@@ -1135,7 +1198,13 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
     )
     .unwrap();
     assert_eq!(begun["execution"]["control"]["session_id"], "s1");
-    let ident = dispatch_command(&store, &suite, "load_run_identity", &json!({"run_id": "run-1"})).unwrap();
+    let ident = dispatch_command(
+        &store,
+        &suite,
+        "load_run_identity",
+        &json!({"run_id": "run-1"}),
+    )
+    .unwrap();
     assert_eq!(ident.as_object().unwrap().len(), 2);
     assert_eq!(ident["run_id"], "run-1");
     let perm = dispatch_command(
@@ -1203,7 +1272,13 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &json!({"command": {"type": "replace", "expected": [], "candidates": [{"record": {"id": "mem-1", "content": "alpha", "kind": "preference"}}]}}),
     )
     .unwrap();
-    let m_list = dispatch_command(&store, &suite, "memory", &json!({"command": {"type": "list"}})).unwrap();
+    let m_list = dispatch_command(
+        &store,
+        &suite,
+        "memory",
+        &json!({"command": {"type": "list"}}),
+    )
+    .unwrap();
     assert_eq!(m1[0]["created_at_ms"], m_list["items"][0]["created_at_ms"]);
     assert!(dispatch_command(
         &store,
@@ -1266,8 +1341,17 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
     )
     .unwrap();
     assert_eq!(perm_begun["execution"]["control"]["session_id"], "s-perm");
-    let reqs0 = dispatch_command(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-perm"}})).unwrap();
-    let m0_id = reqs0["requests"][0]["request_id"].as_str().unwrap().to_string();
+    let reqs0 = dispatch_command(
+        &store,
+        &suite,
+        "claim_committed_host_requests",
+        &json!({"input": {"run_id": "run-perm"}}),
+    )
+    .unwrap();
+    let m0_id = reqs0["requests"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     dispatch_command(
         &store,
         &suite,
@@ -1275,10 +1359,22 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &json!({"input": {"conversation_id": conv_id, "run_id": "run-perm", "response": {"request_id": m0_id, "sequence": 2, "payload": {"type": "model_completed", "items": [], "tool_calls": [{"call_id": "c1", "name": "device_read_file", "arguments": {"uri": "file:///a.txt"}}]}}}}),
     )
     .unwrap();
-    let reqs1 = dispatch_command(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-perm"}})).unwrap();
+    let reqs1 = dispatch_command(
+        &store,
+        &suite,
+        "claim_committed_host_requests",
+        &json!({"input": {"run_id": "run-perm"}}),
+    )
+    .unwrap();
     assert_eq!(reqs1["requests"].as_array().unwrap().len(), 1);
-    assert_eq!(reqs1["requests"][0]["payload"]["type"], "request_permission");
-    let perm_id = reqs1["requests"][0]["payload"]["permission_request_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        reqs1["requests"][0]["payload"]["type"],
+        "request_permission"
+    );
+    let perm_id = reqs1["requests"][0]["payload"]["permission_request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     dispatch_command(
         &store,
         &suite,
@@ -1286,19 +1382,37 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &json!({"input": {"run_id": "run-perm", "submission": {"type": "permission_response", "request_id": perm_id, "decision": "allow_conversation", "grant": {"scope": "conversation"}}}}),
     )
     .unwrap();
-    let reqs2 = dispatch_command(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-perm"}})).unwrap();
+    let reqs2 = dispatch_command(
+        &store,
+        &suite,
+        "claim_committed_host_requests",
+        &json!({"input": {"run_id": "run-perm"}}),
+    )
+    .unwrap();
     assert_eq!(reqs2["requests"].as_array().unwrap().len(), 1);
     assert_eq!(reqs2["requests"][0]["payload"]["type"], "execute_tool");
-    let t1_id = reqs2["requests"][0]["request_id"].as_str().unwrap().to_string();
+    let t1_id = reqs2["requests"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     dispatch_command(
         &store,
         &suite,
         "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-perm", "response": {"request_id": t1_id, "sequence": 3, "payload": {"type": "tool_completed", "call_id": "c1"}}}}),
+        &json!({"input": {"conversation_id": conv_id, "run_id": "run-perm", "response": {"request_id": t1_id, "sequence": 3, "payload": {"type": "tool_completed", "call_id": "c1", "output":{"contract":"nola.tool_result.v1","data":{"receipt":"first-call-result"}}}}}}),
     )
     .unwrap();
-    let reqs3 = dispatch_command(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-perm"}})).unwrap();
-    let m1_id = reqs3["requests"][0]["request_id"].as_str().unwrap().to_string();
+    let reqs3 = dispatch_command(
+        &store,
+        &suite,
+        "claim_committed_host_requests",
+        &json!({"input": {"run_id": "run-perm"}}),
+    )
+    .unwrap();
+    let m1_id = reqs3["requests"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     // Same URI reuses conversation grant without re-prompting; different URI must ask permission again.
     dispatch_command(
         &store,
@@ -1307,9 +1421,69 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &json!({"input": {"conversation_id": conv_id, "run_id": "run-perm", "response": {"request_id": m1_id, "sequence": 4, "payload": {"type": "model_completed", "items": [], "tool_calls": [{"call_id": "c2", "name": "device_read_file", "arguments": {"uri": "file:///a.txt"}}, {"call_id": "c3", "name": "device_read_file", "arguments": {"uri": "file:///b.txt"}}]}}}}),
     )
     .unwrap();
-    let reqs4 = dispatch_command(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-perm"}})).unwrap();
-    let types: Vec<&str> = reqs4["requests"].as_array().unwrap().iter().filter_map(|r| r.pointer("/payload/type").and_then(|v| v.as_str())).collect();
+    let reqs4 = dispatch_command(
+        &store,
+        &suite,
+        "claim_committed_host_requests",
+        &json!({"input": {"run_id": "run-perm"}}),
+    )
+    .unwrap();
+    let types: Vec<&str> = reqs4["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.pointer("/payload/type").and_then(|v| v.as_str()))
+        .collect();
     assert_eq!(types, vec!["execute_tool", "request_permission"]);
+
+    // Handle a mixed batch in reverse order. Only one continuation may be
+    // dispatched, retaining the prior tool round and the real per-call outcomes.
+    let denied = &reqs4["requests"][1];
+    dispatch_command(
+        &store,
+        &suite,
+        "reduce_and_commit_active_submission",
+        &json!({"input":{"run_id":"run-perm","submission":{"type":"permission_response",
+            "request_id":denied["payload"]["permission_request_id"],"decision":"deny"}}}),
+    )
+    .unwrap();
+    let snapshot = store.get_kv("committed_run:run-perm").unwrap().unwrap();
+    assert_eq!(
+        snapshot["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["payload"]["type"] == "model_stream")
+            .count(),
+        2
+    );
+    let failed = json!({"input":{"conversation_id":conv_id,"run_id":"run-perm","response":{
+        "request_id":reqs4["requests"][0]["request_id"],"payload":{
+            "type":"tool_completed","call_id":"c2","outcome":"failed",
+            "output":{"contract":"nola.tool_result.v1","data":{"error":"test_read_failed"}}}}}});
+    for _ in 0..2 {
+        dispatch_command(&store, &suite, "reduce_and_accept_host_response", &failed).unwrap();
+    }
+    let snapshot = store.get_kv("committed_run:run-perm").unwrap().unwrap();
+    let models: Vec<_> = snapshot["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["payload"]["type"] == "model_stream")
+        .collect();
+    assert_eq!(models.len(), 3);
+    let items = models[2]["payload"]["messages"].as_array().unwrap();
+    let ids: Vec<_> = items.iter().filter_map(|i| i["call_id"].as_str()).collect();
+    assert_eq!(ids, ["c1", "c1", "c2", "c3", "c2", "c3"]);
+    assert!(items
+        .iter()
+        .any(|i| i["output"]["receipt"] == "first-call-result"));
+    assert!(items.iter().any(|i| i["call_id"] == "c2"
+        && i["output"]["error"] == "test_read_failed"
+        && i["is_error"] == true));
+    assert!(items.iter().any(|i| i["call_id"] == "c3"
+        && i["output"]["error"] == "permission_denied"
+        && i["is_error"] == true));
 
     // 7. Assistant journal publication, snapshot/parts/range reader, message admissions, terminal seal, and expired lease recovery.
     let j_sub_id = json!({
@@ -1369,7 +1543,10 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &json!({"input": {"run_id": "run-j", "worker_generation": "g1", "lease_owner": "o1", "claimed_at_ms": 1000, "lease_expires_at_ms": 2000}}),
     )
     .unwrap();
-    let jm0_id = j_reqs0["requests"][0]["request_id"].as_str().unwrap().to_string();
+    let jm0_id = j_reqs0["requests"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(j_reqs0["requests"][0]["attempt_started"], false);
     let _ = dispatch_command(
         &store,
@@ -1386,8 +1563,14 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
     )
     .unwrap();
     assert_eq!(j_reqs0_again["requests"][0], j_reqs0["requests"][0]);
-    let jm0_r_pid = j_reqs0["requests"][0]["payload"]["reasoning_part_id"].as_str().unwrap().to_string();
-    let jm0_t_pid = j_reqs0["requests"][0]["payload"]["text_part_id"].as_str().unwrap().to_string();
+    let jm0_r_pid = j_reqs0["requests"][0]["payload"]["reasoning_part_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let jm0_t_pid = j_reqs0["requests"][0]["payload"]["text_part_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let _ = dispatch_command(
         &store,
         &suite,
@@ -1410,12 +1593,22 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &json!({"conversation_id": conv_id}),
     )
     .unwrap();
-    assert_eq!(awaiting_proj["active_run"]["state"], "waiting_for_permission");
+    assert_eq!(
+        awaiting_proj["active_run"]["state"],
+        "waiting_for_permission"
+    );
     assert!(awaiting_proj["messages"]
         .as_array()
         .unwrap()
         .iter()
         .any(|m| m["message_id"] == "a-j" && m["state"] == "running"));
+    let messages = awaiting_proj["messages"].as_array().unwrap();
+    for offset in 0..=messages.len() {
+        let page = dispatch_command(&store, &suite, "load_conversation_projection_page_v1",
+            &json!({"conversation_id":conv_id,"offset":offset,"limit":1})).unwrap();
+        let expected = messages.get(offset).into_iter().collect::<Vec<_>>();
+        assert_eq!(page["messages"].as_array().unwrap().iter().collect::<Vec<_>>(), expected);
+    }
     let j_preqs = dispatch_command(
         &store,
         &suite,
@@ -1423,8 +1616,14 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &json!({"input": {"run_id": "run-j", "worker_generation": "g1", "lease_owner": "o1", "claimed_at_ms": 1000, "lease_expires_at_ms": 2000}}),
     )
     .unwrap();
-    assert_eq!(j_preqs["requests"][0]["payload"]["type"], "request_permission");
-    assert_eq!(j_preqs["requests"][0]["payload"]["allow_conversation"], true);
+    assert_eq!(
+        j_preqs["requests"][0]["payload"]["type"],
+        "request_permission"
+    );
+    assert_eq!(
+        j_preqs["requests"][0]["payload"]["allow_conversation"],
+        true
+    );
     let inspected_perm = dispatch_command(
         &store,
         &suite,
@@ -1465,7 +1664,11 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
     .unwrap();
     let pend0 = &perm_proj_j["permissions"]["pending"][0];
     assert_eq!(pend0["allow_conversation"], true);
-    assert!(pend0["permission_domain"].is_string() && pend0["rationale"].is_string() && pend0["evaluation"].is_object());
+    assert!(
+        pend0["permission_domain"].is_string()
+            && pend0["rationale"].is_string()
+            && pend0["evaluation"].is_object()
+    );
     let sched = dispatch_command(
         &store,
         &suite,
@@ -1498,8 +1701,14 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &json!({"input": {"run_id": "run-j", "worker_generation": "g2", "lease_owner": "o2", "claimed_at_ms": 3001, "lease_expires_at_ms": 5000}}),
     )
     .unwrap();
-    let jp_req_id = j_preqs2["requests"][0]["request_id"].as_str().unwrap().to_string();
-    let jp_perm_id = j_preqs2["requests"][0]["payload"]["permission_request_id"].as_str().unwrap().to_string();
+    let jp_req_id = j_preqs2["requests"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let jp_perm_id = j_preqs2["requests"][0]["payload"]["permission_request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let _ = dispatch_command(
         &store,
         &suite,
@@ -1507,9 +1716,21 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jp_req_id, "payload": {"type": "permission_resolved", "request_id": jp_perm_id, "resolution": {"decision": "allow_once"}}}}}),
     )
     .unwrap();
-    let jt_reqs = dispatch_command(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-j"}})).unwrap();
-    assert_eq!(jt_reqs["requests"][0]["payload"]["permission_profile"], "cautious");
-    let jt_id = jt_reqs["requests"][0]["request_id"].as_str().unwrap().to_string();
+    let jt_reqs = dispatch_command(
+        &store,
+        &suite,
+        "claim_committed_host_requests",
+        &json!({"input": {"run_id": "run-j"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        jt_reqs["requests"][0]["payload"]["permission_profile"],
+        "cautious"
+    );
+    let jt_id = jt_reqs["requests"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let _ = dispatch_command(
         &store,
         &suite,
@@ -1517,8 +1738,17 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jt_id, "payload": {"type": "tool_completed", "call_id": "jc1", "output": {"text": "ok"}, "artifacts": []}}}}),
     )
     .unwrap();
-    let jm1_reqs = dispatch_command(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-j"}})).unwrap();
-    let jm1_id = jm1_reqs["requests"][0]["request_id"].as_str().unwrap().to_string();
+    let jm1_reqs = dispatch_command(
+        &store,
+        &suite,
+        "claim_committed_host_requests",
+        &json!({"input": {"run_id": "run-j"}}),
+    )
+    .unwrap();
+    let jm1_id = jm1_reqs["requests"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let _ = dispatch_command(
         &store,
         &suite,
@@ -1556,7 +1786,12 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
     )
     .unwrap();
     assert!(j_parts["parts"].as_array().unwrap().len() >= 3);
-    let text_part = j_parts["parts"].as_array().unwrap().iter().find(|p| p["metadata"]["kind"] == "text").unwrap();
+    let text_part = j_parts["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["metadata"]["kind"] == "text")
+        .unwrap();
     let j_range = dispatch_command(
         &store,
         &suite,
@@ -1637,7 +1872,10 @@ fn daemon_p0_p1_macos_ios_android_contracts_work() {
         &json!({"scope": {"type": "conversations"}}),
     )
     .unwrap();
-    assert_eq!(list_snap["records"][0]["entity_type"], "conversation_summary");
+    assert_eq!(
+        list_snap["records"][0]["entity_type"],
+        "conversation_summary"
+    );
     assert_eq!(list_snap["records"][0]["payload"]["id"], conv_id);
 
     let _ = dispatch_command(
@@ -1676,7 +1914,10 @@ fn daemon_p0_p1_macos_ios_android_contracts_work() {
     assert_eq!(events[0]["mutation"]["type"], "conversation");
     assert_eq!(events[0]["mutation"]["mutation"]["type"], "set_title");
     assert_eq!(events[0]["mutation"]["mutation"]["title"], "Renamed Live");
-    assert_eq!(suffix["next_cursor"]["sequence"], events[0]["cursor"]["sequence"]);
+    assert_eq!(
+        suffix["next_cursor"]["sequence"],
+        events[0]["cursor"]["sequence"]
+    );
     for _ in 0..3 {
         store
             .append_event(&format!("__proj__:{conv_id}"), "projection", json!({}), 1)
@@ -1912,14 +2153,19 @@ fn file_connection_model_selection_survives_reopen() {
         let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
         dispatch_command(store, &suite, "model", &json!({"command": command}))
     };
-    let configure = |ids: Value| json!({"type": "configure_connection_models",
-        "connection_id": "lan", "enabled_model_ids": ids});
+    let configure = |ids: Value| {
+        json!({"type": "configure_connection_models",
+        "connection_id": "lan", "enabled_model_ids": ids})
+    };
     {
         let store = Store::open(&path).unwrap();
         crate::config::apply_config_file(&store, &config_file).unwrap();
         for (id, has_key) in [("lan", true), ("env", true), ("anonymous", false)] {
             let snapshot = send(&store, json!({"type": "get_connection", "id": id})).unwrap();
-            assert_eq!(snapshot["document"]["connection"]["credential_configured"], has_key);
+            assert_eq!(
+                snapshot["document"]["connection"]["credential_configured"],
+                has_key
+            );
             assert!(!snapshot.to_string().contains("synthetic-file-api-key"));
         }
         send(&store, configure(json!(["responses:qa:model"]))).unwrap();
@@ -1935,13 +2181,24 @@ fn file_connection_model_selection_survives_reopen() {
     assert_eq!(source["catalogKey"], "responses:qa:model");
     send(&reopened, configure(json!([]))).unwrap();
     let listed = send(&reopened, json!({"type": "list_profiles"})).unwrap();
-    assert!(listed["profiles"].as_array().unwrap().iter().all(|p| p["enabled"] != true));
-    assert!(send(&reopened, json!({"type": "configure_connection_models",
-        "connection_id": "unknown", "enabled_model_ids": ["qa"]})).is_err());
+    assert!(listed["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|p| p["enabled"] != true));
+    assert!(send(
+        &reopened,
+        json!({"type": "configure_connection_models",
+        "connection_id": "unknown", "enabled_model_ids": ["qa"]})
+    )
+    .is_err());
 }
 
 #[test]
 fn model_connection_discover_enable_and_override_roundtrip() {
+    let partial: nola_types::ModelCapabilities =
+        serde_json::from_value(json!({"reasoning": true})).unwrap();
+    assert!(!partial.sampling_parameters);
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_in_memory().unwrap();
     let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
@@ -2058,7 +2315,10 @@ fn model_connection_discover_enable_and_override_roundtrip() {
     )
     .unwrap();
     assert!(
-        before_enable_profiles["profiles"].as_array().unwrap().is_empty(),
+        before_enable_profiles["profiles"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
         "list_profiles must return empty when no canonical model profiles are enabled, got: {}",
         before_enable_profiles["profiles"]
     );
@@ -2151,8 +2411,14 @@ fn model_connection_discover_enable_and_override_roundtrip() {
         assert_eq!(src["schemaVersion"], 1);
         assert_eq!(src["connectionID"], "conn-openrouter");
         assert_eq!(src["wireProtocol"], "chat_completions");
-        assert!(src["catalogKey"].as_str().unwrap().starts_with("chat_completions:"));
-        assert!(src["executionCapabilities"].is_object());
+        assert!(src["catalogKey"]
+            .as_str()
+            .unwrap()
+            .starts_with("chat_completions:"));
+        assert_eq!(
+            src["executionCapabilities"]["samplingParameters"],
+            src["catalogKey"] == "chat_completions:openrouter/free"
+        );
     }
 
     // 5. Override capability returns full snapshot and updates profile
@@ -2176,7 +2442,10 @@ fn model_connection_discover_enable_and_override_roundtrip() {
         }),
     )
     .unwrap();
-    assert_eq!(overridden["document"]["connection"]["id"], "conn-openrouter");
+    assert_eq!(
+        overridden["document"]["connection"]["id"],
+        "conn-openrouter"
+    );
     assert_eq!(
         overridden["document"]["capability_assessments"][0]["model_id"],
         "qwen/qwen3-coder:free"
@@ -2224,7 +2493,10 @@ fn model_connection_discover_enable_and_override_roundtrip() {
         "top-level snapshot must not duplicate catalog outside document"
     );
     assert_eq!(
-        fetched["document"]["catalog"]["models"].as_array().unwrap().len(),
+        fetched["document"]["catalog"]["models"]
+            .as_array()
+            .unwrap()
+            .len(),
         2
     );
 
@@ -2251,7 +2523,10 @@ fn model_connection_discover_enable_and_override_roundtrip() {
         }),
     )
     .unwrap();
-    assert_eq!(edited["document"]["connection"]["display_name"], "OpenRouter Renamed");
+    assert_eq!(
+        edited["document"]["connection"]["display_name"],
+        "OpenRouter Renamed"
+    );
     assert!(edited["document"]["catalog"].is_null());
 
     // 9. delete_connection removes connection, soft-deletes linked profiles, cleans applied_config & unreferenced account
@@ -2330,7 +2605,10 @@ fn model_connection_discover_enable_and_override_roundtrip() {
     )
     .unwrap();
     assert!(
-        accts_after_delete["accounts"].as_array().unwrap().is_empty(),
+        accts_after_delete["accounts"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
         "unreferenced account must be deleted when delete_account=true"
     );
 }
@@ -2384,18 +2662,33 @@ fn list_activity_includes_waiting_and_automation_runs_and_filters_by_source() {
         .unwrap();
 
     // Absent needs_response or false MUST NOT filter out waiting conversations, and MUST include automation_run
-    let all = dispatch_command(&store, &suite, "list_activity", &json!({"needs_response": false}))
-        .unwrap();
+    let all = dispatch_command(
+        &store,
+        &suite,
+        "list_activity",
+        &json!({"needs_response": false}),
+    )
+    .unwrap();
     let entries = all["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 3);
-    assert!(entries.iter().any(|e| e["id"] == "conv-wait" && e["needs_response"] == true));
-    assert!(entries.iter().any(|e| e["id"] == "conv-done" && e["needs_response"] == false));
-    assert!(entries.iter().any(|e| e["id"] == "auto-run-1" && e["source"] == "automation"));
+    assert!(entries
+        .iter()
+        .any(|e| e["id"] == "conv-wait" && e["needs_response"] == true));
+    assert!(entries
+        .iter()
+        .any(|e| e["id"] == "conv-done" && e["needs_response"] == false));
+    assert!(entries
+        .iter()
+        .any(|e| e["id"] == "auto-run-1" && e["source"] == "automation"));
 
     // needs_response == true filters ONLY to waiting items
-    let waiting_only =
-        dispatch_command(&store, &suite, "list_activity", &json!({"needs_response": true}))
-            .unwrap();
+    let waiting_only = dispatch_command(
+        &store,
+        &suite,
+        "list_activity",
+        &json!({"needs_response": true}),
+    )
+    .unwrap();
     let wait_entries = waiting_only["entries"].as_array().unwrap();
     assert_eq!(wait_entries.len(), 1);
     assert_eq!(wait_entries[0]["id"], "conv-wait");
@@ -2506,7 +2799,11 @@ fn query_automation_occurrences_computes_real_scheduled_timestamps() {
         )
         .unwrap();
         let arr = res["occurrences"].as_array().unwrap();
-        assert_eq!(arr.len(), 2, "frequency {freq} should produce 2 occurrences");
+        assert_eq!(
+            arr.len(),
+            2,
+            "frequency {freq} should produce 2 occurrences"
+        );
         assert!(arr[0]["scheduled_for_ms"].as_i64().unwrap() > after_ms);
         assert!(
             arr[1]["scheduled_for_ms"].as_i64().unwrap()
@@ -2638,6 +2935,88 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
     )
     .unwrap();
     assert_eq!(ds_ov, json!(true));
+
+    // Exercise the two clients' selection endpoints with a verified copy of the same source.
+    for (policy, default, selection, authorized, enabled, usable) in [
+        (Some("blocked"), true, "enabled", true, false, false),
+        (
+            Some("conversationOptIn"),
+            true,
+            "inherit",
+            true,
+            false,
+            false,
+        ),
+        (Some("opt_in"), false, "enabled", true, true, true),
+        (Some("askWhenRelevant"), true, "inherit", true, false, false),
+        (Some("defaultEnabled"), false, "inherit", true, true, true),
+        (Some("defaultEnabled"), true, "disabled", true, false, false),
+        (Some("defaultEnabled"), true, "inherit", false, false, false),
+        (Some("read_only"), false, "inherit", true, false, false),
+        (None, true, "inherit", true, true, true),
+        (Some("unrecognized"), true, "enabled", true, false, false),
+    ] {
+        let mut record = json!({
+            "id":"ds-1", "lifecycle":"ready", "default_enabled": default,
+            "authorization":{"state":if authorized { "authorized" } else { "not_determined" }},
+            "validation":{"status":"verified"},
+            "read_state":{"status":"ready","content_reference":{"id":"synthetic"}}
+        });
+        if let Some(policy) = policy {
+            record["access_policy"] = json!(policy);
+        }
+        suite.upsert_record("data_source", "ds-1", &record).unwrap();
+        let invoke = |command: Value| {
+            dispatch_command(&store, &suite, "data_source", &json!({"command":command})).unwrap()
+        };
+        invoke(
+            json!({"type":"set_conversation_override", "conversation_id":"unsaved-draft-1", "source_id":"ds-1", "value":selection}),
+        );
+        let canonical =
+            invoke(json!({"type":"resolve_for_conversation","conversation_id":"unsaved-draft-1"}));
+        assert_eq!(canonical[0]["enabled"], enabled, "{policy:?} {selection}");
+        assert_eq!(canonical[0]["usable"], usable);
+        assert_eq!(!canonical[0]["content_reference"].is_null(), usable);
+        let alternate =
+            invoke(json!({"type":"resolve_sources","conversation_id":"unsaved-draft-1"}));
+        assert_eq!(alternate["sources"][0]["effective_enabled"], enabled);
+    }
+    // Both a direct conversation and its expert must inherit the parent's data restrictions.
+    let parent = "source-parent";
+    let child = "source-child";
+    super::conversation_access::bind_child(&store, child, parent).unwrap();
+    for (kind, config, blocked_group) in [
+        ("local_file", json!({"location_kind":"local_path","location":"file:///synthetic.txt"}), "files"),
+        ("http", json!({"location_kind":"http_url","location":"https://example.invalid/list"}), "web"),
+        ("http", json!({"location_kind":"http_url","parameters":{"metadataJSON":r#"{"source":{"kind":"calendarFeed"}}"#}}), "calendar"),
+        ("platform", json!({"parameters":{"source_kind":"calendar"}}), "calendar"),
+    ] {
+        let record = json!({"id":"ds-1","kind":kind,"configuration":config,"access_policy":"defaultEnabled","privacy":"local-only","lifecycle":"ready",
+            "validation":{"status":"verified"},"read_state":{"status":"ready","content_reference":{"id":"synthetic"}}});
+        suite.upsert_record("data_source", "ds-1", &record).unwrap();
+        let resolve = |cloud| dispatch_command(&store,&suite,"data_source",&json!({"command":{"type":"resolve_for_conversation","conversation_id":child,"discloses_to_cloud":cloud}})).unwrap()[0].clone();
+        assert_eq!(resolve(true)["policy_reason"], "cloud_disclosure_denied");
+        assert_eq!(resolve(false)["usable"], true);
+        assert!(!super::conversation_source_allowed(&store,child,"ds-1",true).unwrap());
+        let set = |allowed| dispatch_command(&store,&suite,"set_conversation_access",&json!({"conversation_id":parent,"group":blocked_group,"allowed":allowed})).unwrap();
+        set(false);
+        let denied = resolve(false);
+        assert_eq!(denied["policy_reason"], "conversation_access_denied");
+        for field in ["enabled","usable","should_refresh","can_select"] { assert_eq!(denied[field], false); }
+        assert!(denied["content_reference"].is_null());
+        assert!(!super::conversation_source_allowed(&store,child,"ds-1",false).unwrap());
+        set(true);
+        assert!(super::conversation_source_allowed(&store,child,"ds-1",false).unwrap());
+    }
+    let source = json!({"id":"ds-1","kind":"local_file","access_policy":"conversationOptIn"});
+    suite.upsert_record("data_source", "ds-1", &source).unwrap();
+    store.set_kv(&format!("ds_override:{child}:ds-1"), &json!(true)).unwrap();
+    assert!(!super::conversation_source_allowed(&store,child,"ds-1",false).unwrap());
+    store.set_kv(&format!("conv_data_sources:{parent}"), &json!(["ds-1"])).unwrap();
+    assert!(super::conversation_source_allowed(&store,child,"ds-1",false).unwrap());
+    store.set_kv(&format!("ds_override:{parent}:ds-1"), &json!(false)).unwrap();
+    assert!(!super::conversation_source_allowed(&store,child,"ds-1",false).unwrap());
+    assert!(!super::conversation_source_allowed(&store,child,"absent",false).unwrap());
 }
 
 #[test]
@@ -2647,7 +3026,14 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
     let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
 
     // 1. prepare_in_place_resend normalizes experts with non-null participant_id & context_conversation_id
-    store.append_event("conv-1", "user_message", json!({"id": "m-1", "content": "initial"}), 100).unwrap();
+    store
+        .append_event(
+            "conv-1",
+            "user_message",
+            json!({"id": "m-1", "content": "initial"}),
+            100,
+        )
+        .unwrap();
     let in_place = dispatch_command(
         &store,
         &suite,
@@ -2734,7 +3120,12 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
             "host_expert_template_operation",
             &json!({"operation": op_val}),
         );
-        assert!(res.is_ok(), "expert host op {:?} failed: {:?}", op_val["kind"], res);
+        assert!(
+            res.is_ok(),
+            "expert host op {:?} failed: {:?}",
+            op_val["kind"],
+            res
+        );
     }
 
     // 4. Goal execution contracts matching MacApplicationPort
@@ -2762,7 +3153,10 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
     assert_eq!(goal_owner["goal_id"], "goal-1");
     assert_eq!(goal_owner["run_id"], goal_run_id);
     assert!(!goal_owner["contract_id"].as_str().unwrap().is_empty());
-    assert!(!goal_owner["assistant_message_id"].as_str().unwrap().is_empty());
+    assert!(!goal_owner["assistant_message_id"]
+        .as_str()
+        .unwrap()
+        .is_empty());
     assert!(!goal_owner["control_token"].as_str().unwrap().is_empty());
 
     // 5. Missing local FFI commands & interrupt submission
@@ -2980,7 +3374,10 @@ fn list_profiles_overlays_fresher_connection_catalog_without_rediscover() {
     assert_eq!(src["executionCapabilities"]["reasoning"], true);
     assert_eq!(src["executionCapabilities"]["imageInput"], true);
     assert_eq!(src["reasoning"]["control"], "effort");
-    assert_eq!(src["reasoning"]["efforts"], json!(["none", "low", "medium", "high"]));
+    assert_eq!(
+        src["reasoning"]["efforts"],
+        json!(["none", "low", "medium", "high"])
+    );
     let params: Value = serde_json::from_str(prof["parameters_json"].as_str().unwrap()).unwrap();
     assert_eq!(params["maxOutputTokens"], 16384);
 }
@@ -3132,9 +3529,12 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
         &json!({"command": {"type": "list_profiles"}}),
     )
     .unwrap();
-    let src_refreshed: Value =
-        serde_json::from_str(list_after_refresh["profiles"][0]["source_json"].as_str().unwrap())
-            .unwrap();
+    let src_refreshed: Value = serde_json::from_str(
+        list_after_refresh["profiles"][0]["source_json"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(src_refreshed["executionCapabilities"]["reasoning"], true);
     assert_eq!(src_refreshed["reasoning"]["control"], "effort");
     assert_eq!(
@@ -3171,9 +3571,12 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
         &json!({"command": {"type": "list_profiles"}}),
     )
     .unwrap();
-    let src_disabled: Value =
-        serde_json::from_str(list_disabled_r["profiles"][0]["source_json"].as_str().unwrap())
-            .unwrap();
+    let src_disabled: Value = serde_json::from_str(
+        list_disabled_r["profiles"][0]["source_json"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(src_disabled["executionCapabilities"]["reasoning"], false);
     assert!(
         src_disabled.get("reasoning").is_none_or(Value::is_null),
@@ -3209,9 +3612,12 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
         &json!({"command": {"type": "list_profiles"}}),
     )
     .unwrap();
-    let src_restored: Value =
-        serde_json::from_str(list_restored_r["profiles"][0]["source_json"].as_str().unwrap())
-            .unwrap();
+    let src_restored: Value = serde_json::from_str(
+        list_restored_r["profiles"][0]["source_json"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(src_restored["executionCapabilities"]["reasoning"], true);
     assert_eq!(src_restored["reasoning"]["control"], "effort");
     assert_eq!(
@@ -3370,7 +3776,10 @@ fn real_scenario_500_model_openrouter_catalog_stress_test_latency_and_json_slimn
         elapsed
     );
     assert_eq!(
-        refreshed["document"]["catalog"]["models"].as_array().unwrap().len(),
+        refreshed["document"]["catalog"]["models"]
+            .as_array()
+            .unwrap()
+            .len(),
         500
     );
 
@@ -3383,7 +3792,10 @@ fn real_scenario_500_model_openrouter_catalog_stress_test_latency_and_json_slimn
     assert!(conn_snap.get("catalog").is_none());
     assert!(conn_snap["document"]["connection"].get("catalog").is_none());
     assert_eq!(
-        conn_snap["document"]["catalog"]["models"].as_array().unwrap().len(),
+        conn_snap["document"]["catalog"]["models"]
+            .as_array()
+            .unwrap()
+            .len(),
         500
     );
 
@@ -3486,13 +3898,15 @@ fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands()
     .unwrap();
     assert_eq!(proj["permission_profile"], "cautious");
 
-    // 4. begin_assistant_turn + execute_tool dispatch normalizes non-canonical `accept_edits` to `cautious`
-    for (cfg_profile, expected_wire) in [
-        ("allow_all", "allow_all"),
-        ("cautious", "cautious"),
-        ("accept_edits", "cautious"),
+    // Delivery must respect both the admitted plan and the latest conversation setting.
+    for (case, cfg_profile, stored_profile, expected_wire) in [
+        ("compatible", "allow_all", Value::Null, "allow_all"),
+        ("revoked", "allow_all", json!("cautious"), "cautious"),
+        ("corrupt", "allow_all", json!("accept_edits"), "cautious"),
+        ("narrow_plan", "cautious", json!("allow_all"), "cautious"),
+        ("old_plan", "accept_edits", Value::Null, "cautious"),
     ] {
-        let run_id = format!("run-perm-{cfg_profile}");
+        let run_id = format!("run-perm-{case}");
         let _ = dispatch_command(
             &store,
             &suite,
@@ -3541,6 +3955,7 @@ fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands()
             }),
         )
         .unwrap();
+        store.set_kv(&format!("conv_perm:{conv_id}"), &stored_profile).unwrap();
         let treqs = dispatch_command(
             &store,
             &suite,
@@ -3554,6 +3969,112 @@ fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands()
             "core_config.permission_profile={cfg_profile} must emit {expected_wire}"
         );
     }
+}
+
+#[test]
+fn conversation_access_applies_at_model_and_device_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let call = |cmd, args| dispatch_command(&store, &suite, cmd, &args).unwrap();
+    let set = |group, allowed| {
+        call(
+            "set_conversation_access",
+            json!({"conversation_id":"draft", "group":group, "allowed":allowed}),
+        )
+    };
+    set("memory", false);
+    set("web", false);
+    let projection = set("web", true);
+    assert_eq!(projection["blocked"], json!(["memory"]));
+    assert_eq!(projection["blocked_tools"], json!(["memory_search"]));
+    assert!(projection["blocked_context_kinds"].as_array().unwrap().contains(&json!("session_memory")));
+    assert_eq!(
+        call(
+            "get_conversation_access",
+            json!({"conversation_id":"another"})
+        )["blocked"],
+        json!([])
+    );
+    store
+        .set_kv("conversation_access_parent:expert", &json!("draft"))
+        .unwrap();
+    let system_settings = json!({"dataSourceOverrides":{"system:contacts": true},"dataSourceIds":["health:android"]});
+    store.set_kv("conv_settings:draft", &json!(system_settings.to_string())).unwrap();
+    assert_eq!(call("get_conversation_system_sources", json!({"conversation_id":"draft"}))["allowed"],
+        json!(["system:contacts","health:android"]));
+    assert_eq!(call("get_conversation_system_sources", json!({"conversation_id":"expert"}))["allowed"], json!([]));
+    let prepare = |components: Value| {
+        call(
+            "context",
+            json!({"command":{
+            "type":"prepare_maintenance","source":{"conversation_id":"draft"},"input":{
+                "components":components,"messages":[{"id":"user","role":"user","content":"hello"}]
+            }}}),
+        )
+    };
+    let source = json!({"kind":"platform_data","id":"source-test","content":"NOLA_SYNTHETIC_DATA"});
+    let enabled = prepare(json!([source]));
+    assert_eq!(
+        enabled["output"]["messages"][0]["content"],
+        "NOLA_SYNTHETIC_DATA"
+    );
+    assert_eq!(
+        enabled["output"]["component_metrics"][0]["id"],
+        "source-test"
+    );
+    assert_eq!(
+        prepare(json!([]))["output"]["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let conversation = "expert";
+    let run = "access-run";
+    call(
+        "begin_assistant_turn",
+        json!({"input":{"conversation_id":conversation,
+        "core_config":{"session_id":conversation,"model":"m","permission_profile":"allow_all",
+            "initial_items":[{"type":"message","role":"system","context_kind":"session_memory","content":"private"},
+                {"type":"message","role":"system","context_system_source":"health:android","content":"private health"},
+                {"type":"message","role":"system","context_source_id":"deleted","content":"stale"},
+                {"type":"message","role":"system","content":"keep"}],
+            "tools":[{"function":{"name":"memory_search"}},{"function":{"name":"web_search"}}]},
+        "submission":{"type":"user_input","submission_id":run}}}),
+    );
+    let claim = || call("claim_committed_host_requests", json!({"run_id":run}));
+    let initial = claim();
+    let first = &initial["requests"][0];
+    assert_eq!(
+        first["payload"]["tools"],
+        json!([{"function":{"name":"web_search"}}])
+    );
+    let model_messages = first["payload"]["messages"].as_array().unwrap();
+    assert_eq!(model_messages.len(), 2);
+    assert_eq!(model_messages[0]["content"], "keep");
+    let wrong_owner = dispatch_command(&store, &suite, "reduce_and_accept_host_response",
+        &json!({"run_id":run,"conversation_id":"another","response":{"request_id":first["request_id"],"payload":{"type":"cancelled"}}}));
+    assert_eq!(wrong_owner.unwrap_err().0, "invalid_argument");
+    // The model saw a valid tool. Its user revokes access before execution.
+    set("web", false);
+    call(
+        "reduce_and_accept_host_response",
+        json!({"run_id":run,"response":{"request_id":first["request_id"],
+        "payload":{"type":"model_completed","items":[],"tool_calls":[{"call_id":"search-1","name":"web_search","arguments":{"query":"example"}}]}}}),
+    );
+    let follow = claim();
+    assert_eq!(follow["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(follow["requests"][0]["payload"]["type"], "model_stream");
+    assert_eq!(follow["requests"][0]["payload"]["tools"], json!([]));
+    let result = follow["requests"][0]["payload"]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(result["call_id"], "search-1");
+    assert_eq!(result["output"]["error"], "conversation_access_denied");
+    assert_eq!(result["is_error"], true);
 }
 
 #[test]
@@ -3752,8 +4273,18 @@ fn real_scenario_agent_room_multi_expert_submission_routing_and_reconciliation()
     let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
 
     for (id, name, role, desc) in [
-        ("exp-arch", "Architect", "architect", "System design specialist"),
-        ("exp-qa", "Tester", "qa", "Regression & integration test specialist"),
+        (
+            "exp-arch",
+            "Architect",
+            "architect",
+            "System design specialist",
+        ),
+        (
+            "exp-qa",
+            "Tester",
+            "qa",
+            "Regression & integration test specialist",
+        ),
     ] {
         let _ = dispatch_agent_room_command(
             &store,
@@ -3864,9 +4395,15 @@ fn real_scenario_agent_room_multi_expert_submission_routing_and_reconciliation()
     .unwrap();
     let arr = all_subs.as_array().unwrap();
     assert_eq!(arr.len(), 3);
-    assert!(arr.iter().any(|s| s["submission_id"] == s1 && s["status"] == "completed"));
-    assert!(arr.iter().any(|s| s["submission_id"] == s2 && s["status"] == "failed"));
-    assert!(arr.iter().any(|s| s["submission_id"] == s3 && s["status"] == "cancelled"));
+    assert!(arr
+        .iter()
+        .any(|s| s["submission_id"] == s1 && s["status"] == "completed"));
+    assert!(arr
+        .iter()
+        .any(|s| s["submission_id"] == s2 && s["status"] == "failed"));
+    assert!(arr
+        .iter()
+        .any(|s| s["submission_id"] == s3 && s["status"] == "cancelled"));
 }
 
 #[test]
@@ -4036,7 +4573,9 @@ fn streaming_journal_storage_is_o1_bounded_roots_and_indexed_records() {
     let mut accumulated = String::new();
     let mut seen_roots: Vec<String> = Vec::new();
     for tick in 1..=50 {
-        accumulated.push_str(&format!("Step {tick}: analyzing low-rank residual structure.\n"));
+        accumulated.push_str(&format!(
+            "Step {tick}: analyzing low-rank residual structure.\n"
+        ));
         let _ = publish_journal_part(
             &store,
             &mut run_state,
@@ -4064,13 +4603,21 @@ fn streaming_journal_storage_is_o1_bounded_roots_and_indexed_records() {
         }
     }
 
-    assert!(seen_roots.len() >= 10, "expected distinct content roots across 50 ticks");
+    assert!(
+        seen_roots.len() >= 10,
+        "expected distinct content roots across 50 ticks"
+    );
     let root_prefix = format!(
         "assistant_journal_content_by_root:{conv_id}:{run_id}:{asst_id}:reasoning:0:reasoning_summary:"
     );
     let surviving_live = seen_roots
         .iter()
-        .filter(|r| store.get_kv(&format!("{root_prefix}{r}")).unwrap().is_some())
+        .filter(|r| {
+            store
+                .get_kv(&format!("{root_prefix}{r}"))
+                .unwrap()
+                .is_some()
+        })
         .count();
     assert!(
         surviving_live <= 2 && surviving_live >= 1,
@@ -4114,7 +4661,12 @@ fn streaming_journal_storage_is_o1_bounded_roots_and_indexed_records() {
     }
     let surviving_final = seen_roots
         .iter()
-        .filter(|r| store.get_kv(&format!("{root_prefix}{r}")).unwrap().is_some())
+        .filter(|r| {
+            store
+                .get_kv(&format!("{root_prefix}{r}"))
+                .unwrap()
+                .is_some()
+        })
         .count();
     assert_eq!(
         surviving_final, 1,
@@ -4191,7 +4743,10 @@ fn reasoning_part_seals_to_completed_immediately_when_text_delta_starts() {
         &json!({"input": {"run_id": "run-seal-r", "worker_generation": "g1", "lease_owner": "o1", "claimed_at_ms": 1000, "lease_expires_at_ms": 2000}}),
     )
     .unwrap();
-    let req_id = claimed["requests"][0]["request_id"].as_str().unwrap().to_string();
+    let req_id = claimed["requests"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let r_pid = claimed["requests"][0]["payload"]["reasoning_part_id"]
         .as_str()
         .unwrap()
@@ -4237,6 +4792,27 @@ fn reasoning_part_seals_to_completed_immediately_when_text_delta_starts() {
         r_after_text["metadata"]["data"]["state"], "completed",
         "reasoning part must transition to completed as soon as body text streaming begins"
     );
+
+    dispatch_command(
+        &store,
+        &suite,
+        "reduce_and_accept_host_response",
+        &json!({"input": {
+            "conversation_id": conv_id, "run_id": "run-seal-r",
+            "response": {"request_id": req_id, "payload": {
+                "type": "failed",
+                "error": {"code": "invalid_input", "message": "Unsupported model parameter"}
+            }}
+        }}),
+    )
+    .unwrap();
+    let (messages, _) = crate::web_api::reconstruct_v2_messages(&store, &conv_id);
+    let failed = messages.last().unwrap();
+    assert_eq!(failed["id"], "a-seal-r");
+    assert_eq!(failed["content"], "Here is the answer.");
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["error_code"], "invalid_input");
+    assert_eq!(failed["error"], "Unsupported model parameter");
 }
 
 #[test]
@@ -4297,6 +4873,22 @@ fn editable_expert_prompt_tool_suite_and_subagent_delegation_roundtrip() {
     )
     .unwrap();
 
+    let missing = dispatch_command(
+        &store,
+        &suite,
+        "prepare_mobile_delegated_task",
+        &json!({"input": {"request": {"conversation_id": "parent-exp-1", "payload": {
+            "call_id": "missing-expert", "capability_id": "delegate_expert",
+            "input": {"expert_id": "unavailable", "task": "Review the change"}
+        }}}}),
+    )
+    .unwrap_err();
+    assert_eq!(missing.0, "expert_unavailable");
+    assert!(suite
+        .list_records::<Value>("mobile_delegated_task")
+        .unwrap()
+        .is_empty());
+
     // 3. Delegate directly to the saved expert as a mobile subagent: verify prompt + scoped tools are materialized!
     let prepared = dispatch_command(
         &store,
@@ -4320,7 +4912,10 @@ fn editable_expert_prompt_tool_suite_and_subagent_delegation_roundtrip() {
         }),
     )
     .unwrap();
-    let task_id = prepared["prepared"]["task"]["id"].as_str().unwrap().to_string();
+    let task_id = prepared["prepared"]["task"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(prepared["prepared"]["task"]["expert_id"], "exp-sec-1");
     assert_eq!(prepared["prepared"]["task"]["expert_name"], "Security Pro");
 
@@ -4356,5 +4951,276 @@ fn editable_expert_prompt_tool_suite_and_subagent_delegation_roundtrip() {
     let projected = &proj["task_projection"]["tasks"][&task_id];
     assert_eq!(projected["expert_name"], "Security Pro");
     assert_eq!(projected["expert_id"], "exp-sec-1");
-    assert!(projected["lineage"]["child_session_id"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(projected["lineage"]["child_session_id"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+}
+
+#[test]
+fn p0_7_daemon_startup_reconciles_orphaned_runs_durable_tasks_and_emits_projections() {
+    let store = Store::open_in_memory().unwrap();
+
+    // Seed an orphaned current_run:* KV entry + exact_run_invocation from a dead process
+    store
+        .set_kv(
+            "current_run:conv-orphan-1",
+            &json!({
+                "conversation_id": "conv-orphan-1",
+                "run_id": "run-dead-1",
+                "status": "running"
+            }),
+        )
+        .unwrap();
+    store
+        .set_kv(
+            "exact_run_invocation:conv-orphan-1:run-dead-1",
+            &json!({
+                "conversation_id": "conv-orphan-1",
+                "run_id": "run-dead-1",
+                "status": "running"
+            }),
+        )
+        .unwrap();
+
+    // Seed one stale running durable_task and one completed durable_task (must stay completed)
+    store
+        .put_module_record(
+            "durable_task",
+            "task-stale-1",
+            &json!({
+                "task_id": "task-stale-1",
+                "role": "Coder",
+                "session_id": "sub_task-stale-1",
+                "parent_session_id": "conv-orphan-2",
+                "status": "running",
+                "cancelling": true,
+                "output": "",
+                "error": null,
+                "steps": 2,
+                "started_at_ms": 1000,
+                "ended_at_ms": null
+            }),
+        )
+        .unwrap();
+    store
+        .put_module_record(
+            "durable_task",
+            "task-done-1",
+            &json!({
+                "task_id": "task-done-1",
+                "role": "Reviewer",
+                "session_id": "sub_task-done-1",
+                "status": "completed",
+                "cancelling": false,
+                "output": "ok",
+                "error": null,
+                "steps": 1,
+                "started_at_ms": 500,
+                "ended_at_ms": 600
+            }),
+        )
+        .unwrap();
+
+    let (runs, tasks) = reconcile_orphaned_runs_on_startup(&store);
+    assert_eq!(runs, 1);
+    assert_eq!(tasks, 1);
+
+    // Active run marker must be cleared
+    assert!(lookup_active_run(&store, "conv-orphan-1").is_none());
+    let inv = store
+        .get_kv("exact_run_invocation:conv-orphan-1:run-dead-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(inv["status"], "interrupted");
+    assert!(inv["ended_at_ms"].is_i64());
+
+    // Running durable_task must transition to interrupted; completed task untouched
+    let stale_after: Value = store
+        .get_module_record("durable_task", "task-stale-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stale_after["status"], "interrupted");
+    assert_eq!(stale_after["cancelling"], false);
+    assert!(stale_after["ended_at_ms"].is_i64());
+    assert!(stale_after["error"].as_str().is_some());
+
+    let done_after: Value = store
+        .get_module_record("durable_task", "task-done-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(done_after["status"], "completed");
+
+    // Projection events emitted for affected conversations and global conversations scope
+    assert!(
+        latest_projection_sequence(
+            &store,
+            &Store::conversation_projection_scope("conv-orphan-1")
+        ) > 0
+    );
+    assert!(
+        latest_projection_sequence(
+            &store,
+            &Store::conversation_projection_scope("conv-orphan-2")
+        ) > 0
+    );
+    assert!(latest_projection_sequence(&store, "__proj__:__conversations__") > 0);
+
+    // Second sweep is idempotent (0 further changes)
+    let (runs2, tasks2) = reconcile_orphaned_runs_on_startup(&store);
+    assert_eq!((runs2, tasks2), (0, 0));
+}
+
+#[test]
+fn sealed_mobile_deliveries_cannot_resume_or_interrupt_the_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let call = |command, args| dispatch_command(&store, &suite, command, &args).unwrap();
+    for terminal in ["incomplete", "failed", "cancelled", "waiting_permission"] {
+        let conversation = format!("conv-{terminal}");
+        let run = format!("old-{terminal}");
+        let next = format!("next-{terminal}");
+        let begin = |id: &str| {
+            call(
+                "begin_assistant_turn",
+                json!({"conversation_id":conversation,
+            "core_config":{"session_id":conversation,"model":"test","permission_profile":"allow_all",
+                "permission_rules":{"rules":if terminal == "waiting_permission" {
+                    json!([{"decision":"ask","tool":"read_file"}])
+                } else {json!([])}}},
+            "submission":{"type":"user_input","submission_id":id}}),
+            )
+        };
+        begin(&run);
+        let claim = || call("claim_committed_host_requests", json!({"run_id":run}));
+        let model = claim()["requests"][0]["request_id"].clone();
+        let receive = |id: &Value, payload: Value| {
+            call(
+                "reduce_and_accept_host_response",
+                json!({"run_id":run,"response":{"request_id":id,"payload":payload}}),
+            )
+        };
+        receive(
+            &model,
+            json!({"type":"model_completed","tool_calls":[
+            {"call_id":"one","name":"read_file","arguments":{"path":"a"}},
+            {"call_id":"two","name":"read_file","arguments":{"path":"b"}}]}),
+        );
+        let requests = claim()["requests"].as_array().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        if terminal == "waiting_permission" {
+            assert_eq!(requests[0]["payload"]["type"], "request_permission");
+            call(
+                "reduce_and_commit_active_submission",
+                json!({"run_id":run,"submission":{
+                    "type":"interrupt","cancellation_id":"stop-while-waiting"
+                }}),
+            );
+            assert_eq!(
+                claim()["requests"],
+                json!([]),
+                "stop reissued a permission prompt"
+            );
+            assert!(lookup_active_run(&store, &conversation).is_none());
+        } else {
+            receive(&requests[0]["request_id"], json!({"type":terminal}));
+        }
+        let saved = store
+            .get_kv(&format!("committed_run:{run}"))
+            .unwrap()
+            .unwrap();
+        begin(&next);
+        assert_eq!(
+            claim()["requests"],
+            json!([]),
+            "{terminal} still delivered a tool"
+        );
+        let recovery = call(
+            "recover_expired_run_deliveries",
+            json!({
+                "expected_run_id":run,"conversation_id":conversation,"interrupted_at_ms":i64::MAX
+            }),
+        );
+        assert_eq!(recovery["recovered_count"], 0);
+        receive(&requests[1]["request_id"], json!({"type":"completed"}));
+        let stop = call(
+            "reduce_and_commit_active_submission",
+            json!({"run_id":run,
+            "submission":{"type":"interrupt","cancellation_id":"late-stop"}}),
+        );
+        assert!(stop["control"]["active_turn_id"].is_null());
+        assert_eq!(
+            store
+                .get_kv(&format!("committed_run:{run}"))
+                .unwrap()
+                .unwrap(),
+            saved
+        );
+        assert_eq!(
+            lookup_active_run(&store, &conversation).unwrap()["run_id"],
+            next
+        );
+    }
+}
+
+#[test]
+fn daemon_conversation_runtime_snapshot_returns_live_state() {
+    let dir = std::env::temp_dir().join(format!("nola-rt-test-{}", nola_types::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.clone(), None);
+    let conv_id = format!("conv-rt-{}", nola_types::new_id());
+    let rt = crate::shared_conversation_runtime();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    rt.begin_turn(&conv_id, "run-rt-1".into(), "gpt-5".into(), cancel);
+    rt.apply_event(
+        &conv_id,
+        &nola_engine::AgentEvent::TextDelta {
+            delta: "hello".into(),
+        },
+    );
+    let patched = dispatch_command(
+        &store,
+        &suite,
+        "conversation_control_patch",
+        &json!({
+            "conversation_id": conv_id,
+            "draft_text": "draft from daemon",
+            "plan_mode": true,
+            "permission_profile": "allow_all",
+            "projection_cursor": 9
+        }),
+    )
+    .unwrap();
+    assert_eq!(patched["control"]["draft_text"], "draft from daemon");
+    assert_eq!(patched["control"]["plan_mode"], true);
+    assert_eq!(patched["control"]["permission_profile"], "allow_all");
+    assert_eq!(patched["control"]["projection_cursor"], 9);
+
+    let ctrl = dispatch_command(
+        &store,
+        &suite,
+        "conversation_control_get",
+        &json!({ "conversation_id": conv_id }),
+    )
+    .unwrap();
+    assert_eq!(ctrl["draft_text"], "draft from daemon");
+    assert_eq!(ctrl["plan_mode"], true);
+
+    let snap = dispatch_command(
+        &store,
+        &suite,
+        "conversation_runtime_snapshot",
+        &json!({ "conversation_id": conv_id }),
+    )
+    .unwrap();
+    assert_eq!(snap["schema_version"], 1);
+    assert_eq!(snap["conversation_id"], conv_id);
+    assert_eq!(snap["phase"], "running");
+    assert_eq!(snap["active_run_id"], "run-rt-1");
+    assert_eq!(snap["live_turn"]["text"], "hello");
+    assert_eq!(snap["control"]["draft_text"], "draft from daemon");
+    assert_eq!(snap["control"]["plan_mode"], true);
+    rt.delete_conversation(&conv_id);
+    let _ = std::fs::remove_dir_all(&dir);
 }

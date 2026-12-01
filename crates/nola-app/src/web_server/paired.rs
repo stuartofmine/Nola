@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::web_api::ensure_source_store_epoch;
 
+use super::interactions::PendingInteractions;
 use super::auth::{base64_decode, base64_encode};
 
 pub(super) fn has_expected_host_id(body: &Value) -> bool {
@@ -21,7 +22,12 @@ pub(super) fn has_expected_host_id(body: &Value) -> bool {
         .is_some_and(|s| !s.trim().is_empty())
 }
 
-pub(super) fn wrap_paired_result(store: &Store, host_id: &str, body: &Value, result: Value) -> Value {
+pub(super) fn wrap_paired_result(
+    store: &Store,
+    host_id: &str,
+    body: &Value,
+    result: Value,
+) -> Value {
     if has_expected_host_id(body) {
         let source_store_epoch = ensure_source_store_epoch(store);
         json!({
@@ -33,7 +39,6 @@ pub(super) fn wrap_paired_result(store: &Store, host_id: &str, body: &Value, res
         result
     }
 }
-
 
 pub(super) fn is_read_only_post(body: &Value) -> bool {
     let Some(obj) = body.as_object() else {
@@ -168,7 +173,6 @@ pub(super) fn is_messages_read_post_with_accept(body: &Value, accepts_sse: bool)
     is_read_only_post(body) || has_expected_host_id(body)
 }
 
-
 pub(super) fn wrap_paired_envelope(store: &Store, host_id: &str, result: Value) -> Value {
     let source_store_epoch = ensure_source_store_epoch(store);
     json!({
@@ -183,18 +187,9 @@ pub(super) fn is_assistant_journal_operation(body: &Value) -> bool {
         return false;
     };
     match op {
-        "open_snapshot"
-        | "release_snapshot"
-        | "terminal_seal"
-        | "terminal_manifest"
-        | "admission_head"
-        | "admissions"
-        | "context_usage"
-        | "heads"
-        | "parts"
-        | "changes"
-        | "range"
-        | "record_chunk" => true,
+        "open_snapshot" | "release_snapshot" | "terminal_seal" | "terminal_manifest"
+        | "admission_head" | "admissions" | "context_usage" | "heads" | "parts" | "changes"
+        | "range" | "record_chunk" => true,
         "read" => body.get("after").is_some() || body.get("through").is_some(),
         _ => false,
     }
@@ -221,10 +216,7 @@ pub(super) fn handle_assistant_journal_http(
     body: &Value,
     is_mobile: bool,
 ) -> Result<Value, (&'static str, String)> {
-    let op = body
-        .get("operation")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let op = body.get("operation").and_then(|v| v.as_str()).unwrap_or("");
     let daemon_cmd = match op {
         "open_snapshot" => "open_assistant_journal_snapshot",
         "release_snapshot" => "release_assistant_journal_snapshot",
@@ -391,16 +383,19 @@ pub(super) fn handle_paired_task_cancellation(
     let cancel_requested = task["cancel_requested"].as_bool().unwrap_or(false);
 
     // Strict 8-key RemoteTaskCancellation / AppleTaskCancellationReceipt contract
-    (200, json!({
-        "hostId": host_id,
-        "conversationId": conv_id,
-        "parentRunId": parent_run_id,
-        "taskId": task_id,
-        "cancelRequested": cancel_requested,
-        "terminal": terminal,
-        "state": state,
-        "applicationPending": false
-    }))
+    (
+        200,
+        json!({
+            "hostId": host_id,
+            "conversationId": conv_id,
+            "parentRunId": parent_run_id,
+            "taskId": task_id,
+            "cancelRequested": cancel_requested,
+            "terminal": terminal,
+            "state": state,
+            "applicationPending": false
+        }),
+    )
 }
 
 pub(super) fn is_task_guidance_post(body: &Value, accepts_sse: bool) -> bool {
@@ -499,7 +494,7 @@ pub(super) fn handle_task_guidance_http(
 pub(super) fn handle_remote_submission_reconciliation(
     store: &Store,
     active_cancels: &Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
-    _host_id: &str,
+    host_id: &str,
     conv_id: &str,
     body: &Value,
 ) -> Value {
@@ -516,97 +511,282 @@ pub(super) fn handle_remote_submission_reconciliation(
         .get("submission_id")
         .and_then(|v| v.as_str())
         .unwrap_or("default");
-    let asst_id = identity
-        .get("assistant_message_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("assistant");
     let key = format!("remote_sub_server_receipt:{conv_id}:{sub_id}");
 
-    if op == "prepare" {
-        let computed_digest = if raw_digest.len() == 64
-            && raw_digest
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            raw_digest.to_string()
-        } else {
-            let req_canon = serde_json::to_string(
-                body.get("request").unwrap_or(&Value::Null),
-            )
-            .unwrap_or_default();
-            let id_canon = serde_json::to_string(&identity).unwrap_or_default();
-            sha256_hex(format!("{conv_id}:{id_canon}:{req_canon}").as_bytes())
-        };
-        let receipt = json!({
-            "protocol_version": 1,
-            "identity": identity,
-            "request_digest": computed_digest,
-            "phase": "prepared",
-            "admission": Value::Null,
-            "rejection_code": Value::Null
-        });
-        let _ = store.set_kv(&key, &receipt);
-        return receipt;
+    if !matches!(op, "prepare" | "observe" | "cancel")
+        || (!raw_digest.is_empty()
+            && (raw_digest.len() != 64
+                || !raw_digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))))
+    {
+        return json!({"error":"invalid_submission_request"});
     }
-
-    let request_digest = raw_digest;
-
-    if op == "cancel" {
-        if let Some(flag) = active_cancels.lock().unwrap().get(conv_id) {
-            flag.store(true, Ordering::SeqCst);
-        }
-        let receipt = json!({
-            "protocol_version": 1,
-            "identity": identity,
-            "request_digest": request_digest,
-            "phase": "cancelled",
-            "admission": Value::Null,
-            "rejection_code": Value::Null
-        });
-        let _ = store.set_kv(&key, &receipt);
-        return receipt;
+    let workers = active_cancels.lock().unwrap();
+    if identity["source_host_id"] != host_id
+        || identity["conversation_id"] != conv_id
+        || [
+            "submission_id",
+            "client_id",
+            "assistant_message_id",
+            "user_message_id",
+        ]
+        .iter()
+        .any(|key| identity[*key].as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return json!({"error":"submission_identity_mismatch"});
     }
-
-    if let Ok(Some(saved)) = store.get_kv(&key) {
-        if saved.get("request_digest").and_then(|v| v.as_str()) == Some(request_digest) {
-            return saved;
-        }
-    }
-
-    let has_session = store.get_session(conv_id).ok().flatten().is_some();
-    if has_session {
-        let epoch = ensure_source_store_epoch(store);
-        let record_digest = nola_types::sha256_hex(
-            format!("{conv_id}:{sub_id}:{asst_id}:{request_digest}").as_bytes(),
-        );
-        let receipt = json!({
-            "protocol_version": 1,
-            "identity": identity,
-            "request_digest": request_digest,
-            "phase": "admitted",
-            "admission": {
-                "identity": {
-                    "conversation_id": conv_id,
-                    "run_id": sub_id,
-                    "assistant_message_id": asst_id,
-                    "source_store_epoch": epoch
-                },
-                "sequence": "1",
-                "record_digest": record_digest
-            },
-            "rejection_code": Value::Null
-        });
-        let _ = store.set_kv(&key, &receipt);
-        receipt
+    let existing = match store.get_kv(&key) {
+        Ok(value) => value,
+        Err(e) => return json!({"error":"storage_error","message":e.to_string()}),
+    };
+    let digest = if op == "prepare" {
+        sha256_hex(
+            crate::daemon::canonical_json_value(&body["request"])
+                .to_string()
+                .as_bytes(),
+        )
     } else {
-        json!({
-            "protocol_version": 1,
-            "identity": identity,
-            "request_digest": request_digest,
-            "phase": "prepared",
-            "admission": Value::Null,
-            "rejection_code": Value::Null
-        })
+        raw_digest.to_owned()
+    };
+    let legacy_prepare = op == "prepare"
+        && existing.as_ref().is_some_and(|saved| {
+            saved["request_digest"]
+                == sha256_hex(format!("{conv_id}:{identity}:{}", body["request"]).as_bytes())
+        });
+    if op == "prepare"
+        && !raw_digest.is_empty()
+        && raw_digest != digest
+        && !(legacy_prepare
+            && existing
+                .as_ref()
+                .is_some_and(|saved| saved["request_digest"] == raw_digest))
+    {
+        return json!({"error":"submission_conflict"});
+    }
+    if let Some(mut saved) = existing {
+        if saved["identity"] != identity || (!legacy_prepare && saved["request_digest"] != digest) {
+            return json!({"error":"submission_conflict"});
+        }
+        if op == "cancel" && saved["phase"] == "prepared" {
+            saved["phase"] = json!("cancelled");
+            if let Err(e) = store.set_kv(&key, &saved) {
+                return json!({"error":"storage_error","message":e.to_string()});
+            }
+        } else if op == "cancel"
+            && saved["phase"] == "admitted"
+            && store
+                .get_kv(&format!("paired_worker:{conv_id}"))
+                .ok()
+                .flatten()
+                .as_ref()
+                .and_then(Value::as_str)
+                == Some(sub_id)
+        {
+            if let Some(flag) = workers.get(conv_id) {
+                flag.store(true, Ordering::Release);
+            }
+        }
+        return saved;
+    }
+    if op != "prepare" {
+        return Value::Null;
+    }
+    let receipt = json!({"protocol_version":1,"identity":identity,"request_digest":digest,
+        "phase":"prepared","admission":null,"rejection_code":null});
+    if let Err(e) = store.set_kv(&key, &receipt) {
+        return json!({"error":"storage_error","message":e.to_string()});
+    }
+    receipt
+}
+
+/// A paired client can only recover the turn and assistant message it actually submitted.
+pub(super) fn paired_run_observation(
+    store: &Store,
+    host: &str,
+    conv: &str,
+    client: &str,
+    expected: Option<&str>,
+    assistant: Option<&str>,
+    workers: &Mutex<BTreeMap<String, Arc<AtomicBool>>>,
+    pending: &PendingInteractions,
+) -> Result<Value, String> {
+    let workers = workers.lock().unwrap();
+    let get = |key: String| store.get_kv(&key).map_err(|e| e.to_string());
+    let latest = get(format!("paired_latest:{conv}:{client}"))?;
+    let run = expected.or_else(|| latest.as_ref()?.as_str());
+    let envelope = |result: Value| json!({"source_host_id":host,"conversation_id":conv,"client_id":client,"result":result});
+    let Some(run) = run else {
+        return Ok(envelope(Value::Null));
+    };
+    let saved = get(format!("remote_sub_server_receipt:{conv}:{run}"))?.unwrap_or(Value::Null);
+    let id = &saved["identity"];
+    if id["source_host_id"] != host
+        || id["client_id"] != client
+        || id["conversation_id"] != conv
+        || assistant.is_some_and(|value| id["assistant_message_id"] != value)
+        || !saved["admission"].is_object()
+    {
+        return if expected.is_some() {
+            Err("requested run has no matching admission".into())
+        } else {
+            Ok(envelope(Value::Null))
+        };
+    }
+    let seal = get(format!("run_terminal_seal:{conv}:{run}"))?.unwrap_or(Value::Null);
+    let active = workers.contains_key(conv)
+        && get(format!("paired_worker:{conv}"))?
+            .as_ref()
+            .and_then(Value::as_str)
+            == Some(run);
+    // Publish a terminal observation only after the worker has released the composer.
+    let seal = if active { Value::Null } else { seal };
+    let permissions = if active && seal.is_null() {
+        pending.pending_permissions_list(conv, run, host, client)
+    } else {
+        Vec::new()
+    };
+    let (status, worker, recovery) = if !seal.is_null() {
+        ("sealed", "absent", "terminal")
+    } else if active {
+        ("running", "running", "observe")
+    } else {
+        ("running", "absent", "inconsistent")
+    };
+    Ok(envelope(json!({
+        "protocol_version":1,"client_id":client,"conversation_id":conv,"run_id":run,
+        "assistant_message_id":id["assistant_message_id"],"status":status,"worker":{"state":worker,"generation":null},
+        "recovery":recovery,"permissions":permissions,"can_submit":!seal.is_null() && !workers.contains_key(conv),
+        "admission":saved["admission"],"terminal_seal":seal,"context_usage":null,"submission_receipt":saved
+    })))
+}
+
+pub(super) struct PairedTurnJournal {
+    run: Value,
+    pub(super) receipt: Value,
+}
+
+impl PairedTurnJournal {
+    pub(super) fn admit(
+        store: &Store,
+        host: &str,
+        conv: &str,
+        body: &Value,
+        user_text: &str,
+    ) -> Result<Option<Self>, String> {
+        let Some(digest) = body["request_digest"].as_str() else {
+            return Ok(None);
+        };
+        let run = body["submission_id"]
+            .as_str()
+            .ok_or("missing submission_id")?;
+        let key = format!("remote_sub_server_receipt:{conv}:{run}");
+        let epoch = ensure_source_store_epoch(store);
+        let mut frozen = body.clone();
+        frozen
+            .as_object_mut()
+            .ok_or("invalid submission request")?
+            .remove("request_digest");
+        let computed = sha256_hex(
+            crate::daemon::canonical_json_value(&frozen)
+                .to_string()
+                .as_bytes(),
+        );
+        let (snapshot,receipt) = store.with_write_tx(|tx| {
+            let stored = tx.get_kv(&key)?;
+            let identity = stored.as_ref().map(|r|r["identity"].clone()).unwrap_or_else(|| json!({
+                "source_host_id":body["expected_host_id"],"conversation_id":conv,"client_id":body["client_id"],
+                "submission_id":run,"user_message_id":body["user_message_id"],"assistant_message_id":body["assistant_message_id"]
+            }));
+            // Stored prepares from the 2.0 Host may have signed the additional owner envelope.
+            if computed != digest && !(stored.is_some() && sha256_hex(format!("{conv}:{identity}:{frozen}").as_bytes()) == digest) {
+                return Err(nola_store::StoreError::Other("frozen request differs from submission digest".into()));
+            }
+            let mut saved = stored.unwrap_or_else(|| json!({"protocol_version":1,"phase":"prepared","identity":identity,
+                "request_digest":digest,"admission":null,"rejection_code":null}));
+            if saved["phase"] != "prepared" || saved["request_digest"] != digest || identity["source_host_id"] != host
+                || identity["conversation_id"] != conv || identity["submission_id"] != run || run.is_empty()
+                || identity["client_id"].as_str().is_none_or(str::is_empty)
+                || identity["user_message_id"].as_str().is_none_or(str::is_empty)
+                || identity["assistant_message_id"].as_str().is_none_or(str::is_empty)
+                || identity["assistant_message_id"] == identity["user_message_id"]
+                || identity["assistant_message_id"] != body["assistant_message_id"] || identity["user_message_id"] != body["user_message_id"]
+                || body["client_id"].as_str().is_some_and(|c| identity["client_id"] != c)
+                || body["conversationId"].as_str().is_some_and(|c| c != conv)
+                || body["expected_host_id"].as_str().is_some_and(|h| h != host) {
+                return Err(nola_store::StoreError::Other("submission is already admitted, cancelled, or mismatched".into()));
+            }
+            let client = identity["client_id"].as_str().unwrap_or_default().to_owned();
+            let assistant = &identity["assistant_message_id"];
+            let journal = json!({"source_store_epoch":epoch,"conversation_id":conv,"run_id":run,"assistant_message_id":assistant});
+            let created_at = now_ms();
+            let snapshot = json!({"created_at_ms":created_at,"conversation_id":conv,"session_id":conv,"run_id":run,"assistant_message_id":assistant,"journal_identity":journal});
+            let head = json!({"identity":journal,"sequence":"1","record_digest":digest});
+            let admission_record = json!({
+                "sequence": head["sequence"], "identity": journal, "user_message_id": identity["user_message_id"],
+                "assistant_message_id": assistant, "user_text": user_text, "created_at_ms": created_at,
+                "record_digest": head["record_digest"]
+            });
+            saved["admission"] = head.clone();
+            saved["phase"] = json!("admitted");
+            tx.set_kv(&format!("run_admission_head:{conv}:{run}"),&head)?;
+            tx.set_kv(&format!("run_admissions:{conv}:{run}"), &json!([admission_record]))?;
+            tx.set_kv(&format!("paired_latest:{conv}:{client}"),&json!(run))?;
+            tx.set_kv(&format!("paired_worker:{conv}"),&json!(run))?;
+            tx.set_kv(&key,&saved)?;
+            Ok((snapshot,saved))
+        }).map_err(|e|e.to_string())?;
+        Ok(Some(Self {
+            run: snapshot,
+            receipt,
+        }))
+    }
+
+    pub(super) fn finish(turn: Option<Self>, store: &Store, status: &str, text: &str) {
+        let Some(mut turn) = turn else { return };
+        let part = format!(
+            "{}:text",
+            turn.run["assistant_message_id"]
+                .as_str()
+                .unwrap_or_default()
+        );
+        // The terminal manifest refers to a journal cursor even when no text arrived.
+        // Publish a real final record for that cursor so a reconnect can replay it.
+        if !text.is_empty() || status != "failed" {
+            let bodies = if text.is_empty() {
+                vec![]
+            } else {
+                vec![("markdown", text.to_owned())]
+            };
+            crate::daemon::publish_journal_part(
+                store,
+                &mut turn.run,
+                &part,
+                2,
+                "text",
+                json!({"visibility":"public","is_final":true}),
+                &bodies,
+            );
+        }
+        if status == "failed" {
+            let error_part = format!(
+                "{}:error",
+                turn.run["assistant_message_id"]
+                    .as_str()
+                    .unwrap_or_default()
+            );
+            crate::daemon::publish_journal_part(
+                store,
+                &mut turn.run,
+                &error_part,
+                3,
+                "error",
+                json!({"state":"failed", "code":"run_failed", "display_key":"Response failed", "recoverable":false}),
+                &[],
+            );
+        }
+        turn.run["status"] = json!(status);
+        crate::daemon::build_and_store_terminal_seal(store, &turn.run, &part);
     }
 }
 
@@ -632,10 +812,7 @@ pub(super) fn extract_resource_raw_bytes(res: &Value) -> Option<Vec<u8>> {
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
     {
-        let cleaned = b64
-            .split_once(",")
-            .map(|(_, rest)| rest)
-            .unwrap_or(b64);
+        let cleaned = b64.split_once(",").map(|(_, rest)| rest).unwrap_or(b64);
         if let Ok(bytes) = base64_decode(cleaned) {
             return Some(bytes);
         }
@@ -664,7 +841,12 @@ pub(super) fn extract_resource_raw_bytes(res: &Value) -> Option<Vec<u8>> {
     None
 }
 
-pub(super) fn normalize_canonical_resource(conv_id: &str, rid: &str, raw: &Value, include_data: bool) -> Value {
+pub(super) fn normalize_canonical_resource(
+    conv_id: &str,
+    rid: &str,
+    raw: &Value,
+    include_data: bool,
+) -> Value {
     let display_name = raw
         .get("displayName")
         .or_else(|| raw.get("filename"))
@@ -799,7 +981,12 @@ pub(super) fn store_conversation_resource_upload(
             &record,
         )
         .map_err(|e| e.to_string())?;
-    Ok(normalize_canonical_resource(conv_id, &resource_id, &record, false))
+    Ok(normalize_canonical_resource(
+        conv_id,
+        &resource_id,
+        &record,
+        false,
+    ))
 }
 
 pub(super) fn collect_conversation_resources_inner(
@@ -829,7 +1016,12 @@ pub(super) fn collect_conversation_resources_inner(
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("mod-res-{idx}"));
             if seen_ids.insert(rid.clone()) {
-                resources.push(normalize_canonical_resource(conv_id, &rid, &res, include_data));
+                resources.push(normalize_canonical_resource(
+                    conv_id,
+                    &rid,
+                    &res,
+                    include_data,
+                ));
             }
         }
     }
@@ -845,7 +1037,12 @@ pub(super) fn collect_conversation_resources_inner(
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("kv-res-{idx}"));
             if seen_ids.insert(rid.clone()) {
-                resources.push(normalize_canonical_resource(conv_id, &rid, &res, include_data));
+                resources.push(normalize_canonical_resource(
+                    conv_id,
+                    &rid,
+                    &res,
+                    include_data,
+                ));
             }
         }
     }
@@ -865,7 +1062,8 @@ pub(super) fn collect_conversation_resources_inner(
                     if seen_ids.insert(rid.clone()) {
                         let mut entry = att.clone();
                         if let Some(obj) = entry.as_object_mut() {
-                            obj.entry("seq".to_string()).or_insert_with(|| json!(ev.seq));
+                            obj.entry("seq".to_string())
+                                .or_insert_with(|| json!(ev.seq));
                         }
                         resources.push(normalize_canonical_resource(
                             conv_id,
@@ -906,7 +1104,6 @@ pub(super) fn collect_conversation_resources_raw(store: &Store, conv_id: &str) -
 pub(super) fn collect_conversation_resources(store: &Store, conv_id: &str) -> Vec<Value> {
     collect_conversation_resources_inner(store, conv_id, false)
 }
-
 
 pub(super) fn build_paired_tool_plan(
     suite: &Arc<ModulesSuite>,
@@ -968,24 +1165,23 @@ pub(super) fn build_paired_tool_plan(
     })
 }
 
-pub(super) fn parse_permission_resolution(body: &Value) -> (bool, &'static str) {
+pub(super) fn parse_permission_resolution(body: &Value) -> Option<(bool, &'static str)> {
     if let Some(decision) = body
         .pointer("/resolution/decision")
         .or_else(|| body.get("decision"))
         .and_then(|v| v.as_str())
     {
         match decision.trim().to_ascii_lowercase().as_str() {
-            "allow_once" | "approve_once" => return (true, "once"),
-            "allow_conversation" | "allow_session" | "allow_always" => return (true, "session"),
-            "deny" | "reject" => return (false, "once"),
-            _ => {}
+            "allow_once" | "approve_once" => return Some((true, "once")),
+            "allow_conversation" | "allow_session" | "allow_always" => return Some((true, "session")),
+            "deny" | "reject" => return Some((false, "once")),
+            _ => return None,
         }
     }
     let allow = body
         .get("allow")
         .or_else(|| body.get("approved"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .and_then(|v| v.as_bool())?;
     let scope = match body
         .get("scope")
         .and_then(|v| v.as_str())
@@ -995,6 +1191,5 @@ pub(super) fn parse_permission_resolution(body: &Value) -> (bool, &'static str) 
         Some("session") | Some("conversation") | Some("always") => "session",
         _ => "once",
     };
-    (allow, scope)
+    Some((allow, scope))
 }
-

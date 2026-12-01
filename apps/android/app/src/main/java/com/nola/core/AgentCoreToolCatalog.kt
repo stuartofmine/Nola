@@ -13,7 +13,8 @@ object AgentCoreToolCatalog {
         executor: AndroidAgentHostExecutor,
         identity: AgentCoreRuntimeIdentity,
         resultEgressAuthorized: Boolean,
-        uiToolSchema: JsonElement
+        uiToolSchema: JsonElement,
+        blockedTools: Set<String> = emptySet(),
     ): AgentCoreAndroidToolPlan {
         val snapshot = permissionBroker.runtimePolicySnapshot(permissionMode)
         return AndroidAgentToolPolicyPlanner.plan(
@@ -21,6 +22,7 @@ object AgentCoreToolCatalog {
             permissionMode = permissionMode,
             snapshot = snapshot,
             uiToolSchema = uiToolSchema,
+            blockedTools = blockedTools,
             handlerCapabilities = executor.runtimeHandlerCapabilities(),
             handlerIds = executor.runtimeHandlerIds(),
             identity = identity,

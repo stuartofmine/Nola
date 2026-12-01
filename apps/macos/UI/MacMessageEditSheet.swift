@@ -57,7 +57,7 @@ struct MacMessageEditSheet: View {
                         do { try await submit(draft) }
                         catch { self.error = error.localizedDescription; submitting = false }
                     }
-                }.buttonStyle(.nolaProminent).keyboardShortcut(.defaultAction)
+                }.buttonStyle(.nolaProminent).keyboardShortcut(.return, modifiers: .command)
                     .disabled(submitting || !draft.hasSourceWitness || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("mac-message-edit-submit")
             }

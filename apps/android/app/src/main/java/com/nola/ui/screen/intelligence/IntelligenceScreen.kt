@@ -73,6 +73,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -159,13 +161,70 @@ fun IntelligenceScreen(
         )
     }
     val newSkillTemplate = stringResource(R.string.chat_new_skill_template)
-    var editor by remember { mutableStateOf<IntelligenceEditor?>(null) }
+    val intelligenceEditorSaver = remember {
+        listSaver<IntelligenceEditor?, Any?>(
+            save = { item ->
+                if (item == null) emptyList() else listOf(item.kind.name, item.index, item.initialValue)
+            },
+            restore = { saved ->
+                if (saved.size < 3) null else {
+                    val kind = runCatching { IntelligenceEntryKind.valueOf(saved[0] as String) }.getOrNull()
+                    if (kind == null) null else IntelligenceEditor(kind, saved[1] as? Int, saved[2] as String)
+                }
+            },
+        )
+    }
+    var editor by rememberSaveable(stateSaver = intelligenceEditorSaver) { mutableStateOf<IntelligenceEditor?>(null) }
     var skillEditor by remember { mutableStateOf<SkillEditor?>(null) }
-    var mcpEditor by remember { mutableStateOf<McpEditor?>(null) }
+    var savedSkillEditorOpen by rememberSaveable { mutableStateOf(false) }
+    var savedSkillEditorIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    var savedSkillEditorEditable by rememberSaveable { mutableStateOf(true) }
+    var savedSkillEditorResourceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedMcpEditorOpen by rememberSaveable { mutableStateOf(false) }
+    var savedMcpEditorIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    var savedMcpEditorEditable by rememberSaveable { mutableStateOf(true) }
+    val mcpEditor: McpEditor? = if (!savedMcpEditorOpen) null else {
+        val index = savedMcpEditorIndex
+        if (index == null) {
+            McpEditor(null, McpServerConfig(name = "", url = ""), isEditable = true)
+        } else {
+            profile.mcpServers.getOrNull(index)?.let { server ->
+                McpEditor(index, server, isEditable = savedMcpEditorEditable)
+            }
+        }
+    }
+    LaunchedEffect(savedSkillEditorOpen, savedSkillEditorIndex, profile.uploadedSkills) {
+        if (!savedSkillEditorOpen || skillEditor != null) return@LaunchedEffect
+        val index = savedSkillEditorIndex
+        if (index == null) {
+            val resourceId = savedSkillEditorResourceId ?: java.util.UUID.randomUUID().toString().also {
+                savedSkillEditorResourceId = it
+            }
+            skillEditor = SkillEditor(
+                index = null,
+                skill = UploadedContent(
+                    name = "",
+                    content = newSkillTemplate,
+                    kind = "markdown",
+                    resourceId = resourceId,
+                ),
+                isEditable = savedSkillEditorEditable,
+            )
+        } else {
+            val existing = profile.uploadedSkills.getOrNull(index)
+            if (existing != null) {
+                viewModel.openSkill(existing) { loaded, snapshot ->
+                    if (savedSkillEditorOpen && savedSkillEditorIndex == index) {
+                        skillEditor = SkillEditor(index, loaded, savedSkillEditorEditable, snapshot)
+                    }
+                }
+            }
+        }
+    }
     var pendingDeletion by remember { mutableStateOf<CapabilityDeletion?>(null) }
-    var pendingEntryDeletion by remember { mutableStateOf<IntelligenceEditor?>(null) }
-    var activeSection by remember(section) { mutableStateOf(section ?: IntelligenceSection.MEMORY) }
-    var activeCapabilitySection by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(CapabilitySection.SKILLS) }
+    var pendingEntryDeletion by rememberSaveable(stateSaver = intelligenceEditorSaver) { mutableStateOf<IntelligenceEditor?>(null) }
+    var activeSection by rememberSaveable(section) { mutableStateOf(section ?: IntelligenceSection.MEMORY) }
+    var activeCapabilitySection by rememberSaveable { mutableStateOf(CapabilitySection.SKILLS) }
     val snackbarHostState = remember { SnackbarHostState() }
     val savedSnackbarMessage = stringResource(R.string.intelligence_changes_saved)
     var lastShownSaveRevision by remember { mutableStateOf(state.saveRevision) }
@@ -319,20 +378,30 @@ fun IntelligenceScreen(
                         skills = profile.uploadedSkills,
                         access = state.skillAccess,
                         onAdd = {
+                            val resourceId = java.util.UUID.randomUUID().toString()
+                            savedSkillEditorOpen = true
+                            savedSkillEditorIndex = null
+                            savedSkillEditorEditable = true
+                            savedSkillEditorResourceId = resourceId
                             skillEditor = SkillEditor(
                                 null,
                                 UploadedContent(
                                     name = "",
                                     content = newSkillTemplate,
                                     kind = "markdown",
-                                    resourceId = java.util.UUID.randomUUID().toString()
+                                    resourceId = resourceId
                                 )
                             )
                         },
                         onEdit = { index, skill ->
                             val permission = state.skillAccess.getOrNull(index)
+                            val editable = permission?.canEditContent == true
                             viewModel.openSkill(skill) { loaded, snapshot ->
-                                skillEditor = SkillEditor(index, loaded, permission?.canEditContent == true, snapshot)
+                                savedSkillEditorOpen = true
+                                savedSkillEditorIndex = index
+                                savedSkillEditorEditable = editable
+                                savedSkillEditorResourceId = loaded.resourceId
+                                skillEditor = SkillEditor(index, loaded, editable, snapshot)
                             }
                         },
                         onToggle = viewModel::setSkillEnabled,
@@ -347,10 +416,16 @@ fun IntelligenceScreen(
                     McpLibraryCard(
                         servers = profile.mcpServers,
                         access = state.mcpAccess,
-                        onAdd = { mcpEditor = McpEditor(null, McpServerConfig(name = "", url = "")) },
-                        onEdit = { index, server ->
+                        onAdd = {
+                            savedMcpEditorIndex = null
+                            savedMcpEditorEditable = true
+                            savedMcpEditorOpen = true
+                        },
+                        onEdit = { index, _ ->
                             val permission = state.mcpAccess.getOrNull(index)
-                            mcpEditor = McpEditor(index, server, permission?.canEditContent == true)
+                            savedMcpEditorIndex = index
+                            savedMcpEditorEditable = permission?.canEditContent == true
+                            savedMcpEditorOpen = true
                         },
                         onToggle = viewModel::setMcpEnabled,
                         onDelete = { index, server -> pendingDeletion = CapabilityDeletion.Mcp(index, server.name, server) }
@@ -403,10 +478,21 @@ fun IntelligenceScreen(
             editor = activeEditor,
             isSaving = state.isSaving,
             errorMessage = state.errorMessage,
-            onDismiss = { skillEditor = null; viewModel.clearError() },
+            onDismiss = {
+                skillEditor = null
+                savedSkillEditorOpen = false
+                savedSkillEditorIndex = null
+                savedSkillEditorResourceId = null
+                viewModel.clearError()
+            },
             onSave = { name, description, content ->
                 viewModel.saveSkill(activeEditor.skill, activeEditor.snapshot, name, description, content) {
-                    if (skillEditor == activeEditor) skillEditor = null
+                    if (skillEditor == activeEditor) {
+                        skillEditor = null
+                        savedSkillEditorOpen = false
+                        savedSkillEditorIndex = null
+                        savedSkillEditorResourceId = null
+                    }
                 }
             }
         )
@@ -417,10 +503,17 @@ fun IntelligenceScreen(
             editor = activeEditor,
             isSaving = state.isSaving,
             errorMessage = state.errorMessage,
-            onDismiss = { mcpEditor = null; viewModel.clearError() },
+            onDismiss = {
+                savedMcpEditorOpen = false
+                savedMcpEditorIndex = null
+                viewModel.clearError()
+            },
             onSave = { name, url ->
                 viewModel.saveMcpServer(activeEditor.server.takeIf { activeEditor.index != null }, name, url) {
-                    if (mcpEditor == activeEditor) mcpEditor = null
+                    if (savedMcpEditorOpen && savedMcpEditorIndex == activeEditor.index) {
+                        savedMcpEditorOpen = false
+                        savedMcpEditorIndex = null
+                    }
                 }
             }
         )
@@ -1026,10 +1119,11 @@ private fun skillGalleryPreview(content: String): String = content
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SkillEditorDialog(editor: SkillEditor, isSaving: Boolean, errorMessage: String?, onDismiss: () -> Unit, onSave: (String, String, String) -> Unit) {
-    var name by remember(editor) { mutableStateOf(editor.skill.name) }
-    var description by remember(editor) { mutableStateOf(editor.skill.description) }
-    var content by remember(editor) { mutableStateOf(editor.skill.content) }
-    var discard by remember(editor) { mutableStateOf(false) }
+    val editorKey = editor.skill.resourceId ?: editor.index?.toString() ?: editor.skill.name
+    var name by rememberSaveable(editorKey) { mutableStateOf(editor.skill.name) }
+    var description by rememberSaveable(editorKey) { mutableStateOf(editor.skill.description) }
+    var content by rememberSaveable(editorKey) { mutableStateOf(editor.skill.content) }
+    var discard by rememberSaveable(editorKey) { mutableStateOf(false) }
     val dirty = editor.isEditable && (name != editor.skill.name || description != editor.skill.description || content != editor.skill.content)
     val requestDismiss = {
         if (!isSaving) {
@@ -1113,9 +1207,10 @@ internal fun McpEditorDialog(
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit
 ) {
-    var name by remember(editor) { mutableStateOf(editor.server.name) }
-    var url by remember(editor) { mutableStateOf(editor.server.url) }
-    var discard by remember(editor) { mutableStateOf(false) }
+    val editorKey = editor.server.resourceId ?: editor.index?.toString() ?: editor.server.serverId
+    var name by rememberSaveable(editorKey) { mutableStateOf(editor.server.name) }
+    var url by rememberSaveable(editorKey) { mutableStateOf(editor.server.url) }
+    var discard by rememberSaveable(editorKey) { mutableStateOf(false) }
     val dirty = editor.isEditable && (name != editor.server.name || url != editor.server.url)
     val requestDismiss = {
         if (!isSaving) {
@@ -1220,8 +1315,8 @@ private fun IntelligenceEditorDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit
 ) {
-    var value by remember(editor) { mutableStateOf(editor.initialValue) }
-    var discard by remember(editor) { mutableStateOf(false) }
+    var value by rememberSaveable(editor.kind, editor.index) { mutableStateOf(editor.initialValue) }
+    var discard by rememberSaveable(editor.kind, editor.index) { mutableStateOf(false) }
     val requestDismiss = {
         if (!isSaving) {
             if (value != editor.initialValue) discard = true else onDismiss()

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scheduled_saving">正在儲存…</string>
+    <string name="scheduled_save_failed">儲存失敗，草稿仍已保留，請重試。</string>
+    <string name="scheduled_save_partial">任務已儲存，但排程失敗。草稿仍已保留，請重試以套用排程。</string>
+    <string name="scheduled_pick_date">日期：%1$s</string>
+    <string name="scheduled_pick_time">時間：%1$s</string>
+    <string name="scheduled_pick_zone">時區：%1$s</string>
+    <string name="scheduled_not_selected">請選擇…</string>
+    <string name="scheduled_zone_wall_time">變更時區會保留顯示的日期與時鐘時間，實際執行時間點則會隨之改變。</string>
+    <string name="scheduled_recurring_dst">依此時區的當地時間重複執行。日光節約時間調整期間，不存在的時間會依時鐘調整幅度向後順延；重複的時間則於第一次出現時執行。</string>
+    <string name="scheduled_dst_gap">因時鐘向前調整，此當地時間不存在。請選擇其他時間。</string>
+    <string name="scheduled_dst_overlap">因時鐘向後調整，此時間會出現兩次。請選擇於哪一次執行。</string>
+    <string name="scheduled_dst_first">第一次出現 · 時鐘調整前（%1$s）</string>
+    <string name="scheduled_dst_second">第二次出現 · 時鐘調整後（%1$s）</string>
+    <string name="scheduled_exact_time">執行時間：%1$s</string>
+    <string name="scheduled_zone_search">搜尋城市或時區</string>
+    <string name="scheduled_zone_device">使用裝置時區（%1$s）</string>
+    <string name="scheduled_zone_selected">已選取：%1$s</string>
+    <string name="scheduled_zone_no_matches">沒有符合的時區。</string>
+    <string name="scheduled_frequency_unsupported">目前編輯器不支援「%1$s」，原有排程未被變更。選擇支援的頻率即可取代原排程。</string>
+</resources>

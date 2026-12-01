@@ -56,7 +56,9 @@ pub(super) fn verified_tailcat_command(
             .components()
             .any(|component| matches!(component, Component::ParentDir))
     {
-        return Err("An absolute Tailcat transport executable path without '..' is required".into());
+        return Err(
+            "An absolute Tailcat transport executable path without '..' is required".into(),
+        );
     }
     if let Some(expected) = expected_sha256 {
         if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -540,4 +542,3 @@ impl TailcatIngressChild {
         let _ = wait_or_kill_tailcat_child(&self.child, TAILCAT_SHUTDOWN_GRACE);
     }
 }
-

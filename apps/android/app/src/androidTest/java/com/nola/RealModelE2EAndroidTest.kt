@@ -24,7 +24,11 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -69,6 +73,7 @@ import com.nola.ui.screen.chat.CHAT_STREAMING_MARKDOWN_TEST_TAG
 import com.nola.ui.screen.chat.ChatComposerGenerationActiveKey
 import com.nola.ui.screen.chat.ChatStreamingMarkdownSourceKey
 import com.nola.ui.screen.chat.ChatUiState
+import com.nola.ui.screen.chat.ConversationAccessSheet
 import com.nola.ui.screen.chat.ConversationResourcesPanel
 import com.nola.ui.screen.chat.HistoricalPartRuntimeEntryPoint
 import com.nola.ui.screen.chat.attachmentMessageMeta
@@ -138,8 +143,27 @@ class RealModelE2EAndroidTest {
         val secureTokens = SecureTokenStore(appCtx)
         val preferences = PreferenceDataStore(appCtx, secureTokens)
         val memoryProfile = MemoryProfileDataStore(appCtx, secureTokens, runtime)
+        val sourceUrl = InstrumentationRegistry.getArguments().getString("realLlmSourceUrl")
+        val sourceId = "android-access-audit"
         runBlocking {
+            sourceUrl?.let { url ->
+                val client = io.ktor.client.HttpClient(io.ktor.client.engine.cio.CIO)
+                try {
+                    val repository = com.nola.data.repository.AndroidDataSourceRepository(memoryProfile, com.nola.data.repository.AndroidDataSourceReader(client))
+                    val source = com.nola.domain.model.CustomDataSourceConfig(
+                        id = sourceId, name = "Synthetic bulletin", location = url,
+                        accessPolicy = com.nola.domain.model.DataSourceAccessPolicy.ConversationOptIn,
+                    )
+                    repository.validateAndUpsert(source)
+                    repository.validateAndUpsert(source.copy(id = "$sourceId-local", name = "Local sample",
+                        location = "$url?localOnly=1", allowCloudContext = false,
+                        accessPolicy = com.nola.domain.model.DataSourceAccessPolicy.DefaultEnabled))
+                } finally { client.close() }
+            }
             preferences.setOnboardingCompleted()
+            if (InstrumentationRegistry.getArguments().getString("realLlmToolCalls") == "true") {
+                preferences.setAgentModeEnabled(InstrumentationRegistry.getArguments().getString("realLlmWebAccess") != "true")
+            }
             configureRealLanModel(runtime, secureTokens, memoryProfile, preferences, activeFixture)
         }
         waitForWorkspaceReady()
@@ -179,6 +203,89 @@ class RealModelE2EAndroidTest {
         }
 
         val priorSessions = runtime.listConversations().map { it.id }.toSet()
+        if (InstrumentationRegistry.getArguments().getString("realLlmWebAccess") == "true") {
+            fun sendAndAwait(prompt: String, marker: String) {
+                composeRule.onNodeWithTag("chat.composer.input").performProductInput(prompt)
+                composeRule.onNode(hasContentDescription(context.getString(R.string.chat_send)) and isEnabled()).performProductClick()
+                awaitRealReply(marker)
+            }
+            fun openAccess() {
+                val entry = hasTestTag("chat.topbar.access") and isEnabled()
+                composeRule.waitUntil(10_000) { composeRule.onAllNodes(entry).fetchSemanticsNodes().size == 1 }
+                composeRule.onNode(entry).performProductClick()
+                try {
+                    composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("chat.access.web").fetchSemanticsNodes().size == 1 }
+                } catch (e: AssertionError) {
+                    captureScreenshot("android-access-open-failure.png")
+                    throw e
+                }
+            }
+            fun closeAccess() {
+                InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("chat.access.web").fetchSemanticsNodes().isEmpty() }
+            }
+            openAccess()
+            composeRule.onNodeWithTag("chat.access.web").assertIsOn()
+            composeRule.onNodeWithTag("chat.access.memory").performProductClick()
+            composeRule.waitUntil(5_000) {
+                composeRule.onAllNodes(hasTestTag("chat.access.memory") and androidx.compose.ui.test.isOff()).fetchSemanticsNodes().isNotEmpty()
+            }
+            fun switchSource(on: Boolean) {
+                val node = composeRule.onNodeWithTag("chat.access.source.$sourceId")
+                if (on) node.assertIsOff() else node.assertIsOn()
+                node.performProductScrollTo().performProductClick()
+                val expected = if (on) androidx.compose.ui.test.isOn() else androidx.compose.ui.test.isOff()
+                composeRule.waitUntil(10_000) {
+                    composeRule.onAllNodes(hasTestTag("chat.access.source.$sourceId") and expected).fetchSemanticsNodes().size == 1
+                }
+            }
+            if (sourceUrl != null) {
+                composeRule.onNodeWithTag("chat.access.source.$sourceId-local").assertIsNotEnabled().assertIsOff()
+                switchSource(true)
+            }
+            assertEquals(priorSessions, runtime.listConversations().map { it.id }.toSet())
+            captureScreenshot("android-access-enabled.png")
+            closeAccess()
+            val query = "帮我查一下 2024 年 CCF 国际 AIOps 挑战赛冠军是谁？附上报道链接，最后写 SEARCH_COMPLETE。"
+            sendAndAwait(query, "SEARCH_COMPLETE")
+            val id = runtime.listConversations().single { it.id !in priorSessions }.id
+            assertTrue("memory" in runtime.conversationAccess(id).blockedGroups)
+            val answer = requireNotNull(runtime.loadConversation(id)).messages.last { it.role == "assistant" }.text
+            assertTrue("No source in search answer", "https://" in answer || "http://" in answer)
+            captureScreenshot("android-access-search-reply.png")
+            openAccess()
+            if (sourceUrl != null) {
+                switchSource(false)
+                captureScreenshot("android-access-source-off.png")
+                closeAccess()
+                sendAndAwait("请仅回复 SOURCE_CHECKED。", "SOURCE_CHECKED")
+                openAccess()
+                switchSource(true)
+            }
+            composeRule.onNodeWithTag("chat.access.web").performProductClick()
+            composeRule.waitUntil(5_000) { "web" in runtime.conversationAccess(id).blockedGroups }
+            composeRule.onNodeWithTag("chat.access.web").assertIsOff()
+            if (sourceUrl != null) {
+                val unavailable = hasTestTag("chat.access.source.$sourceId") and androidx.compose.ui.test.isNotEnabled()
+                composeRule.waitUntil(10_000) { composeRule.onAllNodes(unavailable).fetchSemanticsNodes().size == 1 }
+                composeRule.onNode(unavailable).assertIsOff()
+            }
+            assertTrue("web_search" in runtime.conversationAccess(id).blockedTools)
+            assertTrue("personal_intelligence" in runtime.conversationAccess(id).blockedContextKinds)
+            captureScreenshot("android-access-web-off.png")
+            closeAccess()
+            sendAndAwait("再帮我查一下 Kotlin 的官方网站。如果现在不能联网，直接说明，最后写 ACCESS_CHECKED。", "ACCESS_CHECKED")
+            captureScreenshot("android-access-denied-reply.png")
+            composeRule.onNodeWithTag("chat.conversation.back").performProductClick()
+            composeRule.onNodeWithTag("chat.conversations.new").performProductClick()
+            openAccess()
+            composeRule.onNodeWithTag("chat.access.web").assertIsOn()
+            composeRule.onNodeWithTag("chat.access.memory").assertIsOn()
+            if (sourceUrl != null) composeRule.onNodeWithTag("chat.access.source.$sourceId").assertIsOff()
+            captureScreenshot("android-access-other-conversation.png")
+            assertTrue("web" in runtime.conversationAccess(id).blockedGroups)
+            return
+        }
         val expectedMarker = "OK_ANDROID_REAL_MODEL"
         val prompt = "请用一句简短的中文回复，并在结尾准确附上 $expectedMarker，不要调用任何工具。"
         composeRule.onNodeWithTag("chat.composer.input").performProductInput(prompt)
@@ -215,6 +322,11 @@ class RealModelE2EAndroidTest {
         val editOriginal = hasTestTag("chat.message.edit." + originalUser.id)
         composeRule.onNodeWithTag("chat-transcript-list").performTouchInput { swipeDown() }
         composeRule.waitForIdle()
+        val followLatest = composeRule.onAllNodesWithTag("chat.transcript.followLatest").fetchSemanticsNodes()
+        followLatest.singleOrNull()?.let { node ->
+            val size = with(composeRule.density) { 48.dp.toPx() }
+            assertTrue("Jump to latest covers history actions", node.boundsInRoot.width <= size + 1 && node.boundsInRoot.height <= size + 1)
+        }
         captureScreenshot("android-earlier-turn.png")
         composeRule.onNode(editOriginal).performProductClick()
         val editedMarker = "ANDROID_EDIT_RETURN_681"
@@ -274,6 +386,98 @@ class RealModelE2EAndroidTest {
         }
         composeRule.onNodeWithTag("intelligence.capabilities.skills").assertIsDisplayed().assertIsSelected()
         captureScreenshot("android-06-capabilities.png")
+    }
+
+    @Test
+    fun conversationAccessAndHostRecovery() {
+        val args = InstrumentationRegistry.getArguments()
+        args.getString("testHostUrl")?.let { origin ->
+            requireIsolatedAvdOrTestUser()
+            verifyChatHostRoundTrip(origin, requireNotNull(args.getString("testHostToken")))
+        }
+        var reads = 0
+        var writes = 0
+        composeRule.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                NolaTheme {
+                    ConversationAccessSheet(
+                        remote = false, agentMode = true, supportsTools = true,
+                        load = {
+                            if (++reads == 1) error("transient read failure")
+                            emptySet()
+                        },
+                        change = { group, allowed ->
+                            assertEquals("web", group)
+                            assertEquals(false, allowed)
+                            if (++writes == 1) error("transient write failure")
+                            setOf(group)
+                        },
+                        loadSources = { emptyList() }, changeSource = { _, _ -> emptyList() },
+                        openDataSources = {}, openSettings = {}, openModels = {}, openHost = {}, dismiss = {}
+                    )
+                }
+            }
+        }
+        val retry = composeRule.onNodeWithText(context.getString(R.string.common_retry))
+        retry.performProductClick()
+        val web = composeRule.onNodeWithTag("chat.access.web")
+        web.assertIsOn().performProductClick()
+        retry.assertIsDisplayed().performProductClick()
+        web.assertIsOff()
+        assertEquals(2, reads)
+        assertEquals(2, writes)
+    }
+
+    private fun verifyChatHostRoundTrip(origin: String, token: String) {
+        waitForWorkspaceReady()
+        composeRule.onNodeWithTag("chat.conversations.new").performProductClick()
+        val draft = "NAV_OWNER_123"
+        composeRule.onNodeWithTag("chat.composer.input").performTextReplacement(draft)
+        val picker = composeRule.onNodeWithTag("chat.modelPicker")
+        picker.performProductClick()
+        composeRule.onNodeWithTag("chat.modelPicker.manageHost").performProductClick()
+        composeRule.onNodeWithTag("models.connection.host").performProductClick()
+        composeRule.onNodeWithTag("models.host.url").performTextReplacement(origin)
+        val tokenField = composeRule.onNodeWithTag("models.host.token")
+        tokenField.performTextReplacement("invalid-audit-token")
+        val verify = composeRule.onNodeWithText(context.getString(R.string.models_save_and_verify))
+        verify.performProductClick()
+        composeRule.waitUntil(35_000) { composeRule.onAllNodesWithTag("models.host.feedback").fetchSemanticsNodes().isNotEmpty() }
+        captureScreenshot("android-host-rejected.png")
+        composeRule.onNodeWithTag("models.host.url").assert(hasText(origin))
+        tokenField.performTextReplacement(token)
+        verify.performProductClick()
+        composeRule.waitUntil(45_000) {
+            composeRule.onAllNodesWithTag("models.host.heading").fetchSemanticsNodes().isEmpty() &&
+                composeRule.onAllNodesWithTag("models.web_host.disconnect").fetchSemanticsNodes().isNotEmpty()
+        }
+        captureScreenshot("android-host-verified.png")
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_back)).performProductClick()
+        composeRule.onNodeWithTag("chat.composer.input").assert(hasText(draft))
+        picker.performProductClick()
+        composeRule.onNodeWithText(context.getString(R.string.chat_add_model_cta)).performProductClick()
+        composeRule.onNodeWithText(context.getString(R.string.models_service_tab)).assertIsSelected()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_back)).performProductClick()
+        composeRule.onNodeWithTag("chat.composer.input").assert(hasText(draft))
+        captureScreenshot("android-chat-returned.png")
+        picker.performProductClick()
+        composeRule.onNodeWithText("Nola Web Host").performProductClick()
+        composeRule.waitUntil(15_000) {
+            composeRule.onAllNodes(hasTestTag("chat.modelPicker") and hasText("Nola Web Host")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("chat.topbar.access").performProductClick()
+        composeRule.onNodeWithText(context.getString(R.string.chat_access_host)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.models_web_host)).performProductClick()
+        composeRule.onNodeWithTag("models.connection.host").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_back)).performProductClick()
+        composeRule.onNodeWithTag("chat.composer.input").assert(hasText(draft))
+        InstrumentationRegistry.getArguments().getString("testHostExpectedReply")?.let { expected ->
+            val prompt = "Calculate 479 times 59. Reply with just the integer."
+            composeRule.onNodeWithTag("chat.composer.input").performTextReplacement(prompt)
+            composeRule.onNode(hasContentDescription(context.getString(R.string.chat_send)) and isEnabled()).performProductClick()
+            awaitRealReply(expected)
+            captureScreenshot("android-host-model-reply.png")
+        }
     }
 
     @Test
@@ -651,7 +855,14 @@ class RealModelE2EAndroidTest {
         memoryProfile.configuredApiModelProfiles()
             .map(CanonicalModelProfile::toConfiguredModelInfo)
             .firstOrNull { it.id == fixture.model || it.name == fixture.model }
-            ?.let { preferences.saveDefaultModelSelection(it) }
+            ?.let { configured ->
+                if (InstrumentationRegistry.getArguments().getString("realLlmToolCalls") == "true" &&
+                    !configured.executionCapabilities.toolCalls) {
+                    memoryProfile.updateModelExecutionCapabilities(requireNotNull(configured.profileId),
+                        requireNotNull(configured.profileRevision), configured.executionCapabilities.copy(toolCalls = true))
+                }
+                preferences.saveDefaultModelSelection(configured)
+            }
     }
 
     private fun waitForWorkspaceReady() {
@@ -696,6 +907,15 @@ class RealModelE2EAndroidTest {
         val hint = context.getString(R.string.models_execution_capabilities_hint)
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodesWithText(hint).fetchSemanticsNodes().isNotEmpty()
+        }
+        if (InstrumentationRegistry.getArguments().getString("realLlmToolCalls") == "true") {
+            val toggle = composeRule.onNodeWithText(context.getString(R.string.models_execution_tools))
+            if (toggle.fetchSemanticsNode().config.getOrNull(SemanticsProperties.ToggleableState) ==
+                androidx.compose.ui.state.ToggleableState.Off) {
+                toggle.performProductScrollTo().performProductClick()
+            }
+            assertEquals(androidx.compose.ui.state.ToggleableState.On,
+                toggle.fetchSemanticsNode().config.getOrNull(SemanticsProperties.ToggleableState))
         }
         val save = composeRule.onNodeWithText(context.getString(R.string.common_save))
         if (save.fetchSemanticsNode().config.contains(SemanticsProperties.Disabled)) {

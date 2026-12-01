@@ -37,8 +37,8 @@ import { chatKnowledgeMessages } from './locales/chatKnowledge.ts';
 import { memoryCenterMessages } from './locales/memoryCenter.ts';
 import { workspaceWorkflowMessages } from './locales/workspaceWorkflow.ts';
 
-export type Locale = 'zh-Hans' | 'en' | 'de' | 'es' | 'fr' | 'ja' | 'ru';
-export const supportedLocales: readonly Locale[] = ['zh-Hans', 'en', 'de', 'es', 'fr', 'ja', 'ru'];
+export type Locale = 'zh-Hans' | 'zh-Hant' | 'en' | 'ja' | 'ko' | 'de' | 'es' | 'fr' | 'ru';
+export const supportedLocales: readonly Locale[] = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru'];
 const preferenceKey = 'nola.web.locale';
 const preferenceCookie = 'nola_ui_locale';
 export const locale = writable<Locale>('en');
@@ -76,8 +76,16 @@ const messages = Object.fromEntries(supportedLocales.map(language => [language,
 ])) as Record<Locale, Record<string, string>>;
 
 export function normalizeLocale(value: string): Locale | undefined {
-    const base = value.trim().replaceAll('_', '-').toLowerCase().split('-')[0];
-    if (base === 'zh') return 'zh-Hans';
+    const normalized = value.trim().replaceAll('_', '-').toLowerCase();
+    if (!normalized) return undefined;
+    const subtags = normalized.split('-').filter(Boolean);
+    const base = subtags[0];
+    if (base === 'zh') {
+        if (subtags.some(tag => tag === 'hant' || tag === 'tw' || tag === 'hk' || tag === 'mo')) {
+            return 'zh-Hant';
+        }
+        return 'zh-Hans';
+    }
     return supportedLocales.find(candidate => candidate === base);
 }
 
@@ -98,10 +106,17 @@ export function t(language: Locale, key: string, params: Record<string, string |
         Object.hasOwn(params, name) ? String(params[name]) : token);
 }
 
+function notifyDesktopLocale(language: Locale) {
+    if (typeof window === 'undefined') return;
+    const desktop = (window as Window & { NolaDesktop?: { setLocale?: (locale: string) => Promise<unknown> } }).NolaDesktop;
+    try { void desktop?.setLocale?.(language)?.catch(() => {}); } catch { /* Desktop tray language is best effort. */ }
+}
+
 function applyLocale(preference: Locale | 'system') {
     const language = resolveLocale(preference, typeof navigator === 'undefined' ? [] : navigator.languages);
     localePreference.set(preference);
     locale.set(language);
+    notifyDesktopLocale(language);
     if (typeof document !== 'undefined') {
         document.documentElement.lang = language;
         // This non-sensitive preference also reaches still-server-rendered pages.

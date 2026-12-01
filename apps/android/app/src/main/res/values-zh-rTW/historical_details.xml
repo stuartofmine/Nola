@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="historical_details">歷史詳細資訊</string>
+    <string name="historical_unavailable">歷史內容無法使用或已變更，請重新開啟詳細資訊。</string>
+    <string name="historical_limited">此詳細資訊檢視有大小限制，部分原始欄位尚未載入。</string>
+    <string name="historical_field_deferred">原始欄位尚未載入</string>
+    <string name="historical_reload">重新載入 / 重試</string>
+</resources>

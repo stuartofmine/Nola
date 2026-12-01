@@ -10,7 +10,8 @@ import com.nola.data.remote.api.RemoteRunKey
 import com.nola.data.remote.api.RemoteSubmissionIdentity
 import com.nola.data.remote.api.WebHostApiServiceImpl
 import com.nola.data.remote.api.WebHostHttpClientFactory
-import com.nola.data.remote.api.buildBoundAgentStreamPayload
+import com.nola.data.remote.api.prepareBoundAgentStreamPayload
+import com.nola.data.remote.api.preparePairedSubmission
 import com.nola.data.remote.api.buildWebHostAgentRequestBody
 import com.nola.data.remote.api.remoteResumeRequest
 import com.nola.data.remote.dto.VerifiedHostTransport
@@ -204,11 +205,11 @@ class AndroidAuditRegressionsTest {
         val submission = FrozenRemoteSubmission(
             identity = identity,
             requestDigest = "a".repeat(64),
-            request = frozenRequest,
+            request = prepareBoundAgentStreamPayload(frozenRequest),
         )
 
         // Unit check on payload builder directly
-        val built = buildBoundAgentStreamPayload(submission)
+        val built = submission.wireRequest()
         assertEquals(JsonPrimitive("Describe this diagram"), built["content"])
         assertEquals(JsonPrimitive("profile-claude-4"), built["modelId"])
         assertEquals(modelIntent, built["model_intent"])
@@ -269,6 +270,7 @@ class AndroidAuditRegressionsTest {
             assertTrue(capturedLine.get().startsWith("POST /api/mobile/chat/conversations/conv-mm-1/messages "))
             assertEquals(listOf(SseEvent.V2TextDelta("Image analyzed")), events)
             val wire = requireNotNull(capturedDecoded.get())
+            assertEquals(submission.wireRequest(), wire)
             assertEquals(JsonPrimitive("Describe this diagram"), wire["content"])
             assertEquals(JsonPrimitive("profile-claude-4"), wire["modelId"])
             assertEquals(modelIntent, wire["model_intent"])
@@ -596,13 +598,18 @@ class AndroidAuditRegressionsTest {
                 put("tier", "balanced")
                 put("overrides", buildJsonObject {})
             }
-            val frozenSubmission = FrozenRemoteSubmission(
-                identity = identity,
-                requestDigest = "a".repeat(64),
-                request = JsonObject(MobileCrypto.payloadJsonObject(baseBody) + ("model_intent" to modelIntent)),
-            )
+            val frozenSubmission = preparePairedSubmission(
+                JsonObject(MobileCrypto.payloadJsonObject(baseBody) + ("model_intent" to modelIntent)),
+            ) { service.remoteSubmission(baseUrl, liveToken, it) }
 
+            val altered = frozenSubmission.copy(request = JsonObject(frozenSubmission.request + ("unexpected_field" to JsonPrimitive(true))))
+            val rejection = runCatching { service.streamBoundAgentRequest(baseUrl, liveToken, altered).toList() }.exceptionOrNull()
+            assertNotNull("Changing one field after binding must fail before an upstream request", rejection)
+            assertNull(capturedUpstreamBody.get())
             val streamEvents = service.streamBoundAgentRequest(baseUrl, liveToken, frozenSubmission).toList()
+            val admitted = (streamEvents.first() as SseEvent.SubmissionReceipt).receipt
+            assertEquals(identity.wire(), admitted["identity"])
+            assertEquals(JsonPrimitive(frozenSubmission.requestDigest), admitted["request_digest"])
             val streamedText = streamEvents.filterIsInstance<SseEvent.V2TextDelta>().joinToString("") { it.delta }
             assertTrue(
                 "Expected live encrypted SSE reply from mock upstream, got events=$streamEvents",
@@ -628,7 +635,7 @@ class AndroidAuditRegressionsTest {
             val resumeReq = remoteResumeRequest(
                 hostId = hostId,
                 clientId = clientId,
-                key = RemoteRunKey(conversationId, "run-live-1", identity.assistantMessageId),
+                key = RemoteRunKey(conversationId, identity.submissionId, identity.assistantMessageId),
             )
             val resumedEvents = service.resumeRemoteConversation(baseUrl, liveToken, resumeReq).toList()
             assertTrue("Idle conversation GET /observe should return JSON without throwing", resumedEvents.isEmpty())
@@ -637,7 +644,10 @@ class AndroidAuditRegressionsTest {
             assertEquals(JsonPrimitive(hostId), observed["source_host_id"])
             assertEquals(JsonPrimitive(conversationId), observed["conversation_id"])
             assertEquals(JsonPrimitive(clientId), observed["client_id"])
-            assertNotNull("Expected observe result object", observed["result"])
+            val exactRun = com.nola.data.remote.api.decodeRemoteRunObservation(observed, hostId, clientId, conversationId,
+                RemoteRunKey(conversationId, identity.submissionId, identity.assistantMessageId))
+            assertEquals(com.nola.data.remote.api.RemoteRunRecovery.Terminal, exactRun?.recovery)
+            assertEquals(admitted, exactRun?.submissionReceipt)
 
             val localId = "android-list-entry"
             val history = requireNotNull(service.v2ChatHistory(baseUrl, liveToken, localId, conversationId, hostId, "", true))

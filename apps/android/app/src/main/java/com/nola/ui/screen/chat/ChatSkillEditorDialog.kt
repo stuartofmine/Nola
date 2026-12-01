@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -26,13 +27,14 @@ internal fun ChatSkillEditorDialog(
     val templateName = stringResource(R.string.chat_new_skill)
     val templateContent = stringResource(R.string.chat_new_skill_template)
     val failureText = stringResource(R.string.chat_save_failed)
-    val baseline = remember { original }
-    var name by remember { mutableStateOf(baseline?.name ?: templateName) }
-    var description by remember { mutableStateOf(baseline?.description ?: "") }
-    var content by remember { mutableStateOf(baseline?.content ?: templateContent) }
+    val baseline = remember(original?.resourceId, original?.name) { original }
+    val editorKey = baseline?.resourceId ?: baseline?.name
+    var name by rememberSaveable(editorKey) { mutableStateOf(baseline?.name ?: templateName) }
+    var description by rememberSaveable(editorKey) { mutableStateOf(baseline?.description ?: "") }
+    var content by rememberSaveable(editorKey) { mutableStateOf(baseline?.content ?: templateContent) }
     var saving by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    var discard by remember { mutableStateOf(false) }
+    var discard by rememberSaveable(editorKey) { mutableStateOf(false) }
     val dirty = name != (baseline?.name ?: templateName) ||
         description != (baseline?.description ?: "") ||
         content != (baseline?.content ?: templateContent)

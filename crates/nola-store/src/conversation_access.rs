@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Stored conversation ownership and inherited restrictions.
+
+use crate::{Store, StoreError};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+
+pub fn bind_child(store: &Store, child: &str, parent: &str) -> Result<(), StoreError> {
+    if child == parent || parent.is_empty() || child.is_empty() {
+        return Err(StoreError::Other(
+            "A delegated task needs a separate child session".into(),
+        ));
+    }
+    let key = format!("conversation_access_parent:{child}");
+    store.with_write_tx(|tx| match tx.get_kv(&key)? {
+        None => {
+            tx.set_kv(&key, &json!(parent))?;
+            // Validate the resulting lineage inside the transaction so a cycle rolls back.
+            inherited(&|key| tx.get_kv(key), child).map(|_| ())
+        }
+        Some(owner) if owner == parent => Ok(()),
+        Some(_) => Err(StoreError::Other(
+            "Child conversation already belongs to another parent".into(),
+        )),
+    })
+}
+
+pub fn blocked(store: &Store, id: &str) -> Result<BTreeSet<String>, StoreError> {
+    store.with_kv_snapshot(|get| inherited(get, id))
+}
+
+pub fn inherited(
+    get: &dyn Fn(&str) -> Result<Option<Value>, StoreError>,
+    id: &str,
+) -> Result<BTreeSet<String>, StoreError> {
+    let mut result = BTreeSet::new();
+    for owner in owner_chain(get, id)? {
+        if let Some(value) = get(&format!("conversation_access:{owner}"))? {
+            result.extend(serde_json::from_value::<BTreeSet<String>>(value)?);
+        }
+    }
+    Ok(result)
+}
+
+pub fn lineage(store: &Store, id: &str) -> Result<Vec<String>, StoreError> {
+    store.with_kv_snapshot(|get| owner_chain(get, id))
+}
+
+fn owner_chain(
+    get: &dyn Fn(&str) -> Result<Option<Value>, StoreError>,
+    id: &str,
+) -> Result<Vec<String>, StoreError> {
+    let mut result = Vec::new();
+    let mut owner = id.to_owned();
+    let mut visited = BTreeSet::new();
+    loop {
+        if !visited.insert(owner.clone()) {
+            return Err(StoreError::Other(
+                "Conversation access lineage contains a cycle".into(),
+            ));
+        }
+        result.push(owner.clone());
+        match get(&format!("conversation_access_parent:{owner}"))? {
+            None => return Ok(result),
+            Some(Value::String(parent)) => owner = parent,
+            Some(_) => {
+                return Err(StoreError::Other(
+                    "Invalid conversation access owner".into(),
+                ))
+            }
+        }
+    }
+}

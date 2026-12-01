@@ -30,6 +30,8 @@ struct IOSAgentRoomsView: View {
     private enum PendingEditorAction { case edit(IOSPersistentAgent?), archive, close }
     @State private var pendingEditorAction: PendingEditorAction?
     @State private var showDiscardConfirmation = false
+    @State private var showArchiveConfirmation = false
+    @State private var isSaving = false
     private enum EditorField { case name, description }
     @FocusState private var focusedField: EditorField?
     private var service: IOSAgentRoomService { IOSAgentRoomService(runtime: container.applicationRuntime) }
@@ -135,7 +137,7 @@ struct IOSAgentRoomsView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             TextField(
-                NSLocalizedString("experts.search.placeholder", value: "搜索专家或角色模板", comment: "Search experts placeholder"),
+                NSLocalizedString("experts.search.placeholder", value: "Search experts or role templates", comment: "Search experts placeholder"),
                 text: $searchQuery
             )
             .textInputAutocapitalization(.never)
@@ -161,11 +163,11 @@ struct IOSAgentRoomsView: View {
     private var starterRolesShelf: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(NSLocalizedString("experts.starter_roles.title", value: "快速创建 · 精选角色", comment: "Starter role templates section"))
+                Text(NSLocalizedString("experts.starter_roles.title", value: "Quick Create · Featured Roles", comment: "Starter role templates section"))
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text(NSLocalizedString("experts.starter_roles.hint", value: "轻点即用", comment: "One tap hint"))
+                Text(NSLocalizedString("experts.starter_roles.hint", value: "Tap to use", comment: "One tap hint"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -204,7 +206,7 @@ struct IOSAgentRoomsView: View {
                                     .multilineTextAlignment(.leading)
                                 Spacer(minLength: 0)
                                 if !role.toolPack.tools.isEmpty {
-                                    Text(String(format: NSLocalizedString("experts.role.tools_count", value: "%d 项工具专长", comment: "Role tool count"), role.toolPack.tools.count))
+                                    Text(String(format: NSLocalizedString("experts.role.tools_count", value: "%d specialized tools", comment: "Role tool count"), role.toolPack.tools.count))
                                         .font(.caption2.weight(.medium))
                                         .foregroundStyle(.secondary)
                                         .padding(.horizontal, 8)
@@ -254,13 +256,13 @@ struct IOSAgentRoomsView: View {
                         .foregroundStyle(.secondary)
                         .padding(.top, 8)
                     Text(trimmedSearch.isEmpty
-                         ? NSLocalizedString("experts.empty.title", value: "还没有自定义专家", comment: "No experts yet title")
-                         : NSLocalizedString("experts.empty.search", value: "没有匹配的专家", comment: "No matching experts"))
+                         ? NSLocalizedString("experts.empty.title", value: "No custom experts yet", comment: "No experts yet title")
+                         : NSLocalizedString("experts.empty.search", value: "No matching experts", comment: "No matching experts"))
                         .font(.headline)
                         .foregroundStyle(.primary)
                     Text(trimmedSearch.isEmpty
-                         ? NSLocalizedString("experts.empty.subtitle", value: "点击上方角色卡片快速生成，或从零定制专属模型、提示词与气泡颜色。", comment: "No experts subtitle")
-                         : NSLocalizedString("experts.empty.search_hint", value: "试试更换关键词，或创建一个新的专家。", comment: "No matching experts subtitle"))
+                         ? NSLocalizedString("experts.empty.subtitle", value: "Tap a role card above to create one quickly, or customize a model, prompt, and bubble color from scratch.", comment: "No experts subtitle")
+                         : NSLocalizedString("experts.empty.search_hint", value: "Try a different keyword, or create a new expert.", comment: "No matching experts subtitle"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -340,9 +342,9 @@ struct IOSAgentRoomsView: View {
                             .lineLimit(2)
                     }
                     if roleName != nil || modelName != nil || (draft?.allowedTools.isEmpty == false) || (draft?.subagentCallable ?? true) {
-                        HStack(spacing: 6) {
+                        IOSBadgeFlowLayout(spacing: 6) {
                             if draft?.subagentCallable ?? true, agent.availability == "active" {
-                                Text("Subagent")
+                                Text(NSLocalizedString("chat.permission.subagent", value: "Subagent", comment: "Subagent badge"))
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(DesignTokens.actionColor)
                                     .padding(.horizontal, 7)
@@ -358,7 +360,7 @@ struct IOSAgentRoomsView: View {
                                     .background(DesignTokens.rowFillColor, in: Capsule())
                             }
                             if let toolCount = draft?.allowedTools.count, toolCount > 0 {
-                                Text(String(format: NSLocalizedString("experts.tools.selected_short", value: "%d 工具", comment: "Selected tools short count"), toolCount))
+                                Text(String(format: NSLocalizedString("experts.tools.selected_short", value: "%d tools", comment: "Selected tools short count"), toolCount))
                                     .font(.caption2.weight(.medium))
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 7)
@@ -407,10 +409,10 @@ struct IOSAgentRoomsView: View {
                     Section {
                         liveIdentityPreviewCard
                     }
-                    Section(NSLocalizedString("experts.section.identity", value: "身份与职责", comment: "Identity section")) {
+                    Section(NSLocalizedString("experts.section.identity", value: "Identity & Role", comment: "Identity section")) {
                         identityFields
                     }
-                    Section(NSLocalizedString("experts.section.model", value: "模型与推理", comment: "Model and reasoning section")) {
+                    Section(NSLocalizedString("experts.section.model", value: "Model & Reasoning", comment: "Model and reasoning section")) {
                         modelPicker
                         if let editing, configuration.hasSelectedModelOverride(in: editing.defaults),
                            !removedModelOverrides.contains(configuration.modelID) {
@@ -419,7 +421,7 @@ struct IOSAgentRoomsView: View {
                         }
                         reasoningControl
                     }
-                    Section(NSLocalizedString("experts.section.role", value: "模板与系统提示词", comment: "Role and prompt section")) {
+                    Section(NSLocalizedString("experts.section.role", value: "Template & System Prompt", comment: "Role and prompt section")) {
                         if !roles.isEmpty {
                             quickRoleChipsRow
                         }
@@ -437,13 +439,13 @@ struct IOSAgentRoomsView: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("experts.templates.manage")
                     }
-                    Section(NSLocalizedString("experts.section.tools", value: "工具套件与 Subagent", comment: "Tools and subagent section")) {
+                    Section(NSLocalizedString("experts.section.tools", value: "Tool Suite & Subagent", comment: "Tools and subagent section")) {
                         toolSuitePickerControl
                         Toggle(isOn: $configuration.subagentCallable) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(NSLocalizedString("experts.subagent.toggle", value: "允许作为 Subagent 直接调用", comment: "Callable as subagent toggle"))
+                                Text(NSLocalizedString("experts.subagent.toggle", value: "Allow direct calls as Subagent", comment: "Callable as subagent toggle"))
                                     .font(.subheadline.weight(.medium))
-                                Text(NSLocalizedString("experts.subagent.caption", value: "主助手可在复杂任务中直接委派此专家并继承其提示词与工具套件。", comment: "Callable as subagent caption"))
+                                Text(NSLocalizedString("experts.subagent.caption", value: "The main assistant can delegate complex tasks directly to this expert, inheriting its prompt and tool suite.", comment: "Callable as subagent caption"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -502,7 +504,7 @@ struct IOSAgentRoomsView: View {
     private var liveIdentityPreviewCard: some View {
         let previewName = agentName.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle = previewName.isEmpty
-            ? NSLocalizedString("experts.preview.untitled", value: "新专家", comment: "Untitled expert preview")
+            ? NSLocalizedString("experts.preview.untitled", value: "New Expert", comment: "Untitled expert preview")
             : previewName
         let initial = String(displayTitle.prefix(1)).uppercased()
         return VStack(alignment: .leading, spacing: 14) {
@@ -523,7 +525,7 @@ struct IOSAgentRoomsView: View {
                         .lineLimit(1)
                     Text(agentDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                          ? (selectedRole?.localizedDescription(locale: locale)
-                            ?? NSLocalizedString("experts.preview.placeholder_desc", value: "将在群聊与对话中以专属身份气泡回复", comment: "Preview description"))
+                            ?? NSLocalizedString("experts.preview.placeholder_desc", value: "Replies in chats and group threads with a dedicated identity bubble", comment: "Preview description"))
                          : agentDescription)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -539,10 +541,10 @@ struct IOSAgentRoomsView: View {
             )
 
             VStack(alignment: .leading, spacing: 8) {
-                Text(NSLocalizedString("experts.bubble_color.title", value: "气泡主题色", comment: "Bubble tint color picker"))
+                Text(NSLocalizedString("experts.bubble_color.title", value: "Bubble Tint", comment: "Bubble tint color picker"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                HStack(spacing: 10) {
+                IOSBadgeFlowLayout(spacing: 2) {
                     ForEach(AppleExpertBubbleColor.allCases) { swatch in
                         let isSelected = draftBubbleColor == swatch
                         Button {
@@ -562,6 +564,8 @@ struct IOSAgentRoomsView: View {
                                             .foregroundStyle(DesignTokens.actionColor)
                                     }
                                 }
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text(LocalizedStringKey(swatch.localizationKey)))
@@ -627,12 +631,12 @@ struct IOSAgentRoomsView: View {
     private var editablePromptControl: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(NSLocalizedString("experts.prompt.title", value: "系统提示词（可自由编辑）", comment: "Editable system prompt title"))
+                Text(NSLocalizedString("experts.prompt.title", value: "System Prompt (Editable)", comment: "Editable system prompt title"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
                 if let role = selectedRole, configuration.systemPrompt != role.prompt {
-                    Button(NSLocalizedString("experts.prompt.reset_template", value: "恢复模板", comment: "Reset prompt to template")) {
+                    Button(NSLocalizedString("experts.prompt.reset_template", value: "Reset to Template", comment: "Reset prompt to template")) {
                         configuration.systemPrompt = role.prompt
                     }
                     .font(.caption.weight(.medium))
@@ -642,7 +646,7 @@ struct IOSAgentRoomsView: View {
             }
             ZStack(alignment: .topLeading) {
                 if configuration.systemPrompt.isEmpty {
-                    Text(NSLocalizedString("experts.prompt.placeholder", value: "输入专家人设、工作规范、输出要求，或点上方角色芯片一键填入后再微调…", comment: "Editable prompt placeholder"))
+                    Text(NSLocalizedString("experts.prompt.placeholder", value: "Enter the expert's persona, guidelines, and output requirements, or tap a role chip above to prefill and customize…", comment: "Editable prompt placeholder"))
                         .font(.callout)
                         .foregroundStyle(.tertiary)
                         .padding(.top, 8)
@@ -670,20 +674,20 @@ struct IOSAgentRoomsView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(configuration.allowedTools.isEmpty
-                     ? NSLocalizedString("experts.tools.all_default", value: "当前：全部默认工具", comment: "All default tools")
-                     : String(format: NSLocalizedString("experts.tools.selected_count", value: "已选 %d 项工具", comment: "Selected tools count"), configuration.allowedTools.count))
+                     ? NSLocalizedString("experts.tools.all_default", value: "Current: All default tools", comment: "All default tools")
+                     : String(format: NSLocalizedString("experts.tools.selected_count", value: "%d tools selected", comment: "Selected tools count"), configuration.allowedTools.count))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
                 if !configuration.allowedTools.isEmpty {
-                    Button(NSLocalizedString("experts.tools.use_all", value: "恢复全部默认", comment: "Reset to all default tools")) {
+                    Button(NSLocalizedString("experts.tools.use_all", value: "Reset to all defaults", comment: "Reset to all default tools")) {
                         configuration.allowedTools = []
                     }
                     .font(.caption.weight(.medium))
                     .buttonStyle(.plain)
                     .foregroundStyle(DesignTokens.actionColor)
                 } else if let role = selectedRole, !role.toolPack.tools.isEmpty {
-                    Button(NSLocalizedString("experts.tools.apply_role", value: "载入模板工具", comment: "Load template tools")) {
+                    Button(NSLocalizedString("experts.tools.apply_role", value: "Load template tools", comment: "Load template tools")) {
                         configuration.allowedTools = role.toolPack.tools
                     }
                     .font(.caption.weight(.medium))
@@ -721,7 +725,7 @@ struct IOSAgentRoomsView: View {
                     .accessibilityIdentifier("experts.tool." + item.id)
                 }
             }
-            Text(NSLocalizedString("experts.tools.hint", value: "未勾选任何项时自动继承全部可用工具；勾选后该专家作为 Subagent 调用时仅开放所选工具套件。", comment: "Tool suite hint"))
+            Text(NSLocalizedString("experts.tools.hint", value: "When none are selected, all available tools are inherited automatically; when selected, only the chosen tool suite is enabled when invoked as a Subagent.", comment: "Tool suite hint"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -842,11 +846,12 @@ struct IOSAgentRoomsView: View {
             .frame(maxWidth: .infinity, minHeight: 44)
         }
             .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_md))
-            .disabled(agentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(isSaving || agentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityIdentifier("experts.save")
         if let editing {
             Button(role: editing.availability == "active" ? .destructive : nil) {
-                requestEditorAction(.archive)
+                if editing.availability == "active" { showArchiveConfirmation = true }
+                else { requestEditorAction(.archive) }
             } label: {
                 HStack {
                     if editing.availability == "active" {
@@ -859,7 +864,18 @@ struct IOSAgentRoomsView: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
+            .disabled(isSaving)
             .accessibilityIdentifier("experts.archive")
+            .confirmationDialog(
+                String(localized: "experts.archive"),
+                isPresented: $showArchiveConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button(String(localized: "experts.archive"), role: .destructive) {
+                    requestEditorAction(.archive)
+                }
+                Button(L10n.cancel, role: .cancel) {}
+            }
         }
     }
 
@@ -935,10 +951,12 @@ struct IOSAgentRoomsView: View {
         case .close:
             isShowingEditor = false
         case .archive:
-            guard let editing else { return }
+            guard let editing, !isSaving else { return }
             let service = self.service
             let nextAvailability = editing.availability == "active" ? "archived" : "active"
+            isSaving = true
             Task { @MainActor in
+                defer { isSaving = false }
                 do {
                     let updated = try await Task.detached(priority: .userInitiated) {
                         try service.updateAgent(
@@ -978,6 +996,7 @@ struct IOSAgentRoomsView: View {
     }
 
     private func saveAgentAsync() {
+        guard !isSaving else { return }
         focusedField = nil
         do {
             let original = editing?.defaults ?? .object([:])
@@ -1009,7 +1028,9 @@ struct IOSAgentRoomsView: View {
             let trimmedDescription = agentDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             let service = self.service
             let editingSnapshot = self.editing
+            isSaving = true
             Task { @MainActor in
+                defer { isSaving = false }
                 do {
                     let updated: [IOSPersistentAgent] = try await Task.detached(priority: .userInitiated) {
                         if let editingSnapshot {
@@ -1046,6 +1067,43 @@ struct IOSAgentRoomsView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// Wrapping layout: places subviews in a row and flows to the next line when out of width.
+private struct IOSBadgeFlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(maxWidth: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let result = arrange(maxWidth: bounds.width, subviews: subviews)
+        for (index, origin) in result.origins.enumerated() {
+            subviews[index].place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
+        }
+    }
+
+    private func arrange(maxWidth: CGFloat, subviews: Subviews) -> (size: CGSize, origins: [CGPoint]) {
+        var origins: [CGPoint] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, usedWidth: CGFloat = 0
+        for subview in subviews {
+            var size = subview.sizeThatFits(.unspecified)
+            if size.width > maxWidth, maxWidth.isFinite {
+                size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            }
+            if x > 0, x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            origins.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            usedWidth = max(usedWidth, x - spacing)
+        }
+        return (CGSize(width: usedWidth, height: y + rowHeight), origins)
     }
 }
 

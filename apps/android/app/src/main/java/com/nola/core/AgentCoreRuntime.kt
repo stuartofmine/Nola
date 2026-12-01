@@ -141,6 +141,7 @@ data class AgentCoreRuntimeConfig(
     @SerialName("max_iterations") val maxIterations: Int = 0,
     @SerialName("context_window_tokens") val contextWindowTokens: Int? = null,
     @SerialName("reserved_output_tokens") val reservedOutputTokens: Int = 16_384,
+    @SerialName("discloses_to_cloud") val disclosesToCloud: Boolean = true,
     @SerialName("granted_capabilities") val grantedCapabilities: List<String> = listOf("network")
 )
 
@@ -164,7 +165,10 @@ data class AgentCoreMessage(
     val content: String,
     val name: String? = null,
     @SerialName("tool_call_id") val toolCallId: String? = null,
-    @SerialName("tool_calls") val toolCalls: List<JsonObject> = emptyList()
+    @SerialName("tool_calls") val toolCalls: List<JsonObject> = emptyList(),
+    @SerialName("context_kind") val contextKind: String? = null,
+    @SerialName("context_source_id") val contextSourceId: String? = null,
+    @SerialName("context_system_source") val contextSystemSource: String? = null,
 )
 
 @Serializable
