@@ -85,7 +85,7 @@ nonisolated struct IOSConversationListPreview: Sendable {
                      previous: Self?, visit: Int) async -> Self {
         var result = Self(lastActiveAt: entry.lastActiveAt, revision: entry.revision, checkedOnVisit: visit)
         do {
-            if entry.canonicalID == entry.id.uuidString {
+            if entry.canonicalID.caseInsensitiveCompare(entry.id.uuidString) == .orderedSame {
                 result.draft = try FileConversationDraftRepository.scoped(to: runtime.databaseURL).textPreview(.conversation(entry.id))
             }
         } catch {
@@ -282,7 +282,7 @@ struct ChatConversationsList: View {
                         HStack(alignment: .center, spacing: 4) {
                             Button {
                                 dismissSearchKeyboard()
-                                guard conversation.canonicalID == conversation.id.uuidString else {
+                                guard conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame else {
                                     NotificationCenter.default.post(name: .nolaOpenChatTab, object: conversation.canonicalID)
                                     return
                                 }
@@ -342,7 +342,7 @@ struct ChatConversationsList: View {
                                 if query.isEmpty { await loadPreview(conversation) }
                             }
                             .contextMenu {
-                                if conversation.canonicalID == conversation.id.uuidString {
+                                if conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame {
                                     Button(String(localized: "chat.conversations.rename", defaultValue: "Rename"),
                                            systemImage: "pencil") {
                                         let current = title(conversation)
@@ -379,7 +379,7 @@ struct ChatConversationsList: View {
                     .listRowBackground(DesignTokens.backgroundColor)
                     .listRowInsets(EdgeInsets(top: 12, leading: pageInset, bottom: 12, trailing: pageInset))
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        if conversation.canonicalID == conversation.id.uuidString {
+                        if conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame {
                             let isRunning = container.chatManager.executionForConversation(conversation.id)?.processingState.blocksInput == true
                             Button(role: .destructive) {
                                 pendingDelete = conversation
@@ -412,14 +412,13 @@ struct ChatConversationsList: View {
                         } else { loadError = String(localized: "chat.history.create_failed") }
                     } label: {
                         Image("nola-edit").renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 18, height: 18)
+                            .frame(width: 17, height: 17)
                             .foregroundStyle(DesignTokens.contentColor)
-                            .frame(width: 38, height: 38)
-                            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
-                            }
+                            .frame(width: 36, height: 36)
+                            .background(
+                                Circle()
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+                            )
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }.accessibilityLabel(Text(String(localized: "chat.history.empty.action")))
                         .accessibilityIdentifier("chat.conversations.new")
@@ -427,7 +426,7 @@ struct ChatConversationsList: View {
             }.frame(minHeight: 56)
             HStack(spacing: 9) {
                 Image("nola-search").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 17, height: 17).foregroundStyle(.secondary)
+                    .frame(width: 16, height: 16).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 TextField("", text: $search, prompt: Text(String(localized: "chat.history.search")).foregroundColor(.secondary))
                     .font(.subheadline).focused($searchFocused)
@@ -446,14 +445,17 @@ struct ChatConversationsList: View {
                     .accessibilityIdentifier("chat.conversations.search.clear")
                 }
             }
-            .padding(.leading, 12).padding(.trailing, search.isEmpty ? 12 : 0)
-            .frame(minHeight: 44)
-            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.leading, 14).padding(.trailing, search.isEmpty ? 14 : 2)
+            .frame(minHeight: 42)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+            )
             .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                Capsule(style: .continuous)
                     .strokeBorder(
-                        searchFocused ? DesignTokens.actionColor : DesignTokens.hairlineBorderColor(for: colorScheme),
-                        lineWidth: searchFocused ? 1.25 : 0.75
+                        searchFocused ? Color.primary.opacity(colorScheme == .dark ? 0.24 : 0.18) : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
+                        lineWidth: searchFocused ? 1.0 : 0.5
                     )
             }
             .contentShape(Rectangle())

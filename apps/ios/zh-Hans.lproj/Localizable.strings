@@ -3658,3 +3658,8 @@
 "chat.access.unavailable" = "无法打开会话权限。";
 "chat.access.search_error" = "搜索服务暂不可用，请稍后重试。";
 "chat.access.short" = "权限";
+"chat.message.quote" = "引用";
+"settings.language" = "语言";
+"model.local.search_hint" = "搜索 MLX 模型或粘贴 owner/repo";
+"model.local.search_empty" = "未找到匹配的 MLX 模型。";
+"model.local.device_memory" = "设备内存：%.1f GB";

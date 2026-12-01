@@ -190,7 +190,14 @@ pub fn reconcile_orphaned_runs_on_startup(store: &Store) -> (usize, usize) {
             if let Some(ref rid) = run_id {
                 let inv_key = format!("exact_run_invocation:{conv_id}:{rid}");
                 if let Ok(Some(mut inv)) = store.get_kv(&inv_key) {
-                    if inv.get("status").and_then(|v| v.as_str()) == Some("running") {
+                    let inv_status = inv
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if matches!(
+                        inv_status.to_ascii_lowercase().as_str(),
+                        "running" | "queued" | "pending" | "active" | "in_progress"
+                    ) {
                         if let Some(obj) = inv.as_object_mut() {
                             obj.insert("status".into(), json!("interrupted"));
                             obj.insert("ended_at_ms".into(), json!(now));
@@ -203,6 +210,38 @@ pub fn reconcile_orphaned_runs_on_startup(store: &Store) -> (usize, usize) {
                 }
             }
             affected_conversations.insert(conv_id.to_string());
+            reconciled_runs += 1;
+        }
+    }
+
+    // 1b. Reconcile any orphaned non-terminal `exact_run_invocation:*` entries without an active `current_run:*`.
+    if let Ok(entries) = store.list_kv_prefix("exact_run_invocation:") {
+        for (key, mut inv) in entries {
+            let inv_status = inv
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !matches!(
+                inv_status.to_ascii_lowercase().as_str(),
+                "running" | "queued" | "pending" | "active" | "in_progress"
+            ) {
+                continue;
+            }
+            if let Some(obj) = inv.as_object_mut() {
+                obj.insert("status".into(), json!("interrupted"));
+                obj.insert("ended_at_ms".into(), json!(now));
+                obj.entry("error")
+                    .or_insert_with(|| json!("run interrupted after daemon restart or crash"));
+            }
+            let _ = store.set_kv(&key, &inv);
+            if let Some(conv_id) = key
+                .strip_prefix("exact_run_invocation:")
+                .and_then(|rest| rest.split(':').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                affected_conversations.insert(conv_id.to_string());
+            }
             reconciled_runs += 1;
         }
     }
@@ -3364,6 +3403,8 @@ pub fn dispatch_command(
                 .or_else(|| args.get("conversation_id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
+            let rt = crate::shared_conversation_runtime();
+            crate::runtime_state::delete_conversation_control_state(store, &rt, id);
             store
                 .delete_session(id)
                 .map_err(|e| ("storage_error", e.to_string()))?;
@@ -5196,6 +5237,9 @@ pub fn dispatch_command(
             if let Ok(st) = suite.list_records::<Value>("subagent_task") {
                 raw_tasks.extend(st);
             }
+            if let Ok(dt) = suite.list_records::<Value>("durable_task") {
+                raw_tasks.extend(dt);
+            }
             raw_tasks.sort_by_key(|t| {
                 t.get("created_at_ms")
                     .or_else(|| t.get("started_at_ms"))
@@ -5205,6 +5249,7 @@ pub fn dispatch_command(
             for task in raw_tasks {
                 let owner = task
                     .get("owner_session_id")
+                    .or_else(|| task.get("parent_session_id"))
                     .or_else(|| task.get("parent_conversation_id"))
                     .or_else(|| task.get("conversation_id"))
                     .or_else(|| task.get("session_id"))
@@ -5291,12 +5336,17 @@ pub fn dispatch_command(
         "context" => dispatch_context_command(store, args),
         "prepare_in_place_resend" => {
             let input = args.get("input").unwrap_or(args);
-            let conv_id = input
+            let raw_conv_id = input
                 .get("conversation_id")
                 .or_else(|| input.get("id"))
                 .or_else(|| args.get("conversation_id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing conversation_id".into()))?;
+            let resolved_conv_id = get_session_case_insensitive(store, raw_conv_id)
+                .map_err(|e| ("storage_error", e.to_string()))?
+                .map(|s| s.id)
+                .unwrap_or_else(|| raw_conv_id.to_string());
+            let conv_id = resolved_conv_id.as_str();
             let op_id = input
                 .get("operation_id")
                 .and_then(|v| v.as_str())
@@ -5385,7 +5435,7 @@ pub fn dispatch_command(
         }
         "prepare_edited_resend" => {
             let input = args.get("input").unwrap_or(args);
-            let source_conv_id = input
+            let raw_source_conv_id = input
                 .get("source_conversation_id")
                 .or_else(|| input.get("conversation_id"))
                 .or_else(|| input.get("id"))
@@ -5394,6 +5444,11 @@ pub fn dispatch_command(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(("invalid_argument", "missing conversation_id".into()))?;
+            let resolved_source_conv_id = get_session_case_insensitive(store, raw_source_conv_id)
+                .map_err(|e| ("storage_error", e.to_string()))?
+                .map(|s| s.id)
+                .unwrap_or_else(|| raw_source_conv_id.to_string());
+            let source_conv_id = resolved_source_conv_id.as_str();
             let target_conv_id = input
                 .get("target_conversation_id")
                 .or_else(|| args.get("target_conversation_id"))
@@ -5509,10 +5564,19 @@ pub fn dispatch_command(
                 "run_id": op_id,
                 "admitted_run_id": Value::Null
             });
+            let boundary = match truncate_seq {
+                Some(seq) => Some(HistoryBoundary::Sequence(seq)),
+                None if !source_msg_id.is_empty()
+                    && target_conv_id.eq_ignore_ascii_case(source_conv_id) =>
+                {
+                    Some(HistoryBoundary::Message(&source_msg_id))
+                }
+                None => None,
+            };
             store
                 .prepare_resend(
                     source_conv_id,
-                    truncate_seq.map(HistoryBoundary::Sequence),
+                    boundary,
                     &format!("prepared_edited_resend_op:{op_id}"),
                     &format!("prepared_edited_resend:{target_conv_id}"),
                     prepared,
@@ -8500,12 +8564,38 @@ pub fn dispatch_command(
                 .get_kv(&format!("exact_run_invocation:{conv_id}:{expected_run_id}"))
                 .map_err(|e| ("storage_error", e.to_string()))?;
             match stored {
-                Some(inv) if !inv.is_null() => {
+                Some(mut inv) if !inv.is_null() => {
                     if let Some(expected_am) = assistant_message_id {
                         if inv.get("assistant_message_id").and_then(|v| v.as_str())
                             != Some(expected_am)
                         {
                             return Ok(Value::Null);
+                        }
+                    }
+                    if let Some(obj) = inv.as_object_mut() {
+                        obj.entry("remote_tool_plan".to_string())
+                            .or_insert(Value::Null);
+                        if let Some(hi) = obj.get_mut("host_invocation").and_then(|v| v.as_object_mut()) {
+                            hi.entry("version".to_string()).or_insert(json!(1));
+                        } else {
+                            obj.insert("host_invocation".to_string(), json!({"version": 1}));
+                        }
+                        for k in ["checkpoint_revision", "checkpoint_event_cursor"] {
+                            if let Some(s) = obj.get(k).and_then(|v| v.as_str()) {
+                                if let Ok(n) = s.parse::<i64>() {
+                                    obj.insert(k.to_string(), json!(n));
+                                }
+                            }
+                        }
+                        if let Some(cb) = obj.get_mut("context_budget").and_then(|v| v.as_object_mut()) {
+                            let win = cb.get("context_window_tokens").and_then(|v| v.as_i64()).unwrap_or(128_000);
+                            let res = cb.get("reserved_output_tokens").and_then(|v| v.as_i64()).unwrap_or(4_096);
+                            let lim = (win - res).max(1_024);
+                            cb.entry("prompt_token_limit".to_string()).or_insert(json!(lim));
+                            cb.entry("auto_compact_tokens".to_string()).or_insert(json!((lim * 80) / 100));
+                            cb.entry("compaction_target_tokens".to_string()).or_insert(json!((lim * 50) / 100));
+                            cb.entry("auto_compact_percent".to_string()).or_insert(json!(80));
+                            cb.entry("compaction_target_percent".to_string()).or_insert(json!(50));
                         }
                     }
                     Ok(inv)

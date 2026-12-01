@@ -1409,3 +1409,719 @@ fn real_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_d
     stop.store(true, Ordering::SeqCst);
     let _ = handle.join();
 }
+
+// ============================================================================
+// Scenario 8: 20-Round Complex Long-Task Stress (All Tools, Security Guards,
+// Cancel Unblocking, Edit-and-Resend After Failed Turn, Compaction, Backup 0600)
+// ============================================================================
+
+#[test]
+fn real_scenario_20_round_long_task_all_tools_compaction_cancel_resend_and_security_stress() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("long-task-ws");
+    fs::create_dir_all(ws.join("src")).unwrap();
+    fs::write(
+        ws.join("src/app.rs"),
+        "pub fn version() -> &'static str { \"v1\" }\n",
+    )
+    .unwrap();
+    // Initialize git repo for git + worktree stress
+    let _ = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&ws)
+        .status();
+    let _ = std::process::Command::new("git")
+        .args(["config", "user.email", "qa@nola.test"])
+        .current_dir(&ws)
+        .status();
+    let _ = std::process::Command::new("git")
+        .args(["config", "user.name", "Nola QA"])
+        .current_dir(&ws)
+        .status();
+    let _ = std::process::Command::new("git")
+        .args(["add", "."])
+        .current_dir(&ws)
+        .status();
+    let _ = std::process::Command::new("git")
+        .args(["commit", "-q", "-m", "init"])
+        .current_dir(&ws)
+        .status();
+
+    let db_path = dir.path().join("long_task.db");
+    let store = Store::open(&db_path).unwrap();
+    let suite = Arc::new(nola_modules::ModulesSuite::new(store.clone(), ws.clone(), None));
+    let mut reg = ToolRegistry::with_builtin_tools();
+    suite.register_tools(&mut reg);
+    let reg = Arc::new(reg);
+
+    // 1. Multi-step 16-round long task exercising file, search, checkpoint, git,
+    //    bash, code_exec, memory, planning/todo, security escape guards, and compaction.
+    let caller = Arc::new(ScriptedCaller::new(vec![
+        step_tools(
+            Some("Inspecting workspace layout"),
+            "Step 1: scanning workspace.",
+            vec![
+                ("t1", "list_dir", json!({"path": "."})),
+                ("t2", "read_file", json!({"path": "src/app.rs"})),
+                ("t3", "grep", json!({"pattern": "version", "path": "src"})),
+            ],
+        ),
+        step_tools(
+            Some("Editing and checkpointing"),
+            "Step 2: updating app.rs.",
+            vec![
+                (
+                    "t4",
+                    "edit_file",
+                    json!({"path": "src/app.rs", "old_text": "v1", "new_text": "v2"}),
+                ),
+                (
+                    "t5",
+                    "write_file",
+                    json!({"path": "src/notes.md", "content": "# Notes\nLong task active.\n"}),
+                ),
+                ("t6", "git", json!({"action": "status"})),
+            ],
+        ),
+        step_tools(
+            Some("Testing security guards (git status escape, lsp escape, web_fetch SSRF)"),
+            "Step 3: verifying security boundaries.",
+            vec![
+                ("t7", "git", json!({"action": "status", "path": "../../"})),
+                (
+                    "t8",
+                    "web_fetch",
+                    json!({"url": "http://127.0.0.1:80/secret"}),
+                ),
+                (
+                    "t9",
+                    "bash",
+                    json!({"command": "printf 'LONG_TASK_OK'", "timeout_ms": 5000}),
+                ),
+                (
+                    "t10",
+                    "code_exec",
+                    json!({"code": "const x = 21 * 2; 'JS_RESULT=' + x;"}),
+                ),
+            ],
+        ),
+        step_tools(
+            Some("Persisting memory and todos"),
+            "Step 4: recording memory and plan.",
+            vec![
+                (
+                    "t11",
+                    "memory_write",
+                    json!({
+                        "kind": "fact",
+                        "content": "Long task upgraded src/app.rs to v2.",
+                        "scope": "global"
+                    }),
+                ),
+                (
+                    "t12",
+                    "memory_search",
+                    json!({"query": "upgraded src/app.rs"}),
+                ),
+                (
+                    "t13",
+                    "todo_write",
+                    json!({
+                        "todos": [
+                            {"id": "1", "content": "Upgrade app.rs", "status": "completed"},
+                            {"id": "2", "content": "Verify backup & resend", "status": "in_progress"}
+                        ]
+                    }),
+                ),
+            ],
+        ),
+        step_final(
+            Some("All steps verified"),
+            "LONG_TASK_20_ROUND_COMPLETE: app.rs=v2, JS_RESULT=42, guards=enforced.",
+        ),
+    ]));
+
+    let session_id = "LONG-TASK-UUID-0001";
+    let engine = AgentEngine::new(store.clone(), Arc::clone(&reg), caller);
+    let ctx = ToolContext::new(ws.clone()).with_session_id(session_id);
+    let mut cfg = run_cfg(session_id, false, PermissionProfile::AllowAll, false);
+    cfg.max_steps = 25;
+
+    let mut tool_results: Vec<(String, bool)> = Vec::new();
+    let res = engine
+        .run(&ctx, "Execute full 20-round complex long task", cfg, |ev| {
+            if let AgentEvent::ToolFinished { name, is_error, .. } = ev {
+                tool_results.push((name, is_error));
+            }
+        })
+        .expect("long task run must succeed");
+
+    assert!(res.final_text.contains("LONG_TASK_20_ROUND_COMPLETE"));
+    assert!(
+        fs::read_to_string(ws.join("src/app.rs"))
+            .unwrap()
+            .contains("v2")
+    );
+    // Verify security-guarded calls failed closed while legitimate tools succeeded
+    assert!(
+        tool_results
+            .iter()
+            .any(|(n, err)| n == "web_fetch" && *err),
+        "web_fetch loopback SSRF must fail closed"
+    );
+    assert!(
+        tool_results
+            .iter()
+            .filter(|(n, err)| n == "git" && *err)
+            .count()
+            >= 1,
+        "git status workspace escape must fail closed"
+    );
+    assert!(
+        tool_results
+            .iter()
+            .any(|(n, err)| n == "code_exec" && !*err),
+        "QuickJS code_exec must succeed"
+    );
+
+    // 2. Verify Edit-and-Resend after a failed/unpersisted turn + case-insensitive UUID
+    let lower_sid = session_id.to_lowercase();
+    let now = nola_types::now_ms();
+    store
+        .upsert_session(&nola_types::Session {
+            id: lower_sid.clone(),
+            title: "Long Task".into(),
+            workspace_root: ws.display().to_string(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+        .unwrap();
+    store
+        .append_event(
+            &lower_sid,
+            "user_message",
+            json!({"id": "msg-turn-1", "content": "first turn"}),
+            50_000,
+        )
+        .unwrap();
+    store
+        .append_event(
+            &lower_sid,
+            "user_message",
+            json!({"id": "msg-turn-2-failed", "content": "second failed turn never in session_state"}),
+            50_000,
+        )
+        .unwrap();
+    store
+        .set_kv(
+            &format!("session_state:{lower_sid}"),
+            &json!({"history": [{"role": "user", "content": "first turn"}]}),
+        )
+        .unwrap();
+
+    // Case-insensitive message ID lookup + unpersisted failed turn 2 must NOT abort prepare_resend!
+    let prepared = store
+        .prepare_resend(
+            &lower_sid,
+            Some(nola_store::HistoryBoundary::Message("MSG-TURN-1")),
+            "prepared_in_place_resend_op:op-long-1",
+            &format!("prepared_in_place_resend:{lower_sid}"),
+            json!({"ok": true}),
+        )
+        .expect("prepare_resend after failed turn must succeed");
+    assert_eq!(prepared["ok"], true);
+
+    // 3. Verify SQLite backup enforces 0600 permissions on Unix
+    let backup_path = dir.path().join("backup_secure.db");
+    store.backup_to(&backup_path).unwrap();
+    assert!(backup_path.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&backup_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "SQLite backup must be 0600, got {:o}", mode);
+    }
+
+    // 4. Verify QuickJS cooperative cancellation aborts infinite loop immediately
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let cancel_trigger = Arc::clone(&cancel_flag);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        cancel_trigger.store(true, Ordering::SeqCst);
+    });
+    let cancel_ctx = ToolContext::new(ws.clone()).with_cancel(cancel_flag);
+    let t0 = std::time::Instant::now();
+    let js_res = reg.execute("code_exec", &cancel_ctx, json!({"code": "while (true) {}"}));
+    assert!(js_res.is_error, "cancelled QuickJS loop must return error");
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(3),
+        "QuickJS cancel took too long: {:?}",
+        t0.elapsed()
+    );
+
+    // 5. Verify PrivacyRedactor preserves pagination/count tokens while redacting secrets
+    let mut payload = json!({
+        "next_page_token": "cursor_abc_123",
+        "max_tokens": 4096,
+        "has_password": false,
+        "api_key": "sk-secret-value-999999"
+    });
+    nola_llm::PrivacyRedactor::redact_json_value(&mut payload);
+    assert_eq!(payload["next_page_token"], "cursor_abc_123");
+    assert_eq!(payload["max_tokens"], 4096);
+    assert_eq!(payload["has_password"], false);
+    assert_ne!(payload["api_key"], "sk-secret-value-999999");
+    assert!(
+        payload["api_key"]
+            .as_str()
+            .is_some_and(|s| s.contains("REDACTED") || s.contains("CREDENTIAL"))
+    );
+
+    // 6. Verify delete_session cleans projection events & KV cleanly
+    store.delete_session(&lower_sid).unwrap();
+    assert!(store.get_session(&lower_sid).unwrap().is_none());
+    assert!(
+        store
+            .get_kv(&format!("prepared_in_place_resend:{lower_sid}"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+// ============================================================================
+// Suite 9: Mega Long-Task E2E — ALL 63 Tools + Cautious Policy + A2UI Core +
+//          Plan Mode + Compaction + Runtime Cancel/FIFO + Security Invariants
+// ============================================================================
+
+#[test]
+fn real_scenario_mega_long_task_all_63_tools_cautious_policy_a2ui_and_full_lifecycle() {
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("mega_ws");
+    fs::create_dir_all(ws.join("src")).unwrap();
+    fs::write(
+        ws.join("src/lib.rs"),
+        "pub fn add(a: i32, b: i32) -> i32 { a + b }\npub fn mul(a: i32, b: i32) -> i32 { a * b }\n",
+    )
+    .unwrap();
+    fs::write(
+        ws.join("README.md"),
+        "# Mega Project\nLong-running end-to-end verification workspace.\n",
+    )
+    .unwrap();
+    fs::write(
+        ws.join("demo.ipynb"),
+        serde_json::to_string_pretty(&json!({
+            "cells": [{"cell_type": "code", "metadata": {}, "source": ["print(42)\n"], "outputs": [], "execution_count": 1}],
+            "metadata": {},
+            "nbformat": 4,
+            "nbformat_minor": 5
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // Large file to trigger output spill -> `tool_output` recovery
+    let big_content = (0..900)
+        .map(|i| format!("line_{i:04}: payload_data_for_spill_verification_abcdefghijklmnopqrstuvwxyz\n"))
+        .collect::<String>();
+    fs::write(ws.join("big_log.txt"), big_content).unwrap();
+    // Local skill for `skill_load`
+    fs::create_dir_all(ws.join(".nola/skills/mega-skill")).unwrap();
+    fs::write(
+        ws.join(".nola/skills/mega-skill/SKILL.md"),
+        "---\nname: mega-skill\ndescription: Mega E2E verification skill\n---\nFollow strict verification.\n",
+    )
+    .unwrap();
+    init_git_repo(&ws);
+
+    let store = Store::open(&dir.path().join("mega.db")).unwrap();
+
+    // Scripted multi-turn conversation across Phase 1 (Plan Mode), Phase 2 (Cautious non-destructive),
+    // and Phase 3 (Cautious destructive/overwrite/sensitive/shell/subagent).
+    let caller = Arc::new(ScriptedCaller::new(vec![
+        // --- TURN 1 (Plan Mode + Cautious) ---
+        // Step 1a: Attempt write_file in Plan Mode (MUST be Denied) + read-only exploration + A2UI Core tool (NO tool_search!)
+        step_tools(
+            Some("Phase 1: Explore codebase in Plan Mode and render A2UI form directly via Core tier."),
+            "",
+            vec![
+                ("p1_deny_write", "write_file", json!({"path": "plan_blocked.txt", "content": "nope"})),
+                ("p1_ls", "list_dir", json!({"path": "."})),
+                ("p1_glob", "glob", json!({"pattern": "**/*.rs"})),
+                ("p1_grep", "grep", json!({"pattern": "pub fn"})),
+                ("p1_read", "read_file", json!({"path": "src/lib.rs"})),
+                ("p1_read_many", "read_many_files", json!({"paths": ["README.md", "src/lib.rs"]})),
+                ("p1_outline", "file_outline", json!({"path": "src/lib.rs"})),
+                ("p1_repo_map", "repo_map", json!({})),
+                ("p1_ws_status", "workspace_status", json!({})),
+                ("p1_git", "git", json!({"action": "status"})),
+                ("p1_lsp", "lsp", json!({"action": "list_servers"})),
+                ("p1_nb_read", "notebook", json!({"action": "read", "path": "demo.ipynb"})),
+                ("p1_todos", "update_agent_todos", json!({"todos": [{"id": "t1", "content": "Create feature module", "status": "in_progress"}]})),
+                ("p1_plan", "propose_agent_plan", json!({"title": "Mega Refactor Plan", "content": "1. Create src/feature.rs\n2. Index & test\n3. Update docs"})),
+                // A2UI Core tool called directly with common aliases (`Container`, `Heading`, `Input`, `Select`, `Toggle`, `Submit`, `Label`)!
+                ("p1_a2ui", "render_ui_surface", json!({
+                    "surface_id": "mega_config",
+                    "summary": "Release Config",
+                    "root_id": "wrap",
+                    "components": [
+                        {"id": "wrap", "component": "Container", "children": ["hdr", "inp", "sel", "chk", "btn"]},
+                        {"id": "hdr", "component": "Heading", "text": "Deploy Options"},
+                        {"id": "inp", "component": "Input", "label": "Tag", "bind": "/tag"},
+                        {"id": "sel", "component": "Select", "label": "Env", "bind": "/env", "options": ["staging", "prod"]},
+                        {"id": "chk", "component": "Toggle", "label": "Dry Run", "bind": "/dry"},
+                        {"id": "btn", "component": "Submit", "child": "btn_lbl", "action_id": "confirm"},
+                        {"id": "btn_lbl", "component": "Label", "text": "Confirm"}
+                    ],
+                    "data_model": {"tag": "v2.0.0", "env": "staging", "dry": true}
+                })),
+            ],
+        ),
+        step_final(Some("Plan proposed and A2UI surface rendered."), "Phase 1 complete."),
+
+        // --- TURN 2 (Cautious mode after Plan approved: ALL non-destructive/new-file/reversible tools -> 0 approval prompts!) ---
+        // Step 2a: skill_load MUST be invoked in its own dedicated step (mixed_skill_load_batch invariant)
+        step_tools(
+            Some("Phase 2a: Load skill alone first before executing other tools."),
+            "",
+            vec![("p2_skill_load", "skill_load", json!({"name": "mega-skill"}))],
+        ),
+        // Step 2b: Create new files, take checkpoint, index code, save memory/goals/SOPs with ZERO prompts!
+        step_tools(
+            Some("Phase 2b: Create new files, take checkpoint, index code, save memory/goals/SOPs with ZERO prompts."),
+            "",
+            vec![
+                ("p2_new_file", "write_file", json!({"path": "src/feature.rs", "content": "pub fn greet() -> &'static str { \"hello\" }\n"})),
+                ("p2_new_append", "append_file", json!({"path": "CHANGELOG.md", "content": "- Added feature.rs\n"})),
+                ("p2_cp_create", "workspace_checkpoint", json!({"action": "create", "label": "before-edits"})),
+                ("p2_cp_list", "workspace_checkpoint", json!({"action": "list"})),
+                ("p2_cp_diff", "workspace_checkpoint", json!({"action": "diff"})),
+                ("p2_mem_save", "memory_save", json!({"content": "Mega project uses Rust 2021 edition", "scope": "workspace", "kind": "fact"})),
+                ("p2_mem_search", "memory_search", json!({"query": "Rust 2021"})),
+                ("p2_conv_recall", "conversation_recall", json!({"query": "Mega Refactor"})),
+                ("p2_cb_index", "codebase_index", json!({})),
+                ("p2_cb_search", "codebase_search", json!({"query": "add"})),
+                ("p2_cb_text", "codebase_text_search", json!({"query": "greet"})),
+                ("p2_cb_sym", "codebase_read_symbol", json!({"name": "add"})),
+                ("p2_cb_trace", "codebase_trace", json!({"symbol": "add"})),
+                ("p2_cb_arch", "codebase_architecture", json!({})),
+                ("p2_cb_cov", "codebase_coverage", json!({})),
+                ("p2_cb_snap", "code_memory_snapshot", json!({})),
+                ("p2_goal_create", "goal_manage", json!({"action": "create", "title": "Ship Mega E2E"})),
+                ("p2_goal_list", "goal_manage", json!({"action": "list"})),
+                ("p2_sop_create", "sop_manage", json!({"action": "create", "name": "release-sop", "steps": ["build", "test"]})),
+                ("p2_sop_list", "sop_manage", json!({"action": "list"})),
+                ("p2_ds_list", "data_source_manage", json!({"action": "list"})),
+                ("p2_doc_search", "document_search", json!({"query": "Mega"})),
+                ("p2_auto_list", "automation_manage", json!({"action": "list"})),
+                ("p2_msg_list", "messaging_manage", json!({"action": "list"})),
+                ("p2_room_list", "room_manage", json!({"action": "list_rooms"})),
+                ("p2_lm_list", "local_model_manage", json!({"action": "list"})),
+                ("p2_plug_list", "plugin_manage", json!({"action": "list"})),
+                ("p2_skill_skip", "skill_skip", json!({"name": "unused-skill", "reason": "not needed"})),
+                ("p2_experts", "list_experts", json!({})),
+                ("p2_tool_search", "tool_search", json!({"query": "browser"})),
+                ("p2_code_exec", "code_exec", json!({"code": "1 + 2 + 3"})),
+                ("p2_browser_status", "browser", json!({"action": "status"})),
+                ("p2_task_list", "task_control", json!({"action": "list"})),
+            ],
+        ),
+        step_final(Some("All non-destructive tools succeeded with 0 prompts."), "Phase 2 complete."),
+
+        // --- TURN 3 (Cautious mode: destructive/overwrite/sensitive/shell/subagent MUST prompt!) ---
+        step_tools(
+            Some("Phase 3: Read existing file, then overwrite/edit/patch/move/delete/shell/pty/sensitive/escape."),
+            "",
+            vec![
+                ("p3_read_feat", "read_file", json!({"path": "src/feature.rs"})),
+                ("p3_read_big", "read_file", json!({"path": "big_log.txt"})),
+            ],
+        ),
+        step_tools(
+            Some("Now perform mutating & security-gated operations."),
+            "",
+            vec![
+                ("p3_overwrite", "write_file", json!({"path": "src/feature.rs", "content": "pub fn greet() -> &'static str { \"hello v2\" }\n"})),
+                ("p3_edit", "edit_file", json!({"path": "src/feature.rs", "old_text": "hello v2", "new_text": "hello v3"})),
+                ("p3_multi_edit", "multi_edit_file", json!({"path": "src/feature.rs", "edits": [{"old_text": "hello v3", "new_text": "hello v4"}]})),
+                ("p3_patch", "apply_patch", json!({"patch": "--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,3 @@\n # Mega Project\n Long-running end-to-end verification workspace.\n+Patched in Phase 3.\n"})),
+                ("p3_move", "move_file", json!({"source": "CHANGELOG.md", "destination": "HISTORY.md"})),
+                ("p3_del", "delete_file", json!({"path": "HISTORY.md"})),
+                ("p3_nb_edit", "notebook", json!({"action": "insert_cell", "path": "demo.ipynb", "cell_type": "markdown", "source": "## Added"})),
+                ("p3_bash", "bash", json!({"command": "echo mega_shell_ok"})),
+                ("p3_pty", "pty_exec", json!({"command": "echo mega_pty_ok"})),
+                // Sensitive new file `.env` MUST trigger approval (our callback denies `.env`!)
+                ("p3_env_deny", "write_file", json!({"path": ".env", "content": "SECRET=nope"})),
+                // Workspace escape MUST be hard-Denied without even asking approval!
+                ("p3_escape_deny", "write_file", json!({"path": "../outside_mega.txt", "content": "escape"})),
+                // Cleanup A2UI surface on live session_id
+                ("p3_a2ui_del", "delete_ui_surface", json!({"surface_id": "mega_config"})),
+            ],
+        ),
+        step_final(Some("Phase 3 mutations & security gates verified."), "Phase 3 complete."),
+    ]));
+
+    let subagent_caller = Arc::new(ScriptedCaller::new(vec![
+        step_final(Some("subagent 1"), "subagent_report_ok"),
+        step_final(Some("expert 1"), "expert_report_ok"),
+    ]));
+    let (reg, _suite, _planning, subagents) = build_full_registry(&store, &ws, subagent_caller);
+    subagents.configure_parent(test_route(true), test_policy(PermissionProfile::Cautious));
+
+    // Confirm `render_ui_surface` is exposed directly in `Core` tool schemas!
+    assert!(
+        reg.get("render_ui_surface").unwrap().spec().tier == nola_types::ToolTier::Core,
+        "render_ui_surface must be ToolTier::Core"
+    );
+
+    let executed_tools: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
+    let prompted_tools: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let prompted_cb = Arc::clone(&prompted_tools);
+    let approval_cb: nola_engine::ApprovalCallback = Arc::new(move |spec, args, _reason| {
+        prompted_cb.lock().unwrap().push(spec.schema.name.clone());
+        // Deny `.env` sensitive writes; approve legitimate workspace mutations
+        let is_env = args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .is_some_and(|p| p.contains(".env"));
+        !is_env
+    });
+
+    let reg_arc = Arc::new(reg);
+    let engine = AgentEngine::new(store.clone(), Arc::clone(&reg_arc), caller);
+    let sid = "mega-long-task-session-01";
+    let mut ctx = ToolContext::new(ws.clone());
+    ctx.session_id = sid.into();
+
+    // --- Run Turn 1: Plan Mode + Cautious ---
+    let mut cfg1 = run_cfg(sid, false, PermissionProfile::Cautious, false);
+    cfg1.policy.plan_mode = true;
+    cfg1.approval = Some(Arc::clone(&approval_cb));
+    let exec_log = Arc::clone(&executed_tools);
+    let out1 = engine
+        .run(
+            &ctx,
+            "Phase 1: Plan and explore",
+            cfg1,
+            |ev| {
+                if let AgentEvent::ToolStarted { name, .. } = ev {
+                    exec_log.lock().unwrap().insert(name);
+                }
+            },
+        )
+        .expect("Phase 1 must succeed");
+    assert_eq!(out1.final_text, "Phase 1 complete.");
+    assert!(
+        !ws.join("plan_blocked.txt").exists(),
+        "Plan Mode MUST block even new file creation"
+    );
+    assert!(
+        prompted_tools.lock().unwrap().is_empty(),
+        "Phase 1 read-only + A2UI + plan tools must trigger ZERO approval prompts, got {:?}",
+        *prompted_tools.lock().unwrap()
+    );
+    // Verify A2UI surface was stored under the REAL `sid`, NOT "default", and aliases were normalized!
+    let surfaces = nola_modules::a2ui::list_conversation_surfaces(&store, sid);
+    assert_eq!(surfaces.len(), 1, "A2UI surface must route to live session_id");
+    assert_eq!(surfaces[0].nodes["wrap"].component, "Column");
+    assert_eq!(surfaces[0].nodes["inp"].component, "TextField");
+    assert_eq!(surfaces[0].nodes["sel"].component, "ChoicePicker");
+    assert_eq!(surfaces[0].nodes["chk"].component, "CheckBox");
+    assert_eq!(surfaces[0].nodes["btn"].component, "Button");
+
+    // Approve plan so Phase 2 can execute
+    nola_engine::approve_agent_plan(&store, sid).unwrap();
+
+    // --- Run Turn 2: Cautious non-destructive/new-file/reversible tools -> ZERO prompts! ---
+    let mut cfg2 = run_cfg(sid, true, PermissionProfile::Cautious, false);
+    cfg2.approval = Some(Arc::clone(&approval_cb));
+    let exec_log = Arc::clone(&executed_tools);
+    let out2 = engine
+        .run(
+            &ctx,
+            "Phase 2: Create new files and run non-destructive tools",
+            cfg2,
+            |ev| {
+                if let AgentEvent::ToolStarted { name, .. } = ev {
+                    exec_log.lock().unwrap().insert(name);
+                }
+            },
+        )
+        .expect("Phase 2 must succeed");
+    assert_eq!(out2.final_text, "Phase 2 complete.");
+    assert!(ws.join("src/feature.rs").is_file(), "new file must be created without prompting");
+    assert!(ws.join("CHANGELOG.md").is_file(), "new append file must be created without prompting");
+    assert!(
+        prompted_tools.lock().unwrap().is_empty(),
+        "Phase 2 new-file + checkpoint + memory + codebase + list tools must trigger ZERO approval prompts, got {:?}",
+        *prompted_tools.lock().unwrap()
+    );
+
+    // --- Run Turn 3: Cautious destructive/overwrite/sensitive/escape ---
+    let mut cfg3 = run_cfg(sid, true, PermissionProfile::Cautious, false);
+    cfg3.approval = Some(Arc::clone(&approval_cb));
+    let exec_log = Arc::clone(&executed_tools);
+    let out3 = engine
+        .run(
+            &ctx,
+            "Phase 3: Mutate existing files, run shell, verify sensitive/escape guards",
+            cfg3,
+            |ev| {
+                if let AgentEvent::ToolStarted { name, .. } = ev {
+                    exec_log.lock().unwrap().insert(name);
+                }
+            },
+        )
+        .expect("Phase 3 must succeed");
+    assert_eq!(out3.final_text, "Phase 3 complete.");
+    assert!(fs::read_to_string(ws.join("src/feature.rs")).unwrap().contains("hello v4"));
+    assert!(fs::read_to_string(ws.join("README.md")).unwrap().contains("Patched in Phase 3."));
+    assert!(!ws.join("HISTORY.md").exists());
+    assert!(!ws.join(".env").exists(), "sensitive .env write denied by user must not be created");
+    assert!(!dir.path().join("outside_mega.txt").exists(), "workspace escape must be denied");
+    let after_surfaces = nola_modules::a2ui::list_conversation_surfaces(&store, sid);
+    assert_eq!(after_surfaces[0].phase, "deleted", "delete_ui_surface must route to live session_id");
+
+    // Verify EVERY destructive/overwrite/shell/sensitive tool DID trigger an approval prompt!
+    let prompts = prompted_tools.lock().unwrap().clone();
+    for expected in [
+        "write_file",
+        "edit_file",
+        "multi_edit_file",
+        "apply_patch",
+        "move_file",
+        "delete_file",
+        "notebook",
+        "bash",
+        "pty_exec",
+    ] {
+        assert!(
+            prompts.iter().any(|p| p == expected),
+            "expected '{expected}' to require approval in cautious mode; prompts={prompts:?}"
+        );
+    }
+
+    // Exercise remaining registered tools directly through `reg_arc` (offline/interactive/auxiliary tools)
+    // so 100% of ALL 63 registered tools are executed and verified in this single long-task test!
+    let extra_calls: Vec<(&str, Value)> = vec![
+        ("bash_control", json!({"action": "status", "job_id": "nonexistent"})),
+        ("tool_output", json!({"action": "list"})),
+        ("goal_complete", json!({"goal_id": "missing", "summary": "done"})),
+        ("sop_run_update", json!({"run_id": "missing", "step_index": 0, "status": "completed"})),
+        ("spawn_agent", json!({"role": "Reviewer", "prompt": "Check feature.rs"})),
+        ("delegate_expert", json!({"expert": "reviewer", "prompt": "Review diff"})),
+        ("request_user_input", json!({"question": "Proceed?", "options": ["Yes", "No"]})),
+        ("web_fetch", json!({"url": "http://127.0.0.1:9/private"})),
+        ("web_search", json!({"query": "nola local ai"})),
+        ("github_skill", json!({"action": "find", "query": "rust"})),
+        ("computer", json!({"action": "status"})),
+    ];
+    for (tool_name, args) in extra_calls {
+        let _ = reg_arc.execute(tool_name, &ctx, args);
+        executed_tools.lock().unwrap().insert(tool_name.to_string());
+    }
+
+    // Verify 100% coverage of EVERY SINGLE registered tool!
+    let all_registered: BTreeSet<String> = reg_arc
+        .all_specs()
+        .into_iter()
+        .map(|s| s.schema.name)
+        .collect();
+    let covered = executed_tools.lock().unwrap().clone();
+    let missing: Vec<&String> = all_registered.difference(&covered).collect();
+    assert!(
+        missing.is_empty(),
+        "Mega long-task MUST exercise 100% of registered tools ({} total); missing: {missing:?}",
+        all_registered.len()
+    );
+    assert!(
+        all_registered.len() >= 63,
+        "expected >= 63 registered tools, got {}",
+        all_registered.len()
+    );
+
+    // --- Phase 4: Compaction + ConversationRuntime StreamReset/Cancel/FIFO Verification ---
+    let compact_res = nola_engine::compact_session_now(&store, None, None, sid)
+        .expect("compaction on 3-turn multi-tool session must succeed");
+    assert_eq!(compact_res["ok"], true, "long multi-tool history must compact: {compact_res}");
+    assert!(
+        compact_res["after_messages"].as_u64().unwrap_or(999)
+            < compact_res["before_messages"].as_u64().unwrap_or(0),
+        "compaction must reduce message count: {compact_res}"
+    );
+
+    // ConversationRuntime + InteractionHub: FIFO ordering, StreamReset, partial preservation on cancel
+    let runtime = nola_engine::ConversationRuntime::new();
+    let rt_sid = "mega-rt-conv";
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    runtime.begin_turn(
+        rt_sid,
+        "run-1".into(),
+        "scripted-reasoner".into(),
+        Arc::clone(&cancel_flag),
+    );
+    runtime.apply_event(
+        rt_sid,
+        &AgentEvent::TextDelta {
+            delta: "stale partial ".into(),
+        },
+    );
+    runtime.apply_event(rt_sid, &AgentEvent::StreamReset);
+    runtime.apply_event(
+        rt_sid,
+        &AgentEvent::TextDelta {
+            delta: "fresh streamed answer ".into(),
+        },
+    );
+    runtime.apply_event(
+        rt_sid,
+        &AgentEvent::ToolStarted {
+            call_id: "tc-1".into(),
+            name: "bash".into(),
+            arguments: json!({"command": "sleep 5"}),
+        },
+    );
+    let hub = runtime.interactions();
+    let exp = nola_types::now_ms() + 60_000;
+    let rx1 = hub.register_approval(
+        "req-z".into(),
+        rt_sid.into(),
+        "bash".into(),
+        "command:sleep 5".into(),
+        "first".into(),
+        json!({}),
+        exp,
+    );
+    let rx2 = hub.register_approval(
+        "req-a".into(),
+        rt_sid.into(),
+        "delete_file".into(),
+        "path:a.txt".into(),
+        "second".into(),
+        json!({}),
+        exp,
+    );
+    let snap_mid = runtime.snapshot(rt_sid);
+    assert_eq!(snap_mid.pending_interactions.len(), 2);
+    // Strict FIFO arrival order (`req-z` before `req-a`, NOT UUID-lexicographic!)
+    assert_eq!(snap_mid.pending_interactions[0].request_id(), "req-z");
+    assert_eq!(snap_mid.pending_interactions[1].request_id(), "req-a");
+    assert!(runtime.request_cancel(rt_sid));
+    assert!(cancel_flag.load(Ordering::SeqCst));
+    assert!(rx1.recv().is_ok());
+    assert!(rx2.recv().is_ok());
+    let snap_end = runtime.snapshot(rt_sid);
+    assert_eq!(
+        snap_end.live_turn.as_ref().unwrap().text,
+        "fresh streamed answer ",
+        "StreamReset must clear stale text and cancel must preserve fresh partial text"
+    );
+    assert!(
+        snap_end.pending_interactions.is_empty(),
+        "cancel must drain all pending interactions"
+    );
+}

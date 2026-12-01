@@ -103,6 +103,13 @@ impl ToolHandler for GitTool {
                         return e;
                     }
                     let resolved = resolve_path(&ctx.workspace_root, p);
+                    if !path_within_workspace(&ctx.workspace_root, &resolved) {
+                        return ToolExecutionResult::err_structured(
+                            "path_outside_workspace",
+                            format!("path '{}' escapes workspace root", resolved.display()),
+                            None,
+                        );
+                    }
                     if resolved.is_dir() {
                         let p_str = resolved.to_string_lossy().into_owned();
                         run_git(ctx, &["-C", &p_str, "status", "--short", "--branch"], "git status")

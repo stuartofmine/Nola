@@ -223,14 +223,19 @@ fun ChatContextScreen(
     val leave: () -> Unit = {
         // Flush the debounced knowledge edit before disposing this screen.
         if (localKnowledgePoints != knowledgePoints || localConversationWiki != conversationWiki) {
-            scope.launch {
-                try {
-                    onConversationKnowledgeChange(localKnowledgePoints, localConversationWiki)
-                    onBack()
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (e: Exception) {
-                    errorMessage = e.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.chat_save_failed)
+            if (!isSaving) {
+                isSaving = true
+                scope.launch {
+                    try {
+                        onConversationKnowledgeChange(localKnowledgePoints, localConversationWiki)
+                        onBack()
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        errorMessage = e.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.chat_save_failed)
+                    } finally {
+                        isSaving = false
+                    }
                 }
             }
         } else {
@@ -248,7 +253,13 @@ fun ChatContextScreen(
         if (dismissAttemptTick > 0) requestBack()
     }
     BackHandler { requestBack() }
-    if (discard) DiscardChangesDialog(onDiscard = leave, onKeepEditing = { discard = false })
+    if (discard) DiscardChangesDialog(
+        onDiscard = {
+            discard = false
+            leave()
+        },
+        onKeepEditing = { discard = false }
+    )
     if (showSkillEditor) {
         ChatSkillEditorDialog(
             original = skillEditorOriginal,
@@ -356,7 +367,7 @@ fun ChatContextScreen(
                     val maxBytes = MAX_DOCUMENT_CHARS * 4
                     val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
                         readBoundedBytes(input, maxBytes)
-                    } ?: ByteArray(0)
+                    } ?: throw java.io.IOException(context.getString(R.string.chat_document_import_failed))
                     val text = bytes.toString(Charsets.UTF_8).take(MAX_DOCUMENT_CHARS)
                     val displayName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                         val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)

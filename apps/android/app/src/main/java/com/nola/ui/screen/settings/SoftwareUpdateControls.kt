@@ -169,8 +169,25 @@ internal fun SoftwareUpdateControls() {
         else -> R.string.software_update_not_checked
     }
     fun open(url: String) {
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            .onFailure { viewModel.reportFailure(it) }
+        val parsed = runCatching { Uri.parse(url) }.getOrNull()
+        if (parsed?.scheme?.lowercase() !in setOf("http", "https")) {
+            viewModel.reportFailure(IllegalArgumentException("Unsupported URL scheme"))
+            android.widget.Toast.makeText(
+                context,
+                context.getString(R.string.software_update_failed),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, parsed)) }
+            .onFailure {
+                viewModel.reportFailure(it)
+                android.widget.Toast.makeText(
+                    context,
+                    context.getString(R.string.software_update_failed),
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(

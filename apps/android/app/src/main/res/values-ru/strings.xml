@@ -105,6 +105,7 @@
     <string name="chat_attachment_text_type">текст</string>
     <string name="chat_attachment_importing">Импорт вложений…</string>
     <string name="chat_attachment_import_failed">Не удалось импортировать вложение.</string>
+    <string name="chat_attachment_open_failed">Не удалось открыть вложение.</string>
     <string name="chat_attachment_limit">Сохраняются только последние 10 вложений.</string>
     <string name="chat_attachment_remove">Удалить вложение</string>
     <string name="chat_control_skills">Навыки</string>
@@ -1522,4 +1523,22 @@
     <string name="chat_access_tools">Инструменты модели</string>
     <string name="chat_access_sources">Данные для этой беседы</string>
     <string name="chat_access_source_restricted">Чтобы использовать источник, включите соответствующий инструмент выше.</string>
+    <string name="models_discover">Найти модели</string>
+    <string name="models_discover_empty">Модели не найдены. Введите ID модели вручную.</string>
+    <string name="models_discover_failed">Не удалось найти модели. Вы можете ввести ID вручную.</string>
+    <string name="models_discovered_choose">Выбрать найденную модель</string>
+    <string name="chat_regenerate">Сгенерировать заново</string>
+    <string name="chat_quote">Цитировать</string>
+    <string name="settings_language">Язык</string>
+    <string name="settings_language_system">Системный</string>
+    <string name="settings_diagnostic_logs">Журналы диагностики</string>
+    <string name="settings_diagnostic_logs_empty">Нет недавних журналов диагностики.</string>
+    <string name="models_local_search_hint">Поиск моделей GGUF или вставка URL / owner/repo</string>
+    <string name="models_local_search_empty">Подходящие модели GGUF не найдены.</string>
+    <string name="models_local_import_url">Скачать GGUF по ссылке</string>
+    <string name="chat_prompt_template">Шаблон промпта</string>
+    <string name="chat_prompt_template_none">Нет</string>
+    <string name="chat_prompt_template_add">Новый шаблон</string>
+    <string name="chat_prompt_template_name">Название шаблона</string>
+    <string name="chat_prompt_template_content">Текст системного промпта</string>
 </resources>

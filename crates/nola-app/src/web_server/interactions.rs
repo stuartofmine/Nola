@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use nola_engine::{ApprovalResolution, ConversationRuntime, PendingInteractionView};
 use nola_tools::{ToolContext, ToolHandler};
-use nola_types::{new_id, now_ms, sha256_hex, ToolExecutionResult, ToolSpec};
+use nola_types::{new_id, now_ms, ToolExecutionResult, ToolSpec};
 use serde_json::{json, Value};
 
 use crate::web_api::ms_to_rfc3339;
@@ -511,21 +511,5 @@ impl ToolHandler for DeviceToolProxy {
 }
 
 pub(super) fn approval_target_key(args: &Value) -> String {
-    for key in [
-        "path",
-        "file_path",
-        "target_path",
-        "command",
-        "url",
-        "endpoint",
-    ] {
-        if let Some(s) = args.get(key).and_then(|v| v.as_str()) {
-            let trimmed = s.trim();
-            if !trimmed.is_empty() {
-                return format!("{key}:{trimmed}");
-            }
-        }
-    }
-    let raw = serde_json::to_string(args).unwrap_or_default();
-    format!("args:{}", &sha256_hex(raw.as_bytes())[..16])
+    nola_engine::policy::approval_target_key(args)
 }

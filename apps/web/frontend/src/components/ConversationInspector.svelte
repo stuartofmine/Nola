@@ -402,6 +402,9 @@
     const userMsgCount = $derived(messages.filter(m => m.role === 'user').length);
     const assistantMsgCount = $derived(messages.filter(m => m.role === 'assistant').length);
     const knowledgeDirty = $derived(keyPointsDraft !== savedKeyPoints || wikiDraft !== savedWiki);
+    const goalDirty = $derived(
+        goalTitleDraft !== (goal?.title ?? '') || goalDescDraft !== (goal?.description ?? ''),
+    );
 
     async function loadGoalAndPlan(convId: string, signal: AbortSignal) {
         const token = ++actionTokens.goalLoad;
@@ -415,9 +418,12 @@
             ]);
             if (disposed || signal.aborted || conversationId !== convId) return;
             if (goalRes.status === 'fulfilled') {
+                const wasGoalDirty = goalDirty;
                 goal = goalRes.value;
-                goalTitleDraft = goalRes.value?.title ?? '';
-                goalDescDraft = goalRes.value?.description ?? '';
+                if (!wasGoalDirty) {
+                    goalTitleDraft = goalRes.value?.title ?? '';
+                    goalDescDraft = goalRes.value?.description ?? '';
+                }
             } else if (!isAbortError(goalRes.reason)) {
                 goalError = errorMessage(goalRes.reason);
             }
@@ -702,10 +708,13 @@
         try {
             const cfg = await getV2ConversationConfiguration(convId, signal);
             if (disposed || signal.aborted || conversationId !== convId) return;
+            const wasKnowledgeDirty = knowledgeDirty;
             savedKeyPoints = cfg.keyPointsMarkdown;
-            keyPointsDraft = cfg.keyPointsMarkdown;
             savedWiki = cfg.wikiMarkdown;
-            wikiDraft = cfg.wikiMarkdown;
+            if (!wasKnowledgeDirty) {
+                keyPointsDraft = cfg.keyPointsMarkdown;
+                wikiDraft = cfg.wikiMarkdown;
+            }
         } catch (cause) {
             if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
                 knowledgeError = errorMessage(cause);
@@ -1206,28 +1215,10 @@
                 </div>
             </section>
 
-            <!-- 3. Plan Mode -->
+            <!-- 3. Proposed Plan (only shown when agent proposes a plan; no Plan/Build mode split) -->
+            {#if effectivePlan.summary || effectivePlan.markdown || effectivePlan.steps.length || effectivePlan.status === 'proposed' || effectivePlan.status === 'pending' || effectivePlan.status === 'awaiting_approval'}
             <section class="inspector-section">
-                <div class="section-row">
-                    <h3>{t($locale, 'chatInspector.planMode')}</h3>
-                    <button
-                        type="button"
-                        class="plan-toggle-pill"
-                        class:active={effectivePlan.enabled}
-                        aria-pressed={effectivePlan.enabled}
-                        disabled={planBusy}
-                        onclick={() =>
-                            void handlePlanAction({
-                                enabled: !effectivePlan.enabled,
-                                action: effectivePlan.enabled ? 'disable' : 'enable',
-                            })}
-                    >
-                        <span class="plan-toggle-dot" aria-hidden="true"></span>
-                        <span>{effectivePlan.enabled ? t($locale, 'chatInspector.planStatusOn') : t($locale, 'chatInspector.planStatusOff')}</span>
-                    </button>
-                </div>
-                {#if effectivePlan.summary || effectivePlan.markdown || effectivePlan.steps.length || effectivePlan.status === 'proposed' || effectivePlan.status === 'pending' || effectivePlan.status === 'awaiting_approval'}
-                    <div class="plan-card" data-status={effectivePlan.status}>
+                <div class="plan-card" data-status={effectivePlan.status}>
                         <div class="section-row">
                             <strong>
                                 {effectivePlan.status === 'awaiting_approval' || effectivePlan.status === 'proposed' || effectivePlan.status === 'pending'
@@ -1277,11 +1268,9 @@
                             </button>
                         </div>
                     </div>
-                {:else if !effectivePlan.enabled}
-                    <p class="inspector-muted">{t($locale, 'chatInspector.noPlan')}</p>
-                {/if}
                 {#if planError}<p class="inspector-error" role="alert">{planError}</p>{/if}
             </section>
+            {/if}
 
             <!-- 4. Goal Controls -->
             <section class="inspector-section">

@@ -539,7 +539,11 @@ public actor IOSAgentHostExecutor {
             forHTTPHeaderField: "User-Agent"
         )
         urlRequest.setValue("text/html, application/json, text/plain;q=0.9, */*;q=0.1", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: urlRequest)
+        let redirectGuard = PublicURLRedirectGuardDelegate()
+        let (data, response) = try await session.data(for: urlRequest, delegate: redirectGuard)
+        if let redirectError = redirectGuard.blockedError {
+            throw redirectError
+        }
         if let finalURL = response.url {
             _ = try IOSMobileWebGuard.validatePublicURL(finalURL.absoluteString)
         }
@@ -764,15 +768,56 @@ nonisolated private enum HostExecutorError: LocalizedError {
     }
 }
 
+nonisolated private final class PublicURLRedirectGuardDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _blockedError: Error?
+
+    var blockedError: Error? {
+        lock.withLock { _blockedError }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let targetURL = request.url else {
+            lock.withLock { _blockedError = IOSMobileWebGuard.ValidationError.invalidURL }
+            completionHandler(nil)
+            return
+        }
+        do {
+            _ = try IOSMobileWebGuard.validatePublicURL(targetURL.absoluteString)
+            completionHandler(request)
+        } catch {
+            lock.withLock { _blockedError = error }
+            completionHandler(nil)
+        }
+    }
+}
+
 @MainActor
 private final class AgentExecutorLocationRequester: NSObject, CLLocationManagerDelegate {
+    private static let timeoutNanoseconds: UInt64 = 15_000_000_000
     private let manager = CLLocationManager()
     private var continuation: CheckedContinuation<CLLocation, Error>?
+    private var timeoutTask: Task<Void, Never>?
 
     override init() {
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+    }
+
+    private func finish(with result: Result<CLLocation, Error>) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        guard let continuation else { return }
+        self.continuation = nil
+        manager.stopUpdatingLocation()
+        continuation.resume(with: result)
     }
 
     func request() async throws -> CLLocation {
@@ -781,22 +826,35 @@ private final class AgentExecutorLocationRequester: NSObject, CLLocationManagerD
                 || manager.authorizationStatus == .authorizedWhenInUse else {
             throw HostExecutorError.unsupported("location permission")
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            self.continuation = continuation
-            manager.requestLocation()
+        try Task.checkCancellation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                self.continuation = continuation
+                self.timeoutTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: Self.timeoutNanoseconds)
+                    guard !Task.isCancelled else { return }
+                    self?.finish(with: .failure(URLError(.timedOut)))
+                }
+                manager.requestLocation()
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.finish(with: .failure(CancellationError()))
+            }
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let location = locations.last, let continuation else { return }
-        self.continuation = nil
-        continuation.resume(returning: location)
+        guard let location = locations.last else { return }
+        finish(with: .success(location))
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        guard let continuation else { return }
-        self.continuation = nil
-        continuation.resume(throwing: error)
+        finish(with: .failure(error))
     }
 }
 

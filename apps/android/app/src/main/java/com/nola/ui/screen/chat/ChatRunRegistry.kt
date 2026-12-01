@@ -109,7 +109,12 @@ internal class ChatRunRegistry(
     private val sealedRunObserved: (ChatRunSession) -> Unit = {},
     private val publish: (ChatRunSession, ChatUiState) -> Unit,
 ) {
-    private val sessions = mutableMapOf<String, ChatRunSession>()
+    companion object {
+        private const val MAX_SESSIONS = 16
+    }
+
+    private val sessions = LinkedHashMap<String, ChatRunSession>()
+    private var activeKey: String? = null
     private val execution = ThreadLocal<ChatRunSession?>()
     val current: ChatRunSession? get() = execution.get()
     fun find(key: String): ChatRunSession? = sessions[key]?.takeUnless { it.retired }
@@ -117,7 +122,16 @@ internal class ChatRunRegistry(
         !it.retired && (it.state.value.agentPermissionRequest?.requestId == requestId ||
             it.permission.hasDeviceToolRequest(requestId) || it.permission.findHostRequest(requestId) != null)
     }.singleOrNull()
-    fun session(key: String, initial: ChatUiState): ChatRunSession = find(key) ?: create(key, initial)
+    fun session(key: String, initial: ChatUiState): ChatRunSession {
+        activeKey = key
+        val existing = find(key)
+        if (existing != null) {
+            sessions.remove(key)
+            sessions[key] = existing
+            return existing
+        }
+        return create(key, initial)
+    }
     fun localAvailable(key: String): Boolean = ChatDeviceExecutionLease.available()
     fun beginExecution(key: String, initial: ChatUiState): ChatRunSession {
         find(key)?.let {
@@ -127,20 +141,51 @@ internal class ChatRunRegistry(
         return create(key, initial)
     }
     private fun create(key: String, initial: ChatUiState): ChatRunSession {
+        activeKey = key
         val session = ChatRunSession(key, initial, traceRepository, scope.coroutineContext[Job])
         sessions[key] = session
         session.presentationJob = scope.launch { session.state.collect { if (!session.retired) publish(session, it) } }
+        evictIdleSessions(protectedKey = key)
         return session
+    }
+    private fun isIdleForEviction(key: String, session: ChatRunSession, protectedKey: String?): Boolean {
+        if (key == protectedKey || key == activeKey || session === execution.get()) return false
+        if (session.retired) return true
+        val snapshot = session.state.value
+        return !snapshot.processingState.blocksInput &&
+            !session.runtime.hasOutstandingGeneration() &&
+            !snapshot.permissionSaving &&
+            snapshot.agentPermissionRequest == null &&
+            !session.loadingPresentation &&
+            !session.observer.isObserving
+    }
+    private fun evictIdleSessions(protectedKey: String? = activeKey) {
+        if (sessions.size <= MAX_SESSIONS) return
+        val toEvict = mutableListOf<Pair<String, ChatRunSession>>()
+        var remaining = sessions.size
+        for ((key, session) in sessions) {
+            if (remaining <= MAX_SESSIONS) break
+            if (isIdleForEviction(key, session, protectedKey)) {
+                toEvict.add(key to session)
+                remaining--
+            }
+        }
+        for ((key, session) in toEvict) {
+            sessions.remove(key, session)
+            session.dispose()
+        }
     }
     fun bind(session: ChatRunSession, conversationId: String) {
         check(!session.retired)
         val key = "conversation:$conversationId"
         val existing = find(key)
         check(existing == null || existing === session) { "Conversation already has an execution owner" }
+        if (activeKey == session.ownerKey) activeKey = key
         sessions.remove(session.ownerKey, session)
         session.ownerKey = key
         sessions[key] = session
         session.runtime.bindOwner(conversationId)
+        evictIdleSessions(protectedKey = key)
     }
     fun acquireLocal(session: ChatRunSession): Boolean {
         return ChatDeviceExecutionLease.acquire(session)

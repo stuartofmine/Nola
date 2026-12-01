@@ -3,9 +3,11 @@ package com.nola.ui.screen.activity
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -80,11 +82,30 @@ internal fun ActivityScreen(onOpenConversation: (String) -> Unit, onOpenPlans: (
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 NolaRootPageTitle(stringResource(R.string.activity_title)) {
-                    IconButton(onClick = ::refresh, enabled = !state.loading) {
-                        Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh))
-                    }
-                    if (onOpenPlans != null) IconButton(onClick = onOpenPlans) {
-                        Icon(androidx.compose.ui.res.painterResource(R.drawable.nola_calendar), stringResource(R.string.scheduled_title))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = ::refresh,
+                            enabled = !state.loading,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                        ) {
+                            Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh), modifier = Modifier.size(19.dp))
+                        }
+                        if (onOpenPlans != null) {
+                            IconButton(
+                                onClick = onOpenPlans,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                            ) {
+                                Icon(
+                                    androidx.compose.ui.res.painterResource(R.drawable.nola_calendar),
+                                    stringResource(R.string.scheduled_title),
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -99,10 +120,10 @@ internal fun ActivityScreen(onOpenConversation: (String) -> Unit, onOpenPlans: (
                             Icon(Icons.Filled.Close, stringResource(R.string.notifications_clear_search))
                         }
                     } } else null,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = CircleShape,
                     colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         unfocusedBorderColor = NolaColors.hairlineBorder,
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
                     ),

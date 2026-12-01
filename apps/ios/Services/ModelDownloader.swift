@@ -1159,7 +1159,14 @@ public final class ModelDownloader: ObservableObject {
             if let recovered { task = recovered }
             else if let resume = usedResume {
                 let candidate = transfers.session.downloadTask(withResumeData: resume)
-                if candidate.originalRequest?.url == url { task = candidate }
+                let hasDisallowedScheme: Bool
+                if let candidateURL = candidate.originalRequest?.url {
+                    let scheme = candidateURL.scheme?.lowercased()
+                    hasDisallowedScheme = scheme != "http" && scheme != "https"
+                } else {
+                    hasDisallowedScheme = false
+                }
+                if !hasDisallowedScheme { task = candidate }
                 else {
                     candidate.cancel()
                     task = transfers.session.downloadTask(with: url)

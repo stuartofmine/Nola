@@ -652,6 +652,7 @@ struct PersonalCapabilitiesLibraryView: View {
     @State private var showSkillImporter = false
     @State private var skillImportTask: Task<Void, Never>?
     @State private var deleteTarget: PersonalCapabilityDeleteTarget?
+    @State private var isSaving = false
     @State private var notice: String?
     @State private var errorMessage: String?
 
@@ -797,7 +798,7 @@ struct PersonalCapabilitiesLibraryView: View {
                 PluginManagementBrowser(url: page.url) { activeSheet = nil }
                     .ignoresSafeArea()
             case .editor(let item):
-                PersonalCapabilityEditorView(item: item, errorMessage: errorMessage) { name, detail, primary in
+                PersonalCapabilityEditorView(item: item, errorMessage: errorMessage, isSaving: isSaving) { name, detail, primary in
                     saveEditor(item, name: name, detail: detail, primary: primary)
                 }
             }
@@ -1080,6 +1081,7 @@ struct PersonalCapabilitiesLibraryView: View {
     }
 
     private func saveEditor(_ item: PersonalCapabilityEditorItem, name: String, detail: String, primary: String) {
+        guard !isSaving else { return }
         if case .skill(let index, let original) = item {
             do {
                 guard index == nil || skillEditorSnapshot != nil else {
@@ -1088,7 +1090,9 @@ struct PersonalCapabilitiesLibraryView: View {
                 let store = try skillStore()
                 let expected = skillEditorSnapshot
                 let value = UserUploadedContextItem(id: original.id, name: name, content: primary, description: detail, enabled: original.enabled)
+                isSaving = true
                 Task { @MainActor in
+                    defer { isSaving = false }
                     do {
                         _ = try await Task.detached(priority: .userInitiated) {
                             try store.saveSkill(value, expected: expected)
@@ -1109,7 +1113,9 @@ struct PersonalCapabilitiesLibraryView: View {
                 let store = try mcpStore()
                 let expected = mcpEditorSnapshot
                 let value = UserMCPServer(id: original.id, name: name, endpoint: primary, description: detail, enabled: original.enabled)
+                isSaving = true
                 Task { @MainActor in
+                    defer { isSaving = false }
                     do {
                         _ = try await Task.detached(priority: .userInitiated) {
                             try store.saveMCP(value, expected: expected)
@@ -1387,6 +1393,7 @@ struct PersonalCapabilityEditorView: View {
     @FocusState private var focusedField: Field?
     let item: PersonalCapabilityEditorItem
     let errorMessage: String?
+    let isSaving: Bool
     let onSave: (String, String, String) -> Void
     @State private var name: String
     @State private var detail: String
@@ -1406,9 +1413,10 @@ struct PersonalCapabilityEditorView: View {
         RemoteModelEndpointURL.isValid(primary)
     }
 
-    init(item: PersonalCapabilityEditorItem, errorMessage: String?, onSave: @escaping (String, String, String) -> Void) {
+    init(item: PersonalCapabilityEditorItem, errorMessage: String?, isSaving: Bool = false, onSave: @escaping (String, String, String) -> Void) {
         self.item = item
         self.errorMessage = errorMessage
+        self.isSaving = isSaving
         self.onSave = onSave
         switch item {
         case .skill(_, let value):
@@ -1513,7 +1521,7 @@ struct PersonalCapabilityEditorView: View {
                             isSkill ? primary : primary.trimmingCharacters(in: .whitespacesAndNewlines)
                         )
                     }
-                    .disabled(!isValid)
+                    .disabled(!isValid || isSaving)
                     .accessibilityIdentifier("intelligence.capabilities.editor.save")
                 }
             }

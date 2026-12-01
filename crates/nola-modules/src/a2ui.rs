@@ -1402,6 +1402,39 @@ fn extract_slot_ids(val: &Value) -> Vec<String> {
     }
 }
 
+fn normalize_component_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if SUPPORTED_COMPONENTS.contains(&trimmed) {
+        return trimmed.to_string();
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "input" | "textinput" | "text_input" | "textfield" | "text_field" | "textarea"
+        | "textbox" => "TextField".to_string(),
+        "select" | "dropdown" | "radiogroup" | "radio_group" | "radio" | "picker"
+        | "choicepicker" | "choice_picker" | "segmentedcontrol" => "ChoicePicker".to_string(),
+        "checkbox" | "check_box" | "toggle" | "switch" => "CheckBox".to_string(),
+        "datetime" | "date_time" | "datepicker" | "date_picker" | "timepicker"
+        | "datetimeinput" | "date_time_input" => "DateTimeInput".to_string(),
+        "slider" | "range" => "Slider".to_string(),
+        "container" | "box" | "stack" | "vstack" | "div" | "form" | "column" => {
+            "Column".to_string()
+        }
+        "hstack" | "flex" | "row" => "Row".to_string(),
+        "heading" | "title" | "label" | "paragraph" | "markdown" | "text" => "Text".to_string(),
+        "btn" | "submit" | "button" => "Button".to_string(),
+        "card" | "panel" | "section" => "Card".to_string(),
+        "divider" | "separator" | "hr" => "Divider".to_string(),
+        "list" => "List".to_string(),
+        "tabs" => "Tabs".to_string(),
+        "modal" | "dialog" => "Modal".to_string(),
+        "icon" => "Icon".to_string(),
+        "image" | "img" => "Image".to_string(),
+        "video" => "Video".to_string(),
+        "audio" | "audioplayer" | "audio_player" => "AudioPlayer".to_string(),
+        _ => trimmed.to_string(),
+    }
+}
+
 fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNodeSnapshot, String> {
     let id = obj
         .get("instance_id")
@@ -1410,12 +1443,12 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
         .filter(|s| !s.trim().is_empty())
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("node_{idx}"));
-    let component = obj
+    let raw_component = obj
         .get("component")
         .or_else(|| obj.get("type"))
         .and_then(|v| v.as_str())
-        .unwrap_or("Text")
-        .to_string();
+        .unwrap_or("Text");
+    let component = normalize_component_name(raw_component);
     if !SUPPORTED_COMPONENTS.contains(&component.as_str()) {
         return Err(format!(
             "unsupported A2UI component '{component}' (supported: {})",
@@ -1664,6 +1697,7 @@ pub fn build_nodes_from_spec(
         for (id, node_val) in map {
             let mut node: UiNodeSnapshot = serde_json::from_value(node_val.clone())
                 .map_err(|e| format!("invalid node '{id}': {e}"))?;
+            node.component = normalize_component_name(&node.component);
             if !SUPPORTED_COMPONENTS.contains(&node.component.as_str()) {
                 return Err(format!(
                     "unsupported A2UI component '{}' (supported: {})",
@@ -2352,12 +2386,28 @@ pub struct RenderUiSurfaceTool {
     conversation_id: String,
 }
 
+fn effective_conversation_id(bound_id: &str, ctx_session_id: &str) -> String {
+    let bound = bound_id.trim();
+    if !bound.is_empty() && bound != "default" {
+        return bound.to_string();
+    }
+    let session = ctx_session_id.trim();
+    if !session.is_empty() {
+        return session.to_string();
+    }
+    if !bound.is_empty() {
+        bound.to_string()
+    } else {
+        "default".to_string()
+    }
+}
+
 impl ToolHandler for RenderUiSurfaceTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             schema: ToolSchema {
                 name: "render_ui_surface".into(),
-                description: "Render or update an interactive A2UI Generative UI surface (forms, cards, choices, sliders, dynamic lists, buttons) inside the conversation. Accepts either flat v2 component specs or v0.9.1 message envelopes.".into(),
+                description: "Render or update an interactive A2UI surface directly inside the conversation. Use this instead of plain text when collecting multi-field input, structured configuration (forms, sliders, date/time pickers, checkboxes, choice pickers), or presenting interactive comparison/action cards. (Use request_user_input for a quick single-question clarification.) Minimal example: {\"surface_id\":\"prefs\",\"summary\":\"Preferences\",\"root_id\":\"card\",\"components\":[{\"id\":\"card\",\"component\":\"Card\",\"child\":\"col\"},{\"id\":\"col\",\"component\":\"Column\",\"children\":[\"name\",\"go\"]},{\"id\":\"name\",\"component\":\"TextField\",\"label\":\"Name\",\"bind\":\"/name\"},{\"id\":\"go\",\"component\":\"Button\",\"variant\":\"primary\",\"child\":\"go_lbl\",\"action_id\":\"submit\"},{\"id\":\"go_lbl\",\"component\":\"Text\",\"text\":\"Submit\"}],\"data_model\":{\"name\":\"\"}}.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -2388,16 +2438,17 @@ impl ToolHandler for RenderUiSurfaceTool {
                     }
                 }),
             },
-            tier: ToolTier::Deferred,
+            tier: ToolTier::Core,
             domain: CapabilityDomain::System,
             read_only: false,
         }
     }
 
-    fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+        let conversation_id = effective_conversation_id(&self.conversation_id, &ctx.session_id);
         let owner = UiSurfaceOwner {
             authority_id: self.authority_id.clone(),
-            conversation_id: self.conversation_id.clone(),
+            conversation_id,
             participant_id: "assistant".into(),
             context_id: "conversation".into(),
             originating_run_id: new_id(),
@@ -2539,7 +2590,7 @@ impl ToolHandler for DeleteUiSurfaceTool {
         }
     }
 
-    fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let Some(surface_id) = args.get("surface_id").and_then(|v| v.as_str()) else {
             return ToolExecutionResult::err_structured(
                 "missing_param",
@@ -2547,7 +2598,8 @@ impl ToolHandler for DeleteUiSurfaceTool {
                 None,
             );
         };
-        match delete_ui_surface(&self.suite.store, &self.conversation_id, surface_id) {
+        let conversation_id = effective_conversation_id(&self.conversation_id, &ctx.session_id);
+        match delete_ui_surface(&self.suite.store, &conversation_id, surface_id) {
             Ok(Some(snapshot)) => ToolExecutionResult::ok_structured(
                 json!({"ui_surface": snapshot, "deleted": true}),
                 format!("Deleted A2UI surface '{surface_id}'"),
@@ -2578,15 +2630,67 @@ mod tests {
     }
 
     #[test]
-    fn render_ui_surface_tool_is_deferred_tier() {
+    fn render_ui_surface_tool_is_core_tier_and_resolves_session_id_and_aliases() {
         let store = Store::open_in_memory().unwrap();
-        let suite = Arc::new(ModulesSuite::new(store, std::path::PathBuf::from("."), None));
-        let tool = RenderUiSurfaceTool {
-            suite,
-            authority_id: "host-1".into(),
-            conversation_id: "conv-1".into(),
-        };
-        assert_eq!(tool.spec().tier, ToolTier::Deferred);
+        let suite = Arc::new(ModulesSuite::new(
+            store.clone(),
+            std::path::PathBuf::from("."),
+            None,
+        ));
+        let mut reg = ToolRegistry::with_builtin_tools();
+        register_tools(&suite, &mut reg);
+
+        let tool = reg.get("render_ui_surface").unwrap();
+        assert_eq!(tool.spec().tier, ToolTier::Core);
+
+        // When registered via `register_tools` (conversation_id = "default"),
+        // execution MUST route the surface to `ctx.session_id` and normalize common component aliases.
+        let mut ctx = ToolContext::new(".");
+        ctx.session_id = "conv-live-42".into();
+        let res = reg.execute(
+            "render_ui_surface",
+            &ctx,
+            json!({
+                "surface_id": "quick_form",
+                "summary": "Quick Form",
+                "root_id": "wrap",
+                "components": [
+                    { "id": "wrap", "component": "Container", "children": ["hdr", "inp", "sel", "chk", "btn"] },
+                    { "id": "hdr", "component": "Heading", "text": "Settings" },
+                    { "id": "inp", "component": "Input", "label": "Name", "bind": "/name" },
+                    { "id": "sel", "component": "Select", "label": "Region", "bind": "/region", "options": ["us", "eu"] },
+                    { "id": "chk", "component": "Toggle", "label": "Enabled", "bind": "/enabled" },
+                    { "id": "btn", "component": "Submit", "child": "btn_lbl", "action_id": "save" },
+                    { "id": "btn_lbl", "component": "Label", "text": "Save" }
+                ],
+                "data_model": { "name": "", "region": "us", "enabled": true }
+            }),
+        );
+        assert!(
+            !res.is_error,
+            "render_ui_surface with aliases should succeed: {:?}",
+            res.payload
+        );
+
+        let surfaces = list_conversation_surfaces(&store, "conv-live-42");
+        assert_eq!(surfaces.len(), 1);
+        assert_eq!(surfaces[0].identity.owner.conversation_id, "conv-live-42");
+        assert_eq!(surfaces[0].nodes["wrap"].component, "Column");
+        assert_eq!(surfaces[0].nodes["hdr"].component, "Text");
+        assert_eq!(surfaces[0].nodes["inp"].component, "TextField");
+        assert_eq!(surfaces[0].nodes["sel"].component, "ChoicePicker");
+        assert_eq!(surfaces[0].nodes["chk"].component, "CheckBox");
+        assert_eq!(surfaces[0].nodes["btn"].component, "Button");
+
+        // Deleting via default-registered DeleteUiSurfaceTool also routes to `ctx.session_id`.
+        let del = reg.execute("delete_ui_surface", &ctx, json!({ "surface_id": "quick_form" }));
+        assert!(
+            !del.is_error,
+            "delete_ui_surface should succeed: {:?}",
+            del.payload
+        );
+        let after = list_conversation_surfaces(&store, "conv-live-42");
+        assert_eq!(after[0].phase, "deleted");
     }
 
     #[test]

@@ -143,6 +143,7 @@
     <string name="chat_attachment_text_type">文本</string>
     <string name="chat_attachment_importing">正在导入附件…</string>
     <string name="chat_attachment_import_failed">附件导入失败。</string>
+    <string name="chat_attachment_open_failed">无法打开附件。</string>
     <string name="chat_attachment_limit">最多保留最近 10 个附件。</string>
     <string name="chat_attachment_remove">移除附件</string>
     <string name="chat_control_skills">技能</string>
@@ -1522,4 +1523,22 @@
     <string name="chat_access_tools">模型可调用的工具</string>
     <string name="chat_access_sources">可加入对话的资料</string>
     <string name="chat_access_source_restricted">请先在上方开启这项资料所需的工具。</string>
+    <string name="models_discover">发现模型</string>
+    <string name="models_discover_empty">未返回模型列表，可手动输入模型 ID。</string>
+    <string name="models_discover_failed">发现模型失败，仍可手动输入模型 ID。</string>
+    <string name="models_discovered_choose">选择发现的模型</string>
+    <string name="chat_regenerate">重新生成</string>
+    <string name="chat_quote">引用</string>
+    <string name="settings_language">语言</string>
+    <string name="settings_language_system">跟随系统</string>
+    <string name="settings_diagnostic_logs">诊断日志</string>
+    <string name="settings_diagnostic_logs_empty">暂无近期诊断日志。</string>
+    <string name="models_local_search_hint">搜索 GGUF 模型或粘贴 URL / owner/repo</string>
+    <string name="models_local_search_empty">未找到匹配的 GGUF 模型。</string>
+    <string name="models_local_import_url">下载自定义 GGUF 链接</string>
+    <string name="chat_prompt_template">预设提示词</string>
+    <string name="chat_prompt_template_none">不使用</string>
+    <string name="chat_prompt_template_add">新建预设</string>
+    <string name="chat_prompt_template_name">预设名称</string>
+    <string name="chat_prompt_template_content">系统提示词内容</string>
 </resources>

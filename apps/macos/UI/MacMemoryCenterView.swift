@@ -59,7 +59,7 @@ struct MacMemoryCenterView: View {
         let visible = showsHistory ? records : records.filter { !supersededIDs.contains($0.id) }
         guard !needle.isEmpty else { return visible }
         return visible.filter { record in
-            [record.content, record.summary ?? "", record.scope, record.kind, record.source ?? ""]
+            ([record.content, record.summary ?? "", record.scope, record.kind, record.source ?? ""] + record.tags)
                 .contains { $0.localizedCaseInsensitiveContains(needle) }
         }
     }
@@ -305,7 +305,9 @@ struct MacMemoryCenterView: View {
     }
 
     private func updatedAtTitle(_ value: String) -> String {
-        guard let date = try? Date(value, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) else { return value }
+        let date = (try? Date(value, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+            ?? (try? Date(value, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: false)))
+        guard let date else { return value }
         return date.formatted(date: .abbreviated, time: .shortened)
     }
 

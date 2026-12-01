@@ -105,6 +105,7 @@ sealed class SseEvent {
         val role: String = "",
         val content: String = "",
     ) : SseEvent()
+    data object V2StreamReset : SseEvent()
     data class V2TaskSnapshot(
         val conversationId: String,
         val cursor: Long = 0L,
@@ -174,9 +175,12 @@ class SseClient @Inject constructor(
             if (payload == "[DONE]") return true
             try {
                 decodeSsePayload(payload, mobileCryptoToken, json)?.let { emitEvent(it) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: IllegalStateException) {
+                throw e
             } catch (e: Exception) {
-                if (e is IllegalStateException) throw e
-                throw IllegalStateException("Failed to decode Agent Host SSE event", e)
+                runCatching { android.util.Log.w("SseClient", "Skipping undecodable SSE frame: ${e.message}") }
             }
             return false
         }
@@ -211,7 +215,12 @@ internal fun decodeSsePayload(
     json: Json = Json { ignoreUnknownKeys = true; isLenient = true }
 ): SseEvent? {
     if (payload == "[DONE]") return null
-    val rawObject = json.parseToJsonElement(payload).jsonObject
+    val rawObject = try {
+        json.parseToJsonElement(payload) as? kotlinx.serialization.json.JsonObject
+    } catch (_: Exception) {
+        null
+    } ?: return null
+    if (rawObject.isEmpty()) return null
     fun validateControlTrace(value: kotlinx.serialization.json.JsonObject) {
         val trace = value["trace"] as? kotlinx.serialization.json.JsonObject ?: return
         val fields = trace["payload"] as? kotlinx.serialization.json.JsonObject
@@ -219,12 +228,18 @@ internal fun decodeSsePayload(
     }
     val isEncrypted = rawObject["type"]?.jsonPrimitive?.contentOrNull == "encrypted"
     if (!isEncrypted) {
-        return try {
-            decodeV2AgentEvent(rawObject)?.let { return it }
+        decodeV2AgentEvent(rawObject)?.let { return it }
+        try {
             validateControlTrace(rawObject)
-            decodeCoreProjectionHint(rawObject) ?: json.decodeFromJsonElement<SseEventDto>(rawObject).toDomain(rawObject)
         } catch (e: Exception) {
             throw IllegalStateException("Failed to decode Agent Host SSE event", e)
+        }
+        decodeCoreProjectionHint(rawObject)?.let { return it }
+        return try {
+            json.decodeFromJsonElement<SseEventDto>(rawObject).toDomain(rawObject)
+        } catch (e: Exception) {
+            runCatching { android.util.Log.w("SseClient", "Skipping unknown Agent Host SSE event: ${e.message}") }
+            null
         }
     }
 
@@ -236,12 +251,19 @@ internal fun decodeSsePayload(
     } catch (e: Exception) {
         throw IllegalStateException("Failed to decrypt Web host SSE event", e)
     }
-    return try {
-        decodeV2AgentEvent(eventObject)?.let { return it }
+    if (eventObject.isEmpty()) return null
+    decodeV2AgentEvent(eventObject)?.let { return it }
+    try {
         validateControlTrace(eventObject)
-        decodeCoreProjectionHint(eventObject) ?: json.decodeFromJsonElement<SseEventDto>(eventObject).toDomain(eventObject)
     } catch (e: Exception) {
         throw IllegalStateException("Failed to decode Web host SSE event", e)
+    }
+    decodeCoreProjectionHint(eventObject)?.let { return it }
+    return try {
+        json.decodeFromJsonElement<SseEventDto>(eventObject).toDomain(eventObject)
+    } catch (e: Exception) {
+        runCatching { android.util.Log.w("SseClient", "Skipping unknown Web host SSE event: ${e.message}") }
+        null
     }
 }
 
@@ -297,6 +319,7 @@ private fun decodeV2AgentEvent(envelope: kotlinx.serialization.json.JsonObject):
                 ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
                 ?: emptyList(),
         )
+        "stream_reset" -> SseEvent.V2StreamReset
         "expert_reply" -> SseEvent.V2ExpertReply(
             roomId = envelope["room_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             expertId = envelope["expert_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),

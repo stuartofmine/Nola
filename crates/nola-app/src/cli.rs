@@ -1360,23 +1360,76 @@ fn execute_agent_turn(
     let stdout_lock = Arc::new(Mutex::new(()));
 
     let approval_cb: Option<ApprovalCallback> = if opts.host_request_stdin {
-        let pending_approvals: Arc<Mutex<BTreeMap<String, mpsc::Sender<HostPermissionDecision>>>> =
-            Arc::new(Mutex::new(BTreeMap::new()));
-        let session_grants: Arc<Mutex<BTreeSet<(String, String)>>> =
-            Arc::new(Mutex::new(BTreeSet::new()));
-        let pending_user_inputs: Arc<Mutex<BTreeMap<String, mpsc::Sender<Option<String>>>>> =
-            Arc::new(Mutex::new(BTreeMap::new()));
+        let host_runtime = crate::shared_conversation_runtime();
+        let host_interactions = host_runtime.interactions();
         let stdin_closed = Arc::new(AtomicBool::new(false));
 
         // Spawn background stdin reader routing incoming host decision JSON lines
-        let pa_reader = Arc::clone(&pending_approvals);
-        let pu_reader = Arc::clone(&pending_user_inputs);
+        // directly into the single authoritative `InteractionHub`.
+        let rt_reader = Arc::clone(&host_runtime);
+        let hub_reader = Arc::clone(&host_interactions);
+        let sid_reader = effective_session_id.clone();
         let closed_reader = Arc::clone(&stdin_closed);
         let cancel_reader = Arc::clone(&cancel);
         let store_reader = store.clone();
         let suite_reader = Arc::clone(suite);
         let stdout_lock_reader = Arc::clone(&stdout_lock);
         std::thread::spawn(move || {
+            let resolve_host_approval =
+                |hub: &nola_engine::InteractionHub,
+                 conv_id: &str,
+                 req_id: Option<&str>,
+                 decision: HostPermissionDecision| {
+                    let target_id = req_id.map(ToString::to_string).or_else(|| {
+                        let approvals: Vec<_> = hub
+                            .pending_for_conversation(conv_id)
+                            .into_iter()
+                            .filter(|v| matches!(v, nola_engine::PendingInteractionView::Approval { .. }))
+                            .collect();
+                        if approvals.len() == 1 {
+                            Some(approvals[0].request_id().to_string())
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(id) = target_id {
+                        let scope = if decision.allow_in_session {
+                            "session"
+                        } else {
+                            "once"
+                        };
+                        let _ = hub.resolve_approval(
+                            conv_id,
+                            &id,
+                            nola_engine::ApprovalResolution::from_allow_and_scope(
+                                decision.allow,
+                                scope,
+                            ),
+                        );
+                    }
+                };
+            let resolve_host_question =
+                |hub: &nola_engine::InteractionHub,
+                 conv_id: &str,
+                 req_id: Option<&str>,
+                 answer: Option<String>| {
+                    let target_id = req_id.map(ToString::to_string).or_else(|| {
+                        let questions: Vec<_> = hub
+                            .pending_for_conversation(conv_id)
+                            .into_iter()
+                            .filter(|v| matches!(v, nola_engine::PendingInteractionView::UserQuestion { .. }))
+                            .collect();
+                        if questions.len() == 1 {
+                            Some(questions[0].request_id().to_string())
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(id) = target_id {
+                        let _ = hub.resolve_question(Some(conv_id), &id, answer);
+                    }
+                };
+
             let stdin = io::stdin();
             for line_res in stdin.lock().lines() {
                 let Ok(line) = line_res else {
@@ -1415,42 +1468,20 @@ fn execute_agent_turn(
                                 allow: false,
                                 allow_in_session: false,
                             });
-                        let mut guard = pa_reader.lock().unwrap();
-                        let sender =
-                            req_id
-                                .as_deref()
-                                .and_then(|id| guard.remove(id))
-                                .or_else(|| {
-                                    if guard.len() == 1 {
-                                        guard.keys().next().cloned().and_then(|k| guard.remove(&k))
-                                    } else {
-                                        None
-                                    }
-                                });
-                        if let Some(tx) = sender {
-                            let _ = tx.send(decision);
-                        }
+                        resolve_host_approval(
+                            &hub_reader,
+                            &sid_reader,
+                            req_id.as_deref(),
+                            decision,
+                        );
                     }
                     "user_input_response" | "user_question_response" | "user_answer" => {
                         let answer = parse_user_input_answer(&msg, req_id.as_deref()).flatten();
-                        let mut guard = pu_reader.lock().unwrap();
-                        let sender =
-                            req_id
-                                .as_deref()
-                                .and_then(|id| guard.remove(id))
-                                .or_else(|| {
-                                    if guard.len() == 1 {
-                                        guard.keys().next().cloned().and_then(|k| guard.remove(&k))
-                                    } else {
-                                        None
-                                    }
-                                });
-                        if let Some(tx) = sender {
-                            let _ = tx.send(answer);
-                        }
+                        resolve_host_question(&hub_reader, &sid_reader, req_id.as_deref(), answer);
                     }
                     "cancel" => {
                         cancel_reader.store(true, Ordering::SeqCst);
+                        let _ = rt_reader.request_cancel(&sid_reader);
                     }
                     "goal_control" => {
                         let action = msg
@@ -1462,6 +1493,7 @@ fn execute_agent_turn(
                             .to_ascii_lowercase();
                         if matches!(action.as_str(), "pause" | "cancel") {
                             cancel_reader.store(true, Ordering::SeqCst);
+                            let _ = rt_reader.request_cancel(&sid_reader);
                         }
                         let resp = match handle_host_goal_control_request(
                             &store_reader,
@@ -1490,58 +1522,30 @@ fn execute_agent_turn(
                     _ => {
                         // Accept macOS legacy / untyped control frames (e.g. `decision` / `resolution` or `answer`)
                         if let Some(decision) = parse_permission_decision(&msg) {
-                            let mut guard = pa_reader.lock().unwrap();
-                            let sender =
-                                req_id
-                                    .as_deref()
-                                    .and_then(|id| guard.remove(id))
-                                    .or_else(|| {
-                                        if guard.len() == 1 {
-                                            guard
-                                                .keys()
-                                                .next()
-                                                .cloned()
-                                                .and_then(|k| guard.remove(&k))
-                                        } else {
-                                            None
-                                        }
-                                    });
-                            if let Some(tx) = sender {
-                                let _ = tx.send(decision);
-                            }
+                            resolve_host_approval(
+                                &hub_reader,
+                                &sid_reader,
+                                req_id.as_deref(),
+                                decision,
+                            );
                         } else if let Some(answer) =
                             parse_user_input_answer(&msg, req_id.as_deref())
                         {
-                            let mut guard = pu_reader.lock().unwrap();
-                            let sender =
-                                req_id
-                                    .as_deref()
-                                    .and_then(|id| guard.remove(id))
-                                    .or_else(|| {
-                                        if guard.len() == 1 {
-                                            guard
-                                                .keys()
-                                                .next()
-                                                .cloned()
-                                                .and_then(|k| guard.remove(&k))
-                                        } else {
-                                            None
-                                        }
-                                    });
-                            if let Some(tx) = sender {
-                                let _ = tx.send(answer);
-                            }
+                            resolve_host_question(
+                                &hub_reader,
+                                &sid_reader,
+                                req_id.as_deref(),
+                                answer,
+                            );
                         }
                     }
                 }
             }
             closed_reader.store(true, Ordering::SeqCst);
-            pa_reader.lock().unwrap().clear();
-            pu_reader.lock().unwrap().clear();
+            hub_reader.cancel_conversation(&sid_reader, false);
         });
 
-        let pa_cb = Arc::clone(&pending_approvals);
-        let grants_ap = Arc::clone(&session_grants);
+        let hub_ap = Arc::clone(&host_interactions);
         let store_ap = store.clone();
         let closed_ap = Arc::clone(&stdin_closed);
         let cancel_ap = Arc::clone(&cancel);
@@ -1555,13 +1559,21 @@ fn execute_agent_turn(
             let resource =
                 nola_engine::policy::primary_resource_pattern(&spec.schema.name, args, &ws_ap)
                     .unwrap_or_else(|| spec.schema.name.clone());
-            let grant_key = (spec.schema.name.clone(), resource.clone());
-            if grants_ap.lock().unwrap().contains(&grant_key) {
+            if hub_ap.has_session_grant(&sid_ap, &spec.schema.name, &resource) {
                 return true;
             }
             let req_id = new_id();
-            let (tx, rx) = mpsc::channel::<HostPermissionDecision>();
-            pa_cb.lock().unwrap().insert(req_id.clone(), tx);
+            let mut review_args = args.clone();
+            nola_llm::PrivacyRedactor::redact_json_value(&mut review_args);
+            let rx = hub_ap.register_approval(
+                req_id.clone(),
+                sid_ap.clone(),
+                spec.schema.name.clone(),
+                resource.clone(),
+                reason.to_string(),
+                review_args,
+                now_ms() + 300_000,
+            );
             {
                 let _g = out_lock_ap.lock().unwrap();
                 println!(
@@ -1581,34 +1593,22 @@ fn execute_agent_turn(
                 let _ = io::stdout().flush();
             }
             let deadline = Instant::now() + Duration::from_secs(300);
-            let decision = loop {
+            let allow = loop {
                 if cancel_ap.load(Ordering::SeqCst) || closed_ap.load(Ordering::SeqCst) {
-                    break HostPermissionDecision {
-                        allow: false,
-                        allow_in_session: false,
-                    };
+                    break false;
                 }
                 match rx.recv_timeout(Duration::from_millis(100)) {
-                    Ok(d) => break d,
+                    Ok(allowed) => break allowed,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if Instant::now() >= deadline {
-                            break HostPermissionDecision {
-                                allow: false,
-                                allow_in_session: false,
-                            };
+                            break false;
                         }
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        break HostPermissionDecision {
-                            allow: false,
-                            allow_in_session: false,
-                        };
-                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break false,
                 }
             };
-            pa_cb.lock().unwrap().remove(&req_id);
-            if decision.allow && decision.allow_in_session {
-                grants_ap.lock().unwrap().insert(grant_key);
+            let _ = hub_ap.remove_interaction(&sid_ap, &req_id);
+            if allow && hub_ap.has_session_grant(&sid_ap, &spec.schema.name, &resource) {
                 let _ = nola_engine::policy::persist_session_target_approval(
                     &store_ap,
                     &sid_ap,
@@ -1617,10 +1617,10 @@ fn execute_agent_turn(
                     args,
                 );
             }
-            decision.allow
+            allow
         });
 
-        let pu_cb = Arc::clone(&pending_user_inputs);
+        let hub_ui = Arc::clone(&host_interactions);
         let closed_ui = Arc::clone(&stdin_closed);
         let cancel_ui = Arc::clone(&cancel);
         let out_lock_ui = Arc::clone(&stdout_lock);
@@ -1630,8 +1630,13 @@ fn execute_agent_turn(
                 return None;
             }
             let req_id = new_id();
-            let (tx, rx) = mpsc::channel::<Option<String>>();
-            pu_cb.lock().unwrap().insert(req_id.clone(), tx);
+            let rx = hub_ui.register_question(
+                req_id.clone(),
+                sid_ui.clone(),
+                question.to_string(),
+                options.to_vec(),
+                Some(now_ms() + 300_000),
+            );
             {
                 let _g = out_lock_ui.lock().unwrap();
                 println!(
@@ -1661,7 +1666,7 @@ fn execute_agent_turn(
                     Err(mpsc::RecvTimeoutError::Disconnected) => break None,
                 }
             };
-            pu_cb.lock().unwrap().remove(&req_id);
+            let _ = hub_ui.remove_interaction(&sid_ui, &req_id);
             answer
         });
         planning.set_user_input_callback(Some(user_input_cb));
@@ -3152,7 +3157,8 @@ fn format_tool_display_title(name: &str, args: &Value) -> String {
             .unwrap_or_else(|| "List workspace".to_string()),
         "spawn_agent" | "delegate_expert" => {
             let role = args
-                .get("expert")
+                .get("expert_name")
+                .or_else(|| args.get("expert"))
                 .or_else(|| args.get("role"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("subagent");

@@ -536,6 +536,18 @@ pub struct ToolCallRecord {
     pub finished_at_ms: Option<i64>,
 }
 
+impl ToolCallRecord {
+    /// Canonical compact tool summary shape persisted in `chat_assistant` events.
+    pub fn to_legacy_web_json(&self) -> Value {
+        json!({
+            "callId": self.call_id,
+            "name": self.name,
+            "ok": !self.is_error,
+            "summary": self.summary
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveTurnSnapshot {
     pub run_id: String,
@@ -667,6 +679,8 @@ struct ConversationEntry {
     active_run_id: Option<String>,
     cancel_flag: Option<Arc<AtomicBool>>,
     live_turn: Option<LiveTurnSnapshot>,
+    committed_text_len: usize,
+    committed_reasoning_len: usize,
     control: ConversationControlState,
     last_error: Option<String>,
     updated_at_ms: i64,
@@ -680,6 +694,8 @@ impl ConversationEntry {
             active_run_id: None,
             cancel_flag: None,
             live_turn: None,
+            committed_text_len: 0,
+            committed_reasoning_len: 0,
             control: ConversationControlState::default(),
             last_error: None,
             updated_at_ms: now_ms(),
@@ -734,6 +750,8 @@ impl ConversationRuntime {
         entry.active_run_id = Some(run_id.clone());
         entry.cancel_flag = Some(cancel_flag);
         entry.last_error = None;
+        entry.committed_text_len = 0;
+        entry.committed_reasoning_len = 0;
         entry.live_turn = Some(LiveTurnSnapshot {
             run_id,
             model,
@@ -771,11 +789,14 @@ impl ConversationRuntime {
                 }
             }
             AgentEvent::StreamReset => {
-                // Atomically discard partial streamed text/reasoning from a retried or
-                // fallback-switched attempt so clients NEVER concatenate duplicate output.
+                // Atomically discard only the current uncommitted step's partial
+                // streamed text/reasoning so retries/fallbacks never duplicate output
+                // while preserving already-committed pre-tool text/reasoning.
                 if let Some(ref mut turn) = entry.live_turn {
-                    turn.text.clear();
-                    turn.reasoning.clear();
+                    let keep_text = entry.committed_text_len.min(turn.text.len());
+                    let keep_reasoning = entry.committed_reasoning_len.min(turn.reasoning.len());
+                    turn.text.truncate(keep_text);
+                    turn.reasoning.truncate(keep_reasoning);
                     turn.updated_at_ms = now;
                 }
             }
@@ -813,6 +834,8 @@ impl ConversationRuntime {
                             finished_at_ms: None,
                         });
                     }
+                    entry.committed_text_len = turn.text.len();
+                    entry.committed_reasoning_len = turn.reasoning.len();
                     turn.updated_at_ms = now;
                 }
             }
@@ -847,6 +870,8 @@ impl ConversationRuntime {
                             finished_at_ms: Some(now),
                         });
                     }
+                    entry.committed_text_len = turn.text.len();
+                    entry.committed_reasoning_len = turn.reasoning.len();
                     turn.updated_at_ms = now;
                 }
             }
@@ -879,6 +904,17 @@ impl ConversationRuntime {
             .entry(conversation_id.to_string())
             .or_insert_with(ConversationEntry::new);
         if let Some(ref mut turn) = entry.live_turn {
+            if let Some(sid) = surface
+                .pointer("/identity/surface_id")
+                .and_then(|v| v.as_str())
+            {
+                turn.ui_surfaces.retain(|existing| {
+                    existing
+                        .pointer("/identity/surface_id")
+                        .and_then(|v| v.as_str())
+                        != Some(sid)
+                });
+            }
             turn.ui_surfaces.push(surface);
             turn.updated_at_ms = now_ms();
         }
@@ -1284,5 +1320,61 @@ mod tests {
             .unwrap();
         assert!(cancelled_art.cancelled);
         assert_eq!(rt.snapshot("conv-1").phase, ConversationPhase::Idle);
+    }
+
+    #[test]
+    fn rc10_stream_reset_preserves_pre_tool_committed_text_and_clears_current_step() {
+        let rt = ConversationRuntime::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        rt.begin_turn("conv-sr", "run-1".into(), "gpt-5".into(), cancel);
+        rt.apply_event(
+            "conv-sr",
+            &AgentEvent::TextDelta {
+                delta: "Step 1 intro.".into(),
+            },
+        );
+        rt.apply_event(
+            "conv-sr",
+            &AgentEvent::ReasoningDelta {
+                delta: "Step 1 thought.".into(),
+            },
+        );
+        rt.apply_event(
+            "conv-sr",
+            &AgentEvent::ToolStarted {
+                call_id: "c1".into(),
+                name: "read_file".into(),
+                arguments: json!({"path": "a.rs"}),
+            },
+        );
+        rt.apply_event(
+            "conv-sr",
+            &AgentEvent::ToolFinished {
+                call_id: "c1".into(),
+                name: "read_file".into(),
+                is_error: false,
+                summary: "ok".into(),
+                effects: Vec::new(),
+                full_output_ref: None,
+            },
+        );
+        rt.apply_event(
+            "conv-sr",
+            &AgentEvent::TextDelta {
+                delta: "Uncommitted draft".into(),
+            },
+        );
+        rt.apply_event(
+            "conv-sr",
+            &AgentEvent::ReasoningDelta {
+                delta: "Uncommitted thought".into(),
+            },
+        );
+        rt.apply_event("conv-sr", &AgentEvent::StreamReset);
+
+        let snap = rt.snapshot("conv-sr");
+        let live = snap.live_turn.as_ref().unwrap();
+        assert_eq!(live.text, "Step 1 intro.");
+        assert_eq!(live.reasoning, "Step 1 thought.");
     }
 }

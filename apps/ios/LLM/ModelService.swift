@@ -247,6 +247,19 @@ public final class ModelService: LLMClient {
         self.provider = local
     }
 
+    func useLocalProvider(model: LMModel, parameters: ModelParameters) throws {
+        // If running on Simulator, avoid initializing MLX/local provider which can crash.
+        let isSimulator = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil
+        if isSimulator {
+            Logger.shared.log(.warn, "ModelService", NSLocalizedString("autogen.ModelService.e09bb0e6", comment: "AUTOGEN: Simulator detected — using placeholder local provider instead of MLX"))
+            self.provider = PlaceholderLocalProvider.shared
+            return
+        }
+
+        let local = try LocalProvider(model: model, parameters: parameters)
+        self.provider = local
+    }
+
     public func usePlaceholderProvider() {
         self.provider = PlaceholderLocalProvider.shared
     }

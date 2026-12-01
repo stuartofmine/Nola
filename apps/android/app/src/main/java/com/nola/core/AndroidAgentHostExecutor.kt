@@ -596,7 +596,8 @@ class AndroidAgentHostExecutor(
 
     private fun writableCalendarId(): Long? {
         val projection = arrayOf(CalendarContract.Calendars._ID)
-        val selection = CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL + ">=?"
+        val selection = "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ? AND " +
+            "${CalendarContract.Calendars.DELETED} = 0 AND ${CalendarContract.Calendars.VISIBLE} = 1"
         val args = arrayOf(CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString())
         return context.contentResolver.query(
             CalendarContract.Calendars.CONTENT_URI,

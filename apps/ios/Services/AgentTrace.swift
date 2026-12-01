@@ -669,7 +669,7 @@ nonisolated public enum AgentTraceAdapter {
         case .delegatedPermissionRequest:
             return []
         case .externalSessionStarted,
-             .v2TextDelta, .v2ReasoningDelta, .v2TurnCompleted:
+             .v2StreamReset, .v2TextDelta, .v2ReasoningDelta, .v2TurnCompleted:
             return []
         case .v2SessionStarted(let sessionId):
             return [context.makeEvent(

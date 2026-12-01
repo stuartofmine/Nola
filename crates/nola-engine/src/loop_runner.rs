@@ -546,7 +546,7 @@ pub fn compact_session_now(
     }))
 }
 
-type SourceDeliveryCheck = fn(&Store, &str, &str, bool) -> Result<bool, StoreError>;
+pub type SourceDeliveryCheck = fn(&Store, &str, &str, bool) -> Result<bool, StoreError>;
 
 pub struct AgentEngine {
     check_source: Option<SourceDeliveryCheck>,
@@ -1107,6 +1107,7 @@ impl AgentEngine {
             };
 
             let mut step_streamed_text = false;
+            let mut step_streamed_any = false;
             let mut step_streamed_trailing_newlines = 0usize;
             let resp = match self.caller.call_cancellable(
                 &cfg.route,
@@ -1116,18 +1117,27 @@ impl AgentEngine {
                 &mut |delta| {
                     if stream_reset_flag.swap(false, Ordering::SeqCst) {
                         step_streamed_text = false;
+                        step_streamed_any = false;
                         step_streamed_trailing_newlines = 0;
                         on_event(AgentEvent::StreamReset);
                     }
                     match delta {
-                        ModelStreamDelta::Text(t) => emit_step_text_delta(
-                            t,
-                            prior_step_trailing_newlines,
-                            &mut step_streamed_text,
-                            &mut step_streamed_trailing_newlines,
-                            &mut on_event,
-                        ),
+                        ModelStreamDelta::Text(t) => {
+                            if !t.is_empty() {
+                                step_streamed_any = true;
+                            }
+                            emit_step_text_delta(
+                                t,
+                                prior_step_trailing_newlines,
+                                &mut step_streamed_text,
+                                &mut step_streamed_trailing_newlines,
+                                &mut on_event,
+                            );
+                        }
                         ModelStreamDelta::Reasoning(r) => {
+                            if !r.is_empty() {
+                                step_streamed_any = true;
+                            }
                             on_event(AgentEvent::ReasoningDelta { delta: r })
                         }
                         ModelStreamDelta::ToolCallStart { .. }
@@ -1159,7 +1169,7 @@ impl AgentEngine {
                     if forced.saved_tokens() == 0 {
                         return Err(AgentError::Llm(err));
                     }
-                    if step_streamed_text {
+                    if step_streamed_any {
                         on_event(AgentEvent::StreamReset);
                     }
                     self.emit_and_persist(
@@ -1176,6 +1186,7 @@ impl AgentEngine {
                     request.history = history.clone();
                     restrict(&mut request)?;
                     step_streamed_text = false;
+                    step_streamed_any = false;
                     step_streamed_trailing_newlines = 0;
                     stream_reset_flag.store(false, Ordering::SeqCst);
                     match self.caller.call_cancellable(
@@ -1186,18 +1197,27 @@ impl AgentEngine {
                         &mut |delta| {
                             if stream_reset_flag.swap(false, Ordering::SeqCst) {
                                 step_streamed_text = false;
+                                step_streamed_any = false;
                                 step_streamed_trailing_newlines = 0;
                                 on_event(AgentEvent::StreamReset);
                             }
                             match delta {
-                                ModelStreamDelta::Text(t) => emit_step_text_delta(
-                                    t,
-                                    prior_step_trailing_newlines,
-                                    &mut step_streamed_text,
-                                    &mut step_streamed_trailing_newlines,
-                                    &mut on_event,
-                                ),
+                                ModelStreamDelta::Text(t) => {
+                                    if !t.is_empty() {
+                                        step_streamed_any = true;
+                                    }
+                                    emit_step_text_delta(
+                                        t,
+                                        prior_step_trailing_newlines,
+                                        &mut step_streamed_text,
+                                        &mut step_streamed_trailing_newlines,
+                                        &mut on_event,
+                                    );
+                                }
                                 ModelStreamDelta::Reasoning(r) => {
+                                    if !r.is_empty() {
+                                        step_streamed_any = true;
+                                    }
                                     on_event(AgentEvent::ReasoningDelta { delta: r })
                                 }
                                 ModelStreamDelta::ToolCallStart { .. }

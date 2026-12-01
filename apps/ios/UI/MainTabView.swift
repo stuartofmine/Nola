@@ -169,61 +169,9 @@ struct MainTabView: View {
     }
 
     private func compactNavigation(for tab: NolaTab) -> some View {
-        IOSKeyboardAwareBottomBar { bottomNavigation(selectedTab: tab) }
-    }
-
-    private func bottomNavigation(selectedTab: NolaTab) -> some View {
-        HStack(spacing: 4) {
-            ForEach([NolaTab.chat, .activity, .information, .settings], id: \.self) { tab in
-                let isSelected = selectedTab == tab
-                Button {
-                    withAnimation(reduceMotion ? nil : DesignTokens.disclosureAnimation) {
-                        selectedTabBinding.wrappedValue = tab
-                    }
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(tab.icon).renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 20, height: 20)
-                        Text(tab.title)
-                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .foregroundStyle(isSelected ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .padding(.vertical, 3)
-                    .background {
-                        if isSelected {
-                            let pillFill = colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
-                            let pill = Capsule(style: .continuous)
-                                .fill(pillFill)
-                            if reduceMotion {
-                                pill
-                            } else {
-                                pill.matchedGeometryEffect(id: "main.tab.activePill", in: tabPillNamespace)
-                            }
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel(Text(tab.title))
-                .accessibilityIdentifier("main.tab.\(tab.rawValue)")
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
+        IOSKeyboardAwareBottomBar {
+            MainTabBottomBar(selectedTab: tab, selectedTabBinding: selectedTabBinding)
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: selectedTab)
-        .buttonStyle(.plain)
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 5)
-        .background(.ultraThinMaterial, ignoresSafeAreaEdges: .bottom)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
-                .frame(height: 0.5)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isTabBar)
     }
 
     private var selectedTabBinding: Binding<NolaTab> {
@@ -384,5 +332,67 @@ private struct IOSKeyboardAwareBottomBar<Content: View>: View {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 keyboardPresented = false
             }
+    }
+}
+
+private struct MainTabBottomBar: View {
+    let selectedTab: NolaTab
+    let selectedTabBinding: Binding<NolaTab>
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var tabPillNamespace
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach([NolaTab.chat, .activity, .information, .settings], id: \.self) { tab in
+                let isSelected = selectedTab == tab
+                Button {
+                    withAnimation(reduceMotion ? nil : DesignTokens.disclosureAnimation) {
+                        selectedTabBinding.wrappedValue = tab
+                    }
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(tab.icon).renderingMode(.template).resizable().scaledToFit()
+                            .frame(width: 20, height: 20)
+                        Text(tab.title)
+                            .font(.caption2.weight(isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(isSelected ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .padding(.vertical, 3)
+                    .background {
+                        if isSelected {
+                            let pillFill = colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
+                            let pill = Capsule(style: .continuous)
+                                .fill(pillFill)
+                            if reduceMotion {
+                                pill
+                            } else {
+                                pill.matchedGeometryEffect(id: "main.tab.activePill", in: tabPillNamespace)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text(tab.title))
+                .accessibilityIdentifier("main.tab.\(tab.rawValue)")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: selectedTab)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 5)
+        .background(.ultraThinMaterial, ignoresSafeAreaEdges: .bottom)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                .frame(height: 0.5)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isTabBar)
     }
 }

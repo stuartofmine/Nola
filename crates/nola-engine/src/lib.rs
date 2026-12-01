@@ -33,8 +33,8 @@ pub use loop_guard::{
 pub use loop_runner::{
     compact_session_now, load_session_usage, validate_json_output, workspace_memory_namespace,
     AgentEngine, AgentError, AgentEvent, AgentRunConfig, AgentRunResult, HttpModelCaller,
-    LlmClientModelCaller, ModelCaller, ModifiedFileRecord, VerificationCheckRecord,
-    VerificationSummary,
+    LlmClientModelCaller, ModelCaller, ModifiedFileRecord, SourceDeliveryCheck,
+    VerificationCheckRecord, VerificationSummary,
 };
 pub use middleware::{ApprovalCallback, MiddlewareOutcome, ToolExecutionMiddleware};
 pub use planning::{

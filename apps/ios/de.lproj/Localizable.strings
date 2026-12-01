@@ -3494,3 +3494,8 @@
 "chat.access.unavailable" = "Die Zugriffsrechte konnten nicht geöffnet werden.";
 "chat.access.search_error" = "Die Suchdienste sind derzeit nicht erreichbar.";
 "chat.access.short" = "Zugriff";
+"chat.message.quote" = "Zitieren";
+"settings.language" = "Sprache";
+"model.local.search_hint" = "MLX-Modelle suchen oder owner/repo einfügen";
+"model.local.search_empty" = "Keine passenden MLX-Modelle gefunden.";
+"model.local.device_memory" = "Gerätespeicher: %.1f GB";

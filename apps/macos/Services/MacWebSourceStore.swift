@@ -102,6 +102,88 @@ nonisolated struct MacWebSource: Identifiable, Codable, Hashable, Sendable {
 }
 
 @MainActor
+private final class MacWebSourceRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    nonisolated func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let url = request.url, MacWebSourceStore.isAllowedFetchURL(url) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
+extension MacWebSourceStore {
+    nonisolated static func isAllowedFetchURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let rawHost = url.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawHost.isEmpty else {
+            return false
+        }
+        let host = rawHost.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") {
+            return false
+        }
+        if isPrivateOrLoopbackIP(host) {
+            return false
+        }
+        return true
+    }
+
+    nonisolated private static func isPrivateOrLoopbackIPv4(_ bytes: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
+        switch bytes.0 {
+        case 0, 10, 127:
+            return true
+        case 169:
+            return bytes.1 == 254
+        case 172:
+            return (16...31).contains(bytes.1)
+        case 192:
+            return bytes.1 == 168
+        case 100:
+            return (64...127).contains(bytes.1)
+        default:
+            return false
+        }
+    }
+
+    nonisolated private static func isPrivateOrLoopbackIP(_ rawHost: String) -> Bool {
+        let host = rawHost.split(separator: "%", maxSplits: 1).first.map(String.init) ?? rawHost
+        var ipv4 = in_addr()
+        if inet_pton(AF_INET, host, &ipv4) == 1 {
+            let addr = UInt32(bigEndian: ipv4.s_addr)
+            let b0 = UInt8((addr >> 24) & 0xff)
+            let b1 = UInt8((addr >> 16) & 0xff)
+            let b2 = UInt8((addr >> 8) & 0xff)
+            let b3 = UInt8(addr & 0xff)
+            return isPrivateOrLoopbackIPv4((b0, b1, b2, b3))
+        }
+        var ipv6 = in6_addr()
+        if inet_pton(AF_INET6, host, &ipv6) == 1 {
+            let bytes = withUnsafeBytes(of: &ipv6) { Array($0) }
+            guard bytes.count == 16 else { return true }
+            let isUnspecified = bytes.allSatisfy { $0 == 0 }
+            let isLoopback = bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
+            let isUniqueLocal = (bytes[0] & 0xfe) == 0xfc
+            let isLinkLocal = bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80
+            if isUnspecified || isLoopback || isUniqueLocal || isLinkLocal {
+                return true
+            }
+            let isIPv4Mapped = bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xff && bytes[11] == 0xff
+            if isIPv4Mapped {
+                return isPrivateOrLoopbackIPv4((bytes[12], bytes[13], bytes[14], bytes[15]))
+            }
+        }
+        return false
+    }
+}
+
 @Observable
 final class MacWebSourceStore {
     static let shared = MacWebSourceStore()
@@ -398,24 +480,35 @@ final class MacWebSourceStore {
 
     private func fetch(_ source: MacWebSource) async throws -> FetchedContent {
         guard let url = URL(string: source.url),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
+              Self.isAllowedFetchURL(url) else {
             throw URLError(.badURL)
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
         request.setValue("NolaMac/1.0", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await urlSession.data(for: request)
+        let redirectDelegate = MacWebSourceRedirectDelegate()
+        let (bytes, response) = try await urlSession.bytes(for: request, delegate: redirectDelegate)
         guard let http = response as? HTTPURLResponse,
               (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
-        guard data.count <= maximumResponseBytes else {
-            throw NSError(
-                domain: "MacWebSourceStore",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: String(localized: "The source response exceeds the 2 MB limit.")]
-            )
+        let sizeLimitError = NSError(
+            domain: "MacWebSourceStore",
+            code: 2,
+            userInfo: [NSLocalizedDescriptionKey: String(localized: "The source response exceeds the 2 MB limit.")]
+        )
+        if http.expectedContentLength > Int64(maximumResponseBytes) {
+            throw sizeLimitError
+        }
+        var data = Data()
+        if http.expectedContentLength > 0 {
+            data.reserveCapacity(min(Int(http.expectedContentLength), maximumResponseBytes))
+        }
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > maximumResponseBytes {
+                throw sizeLimitError
+            }
         }
         let resolvedFormat = resolveFormat(source.format, response: http, data: data)
         let parsed = try parse(data: data, format: resolvedFormat)

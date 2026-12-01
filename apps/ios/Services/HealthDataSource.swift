@@ -717,13 +717,12 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
                 }()
                 let intervals = samples
                     .filter { asleepValues.contains($0.value) }
-                    .map {
-                        DateInterval(
-                            start: max($0.startDate, range.start),
-                            end: min($0.endDate, range.end)
-                        )
+                    .compactMap { sample -> DateInterval? in
+                        let clampedStart = max(sample.startDate, range.start)
+                        let clampedEnd = min(sample.endDate, range.end)
+                        guard clampedEnd > clampedStart else { return nil }
+                        return DateInterval(start: clampedStart, end: clampedEnd)
                     }
-                    .filter { $0.duration > 0 }
                     .sorted { $0.start < $1.start }
 
                 var total: TimeInterval = 0

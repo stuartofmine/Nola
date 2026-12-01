@@ -116,6 +116,7 @@ struct ChatBubble: View {
     var hostPinnedSHA256: String? = nil
     var onEditAndResend: ((AppleMessageEditSubmission) async throws -> Void)? = nil
     var onRetry: (() -> Void)? = nil
+    var onQuote: ((String) -> Void)? = nil
     @State private var messageEditorSource: IOSMessageEditorSource?
     @State private var showManualCopy = false
     @State private var showCopiedHint: Bool = false
@@ -267,40 +268,73 @@ struct ChatBubble: View {
 
     private func sourceReferenceCards(_ references: [ChatSourceReference]) -> some View {
         let unique = ChatSourceReference.bibliography(references)
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.caption2.weight(.medium))
                 Text(NSLocalizedString("chat.sources.title", value: "Sources", comment: "Bibliography"))
                 Text(unique.count, format: .number)
-            }.font(.caption).foregroundStyle(DesignTokens.secondaryContentColor)
-            ForEach(Array(unique.prefix(showsAllSources ? unique.count : 3).enumerated()), id: \.element.id) { index, reference in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Button {
-                        if let fileURL = reference.fileURL { openAttachmentPreview(fileURL) }
-                        else if let webURL = reference.webURL { UIApplication.shared.open(webURL, options: [:]) }
-                    } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(verbatim: "[\(index + 1)]").monospacedDigit()
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(reference.displayTitle).lineLimit(2)
-                                if let location = reference.location?.displayText, !location.isEmpty { Text(location) }
+                    .monospacedDigit()
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(DesignTokens.secondaryContentColor)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Array(unique.prefix(showsAllSources ? unique.count : 6).enumerated()), id: \.element.id) { index, reference in
+                        HStack(spacing: 4) {
+                            Button {
+                                if let fileURL = reference.fileURL { openAttachmentPreview(fileURL) }
+                                else if let webURL = reference.webURL { UIApplication.shared.open(webURL, options: [:]) }
+                                else { sourceDetails = reference }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(verbatim: "\(index + 1)")
+                                        .font(.caption2.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                                    Text(reference.displayTitle)
+                                        .font(.caption)
+                                        .foregroundStyle(DesignTokens.contentColor)
+                                        .lineLimit(1)
+                                }
                             }
-                        }.font(.caption).foregroundStyle(DesignTokens.secondaryContentColor)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(!reference.canOpen)
-                    Button { sourceDetails = reference } label: {
-                        Image(systemName: "info.circle").frame(width: 44, height: 44)
-                    }.buttonStyle(.plain).foregroundStyle(DesignTokens.secondaryContentColor)
-                        .accessibilityLabel(Text("chat.request.diagnostic_details"))
+                            .buttonStyle(.plain)
+                            Button { sourceDetails = reference } label: {
+                                Image(systemName: "info.circle")
+                                    .font(.caption2)
+                                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text("chat.request.diagnostic_details"))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), lineWidth: 0.5)
+                        )
+                    }
+                    if unique.count > 6 {
+                        Button { showsAllSources.toggle() } label: {
+                            (showsAllSources ? Text("chat.sources.fewer") : Text("chat.sources.all"))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Capsule(style: .continuous).fill(colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("chat.sources.toggle")
+                    }
                 }
             }
-            if unique.count > 3 {
-                Button { showsAllSources.toggle() } label: {
-                    (showsAllSources ? Text("chat.sources.fewer") : Text("chat.sources.all"))
-                        .font(.caption).foregroundStyle(DesignTokens.secondaryContentColor).frame(minHeight: 44)
-                }.buttonStyle(.plain).accessibilityIdentifier("chat.sources.toggle")
-            }
         }
-        .padding(.leading, 2)
+        .padding(.top, 2)
         .onChange(of: message.id) { _, _ in showsAllSources = false; sourceDetails = nil }
         .sheet(item: $sourceDetails) { reference in
             NavigationStack {
@@ -346,6 +380,13 @@ struct ChatBubble: View {
                         .contentShape(.contextMenuPreview, bubbleShape)
                         .contextMenu {
                             copyButton
+                            if readOnlyHistoryOwner == nil, let onQuote, !copyableText.isEmpty {
+                                Button {
+                                    onQuote(copyableText)
+                                } label: {
+                                    Label(String(localized: "chat.message.quote"), systemImage: "quote.bubble")
+                                }
+                            }
                             if readOnlyHistoryOwner == nil && sourceAllowsEditing && !ownerIsRunning {
                                 Button {
                                     let revision = conversationID.flatMap { try? container.applicationRuntime.loadConversation(id: $0.uuidString)?.revision }
@@ -406,15 +447,6 @@ struct ChatBubble: View {
                         }
                     }
                 }
-                HStack(spacing: 2) {
-                    copyButton.labelStyle(.iconOnly)
-                    editMessageButton.labelStyle(.iconOnly)
-                }
-                .font(.caption)
-                .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.72))
-                .buttonStyle(.borderless)
-                .controlSize(.small)
-                .padding(.top, -2)
                 if sourceAllowsEditing && readOnlyHistoryOwner == nil && ownerIsRunning {
                     Text("chat.message.editWait").font(.caption2).foregroundStyle(.secondary)
                 }
@@ -1031,6 +1063,22 @@ struct ChatBubble: View {
             copyButton
                 .labelStyle(.iconOnly)
                 .disabled(isStreaming)
+            if readOnlyHistoryOwner == nil, let onQuote, !copyableText.isEmpty {
+                Button {
+                    NolaHaptics.selection()
+                    onQuote(copyableText)
+                } label: {
+                    Image(systemName: "quote.bubble")
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.82))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isStreaming)
+                .accessibilityLabel(String(localized: "chat.message.quote"))
+                .accessibilityIdentifier("chat.message.quote.\(message.id.uuidString.lowercased())")
+            }
             if !copyableText.isEmpty {
                 ShareLink(item: copyableText) {
                     Image(systemName: "square.and.arrow.up")
@@ -5161,14 +5209,14 @@ private struct ChatThinkingProcessView: View {
         }
         .disclosureGroupStyle(NolaRowDisclosureStyle())
         .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        .padding(.vertical, isExpanded ? 8 : 2)
         .background(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .fill(isExpanded ? DesignTokens.rowFillColor : .clear)
+            RoundedRectangle(cornerRadius: isExpanded ? 14 : 999, style: .continuous)
+                .fill(isExpanded ? DesignTokens.rowFillColor : DesignTokens.rowFillColor.opacity(0.55))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .stroke(isExpanded ? DesignTokens.borderColor : .clear, lineWidth: 1)
+            RoundedRectangle(cornerRadius: isExpanded ? 14 : 999, style: .continuous)
+                .strokeBorder(DesignTokens.borderColor.opacity(isExpanded ? 0.8 : 0.45), lineWidth: 0.5)
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.assistant.thinking")

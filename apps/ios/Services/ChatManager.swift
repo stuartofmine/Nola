@@ -19,6 +19,7 @@ import Combine
 import os
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Owns submission preparation and process-local Run jobs for the application,
 /// independently of any ChatView instance or current selection.
@@ -618,6 +619,25 @@ public final class ChatManager: ObservableObject {
         remoteUIWakeTask = nil
         remoteLifecycleSubscriptions.removeAll()
         remoteRecoveryGeneration &+= 1
+    }
+
+    private func retireForConversationDeletion() {
+        activeGenerationId &+= 1
+        bridgeScopedResourceContinuation?.resume(returning: nil)
+        bridgeScopedResourceContinuation = nil
+        cancelHostPermissionInteraction()
+        pendingV2UserQuestion = nil
+        localAgentPermissionRequest = nil
+        localAgentScopedResourceRequest = nil
+        localAgentPermissionQueue.removeAll()
+        localAgentPermissionDecisions.removeAll()
+        retrievalInProgress = false
+        if let coordinator = deviceAgentCoordinator {
+            deviceAgentCoordinator = nil
+            Task { await coordinator.cancel(reason: "conversation_deleted") }
+        }
+        processingState = .idle
+        retireObserversAndTasks()
     }
 
     private func pauseLocalGoalForLifecycle() async {
@@ -2075,6 +2095,7 @@ public final class ChatManager: ObservableObject {
                     generation: cancelledGeneration)
             }
             cancelHostPermissionInteraction()
+            pendingV2UserQuestion = nil
             bridgeScopedResourceContinuation?.resume(returning: nil)
             bridgeScopedResourceContinuation = nil
             localAgentPermissionRequest = nil
@@ -2086,10 +2107,17 @@ public final class ChatManager: ObservableObject {
             // Detaching observation is not a committed Run terminal state.
             processingState = .streaming(progress: 0)
         }
+        let deviceCoordinator = deviceAgentCoordinator
+        if !usesWebHost && deviceCoordinator == nil {
+            retireObservation()
+            processingState = .idle
+            retireSubmission?()
+            cancellationInFlight = false
+            return
+        }
         if usesWebHost { retireObservation() }
         let trimmed = currentResponse.trimmingCharacters(in: .whitespacesAndNewlines)
-        let deviceCoordinator = deviceAgentCoordinator
-        if usesWebHost || deviceCoordinator == nil { retireSubmission?() }
+        if usesWebHost { retireSubmission?() }
         Task {
             defer { cancellationInFlight = false }
             if !usesWebHost, let deviceCoordinator {
@@ -2396,6 +2424,7 @@ public final class ChatManager: ObservableObject {
         guard let provider else {
             throw IOSApplicationRuntimeError.rejected("No paired Web Agent Host provider available")
         }
+        let requestGeneration = activeGenerationId
         if pendingV2UserQuestion?.requestID == requestID {
             pendingV2UserQuestion = nil
         }
@@ -2406,7 +2435,8 @@ public final class ChatManager: ObservableObject {
                 answer: answer
             )
         } catch {
-            if let existingPrompt, existingPrompt.requestID == requestID {
+            if activeGenerationId == requestGeneration,
+               let existingPrompt, existingPrompt.requestID == requestID {
                 pendingV2UserQuestion = existingPrompt
             }
             throw error
@@ -2871,6 +2901,11 @@ public final class ChatManager: ObservableObject {
             let recoveryOwner = committedAssistantOwner
             defer {
                 if deviceAgentCoordinator === coordinator { deviceAgentCoordinator = nil }
+                if currentConversationId == conversationID,
+                   activeGenerationId == recoveryFence.generation,
+                   processingState.blocksInput {
+                    processingState = .idle
+                }
             }
             let stream = await coordinator.recoverExactRun(
                 sessionId: coreSession,
@@ -2926,6 +2961,12 @@ public final class ChatManager: ObservableObject {
         remoteRecoveryGeneration &+= 1
         let recoveryGeneration = remoteRecoveryGeneration
         remoteObservationUnresolved = true
+        var startedObservation = false
+        defer {
+            if !startedObservation, recoveryGeneration == remoteRecoveryGeneration {
+                remoteObservationUnresolved = false
+            }
+        }
         // A foreground/reconnect boundary can resume an ACK read that failed
         // after the configuration commit; unchanged observer ticks cannot.
         permissionHydration[conversationID, default: .init()].invalidate(forgetSuccess: true)
@@ -2993,7 +3034,8 @@ public final class ChatManager: ObservableObject {
         if recoveryGeneration == remoteRecoveryGeneration,
            fence.accepts(conversationID: currentConversationId, generation: activeGenerationId,
                          coordinatorIsAvailable: deviceAgentCoordinator == nil), remoteObservationForeground {
-            return startRemoteRunObservation(provider: provider, store: store, conversationID: conversationID)
+            startedObservation = startRemoteRunObservation(provider: provider, store: store, conversationID: conversationID)
+            return startedObservation
         }
         return false
     }
@@ -4112,6 +4154,12 @@ public final class ChatManager: ObservableObject {
         }
         let useAutomaticDeviceAgent = !model.isWebBackend
         hostToolEvents = []
+        var enteredStreamingPhase = false
+        defer {
+            if !enteredStreamingPhase, activeGenerationId == myGeneration, processingState.blocksInput {
+                processingState = .idle
+            }
+        }
         
         if model.isLocal {
             processingState = .loadingLocalModel
@@ -4130,6 +4178,7 @@ public final class ChatManager: ObservableObject {
         var generationConversationId = currentConversationId
         var canonicalRemoteTurnStore: (any ConversationRemoteTurnStore)?
         var remoteSubmissionRetired = false
+        var remoteSourceAdmitted = false
         let journalProvider = (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider
         var journalConsumer: IOSAssistantJournalConsumer?
         if let store = container.conversationStore {
@@ -4232,6 +4281,7 @@ public final class ChatManager: ObservableObject {
         }
         latestResponseMeta = [:]
 
+        enteredStreamingPhase = true
         do {
             var promptToSend = message
             var preparedCorePayload: CorePreparedOutboundPayload?
@@ -4655,6 +4705,7 @@ public final class ChatManager: ObservableObject {
                             let accepted = try remoteStore.acceptRemoteSubmissionReceipt(receipt)
                             sourceAdmitted = accepted.phase == "admitted"
                             if sourceAdmitted {
+                                remoteSourceAdmitted = true
                                 submissionCommitted?()
                                 if let owner = generationConversationId {
                                     Task { @MainActor [weak self] in
@@ -4850,6 +4901,12 @@ public final class ChatManager: ObservableObject {
                             self.retrievalInProgress = false
                             self.processingState = .streaming(progress: 0.05)
                             applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
+                        case .v2StreamReset:
+                            accumulated = ""
+                            currentResponse = ""
+                            thinking = ""
+                            self.thinkingFinished = false
+                            webAgentThinkingOpen = false
                         case .v2TextDelta(let delta):
                             if webAgentThinkingOpen {
                                 webAgentThinkingOpen = false
@@ -4991,6 +5048,7 @@ public final class ChatManager: ObservableObject {
                           original?.phase == "admitted" else {
                         throw IOSApplicationRuntimeError.rejected("The Host has not confirmed admission of the original submission")
                     }
+                    remoteSourceAdmitted = true
                     submissionCommitted?()
                 }
             } else {
@@ -5102,6 +5160,9 @@ public final class ChatManager: ObservableObject {
                    let conversationID = generationConversationId?.uuidString {
                     if let refreshed = try? await refreshRemoteSubmission(provider: provider, store: remoteStore,
                         conversationID: conversationID, cancel: false) {
+                        if refreshed.phase == "admitted" {
+                            remoteSourceAdmitted = true
+                        }
                         remoteSubmissionRetired = refreshed.phase == "cancelled" || refreshed.phase == "rejected"
                     }
                 }
@@ -5129,8 +5190,13 @@ public final class ChatManager: ObservableObject {
                 remoteSubmissionPending = false
                 processingState = .completed
             } else if (effectiveLLMClient as? ModelService)?.currentProvider() is WebAgentProvider {
-                remoteObservationUnresolved = true
-                self.processingState = .streaming(progress: 0)
+                if remoteSourceAdmitted {
+                    remoteObservationUnresolved = true
+                    self.processingState = .streaming(progress: 0)
+                } else {
+                    remoteObservationUnresolved = false
+                    self.processingState = .error(error.localizedDescription)
+                }
             } else { self.processingState = .completed }
 
             // Enhanced error logging with type information
@@ -6256,6 +6322,26 @@ public final class ChatManager: ObservableObject {
         }
     }
 
+    public func cancelAllActiveTurns() {
+        if let currentId = currentConversationId {
+            submissionUseCase.cancel(conversationID: currentId)
+        }
+        cancelCurrentGeneration()
+        let activeIDs = Array(conversationExecutions.keys)
+        for conversationID in activeIDs {
+            submissionUseCase.cancel(conversationID: conversationID)
+            editedResendJobs.removeValue(forKey: conversationID)?.cancel()
+            if let execution = conversationExecutions.removeValue(forKey: conversationID) {
+                execution.cancelCurrentGeneration()
+                execution.retireForConversationDeletion()
+            }
+        }
+        for (_, task) in editedResendJobs {
+            task.cancel()
+        }
+        editedResendJobs.removeAll()
+    }
+
     /// Clear a conversation and keep a backup for possible undo within a short window.
     /// If conversationId is nil, will clear currentConversationId if any.
     public func clearConversation(_ conversationId: UUID? = nil) async throws {
@@ -6290,7 +6376,7 @@ public final class ChatManager: ObservableObject {
             submissionUseCase.cancel(conversationID: convId)
             editedResendJobs.removeValue(forKey: convId)?.cancel()
             if let execution = conversationExecutions.removeValue(forKey: convId) {
-                execution.retireObserversAndTasks()
+                execution.retireForConversationDeletion()
             }
             Task.detached { [weak self] in
                 await self?.deleteRemoteConversationIfNeeded(conversationId: convId)
@@ -6489,23 +6575,22 @@ public final class ChatManager: ObservableObject {
             )
         }
 
-        // Determine model-specific parameters and apply them when switching to a local provider
-        let modelIDForParameters = lastSelected?.id ?? "default"
-        let params = ModelParametersStore.shared.loadParameters(for: modelIDForParameters, isLocal: lastSelected?.isLocal ?? true)
+        // Determine model-specific parameters (preferring per-conversation overrides) and apply them when switching to a local provider
+        let params: ModelParameters
+        if let selected = lastSelected {
+            params = (try? generationParameters(for: selected, conversationID: currentConversationId))
+                ?? ModelParametersStore.shared.loadParameters(for: selected.id, isLocal: selected.isLocal)
+        } else {
+            params = ModelParametersStore.shared.loadParameters(for: "default", isLocal: true)
+        }
         guard ModelParameterLimits.outputTokens.contains(params.maxOutputTokens) else {
             throw NolaError.llm(.invalidInput(reason: "Invalid model output token limit"))
         }
-        let maxTokensToUse = params.maxOutputTokens
-        let tempToUse = Float(params.temperature)
-        let topPToUse = Float(params.topP)
-        let topKToUse = params.topK
         // Apply showThinking setting to ChatManager
         self.showThinking = params.showThinking
 
         if isConversationExecution {
-            executionClient = ModelService(provider: LocalProvider(model: desiredLMModel,
-                maxTokens: maxTokensToUse, temperature: tempToUse, topP: topPToUse,
-                topK: topKToUse, enableThinking: params.showThinking))
+            executionClient = ModelService(provider: try LocalProvider(model: desiredLMModel, parameters: params))
             return
         }
 
@@ -6515,13 +6600,13 @@ public final class ChatManager: ObservableObject {
                 // Apply the explicit local selection together with the mode change.
                 container.useLocalModel = true
                 container.reconfigureIfPossible(selectedModel: getCurrentModel())
-            } else {
-                // Already in local mode - directly apply the desired model to ensure the provider uses the selected model and params
-                modelService.useLocalProvider(model: desiredLMModel, maxTokens: maxTokensToUse, temperature: tempToUse, topP: topPToUse, topK: topKToUse, enableThinking: params.showThinking)
             }
+            // Directly apply the desired model and full per-conversation parameters.
+            let activeService = (container.llmClient as? ModelService) ?? modelService
+            try activeService.useLocalProvider(model: desiredLMModel, parameters: params)
         } else {
             // Replace client with a ModelService backed by a LocalProvider using desired model and params
-            container.llmClient = ModelService(provider: LocalProvider(model: desiredLMModel, maxTokens: maxTokensToUse, temperature: tempToUse, topP: topPToUse, topK: topKToUse, enableThinking: params.showThinking))
+            container.llmClient = ModelService(provider: try LocalProvider(model: desiredLMModel, parameters: params))
         }
 
         logger.log(
@@ -6595,15 +6680,31 @@ extension ChatManager {
             return owner
         }
         guard execution.canBeginNewMessage, editedResendJobs[owner] == nil else { throw DeviceAgentCoordinatorError.alreadyRunning }
+        let preserved = preservedAttachmentsForEditedMessage(
+            conversationID: input.conversation_id,
+            messageID: input.message_id,
+            runtime: runtime
+        )
         let encoded = try JSONDecoder().decode(AgentCoreJSONValue.self, from: JSONEncoder().encode(input))
         let result = try runtime.executeAgentCommand(.object(["type": .string("prepare_in_place_resend"), "input": encoded]))
         let prepared = try JSONDecoder().decode(ApplePreparedInPlaceResend.self, from: JSONEncoder().encode(result))
         guard prepared.input == input else { throw IOSApplicationRuntimeError.invalidResponse }
         if prepared.deferred_rewind != true { NotificationCenter.default.post(name: .nolaConversationRewound, object: owner) }
+        let rewindUserInfo: [AnyHashable: Any] = [
+            "userMessageID": UUID(uuidString: prepared.user_message_id)
+                ?? IOSCanonicalMessageIdentity.stableUUID(for: prepared.user_message_id),
+            "assistantMessageID": UUID(uuidString: prepared.run_id + ":assistant")
+                ?? IOSCanonicalMessageIdentity.stableUUID(for: prepared.run_id + ":assistant")
+        ]
         let admission = AsyncThrowingStream<UUID, Error>.makeStream()
         execution.beginSubmissionAttempt()
         execution.prepareAgentTrace(conversationId: owner, canonicalAssistantMessageID: prepared.run_id + ":assistant")
-        execution.submissionCommitted = { admission.continuation.yield(owner); admission.continuation.finish() }
+        var admittedViaCallback = false
+        execution.submissionCommitted = {
+            admittedViaCallback = true
+            admission.continuation.yield(owner)
+            admission.continuation.finish()
+        }
         editedResendJobs[owner] = Task { @MainActor [self, execution] in
             defer {
                 execution.submissionCommitted = nil; execution.roomCanonicalIdentity = nil
@@ -6611,19 +6712,93 @@ extension ChatManager {
             }
             execution.roomCanonicalIdentity = .init(queuedSubmissionID: prepared.run_id, userMessageID: prepared.user_message_id)
             do {
-                _ = try await execution.processMessage(input.edited_text, selectedExperts: input.selected_experts ?? prepared.experts.map {
-                    .init(agentID: $0.agent_id, agentRevision: $0.agent_revision, participantID: $0.participant_id, contextConversationID: $0.context_conversation_id)
-                }, expertMentions: input.expert_mentions)
-                admission.continuation.finish(throwing: DeviceAgentCoordinatorError.missingTransition)
+                _ = try await execution.processMessage(
+                    input.edited_text,
+                    userMessageMeta: preserved.metadata,
+                    attachments: preserved.attachments,
+                    selectedExperts: input.selected_experts ?? prepared.experts.map {
+                        .init(agentID: $0.agent_id, agentRevision: $0.agent_revision, participantID: $0.participant_id, contextConversationID: $0.context_conversation_id)
+                    },
+                    expertMentions: input.expert_mentions
+                )
+                if !admittedViaCallback {
+                    admission.continuation.yield(owner)
+                    admission.continuation.finish()
+                }
             } catch { execution.recordSubmissionFailure(error); admission.continuation.finish(throwing: error) }
         }
         for try await admitted in admission.stream {
-            if prepared.deferred_rewind == true {
-                NotificationCenter.default.post(name: .nolaConversationRewound, object: admitted)
-            }
+            NotificationCenter.default.post(
+                name: .nolaConversationRewound,
+                object: admitted,
+                userInfo: rewindUserInfo
+            )
             return admitted
         }
         throw DeviceAgentCoordinatorError.missingTransition
+    }
+
+    private func preservedAttachmentsForEditedMessage(
+        conversationID: String,
+        messageID: String,
+        runtime: IOSApplicationRuntime
+    ) -> (attachments: [ModelInput.Attachment], metadata: [String: String]?) {
+        guard let conversation = try? runtime.loadConversation(id: conversationID),
+              let original = conversation.messages.first(where: { $0.id == messageID }) else {
+            return ([], nil)
+        }
+
+        var preservedMeta: [String: String] = [:]
+        var attachments: [ModelInput.Attachment] = []
+        var seenURIs = Set<String>()
+
+        func loadAttachment(name: String, uriString: String, explicitMimeType: String?) -> ModelInput.Attachment? {
+            guard !seenURIs.contains(uriString),
+                  let url = URL(string: uriString),
+                  url.isFileURL,
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  let data = try? Data(contentsOf: url) else {
+                return nil
+            }
+            seenURIs.insert(uriString)
+            let mimeType = explicitMimeType
+                ?? UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+                ?? "application/octet-stream"
+            return ModelInput.Attachment(
+                name: name,
+                mimeType: mimeType,
+                base64Data: data.base64EncodedString()
+            )
+        }
+
+        if let textPart = original.parts.first(where: { $0.kind == "text" }) ?? original.parts.first,
+           let contentJSON = textPart.contentJSON,
+           let meta = try? JSONDecoder().decode([String: String].self, from: Data(contentJSON.utf8)) {
+            if let encoded = meta[ChatAttachmentMessagePayload.metadataKey] {
+                preservedMeta[ChatAttachmentMessagePayload.metadataKey] = encoded
+            }
+            if let count = meta["attachmentCount"] {
+                preservedMeta["attachmentCount"] = count
+            }
+            for item in ChatAttachmentMessagePayload.decode(from: meta) {
+                guard let urlString = item.url,
+                      let attachment = loadAttachment(name: item.name, uriString: urlString, explicitMimeType: nil) else {
+                    continue
+                }
+                attachments.append(attachment)
+            }
+        }
+
+        for part in original.parts where part.kind == "attachment" {
+            guard let contentJSON = part.contentJSON,
+                  let decoded = try? JSONDecoder().decode(IOSConversationProjectionV1.AttachmentPart.self, from: Data(contentJSON.utf8)),
+                  let attachment = loadAttachment(name: decoded.name, uriString: decoded.uri, explicitMimeType: decoded.mimeType) else {
+                continue
+            }
+            attachments.append(attachment)
+        }
+
+        return (attachments, preservedMeta.isEmpty ? nil : preservedMeta)
     }
 
     /// Explicit cold recovery reads the durable original edited intent. No new

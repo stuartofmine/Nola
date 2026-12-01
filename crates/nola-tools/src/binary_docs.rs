@@ -252,15 +252,22 @@ pub fn extract_document_text_from_bytes(name: &str, mime: &str, bytes: &[u8]) ->
 
 /// Extract paragraphs and tables from a `.docx` archive (`word/document.xml`).
 pub fn extract_docx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
+    const MAX_DOCX_XML_BYTES: u64 = 8 * 1024 * 1024;
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| format!("failed to open docx zip archive: {e}"))?;
-    let mut doc_entry = archive
+    let doc_entry = archive
         .by_name("word/document.xml")
         .map_err(|e| format!("docx missing word/document.xml: {e}"))?;
-    let mut xml = String::new();
+    let mut xml_bytes = Vec::new();
     doc_entry
-        .read_to_string(&mut xml)
+        .take(MAX_DOCX_XML_BYTES + 1)
+        .read_to_end(&mut xml_bytes)
         .map_err(|e| format!("failed to read word/document.xml: {e}"))?;
+    if xml_bytes.len() as u64 > MAX_DOCX_XML_BYTES {
+        return Err("word/document.xml exceeds 8 MiB uncompressed limit".into());
+    }
+    let xml = String::from_utf8(xml_bytes)
+        .map_err(|e| format!("word/document.xml is not valid UTF-8: {e}"))?;
 
     let mut reader = XmlReader::from_str(&xml);
     reader.config_mut().trim_text(false);

@@ -123,7 +123,10 @@ class DataSourcesViewModel internal constructor(
             _uiState.update {
                 it.copy(
                     validatingSourceId = null,
-                    operationError = result.exceptionOrNull()?.localizedMessage
+                    operationError = result.exceptionOrNull()?.let { error ->
+                        error.localizedMessage?.takeIf { message -> message.isNotBlank() }
+                            ?: error::class.java.simpleName
+                    }
                 )
             }
             loadData(refreshSources = false)
@@ -157,7 +160,10 @@ class DataSourcesViewModel internal constructor(
             _uiState.update {
                 it.copy(
                     busySourceIds = it.busySourceIds - sourceId,
-                    operationError = result.exceptionOrNull()?.localizedMessage
+                    operationError = result.exceptionOrNull()?.let { error ->
+                        error.localizedMessage?.takeIf { message -> message.isNotBlank() }
+                            ?: error::class.java.simpleName
+                    }
                 )
             }
             loadData(refreshSources = false)

@@ -202,6 +202,9 @@ class ScheduledActionWorker @AssistedInject constructor(
                 }
             }
             if (isPermanentScheduledError(error) || runAttemptCount >= MAX_RETRY_ATTEMPTS) {
+                if (action.enabled && !shouldAutoDisableAfterReceipt(action.scheduleFrequency)) {
+                    runCatching { scheduler.scheduleNext(action) }
+                }
                 ScheduledActionOutcome.Failed
             } else {
                 ScheduledActionOutcome.Deferred

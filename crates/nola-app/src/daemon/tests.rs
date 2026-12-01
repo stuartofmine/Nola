@@ -5224,3 +5224,130 @@ fn daemon_conversation_runtime_snapshot_returns_live_state() {
     rt.delete_conversation(&conv_id);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rc6_rc8_orphan_reconcile_interrupt_clear_and_case_insensitive_edited_resend() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+
+    // RC-6a: reconcile_orphaned_runs_on_startup reconciles queued/pending/active exact_run_invocation
+    store
+        .set_kv(
+            "exact_run_invocation:conv-q:run-q1",
+            &json!({"run_id": "run-q1", "status": "queued"}),
+        )
+        .unwrap();
+    store
+        .set_kv(
+            "exact_run_invocation:conv-p:run-p1",
+            &json!({"run_id": "run-p1", "status": "pending"}),
+        )
+        .unwrap();
+    let (reconciled, _) = reconcile_orphaned_runs_on_startup(&store);
+    assert_eq!(reconciled, 2);
+    assert_eq!(
+        store
+            .get_kv("exact_run_invocation:conv-q:run-q1")
+            .unwrap()
+            .unwrap()["status"],
+        "interrupted"
+    );
+    assert_eq!(
+        store
+            .get_kv("exact_run_invocation:conv-p:run-p1")
+            .unwrap()
+            .unwrap()["status"],
+        "interrupted"
+    );
+
+    // RC-6b: interrupt submission marks run status=cancelled and clears active_run
+    let conv_int = "conv-int-clear";
+    store
+        .set_kv(
+            &format!("current_run:{conv_int}"),
+            &json!({"run_id": "run-int-2", "status": "running"}),
+        )
+        .unwrap();
+    store
+        .set_kv(
+            "committed_run:run-int-2",
+            &json!({
+                "run_id": "run-int-2",
+                "conversation_id": conv_int,
+                "session_id": conv_int,
+                "turn_id": "run-int-2",
+                "status": "running",
+                "turn_status": "running",
+                "sequence": 1,
+                "pending_permissions": [],
+                "requests": []
+            }),
+        )
+        .unwrap();
+    let resp = dispatch_command(
+        &store,
+        &suite,
+        "reduce_and_commit_active_submission",
+        &json!({
+            "input": {
+                "conversation_id": conv_int,
+                "run_id": "run-int-2",
+                "submission": {"type": "interrupt", "cancellation_id": "c-2"}
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(resp["control"]["turn_status"], "cancelled");
+    assert!(resp["control"]["active_turn_id"].is_null());
+    assert_eq!(
+        store.get_kv("committed_run:run-int-2").unwrap().unwrap()["status"],
+        "cancelled"
+    );
+    assert!(lookup_active_run(&store, conv_int).is_none());
+
+    // RC-8: prepare_edited_resend resolves session case-insensitively and falls back to Message boundary
+    let sess = nola_types::Session {
+        id: "CONV-UPPERCASE".into(),
+        title: "Upper".into(),
+        workspace_root: dir.path().display().to_string(),
+        model_connection: None,
+        model_id: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    store.upsert_session(&sess).unwrap();
+    store
+        .append_event(
+            "CONV-UPPERCASE",
+            "user_message",
+            json!({"id": "msg-keep", "content": "first"}),
+            100,
+        )
+        .unwrap();
+    store
+        .append_event(
+            "CONV-UPPERCASE",
+            "user_message",
+            json!({"id": "msg-edit", "content": "second"}),
+            100,
+        )
+        .unwrap();
+    dispatch_command(
+        &store,
+        &suite,
+        "prepare_edited_resend",
+        &json!({
+            "input": {
+                "operation_id": "op-rc8",
+                "source_conversation_id": "conv-uppercase",
+                "source_message_id": "msg-edit",
+                "edited_text": "second edited"
+            }
+        }),
+    )
+    .unwrap();
+    let remaining = store.read_event_range("CONV-UPPERCASE", 1, 10).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].payload["id"], "msg-keep");
+}

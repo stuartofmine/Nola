@@ -321,10 +321,20 @@ pub(crate) fn decode_responses_body(
                 }
             }
             "reasoning" => {
+                let before_len = reasoning.len();
                 if let Some(summary) = item.get("summary").and_then(|v| v.as_array()) {
                     for s in summary {
                         if let Some(t) = s.get("text").and_then(|v| v.as_str()) {
                             reasoning.push_str(t);
+                        }
+                    }
+                }
+                if reasoning.len() == before_len {
+                    if let Some(parts) = item.get("content").and_then(|v| v.as_array()) {
+                        for p in parts {
+                            if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                                reasoning.push_str(t);
+                            }
                         }
                     }
                 }
@@ -505,7 +515,11 @@ pub(crate) fn parse_responses_sse(
             .and_then(|v| v.as_array())
             .is_some_and(|a| !a.is_empty());
         if has_output || status == "failed" || status == "cancelled" {
-            return decode_responses_body(protocol, route, &resp);
+            let mut decoded = decode_responses_body(protocol, route, &resp)?;
+            if decoded.reasoning.as_deref().is_none_or(str::is_empty) && !reasoning.is_empty() {
+                decoded.reasoning = Some(reasoning);
+            }
+            return Ok(decoded);
         }
         response_id = resp
             .get("id")

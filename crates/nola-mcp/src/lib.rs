@@ -536,7 +536,7 @@ impl ToolHandler for McpToolAdapter {
         }
     }
 
-    fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         if self.manager.is_explicitly_disconnected(&self.config.id) {
             return ToolExecutionResult::err_structured(
                 "mcp_disconnected",
@@ -553,7 +553,7 @@ impl ToolHandler for McpToolAdapter {
                 return ToolExecutionResult::err_structured("mcp_connect_error", e.to_string(), None)
             }
         };
-        match conn.call_tool(&self.info.original_name, args) {
+        match conn.call_tool_with_options(&self.info.original_name, args, ctx.cancel.clone(), None) {
             Ok(result) => {
                 let is_error = result
                     .get("isError")

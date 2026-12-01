@@ -68,7 +68,7 @@
     {#if loginState}
     <p class="muted">{loginState.labels.body}</p>
     {#if loginState.available}
-    <label class="toggle"><span>{loginState.enabled ? loginState.labels.enabled : loginState.labels.disabled}</span><input type="checkbox" role="switch" checked={loginState.enabled} disabled={busy || failed} onchange={event => { event.currentTarget.checked = loginState!.enabled; void toggle(); }} /></label>
+    <label class="toggle"><span>{loginState.enabled ? loginState.labels.enabled : loginState.labels.disabled}</span><input type="checkbox" role="switch" checked={loginState.enabled} disabled={busy} onchange={event => { event.currentTarget.checked = loginState!.enabled; void toggle(); }} /></label>
     {:else}
     <p class="muted">{loginState.labels.unavailable}</p>
     {/if}

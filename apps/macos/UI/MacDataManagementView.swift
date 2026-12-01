@@ -121,11 +121,13 @@ struct MacDataManagementView: View {
         .background(MacPageBackground())
         .task { refreshData() }
         .fileImporter(isPresented: $showsImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+            guard !operationInProgress else { return }
             guard case .success(let urls) = result, let url = urls.first else {
                 if case .failure(let error) = result { service.errorMessage = error.localizedDescription }
                 return
             }
             Task { @MainActor in
+                guard !operationInProgress else { return }
                 do {
                     let preview = try await service.previewBackup(from: url)
                     pendingRestore = PendingRestore(url: url, preview: preview)
@@ -140,7 +142,10 @@ struct MacDataManagementView: View {
             titleVisibility: .visible
         ) {
             Button(macDataText("mac.data.cancel", "Cancel"), role: .cancel) {}
-            Button(macDataText("mac.data.clear.confirm", "Clear"), role: .destructive) { Task { await service.clearApplicationData() } }
+            Button(macDataText("mac.data.clear.confirm", "Clear"), role: .destructive) {
+                guard !operationInProgress else { return }
+                Task { await service.clearApplicationData() }
+            }
         } message: {
             Text(macDataText("mac.data.clear.detail", "This cannot be undone. Export a backup first if you may need this data later."))
         }
@@ -159,13 +164,18 @@ struct MacDataManagementView: View {
 
     private func exportBackup() {
         guard !operationInProgress else { return }
+        service.errorMessage = nil
+        service.statusMessage = nil
+        isExporting = true
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Nola-Mac-Backup.json"
         panel.allowedContentTypes = [.json]
         panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
+            guard response == .OK, let url = panel.url else {
+                Task { @MainActor in isExporting = false }
+                return
+            }
             Task { @MainActor in
-                isExporting = true
                 defer { isExporting = false }
                 do {
                     try await service.exportBackup(to: url)

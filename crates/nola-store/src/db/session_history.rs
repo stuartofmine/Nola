@@ -20,8 +20,8 @@ impl HistoryBoundary<'_> {
             Self::Message(id) => Ok(tx.query_row(
                 "SELECT seq FROM events WHERE scope=?1
                  AND kind IN ('user_message','chat_user','assistant_message','chat_assistant','turn_completed')
-                 AND COALESCE(NULLIF(COALESCE(json_extract(payload_json,'$.id'),
-                     json_extract(payload_json,'$.message_id')),''),'msg-' || seq)=?2
+                 AND LOWER(COALESCE(NULLIF(COALESCE(json_extract(payload_json,'$.id'),
+                     json_extract(payload_json,'$.message_id')),''),'msg-' || seq))=LOWER(?2)
                  ORDER BY seq LIMIT 1",
                 params![scope, id], |row| row.get(0),
             )?),
@@ -137,6 +137,16 @@ fn truncate(tx: &Transaction<'_>, scope: &str, from_seq: i64) -> Result<usize, S
         params![scope, from_seq],
     )?;
     if deleted > 0 {
+        let proj_scope = Store::conversation_projection_scope(scope);
+        tx.execute("DELETE FROM events WHERE scope = ?1", params![proj_scope])?;
+        tx.execute(
+            "DELETE FROM events_fts WHERE scope_id = ?1",
+            params![proj_scope],
+        )?;
+        tx.execute(
+            "DELETE FROM kv WHERE key = ?1",
+            params![format!("current_run:{scope}")],
+        )?;
         // A reader of the removed suffix must reload the retained prefix.
         // Window clients observe the maximum of history and projection cursors.
         // Invalidate both in the same transaction even if the projection is
@@ -144,7 +154,7 @@ fn truncate(tx: &Transaction<'_>, scope: &str, from_seq: i64) -> Result<usize, S
         tx.execute(
             "UPDATE event_watermarks SET min_retained_seq=max_seq+2, max_seq=max_seq+1
              WHERE scope IN (?1,?2)",
-            params![scope, Store::conversation_projection_scope(scope)],
+            params![scope, proj_scope],
         )?;
     }
     Ok(deleted)
@@ -215,6 +225,14 @@ fn retained_history_len(
             |r| r.get(0),
         )
         .optional()?;
+    let has_compaction: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE scope=?1 AND kind='compaction')",
+            [source],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        != 0;
     if previous.is_none() {
         let earliest: Option<i64> = conn
             .query_row(
@@ -223,7 +241,7 @@ fn retained_history_len(
                 |row| row.get(0),
             )
             .optional()?;
-        if earliest == Some(1) {
+        if earliest == Some(1) || !has_compaction {
             return Ok(0);
         }
     }
@@ -242,12 +260,20 @@ fn retained_history_len(
             break;
         }
         let prompt: String = row.get(1)?;
-        let index = history[..end]
+        let Some(index) = history[..end]
             .iter()
             .rposition(|message| matches_prompt(message, &prompt))
-            .ok_or_else(|| {
-                StoreError::Other("edit point is unavailable in the saved model history".into())
-            })?;
+        else {
+            if seq >= from {
+                // A failed or cancelled later user turn can exist in `events` without
+                // ever reaching persisted `session_state.history`; skip it instead of
+                // aborting the edit/rewind.
+                continue;
+            }
+            return Err(StoreError::Other(
+                "edit point is unavailable in the saved model history".into(),
+            ));
+        };
         // Verify the nearest surviving user turn as well. A failed repeated prompt
         // can exist in the transcript without ever reaching persisted model history.
         if seq < from && !keep_user {
@@ -263,6 +289,7 @@ fn retained_history_len(
     match boundary {
         Some(cut) => Ok(cut),
         None if previous.is_some() => Ok(history.len()),
+        None if !has_compaction => Ok(0),
         None => Err(StoreError::Other("missing model history boundary".into())),
     }
 }
@@ -275,4 +302,73 @@ fn matches_prompt(message: &Value, prompt: &str) -> bool {
                     .strip_prefix(prompt.trim_end())
                     .is_some_and(|tail| tail.starts_with("\n\n["))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rc1_rc2_truncate_skips_unpersisted_failed_turn_and_cleans_projection_and_active_run() {
+        let store = Store::open_in_memory().unwrap();
+        let scope = "conv-rc12";
+        let u1 = store
+            .append_event(scope, "user_message", json!({"id": "m1", "content": "turn 1"}), 100)
+            .unwrap();
+        let _a1 = store
+            .append_event(scope, "assistant_message", json!({"id": "a1", "content": "reply 1"}), 100)
+            .unwrap();
+        // Turn 2 failed before reaching session_state.history
+        let u2 = store
+            .append_event(scope, "user_message", json!({"id": "m2", "content": "failed turn 2"}), 100)
+            .unwrap();
+        store
+            .set_kv(
+                &format!("session_state:{scope}"),
+                &json!({
+                    "history": [
+                        {"role": "user", "content": "turn 1"},
+                        {"role": "assistant", "content": "reply 1"}
+                    ]
+                }),
+            )
+            .unwrap();
+        let proj_scope = Store::conversation_projection_scope(scope);
+        store
+            .append_event(&proj_scope, "projection", json!({"stale": true}), 100)
+            .unwrap();
+        store
+            .set_kv(&format!("current_run:{scope}"), &json!({"run_id": "r1", "status": "running"}))
+            .unwrap();
+
+        // Editing turn 2 (which never persisted to session_state.history) must succeed
+        // and preserve turn 1 in model history while cleaning projection events & current_run.
+        let removed = store.truncate_events_from(scope, u2.seq).unwrap();
+        assert_eq!(removed, 1);
+        let state = store.get_kv(&format!("session_state:{scope}")).unwrap().unwrap();
+        assert_eq!(state["history"].as_array().unwrap().len(), 2);
+        assert!(store.read_event_range(&proj_scope, 1, 10).unwrap().is_empty());
+        assert!(store.get_kv(&format!("current_run:{scope}")).unwrap().is_none());
+
+        // Repeated edits of turn 1 must also succeed cleanly.
+        let removed_t1 = store.truncate_events_from(scope, u1.seq).unwrap();
+        assert_eq!(removed_t1, 2);
+        let state_after = store.get_kv(&format!("session_state:{scope}")).unwrap().unwrap();
+        assert!(state_after["history"].as_array().unwrap().is_empty());
+
+        let u1_retry = store
+            .append_event(scope, "user_message", json!({"id": "m1b", "content": "turn 1 v2"}), 100)
+            .unwrap();
+        store
+            .set_kv(
+                &format!("session_state:{scope}"),
+                &json!({"history": [{"role": "user", "content": "turn 1 v2"}]}),
+            )
+            .unwrap();
+        let removed_t1_again = store.truncate_events_from(scope, u1_retry.seq).unwrap();
+        assert_eq!(removed_t1_again, 1);
+        let state_after_2 = store.get_kv(&format!("session_state:{scope}")).unwrap().unwrap();
+        assert!(state_after_2["history"].as_array().unwrap().is_empty());
+    }
 }

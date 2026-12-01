@@ -95,9 +95,23 @@ fn field_matches(spec: &str, value: u32, min: u32, max: u32, is_dow: bool) -> bo
         }
         if let Ok(exact) = base.parse::<u32>() {
             if exact >= min && exact <= max {
-                let norm = if is_dow && exact == 7 { 0 } else { exact };
-                if norm == value {
-                    return true;
+                if let Some(s) = step {
+                    let mut cur = exact;
+                    while cur <= max {
+                        let norm = if is_dow && cur == 7 { 0 } else { cur };
+                        if norm == value {
+                            return true;
+                        }
+                        match cur.checked_add(s) {
+                            Some(next) => cur = next,
+                            None => break,
+                        }
+                    }
+                } else {
+                    let norm = if is_dow && exact == 7 { 0 } else { exact };
+                    if norm == value {
+                        return true;
+                    }
                 }
             }
         }
@@ -381,23 +395,38 @@ impl ModelCaller for LlmClientCaller {
 /// config/model changes made after startup take effect).
 pub type SchedulerRouteResolver = Arc<dyn Fn() -> Option<ModelRoute> + Send + Sync>;
 
-/// Run one scheduler tick: resolve the route dynamically, then execute due automations.
+/// Run one scheduler tick: resolve the route dynamically, then dispatch due automations.
 pub fn scheduler_tick(
     suite: &Arc<ModulesSuite>,
     llm: &Option<Arc<LlmClient>>,
     resolver: &SchedulerRouteResolver,
 ) {
+    scheduler_tick_with_cancel(suite, llm, resolver, &Arc::new(AtomicBool::new(false)));
+}
+
+/// Run one scheduler tick with cooperative cancellation, spawning due automations in
+/// background threads so long-running jobs (>60s) never starve subsequent cron minutes.
+pub fn scheduler_tick_with_cancel(
+    suite: &Arc<ModulesSuite>,
+    llm: &Option<Arc<LlmClient>>,
+    resolver: &SchedulerRouteResolver,
+    cancel: &Arc<AtomicBool>,
+) {
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
     let Some(client) = llm else { return };
     let Some(model_route) = resolver() else { return };
     let caller: Arc<dyn ModelCaller> = Arc::new(LlmClientCaller {
         client: Arc::clone(client),
     });
-    let _ = AutomationScheduler::run_due(
+    AutomationScheduler::spawn_due_with_cancel(
         suite,
         caller,
         model_route,
         EffectivePolicy::default(),
         Utc::now(),
+        Arc::clone(cancel),
     );
 }
 
@@ -431,7 +460,7 @@ pub fn spawn_background_scheduler_dynamic(
         .spawn(move || {
             let suite = Arc::new(ModulesSuite::new(store, workspace_root, None));
             while !stop_worker.load(Ordering::Relaxed) {
-                scheduler_tick(&suite, &llm, &resolver);
+                scheduler_tick_with_cancel(&suite, &llm, &resolver, &stop_worker);
                 // Sleep 30 seconds in 1-second slices so shutdown is responsive.
                 for _ in 0..30 {
                     if stop_worker.load(Ordering::Relaxed) {
@@ -487,9 +516,30 @@ impl AutomationScheduler {
         policy: EffectivePolicy,
         at: DateTime<Utc>,
     ) -> Vec<(String, Result<String, String>)> {
+        Self::run_due_with_cancel(
+            suite,
+            caller,
+            route,
+            policy,
+            at,
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    pub fn run_due_with_cancel(
+        suite: &Arc<ModulesSuite>,
+        caller: Arc<dyn ModelCaller>,
+        route: ModelRouteConfig,
+        policy: EffectivePolicy,
+        at: DateTime<Utc>,
+        cancel: Arc<AtomicBool>,
+    ) -> Vec<(String, Result<String, String>)> {
         let due = Self::find_due(suite, at);
         let mut results = Vec::new();
         for rec in due {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
             let rec_ws = Path::new(&rec.workspace_root);
             if !path_within_workspace(&suite.workspace_root, rec_ws) {
                 let err = format!(
@@ -511,76 +561,158 @@ impl AutomationScheduler {
             // stored JSON so Web-normalized fields (`userPrompt`, `frequency`, `time`, etc.) are preserved!
             patch_automation_timestamps(suite, &rec, Some(at.timestamp_millis()), now_ms());
 
-            let mut registry = ToolRegistry::with_builtin_tools();
-            suite.register_tools(&mut registry);
-            let engine =
-                AgentEngine::new(suite.store.clone(), Arc::new(registry), Arc::clone(&caller));
-            let mut ctx = ToolContext::new(rec_ws);
-            ctx.permission_profile = policy.profile;
-            ctx.network_allowed = policy.network_allowed;
-            ctx.sandbox_mode = SandboxMode::from_env();
-
-            let hooks = HookRunner::load(
-                rec_ws,
-                suite.user_home.as_deref(),
-                policy.workspace_trusted,
+            let outcome = execute_automation_turn(
+                suite,
+                &caller,
+                &route,
+                &policy,
+                &rec,
+                at,
+                Arc::clone(&cancel),
             );
-            let cfg = AgentRunConfig {
-                session_id: Some(format!("auto_{}", rec.id)),
-                resume: false,
-                route: route.clone(),
-                frozen_system_blocks: vec![FrozenSystemBlock {
-                    id: "automation".into(),
-                    text: format!("You are executing scheduled automation '{}'.", rec.name),
-                }],
-                host_capabilities: HostCapabilities {
-                    interactive_user_input: false,
-                    network_allowed: policy.network_allowed,
-                },
-                policy: policy.clone(),
-                hooks,
-                approval: None,
-                max_steps: 24,
-                force_tool_set: ForceToolSet::Auto,
-                stream: false,
-                json_schema: None,
-                cancel: Arc::new(AtomicBool::new(false)),
-                auto_recall_memory: true,
-                inbox: None,
-            };
-            let outcome = engine
-                .run(&ctx, &rec.prompt, cfg, |_| {})
-                .map(|r| r.final_text)
-                .map_err(|e| e.to_string());
-
-            match &outcome {
-                Ok(_) => {
-                    let _ = record_automation_run_stats(
-                        &suite.store,
-                        &rec.id,
-                        &rec.schedule,
-                        at,
-                        true,
-                        None,
-                    );
-                }
-                Err(err) => {
-                    let _ = record_automation_run_stats(
-                        &suite.store,
-                        &rec.id,
-                        &rec.schedule,
-                        at,
-                        false,
-                        Some(err),
-                    );
-                }
-            }
-
-            patch_automation_timestamps(suite, &rec, Some(at.timestamp_millis()), now_ms());
             results.push((rec.id, outcome));
         }
         results
     }
+
+    /// Dispatch due automations in spawned background threads so long-running jobs never block
+    /// the scheduler tick loop. Timestamps are stamped synchronously before spawning to avoid
+    /// duplicate triggers on subsequent ticks within the same minute.
+    pub fn spawn_due_with_cancel(
+        suite: &Arc<ModulesSuite>,
+        caller: Arc<dyn ModelCaller>,
+        route: ModelRouteConfig,
+        policy: EffectivePolicy,
+        at: DateTime<Utc>,
+        cancel: Arc<AtomicBool>,
+    ) -> Vec<std::thread::JoinHandle<()>> {
+        let due = Self::find_due(suite, at);
+        let mut handles = Vec::new();
+        for rec in due {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let rec_ws = Path::new(&rec.workspace_root);
+            if !path_within_workspace(&suite.workspace_root, rec_ws) {
+                let err = format!(
+                    "automation workspace '{}' escapes active workspace root",
+                    rec.workspace_root
+                );
+                let _ = record_automation_run_stats(
+                    &suite.store,
+                    &rec.id,
+                    &rec.schedule,
+                    at,
+                    false,
+                    Some(&err),
+                );
+                continue;
+            }
+            patch_automation_timestamps(suite, &rec, Some(at.timestamp_millis()), now_ms());
+
+            let suite_c = Arc::clone(suite);
+            let caller_c = Arc::clone(&caller);
+            let route_c = route.clone();
+            let policy_c = policy.clone();
+            let cancel_c = Arc::clone(&cancel);
+            if let Ok(handle) = std::thread::Builder::new()
+                .name(format!("nola-automation-{}", rec.id))
+                .spawn(move || {
+                    let _ = execute_automation_turn(
+                        &suite_c,
+                        &caller_c,
+                        &route_c,
+                        &policy_c,
+                        &rec,
+                        at,
+                        cancel_c,
+                    );
+                })
+            {
+                handles.push(handle);
+            }
+        }
+        handles
+    }
+}
+
+fn execute_automation_turn(
+    suite: &Arc<ModulesSuite>,
+    caller: &Arc<dyn ModelCaller>,
+    route: &ModelRouteConfig,
+    policy: &EffectivePolicy,
+    rec: &AutomationRecord,
+    at: DateTime<Utc>,
+    cancel: Arc<AtomicBool>,
+) -> Result<String, String> {
+    let rec_ws = Path::new(&rec.workspace_root);
+    let mut registry = ToolRegistry::with_builtin_tools();
+    suite.register_tools(&mut registry);
+    let engine = AgentEngine::new(suite.store.clone(), Arc::new(registry), Arc::clone(caller));
+    let mut ctx = ToolContext::new(rec_ws);
+    ctx.permission_profile = policy.profile;
+    ctx.network_allowed = policy.network_allowed;
+    ctx.sandbox_mode = SandboxMode::from_env();
+    ctx.cancel = Some(Arc::clone(&cancel));
+
+    let hooks = HookRunner::load(
+        rec_ws,
+        suite.user_home.as_deref(),
+        policy.workspace_trusted,
+    );
+    let cfg = AgentRunConfig {
+        session_id: Some(format!("auto_{}", rec.id)),
+        resume: false,
+        route: route.clone(),
+        frozen_system_blocks: vec![FrozenSystemBlock {
+            id: "automation".into(),
+            text: format!("You are executing scheduled automation '{}'.", rec.name),
+        }],
+        host_capabilities: HostCapabilities {
+            interactive_user_input: false,
+            network_allowed: policy.network_allowed,
+        },
+        policy: policy.clone(),
+        hooks,
+        approval: None,
+        max_steps: 24,
+        force_tool_set: ForceToolSet::Auto,
+        stream: false,
+        json_schema: None,
+        cancel,
+        auto_recall_memory: true,
+        inbox: None,
+    };
+    let outcome = engine
+        .run(&ctx, &rec.prompt, cfg, |_| {})
+        .map(|r| r.final_text)
+        .map_err(|e| e.to_string());
+
+    match &outcome {
+        Ok(_) => {
+            let _ = record_automation_run_stats(
+                &suite.store,
+                &rec.id,
+                &rec.schedule,
+                at,
+                true,
+                None,
+            );
+        }
+        Err(err) => {
+            let _ = record_automation_run_stats(
+                &suite.store,
+                &rec.id,
+                &rec.schedule,
+                at,
+                false,
+                Some(err),
+            );
+        }
+    }
+
+    patch_automation_timestamps(suite, rec, Some(at.timestamp_millis()), now_ms());
+    outcome
 }
 
 fn patch_automation_timestamps(

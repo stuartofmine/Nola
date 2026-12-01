@@ -11,6 +11,7 @@ import com.nola.llm.LlmClient
 import com.nola.llm.local.DeviceModelRecord
 import com.nola.llm.local.DeviceModelStore
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
@@ -51,6 +52,7 @@ class LocalLlamaProvider @Inject constructor(
     private val json = Json { prettyPrint = false }
     private val engineOperation = Mutex()
     private val stopScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val loadGeneration = AtomicLong(0L)
     private val _state = MutableStateFlow<LocalModelRuntimeState>(LocalModelRuntimeState.Stopped)
     val state: StateFlow<LocalModelRuntimeState> = _state.asStateFlow()
 
@@ -65,6 +67,7 @@ class LocalLlamaProvider @Inject constructor(
         }
         check(engineOperation.tryLock()) { "The local model is executing another operation" }
         try {
+            loadGeneration.incrementAndGet()
             if (activeModel == model && this.parameters == parameters && _state.value is LocalModelRuntimeState.Ready) return
             stopLocked()
             _state.value = LocalModelRuntimeState.Starting(model.id)
@@ -95,16 +98,21 @@ class LocalLlamaProvider @Inject constructor(
     }
 
     fun stop() {
+        val stopTargetGen = loadGeneration.get()
         if (engineOperation.tryLock()) {
             try {
-                stopLocked()
+                if (loadGeneration.get() == stopTargetGen) {
+                    stopLocked()
+                }
             } finally {
                 engineOperation.unlock()
             }
         } else {
             stopScope.launch {
                 engineOperation.withLock {
-                    stopLocked()
+                    if (loadGeneration.get() == stopTargetGen) {
+                        stopLocked()
+                    }
                 }
             }
         }

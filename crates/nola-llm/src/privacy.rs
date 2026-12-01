@@ -308,6 +308,22 @@ fn is_non_secret_labeled_value(inner: &str, quoted: bool) -> bool {
 fn secret_field(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let field = lower.replace('-', "_");
+    if matches!(
+        field.as_str(),
+        "next_page_token"
+            | "page_token"
+            | "continuation_token"
+            | "progress_token"
+            | "cursor_token"
+            | "sync_token"
+            | "max_token"
+            | "max_tokens"
+            | "prompt_tokens"
+            | "completion_tokens"
+            | "total_tokens"
+    ) {
+        return false;
+    }
     if [
         "_api_key",
         "_access_token",
@@ -478,9 +494,19 @@ fn redact_value(
             let mut renames = Vec::new();
             for (key, child) in fields.iter_mut() {
                 if context != JsonContext::Schema && secret_field(key) {
-                    if child.as_str() != Some("[CREDENTIAL]") {
-                        *child = Value::from("[CREDENTIAL]");
-                        count = count.saturating_add(1);
+                    if matches!(child, Value::String(_)) {
+                        if child.as_str() != Some("[CREDENTIAL]") {
+                            *child = Value::from("[CREDENTIAL]");
+                            count = count.saturating_add(1);
+                        }
+                    } else if matches!(child, Value::Array(_) | Value::Object(_)) {
+                        count = count.saturating_add(redact_value(
+                            child,
+                            extra_secrets,
+                            options,
+                            embedded_depth,
+                            JsonContext::Data,
+                        ));
                     }
                 } else {
                     let child_context = match (context, key.as_str()) {
