@@ -7,6 +7,9 @@ import Network
 #if canImport(AppKit)
 import AppKit
 #endif
+#if canImport(UIKit)
+import UIKit
+#endif
 #if canImport(NolaTailcat)
 import NolaTailcat
 #endif
@@ -85,8 +88,8 @@ nonisolated enum NolaTailcatTransport {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
             NolaTailcatTransport.suspendSynchronously(timeoutSeconds: 1.5)
         }
-        #else
-        NotificationCenter.default.addObserver(forName: .init("NSApplicationWillTerminateNotification"), object: nil, queue: nil) { _ in
+        #elseif canImport(UIKit)
+        NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil) { _ in
             NolaTailcatTransport.suspendSynchronously(timeoutSeconds: 1.5)
         }
         #endif

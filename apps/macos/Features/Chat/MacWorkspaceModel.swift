@@ -4102,6 +4102,7 @@ final class MacWorkspaceModel {
             throw MacEditedResendError.admissionUnconfirmed
         }
         guard generation == activeGenerationID else { return }
+        v2UISurfacesByConversation.removeValue(forKey: owner)
         publishCanonicalMessages(archive.messages, conversationID: owner)
         if var overlay = presentationOverlays[owner] {
             overlay.reconcileAfterRewind(archive.messages)
@@ -4160,6 +4161,7 @@ final class MacWorkspaceModel {
             throw MacEditedResendError.admissionUnconfirmed
         }
         editedResendModels[target.id] = (prepared, resolved)
+        defer { editedResendModels[target.id] = nil }
         editedResendErrors[target.id] = nil
         setDraft(prepared.input.edited_text, conversationID: target.id)
         send(preassignedSubmissionID: prepared.run_id)
@@ -4174,7 +4176,6 @@ final class MacWorkspaceModel {
               try port.loadPreparedEditedResend(target.id)?.admitted_run_id == prepared.run_id else {
             throw MacEditedResendError.admissionUnconfirmed
         }
-        editedResendModels[target.id] = nil
     }
 
     func send(selectedExperts: [AppleMainExpertSelectionEntry] = [], expertSelectionSourceEpoch: String? = nil) {
@@ -5496,6 +5497,14 @@ final class MacWorkspaceModel {
                     try await remoteHost.cancelRun(identity: cancellationIdentity)
                 } catch {
                     runCoordinator.cancellationFailed(generationID: stoppingGenerationID)
+                    if stoppingGenerationID == activeGenerationID {
+                        remoteRecoveryError = error.localizedDescription
+                        updateActivity(
+                            title: String(localized: "Nola"),
+                            detail: error.localizedDescription,
+                            state: .failed
+                        )
+                    }
                     logger.log(
                         "Remote Agent Host cancellation failed",
                         level: .warn,
@@ -6419,7 +6428,12 @@ final class MacWorkspaceModel {
                 try MacApplicationPort.pooled(databaseURL: databaseURL).openUserInputWaits(conversationID: conversationID)
             }.value
             guard !Task.isCancelled, userInputWaitReadRevisions[conversationID] == revision else { return false }
-            userInputWaitsByConversation[conversationID] = waits
+            let existing = userInputWaitsByConversation[conversationID, default: []]
+            let sqliteIDs = Set(waits.map(\.id))
+            let activeInMemoryV2 = existing.filter {
+                v2UserInputRequestIDs.contains($0.id) && !sqliteIDs.contains($0.id)
+            }
+            userInputWaitsByConversation[conversationID] = waits + activeInMemoryV2
             userInputWaitLoadErrors[conversationID] = nil
             return true
         } catch {
@@ -8494,18 +8508,69 @@ final class MacWorkspaceModel {
 
     @discardableResult
     func submitV2UIInteraction(conversationId: String, interactionData: Data) async throws -> Data {
-        let data = try await remoteHost.v2SubmitUiInteraction(
-            conversationId: conversationId,
-            interactionData: interactionData
-        )
-        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let snapshot = root["snapshot"],
-           JSONSerialization.isValidJSONObject(snapshot),
-           let snapshotData = try? JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys]),
-           let snapshotJSON = String(data: snapshotData, encoding: .utf8) {
-            upsertV2UISurface(conversationID: conversationId, snapshotJSON: snapshotJSON)
+        if executionHost == .remote {
+            let data = try await remoteHost.v2SubmitUiInteraction(
+                conversationId: conversationId,
+                interactionData: interactionData
+            )
+            if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (root["status"] as? String)?.lowercased() == "committed",
+               let snapshot = root["snapshot"],
+               JSONSerialization.isValidJSONObject(snapshot),
+               let snapshotData = try? JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys]),
+               let snapshotJSON = String(data: snapshotData, encoding: .utf8) {
+                upsertV2UISurface(conversationID: conversationId, snapshotJSON: snapshotJSON)
+            }
+            return data
         }
-        return data
+
+        let submission: AppleUISubmission<MacCanonicalJSONValue>
+        if let decoded = try? JSONDecoder().decode(AppleUISubmission<MacCanonicalJSONValue>.self, from: interactionData) {
+            submission = decoded
+        } else if let root = try? JSONSerialization.jsonObject(with: interactionData) as? [String: Any],
+                  let rawInteraction = root["interaction"],
+                  JSONSerialization.isValidJSONObject(rawInteraction),
+                  let rawInteractionData = try? JSONSerialization.data(withJSONObject: rawInteraction),
+                  let interaction = try? JSONDecoder().decode(AppleUIInteraction<MacCanonicalJSONValue>.self, from: rawInteractionData) {
+            let submissionID = (root["submission_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
+            let submittedAtMs = (root["submitted_at_ms"] as? Int64)
+                ?? (root["submitted_at_ms"] as? NSNumber)?.int64Value
+                ?? Int64(Date().timeIntervalSince1970 * 1000)
+            submission = AppleUISubmission(
+                interaction: interaction,
+                submission_id: submissionID,
+                submitted_at_ms: submittedAtMs
+            )
+        } else {
+            throw MacApplicationServiceError.rejected(
+                String(localized: "Local UI interaction requires a valid surface submission.")
+            )
+        }
+
+        let outcome = await submitUIInteraction(submission)
+        switch outcome {
+        case .committed(let receipt):
+            var payload: [String: Any] = ["status": "committed"]
+            if let snapshotData = try? JSONEncoder().encode(receipt.snapshot),
+               let snapshotObj = try? JSONSerialization.jsonObject(with: snapshotData) {
+                payload["snapshot"] = snapshotObj
+                if let sortedData = try? JSONSerialization.data(withJSONObject: snapshotObj, options: [.sortedKeys]),
+                   let snapshotJSON = String(data: sortedData, encoding: .utf8) {
+                    upsertV2UISurface(conversationID: conversationId, snapshotJSON: snapshotJSON)
+                }
+            }
+            return try JSONSerialization.data(withJSONObject: payload)
+        case .rejected(let message):
+            return try JSONSerialization.data(withJSONObject: [
+                "status": "rejected",
+                "error": message,
+            ])
+        case .unknown(let message):
+            return try JSONSerialization.data(withJSONObject: [
+                "status": "rejected",
+                "error": message,
+            ])
+        }
     }
 
     private func upsertV2UISurface(conversationID: String, snapshotJSON: String) {
@@ -8614,8 +8679,17 @@ final class MacWorkspaceModel {
                     }
                 }
             }
+            let flushV2PendingIfTargetChanged: () -> Void = { [weak self] in
+                guard let self, let existing = self.v2PendingTarget else { return }
+                if existing.conversationID != conversationID
+                    || existing.messageID != assistantMessageID
+                    || existing.generationID != generationID {
+                    flushV2Pending()
+                }
+            }
             switch v2Event {
             case .sessionStarted(let sessionID, _):
+                flushV2PendingIfTargetChanged()
                 v2DeltaFlushTask?.cancel()
                 v2DeltaFlushTask = nil
                 v2PendingTextDelta = ""
@@ -8623,8 +8697,28 @@ final class MacWorkspaceModel {
                 v2HasEmittedReasoningGenerationID = nil
                 v2PendingTarget = nil
                 v2SessionIDByConversation[conversationID] = sessionID.isEmpty ? conversationID : sessionID
+            case .streamReset:
+                flushV2PendingIfTargetChanged()
+                v2DeltaFlushTask?.cancel()
+                v2DeltaFlushTask = nil
+                v2PendingTextDelta = ""
+                v2PendingReasoningDelta = ""
+                v2HasEmittedReasoningGenerationID = nil
+                v2PendingTarget = nil
+                response = ""
+                mutateRenderedMessage(
+                    conversationID: conversationID,
+                    messageID: assistantMessageID,
+                    createAssistantIfMissing: false
+                ) { message in
+                    message.text = ""
+                }
+                mutateAssistantPresentation(conversationID: conversationID, messageID: assistantMessageID) { presentation in
+                    presentation.traceItems.removeAll { $0.kind == .thinking && $0.state == .running }
+                }
             case .textDelta(let delta):
                 if !delta.isEmpty {
+                    flushV2PendingIfTargetChanged()
                     let isFirstToken = response.isEmpty && v2PendingTextDelta.isEmpty
                     response += delta
                     v2PendingTarget = (conversationID, assistantMessageID, generationID)
@@ -8637,6 +8731,7 @@ final class MacWorkspaceModel {
                 }
             case .reasoningDelta(let delta):
                 if !delta.isEmpty {
+                    flushV2PendingIfTargetChanged()
                     let isFirstReasoning = v2HasEmittedReasoningGenerationID != generationID
                     v2HasEmittedReasoningGenerationID = generationID
                     v2PendingTarget = (conversationID, assistantMessageID, generationID)
@@ -8677,6 +8772,27 @@ final class MacWorkspaceModel {
             case .uiSurface(let snapshotJSON):
                 flushV2Pending()
                 upsertV2UISurface(conversationID: conversationID, snapshotJSON: snapshotJSON)
+            case .expertReply(let expertName, let content):
+                flushV2Pending()
+                let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedContent.isEmpty {
+                    let block = "**\(expertName)**\n\n\(trimmedContent)"
+                    let responseSeparator = response.isEmpty ? "" : "\n\n---\n\n"
+                    response += responseSeparator + block
+                    mutateRenderedMessage(
+                        conversationID: conversationID,
+                        messageID: assistantMessageID,
+                        createAssistantIfMissing: true
+                    ) { message in
+                        let messageSeparator = message.text.isEmpty ? "" : "\n\n---\n\n"
+                        message.text += messageSeparator + block
+                    }
+                    updateActivity(
+                        title: expertName,
+                        detail: String(trimmedContent.prefix(160)),
+                        state: .completed
+                    )
+                }
             case .permissionRequested(_, _, _, _):
                 flushV2Pending()
                 if let request = event.permissionRequest,
@@ -8705,8 +8821,11 @@ final class MacWorkspaceModel {
                         v2LocalUserInputRequestIDs.remove(requestID)
                     }
                     var waits = userInputWaitsByConversation[conversationID, default: []]
-                    waits.removeAll { $0.id == userInputRequest.id }
-                    waits.append(userInputRequest)
+                    if let existingIndex = waits.firstIndex(where: { $0.id == userInputRequest.id }) {
+                        waits[existingIndex] = userInputRequest
+                    } else {
+                        waits.append(userInputRequest)
+                    }
                     userInputWaitsByConversation[conversationID] = waits
                     userInputWaitReadRevisions[conversationID, default: 0] &+= 1
                 }
@@ -8716,13 +8835,17 @@ final class MacWorkspaceModel {
                     v2SessionIDByConversation[conversationID] = sessionID
                 }
                 if !finalText.isEmpty {
-                    response = finalText
+                    if response.isEmpty || finalText.count >= response.count {
+                        response = finalText
+                    }
                     mutateRenderedMessage(
                         conversationID: conversationID,
                         messageID: assistantMessageID,
                         createAssistantIfMissing: true
                     ) { message in
-                        message.text = finalText
+                        if message.text.isEmpty || finalText.count >= message.text.count {
+                            message.text = finalText
+                        }
                     }
                 }
                 if let runID = runCoordinator.identity?.runID {

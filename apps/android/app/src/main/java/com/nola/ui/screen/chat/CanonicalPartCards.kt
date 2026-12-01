@@ -56,6 +56,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
@@ -529,6 +530,13 @@ internal fun openAttachmentPreview(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, title))
+    }.onFailure { error ->
+        val message = runCatching {
+            context.getString(R.string.chat_attachment_open_failed)
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: error.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: error.javaClass.simpleName
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 }
 

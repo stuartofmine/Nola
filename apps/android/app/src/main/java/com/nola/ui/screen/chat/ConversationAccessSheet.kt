@@ -1,10 +1,14 @@
 package com.nola.ui.screen.chat
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -12,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.nola.R
 import kotlinx.coroutines.CancellationException
@@ -65,17 +70,62 @@ internal fun ConversationAccessSheet(
         }
     }
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
-            Text(stringResource(R.string.chat_access_title), style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.height(12.dp))
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                stringResource(R.string.chat_access_title),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+            )
             if (remote) {
-                Text(stringResource(R.string.chat_access_host))
-                TextButton(onClick = openHost) { Text(stringResource(R.string.models_web_host)) }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.chat_access_host), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = openHost, contentPadding = PaddingValues(0.dp)) {
+                            Text(stringResource(R.string.models_web_host))
+                        }
+                    }
+                }
             } else {
                 if (!agentMode || !supportsTools) {
-                    Text(stringResource(R.string.chat_access_prerequisites), style = MaterialTheme.typography.bodySmall)
-                    if (!agentMode) TextButton(onClick = openSettings) { Text(stringResource(R.string.settings_agent_mode)) }
-                    if (!supportsTools) TextButton(onClick = openModels) { Text(stringResource(R.string.models_title)) }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                stringResource(R.string.chat_access_prerequisites),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (!agentMode) {
+                                    FilledTonalButton(
+                                        onClick = openSettings,
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    ) { Text(stringResource(R.string.settings_agent_mode), style = MaterialTheme.typography.labelMedium) }
+                                }
+                                if (!supportsTools) {
+                                    FilledTonalButton(
+                                        onClick = openModels,
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    ) { Text(stringResource(R.string.models_title), style = MaterialTheme.typography.labelMedium) }
+                                }
+                            }
+                        }
+                    }
                 }
                 fun persist(update: suspend () -> Unit) {
                     if (saving) return
@@ -89,42 +139,119 @@ internal fun ConversationAccessSheet(
                     }
                 }
                 if (failed) {
-                    Text(stringResource(R.string.chat_access_failure), color = MaterialTheme.colorScheme.error)
-                    TextButton(enabled = !saving, onClick = {
-                        val retry = failedWrite
-                        if (retry != null) persist(retry) else attempt++
-                    }) { Text(stringResource(R.string.common_retry)) }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.chat_access_failure),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(enabled = !saving, onClick = {
+                                val retry = failedWrite
+                                if (retry != null) persist(retry) else attempt++
+                            }) { Text(stringResource(R.string.common_retry)) }
+                        }
+                    }
                 }
                 val current = blocked
-                if (current == null && !failed) CircularProgressIndicator(Modifier.size(24.dp))
+                if (current == null && !failed) {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(24.dp))
+                    }
+                }
                 if (current != null) {
-                    Text(stringResource(R.string.chat_access_tools), style = MaterialTheme.typography.titleSmall)
-                    accessLabels.forEach { (group, label) ->
-                        AccessSwitchRow("chat.access.$group", stringResource(label), group !in current, !saving) { value ->
-                            persist {
-                                blocked = change(group, value)
-                                sources = emptyList()
-                                sources = loadSources()
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(R.string.chat_access_tools),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                accessLabels.forEachIndexed { idx, (group, label) ->
+                                    AccessSwitchRow("chat.access.$group", stringResource(label), group !in current, !saving) { value ->
+                                        persist {
+                                            blocked = change(group, value)
+                                            sources = emptyList()
+                                            sources = loadSources()
+                                        }
+                                    }
+                                    if (idx < accessLabels.lastIndex) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    HorizontalDivider()
-                    Row(Modifier.fillMaxWidth().clickable(onClick = openDataSources)
-                        .heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.chat_access_sources), style = MaterialTheme.typography.titleSmall)
-                    }
-                    if (sources.isNotEmpty()) {
-                        sources.forEach { source ->
-                            val detail = when (source.reason) {
-                                "conversation_access_denied" -> stringResource(R.string.chat_access_source_restricted)
-                                "cloud_disclosure_denied" -> stringResource(R.string.data_sources_cloud_local_only)
-                                "authorization_unavailable" -> stringResource(R.string.data_sources_status_access_needed)
-                                "blocked" -> stringResource(R.string.data_sources_policy_blocked_detail)
-                                else -> null
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = openDataSources)
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.chat_access_sources),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        if (sources.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    sources.forEachIndexed { idx, source ->
+                                        val detail = when (source.reason) {
+                                            "conversation_access_denied" -> stringResource(R.string.chat_access_source_restricted)
+                                            "cloud_disclosure_denied" -> stringResource(R.string.data_sources_cloud_local_only)
+                                            "authorization_unavailable" -> stringResource(R.string.data_sources_status_access_needed)
+                                            "blocked" -> stringResource(R.string.data_sources_policy_blocked_detail)
+                                            else -> null
+                                        }
+                                        AccessSwitchRow(
+                                            "chat.access.source.${source.id}",
+                                            source.name,
+                                            source.selected,
+                                            !saving && source.available,
+                                            detail,
+                                        ) { value -> persist { sources = changeSource(source.id, value) } }
+                                        if (idx < sources.lastIndex) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                                thickness = 0.5.dp,
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            AccessSwitchRow("chat.access.source.${source.id}", source.name, source.selected,
-                                !saving && source.available, detail) { value -> persist { sources = changeSource(source.id, value) } }
                         }
                     }
                 }
@@ -136,10 +263,17 @@ internal fun ConversationAccessSheet(
 
 @Composable
 private fun AccessSwitchRow(tag: String, title: String, checked: Boolean, enabled: Boolean, detail: String? = null, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().testTag(tag).toggleable(value = checked, enabled = enabled, role = Role.Switch,
-        onValueChange = change).heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .testTag(tag)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = change)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
             detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         Switch(checked = checked, onCheckedChange = null, enabled = enabled)

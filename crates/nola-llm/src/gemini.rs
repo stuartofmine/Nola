@@ -374,8 +374,10 @@ impl ProviderWireAdapter for GeminiAdapter {
             }
         }
         if let Some(schema) = &req.json_schema {
+            let mut sanitized = schema.clone();
+            sanitize_gemini_schema(&mut sanitized);
             gen_cfg.insert("responseMimeType".into(), json!("application/json"));
-            gen_cfg.insert("responseSchema".into(), schema.clone());
+            gen_cfg.insert("responseSchema".into(), sanitized);
         }
         body.insert("generationConfig".into(), Value::Object(gen_cfg));
 
@@ -618,6 +620,13 @@ impl ProviderWireAdapter for GeminiAdapter {
 
         if !saw_any_chunk {
             return Err(LlmError::Wire("gemini SSE stream ended empty".into()));
+        }
+
+        if matches!(
+            stop_reason,
+            ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
+        ) {
+            tool_calls.clear();
         }
 
         let continuation = if cont_parts.is_empty()

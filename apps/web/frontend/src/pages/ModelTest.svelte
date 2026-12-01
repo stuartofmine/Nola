@@ -166,6 +166,10 @@
                 conv.conversationId,
                 prompt,
                 {
+                    onStreamReset: () => {
+                        output = '';
+                        firstTokenMs = null;
+                    },
                     onTextDelta: delta => {
                         if (firstTokenMs === null) firstTokenMs = Date.now() - startedAt;
                         output += delta;
@@ -188,7 +192,7 @@
             if (controller === runController) controller = null;
             busy = false;
             if (toDelete) {
-                void api(conversationUrl(toDelete), { method: 'DELETE' }).catch(() => {});
+                void unscopedApi(conversationUrl(toDelete), { method: 'DELETE' }).catch(() => {});
             }
         }
     }

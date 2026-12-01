@@ -105,6 +105,7 @@
     <string name="chat_attachment_text_type">texte</string>
     <string name="chat_attachment_importing">Import des pièces jointes…</string>
     <string name="chat_attachment_import_failed">Échec de l’import de la pièce jointe.</string>
+    <string name="chat_attachment_open_failed">Impossible d’ouvrir la pièce jointe.</string>
     <string name="chat_attachment_limit">Seules les 10 pièces jointes les plus récentes sont conservées.</string>
     <string name="chat_attachment_remove">Retirer la pièce jointe</string>
     <string name="chat_control_skills">Compétences</string>
@@ -1522,4 +1523,22 @@
     <string name="chat_access_tools">Outils accessibles au modèle</string>
     <string name="chat_access_sources">Données à inclure dans la conversation</string>
     <string name="chat_access_source_restricted">Activez l’outil correspondant ci-dessus pour utiliser cette source.</string>
+    <string name="models_discover">Découvrir les modèles</string>
+    <string name="models_discover_empty">Aucun modèle renvoyé. Saisissez un ID manuellement.</string>
+    <string name="models_discover_failed">Échec de la découverte. Vous pouvez toujours saisir l\'ID manuellement.</string>
+    <string name="models_discovered_choose">Choisir un modèle découvert</string>
+    <string name="chat_regenerate">Régénérer</string>
+    <string name="chat_quote">Citer</string>
+    <string name="settings_language">Langue</string>
+    <string name="settings_language_system">Langue du système</string>
+    <string name="settings_diagnostic_logs">Journaux de diagnostic</string>
+    <string name="settings_diagnostic_logs_empty">Aucun journal de diagnostic récent.</string>
+    <string name="models_local_search_hint">Rechercher un modèle GGUF ou coller URL / owner/repo</string>
+    <string name="models_local_search_empty">Aucun modèle GGUF correspondant.</string>
+    <string name="models_local_import_url">Télécharger l\'URL GGUF</string>
+    <string name="chat_prompt_template">Modèle de prompt</string>
+    <string name="chat_prompt_template_none">Aucun</string>
+    <string name="chat_prompt_template_add">Nouveau modèle</string>
+    <string name="chat_prompt_template_name">Nom du modèle</string>
+    <string name="chat_prompt_template_content">Contenu du prompt système</string>
 </resources>

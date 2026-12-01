@@ -1405,6 +1405,8 @@ struct MacSettingsView: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button(macSettingsText("mac.settings.server.retry", "Try Again")) {
+                            managedServerEnabled = true
+                            UserDefaults.standard.set(true, forKey: MacManagedNolaServer.enabledKey)
                             Task { await managedServer.start() }
                         }
                         .buttonStyle(.bordered)

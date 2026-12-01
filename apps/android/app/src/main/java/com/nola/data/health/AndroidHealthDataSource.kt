@@ -20,6 +20,7 @@ import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 
 data class AndroidHealthSummary(
     val availability: AndroidHealthAvailability,
@@ -84,9 +85,17 @@ class AndroidHealthDataSource @Inject constructor(
         }
     }
 
+    private suspend fun safeGrantedPermissions(): Set<String> = try {
+        client.permissionController.getGrantedPermissions()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        emptySet()
+    }
+
     suspend fun hasReadPermission(): Boolean {
         if (availability() != AndroidHealthAvailability.Available) return false
-        val granted = client.permissionController.getGrantedPermissions()
+        val granted = safeGrantedPermissions()
         return readPermissions.any(granted::contains)
     }
 
@@ -100,7 +109,7 @@ class AndroidHealthDataSource @Inject constructor(
             )
         }
 
-        val grantedPermissions = client.permissionController.getGrantedPermissions()
+        val grantedPermissions = safeGrantedPermissions()
         val grantedReadPermissions = readPermissions.intersect(grantedPermissions)
         if (grantedReadPermissions.isEmpty()) {
             return AndroidHealthSummary(
@@ -159,6 +168,8 @@ class AndroidHealthDataSource @Inject constructor(
                 latestWorkoutDaysAgo = latestWorkout?.daysAgo,
                 updatedAt = end
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             AndroidHealthSummary(
                 availability = currentAvailability,
@@ -183,7 +194,8 @@ class AndroidHealthDataSource @Inject constructor(
         return client.readRecords(
             ReadRecordsRequest(
                 recordType = HeartRateRecord::class,
-                timeRangeFilter = range
+                timeRangeFilter = range,
+                ascendingOrder = false
             )
         ).records
             .asSequence()
@@ -197,7 +209,8 @@ class AndroidHealthDataSource @Inject constructor(
         val records = client.readRecords(
             ReadRecordsRequest(
                 recordType = SleepSessionRecord::class,
-                timeRangeFilter = range
+                timeRangeFilter = range,
+                ascendingOrder = false
             )
         ).records
         val latest = records.maxByOrNull { it.endTime } ?: return null
@@ -209,7 +222,8 @@ class AndroidHealthDataSource @Inject constructor(
         val record = client.readRecords(
             ReadRecordsRequest(
                 recordType = ExerciseSessionRecord::class,
-                timeRangeFilter = range
+                timeRangeFilter = range,
+                ascendingOrder = false
             )
         ).records.maxByOrNull { it.endTime }
         return record?.let {

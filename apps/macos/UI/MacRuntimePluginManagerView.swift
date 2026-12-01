@@ -121,13 +121,19 @@ struct MacRuntimePluginManagerView: View {
             }
             Spacer(minLength: 0)
             Menu {
-                if let links = package.links, !links.isEmpty {
-                    ForEach(Array(links.enumerated()), id: \.offset) { _, link in
-                        Link(destination: link.url) {
-                            Label(link.title + " · " + (link.url.host ?? ""), systemImage: "arrow.up.right.square")
-                        }
+                if let links = package.links {
+                    let safeLinks = links.filter { link in
+                        guard let scheme = link.url.scheme?.lowercased() else { return false }
+                        return ["http", "https"].contains(scheme)
                     }
-                    Divider()
+                    if !safeLinks.isEmpty {
+                        ForEach(Array(safeLinks.enumerated()), id: \.offset) { _, link in
+                            Link(destination: link.url) {
+                                Label(link.title + " · " + (link.url.host ?? ""), systemImage: "arrow.up.right.square")
+                            }
+                        }
+                        Divider()
+                    }
                 }
                 Button(String(localized: "Remove"), role: .destructive) { removal = Removal(profile: profile, package: package) }
                     .disabled(updating || !profile.available)

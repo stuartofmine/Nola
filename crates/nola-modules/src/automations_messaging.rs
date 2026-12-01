@@ -747,27 +747,30 @@ where
                                     {
                                         let mut max_id = next_offset;
                                         for upd in updates {
-                                            if let Some(uid) =
-                                                upd.get("update_id").and_then(|v| v.as_i64())
-                                            {
-                                                max_id = max_id.max(uid + 1);
-                                            }
-                                            if let Some(route) = route_provider() {
-                                                match handle_inbound_webhook_turn_with_secret(
-                                                    &store,
-                                                    route,
-                                                    &workspace_root,
-                                                    &ch.id,
-                                                    upd,
-                                                    Some(bot_token.as_str()),
-                                                ) {
-                                                    Ok(_) => {
-                                                        messages_processed =
-                                                            messages_processed.saturating_add(1);
+                                            let Some(route) = route_provider() else {
+                                                break;
+                                            };
+                                            match handle_inbound_webhook_turn_with_secret(
+                                                &store,
+                                                route,
+                                                &workspace_root,
+                                                &ch.id,
+                                                upd,
+                                                Some(bot_token.as_str()),
+                                            ) {
+                                                Ok(_) => {
+                                                    if let Some(uid) = upd
+                                                        .get("update_id")
+                                                        .and_then(|v| v.as_i64())
+                                                    {
+                                                        max_id = max_id.max(uid + 1);
                                                     }
-                                                    Err(e) => {
-                                                        last_error = Some(e);
-                                                    }
+                                                    messages_processed =
+                                                        messages_processed.saturating_add(1);
+                                                }
+                                                Err(e) => {
+                                                    last_error = Some(e);
+                                                    break;
                                                 }
                                             }
                                         }

@@ -31,6 +31,7 @@
     let disposed = false;
     let controller: AbortController | null = null;
     let loadToken = 0;
+    let loadedConversationId = '';
 
     // Combine persisted server artifacts with attachment/tool outputs observed in the transcript
     const allArtifacts = $derived.by(() => {
@@ -140,7 +141,19 @@
     $effect(() => {
         const id = conversationId;
         refreshToken;
-        if (id) void load(id);
+        if (id !== loadedConversationId) {
+            loadedConversationId = id;
+            serverArtifacts = [];
+            error = '';
+        }
+        if (id) {
+            void load(id);
+        } else {
+            controller?.abort();
+            controller = null;
+            ++loadToken;
+            loading = false;
+        }
     });
 
     onDestroy(() => {

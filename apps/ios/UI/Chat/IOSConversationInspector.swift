@@ -171,9 +171,38 @@ struct IOSConversationInspector: View {
                 }
                 ForEach(documents) { item in
                     DisclosureGroup {
-                        Text(item.content).textSelection(.enabled)
-                            .font(.body).padding(.vertical, 8)
-                    } label: { Label(item.name, systemImage: "doc") }
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 12) {
+                                Button {
+                                    UIPasteboard.general.string = item.content
+                                    NolaHaptics.selection()
+                                } label: {
+                                    Label(NSLocalizedString("chat.message.copy", value: "Copy", comment: "Copy resource"), systemImage: "doc.on.doc")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                ShareLink(item: item.content) {
+                                    Label(NSLocalizedString("chat.message.share", value: "Share", comment: "Share resource"), systemImage: "square.and.arrow.up")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                Spacer()
+                            }
+                            Text(item.content)
+                                .textSelection(.enabled)
+                                .font(.callout)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.vertical, 8)
+                    } label: {
+                        let ext = (item.name as NSString).pathExtension.lowercased()
+                        let icon = ext == "pdf" ? "doc.richtext"
+                            : ["png", "jpg", "jpeg", "webp", "heic"].contains(ext) ? "photo"
+                            : "doc.text"
+                        Label(item.name, systemImage: icon)
+                    }
                     .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
                 }
             } else if conversationID == nil {

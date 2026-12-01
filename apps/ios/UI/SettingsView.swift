@@ -169,6 +169,38 @@ struct SettingsView: View {
             settingsPage(title: NSLocalizedString(category.titleKey, comment: "General settings"), showsHeading: false) {
                 settingsSectionTitle(NSLocalizedString("settings.navigation.appearance", comment: "Appearance section"))
                 NolaSettingsCard { appearanceControls }
+                settingsSectionTitle(NSLocalizedString("settings.language", value: "Language", comment: "Language section"))
+                NolaSettingsCard {
+                    Button {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(DesignTokens.actionColor)
+                                .frame(width: 28, height: 28)
+                                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            Text(NSLocalizedString("settings.language", value: "Language", comment: "Language row"))
+                                .font(.body)
+                                .foregroundStyle(DesignTokens.contentColor)
+                            Spacer()
+                            Text(Locale.current.localizedString(forLanguageCode: Locale.current.language.languageCode?.identifier ?? "") ?? Locale.current.identifier)
+                                .font(.subheadline)
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .frame(minHeight: 48)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(NolaPressableButtonStyle())
+                    .accessibilityIdentifier("settings.general.language")
+                }
                 settingsSectionTitle(NSLocalizedString("settings.navigation.notifications", comment: "Notifications section"))
                 notificationControls
                 if let notificationError {
@@ -518,6 +550,8 @@ struct SettingsView: View {
     @discardableResult
     static func clearLocalData(container: ServiceContainer) async -> Bool {
         var completelyCleared = true
+        container.chatManager.cancelAllActiveTurns()
+        MLXService.shared.stop()
         await container.dataManager.clearAllDataAsync()
 
         let conversationStore = container.conversationStore
@@ -625,8 +659,17 @@ struct SettingsView: View {
                 logger.log(.warn, "SettingsView", "Failed to clear uploaded documents", metadata: ["error": error.localizedDescription])
             }
             do {
-                let memories = try runtime.listMemories(limit: 1_000)
-                if !memories.isEmpty {
+                var previousIDs = Set<String>()
+                while true {
+                    let memories = try runtime.listMemories(limit: 1_000)
+                    if memories.isEmpty { break }
+                    let currentIDs = Set(memories.map(\.id))
+                    if currentIDs == previousIDs {
+                        ok = false
+                        logger.log(.warn, "SettingsView", "Memory deletion made no progress", metadata: ["remaining": String(memories.count)])
+                        break
+                    }
+                    previousIDs = currentIDs
                     _ = try runtime.replaceMemories(
                         expected: memories,
                         candidates: [],
@@ -731,8 +774,20 @@ struct SettingsView: View {
             ModelSelectionManager.getAvailableModels()
         }.value
         for model in remainingModels {
+            if model.isWebBackend, let baseURL = model.baseURL, let url = URL(string: baseURL) {
+                NolaTailcatTransport.unregister(baseURL: url)
+                NolaTailcatTransport.unregisterTransient(origin: url)
+            }
             ModelSelectionManager.removeModel(model)
         }
+        ModelSelectionManager.clearSelectedModel()
+        ModelSelectionManager.clearAllWebHostCredentials()
+        _ = KeychainService.delete(service: "nola.llm", account: "baseURL")
+        _ = KeychainService.delete(service: "nola.llm", account: "apiKey")
+        container.chatManager.selectedModelInfo = nil
+        container.useLocalModel = false
+        container.configurationModel = nil
+        container.reconfigureIfPossible(selectedModel: nil)
         container.summaryStorage.clearAllSummaries()
         return completelyCleared
     }

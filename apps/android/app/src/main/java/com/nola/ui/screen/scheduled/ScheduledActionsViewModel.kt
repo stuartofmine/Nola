@@ -101,8 +101,8 @@ class ScheduledActionsViewModel internal constructor(
 
     fun delete(id: String) {
         mutate(id) {
-            repo.delete(id)
             cancel(id)
+            repo.delete(id)
         }
     }
 
@@ -111,7 +111,12 @@ class ScheduledActionsViewModel internal constructor(
             repo.setEnabled(id, enabled)
             val action = repo.getById(id)
             if (enabled && action != null) {
-                schedule(action.copy(enabled = true))
+                try {
+                    schedule(action.copy(enabled = true))
+                } catch (error: Throwable) {
+                    runCatching { repo.setEnabled(id, !enabled) }
+                    throw error
+                }
             } else {
                 cancel(id)
             }
@@ -120,13 +125,14 @@ class ScheduledActionsViewModel internal constructor(
     }
 
     private fun mutate(id: String, operation: suspend () -> Unit) {
+        if (id in _uiState.value.busyActionIds) return
+        _uiState.update {
+            it.copy(
+                errorMessage = null,
+                busyActionIds = it.busyActionIds + id
+            )
+        }
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    errorMessage = null,
-                    busyActionIds = it.busyActionIds + id
-                )
-            }
             runCatching { operation() }
                 .onSuccess {
                     _uiState.update { state ->

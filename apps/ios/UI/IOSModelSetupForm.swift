@@ -106,10 +106,10 @@ struct IOSModelSetupForm: View {
                                         selected
                                             ? (colorScheme == .dark ? Color.white.opacity(0.13) : DesignTokens.surfaceColor)
                                             : (colorScheme == .dark ? Color.white.opacity(0.045) : DesignTokens.rowFillColor),
-                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        in: Capsule()
                                     )
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(
+                                        Capsule().strokeBorder(
                                             selected ? DesignTokens.focusBorderColor(for: colorScheme) : DesignTokens.hairlineBorderColor(for: colorScheme),
                                             lineWidth: selected ? 1 : 0.75
                                         )
@@ -201,7 +201,7 @@ struct IOSModelSetupForm: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 46)
             }
-            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
+            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 23))
             .disabled(saveDisabled)
             .accessibilityIdentifier("model.setup.save")
         }
@@ -229,7 +229,7 @@ struct IOSModelSetupForm: View {
         focusedField = nil
         guard !discovering, !busy else { return }
         let address = draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URLComponents(string: address), let scheme = url.scheme,
+        guard let url = URLComponents(string: address), let scheme = url.scheme?.lowercased(),
               ["http", "https"].contains(scheme), url.host != nil, url.user == nil,
               url.password == nil, url.query == nil, url.fragment == nil else {
             error = IOSModelConnectionInputError.invalidEndpoint.localizedDescription
@@ -298,7 +298,12 @@ struct IOSModelSetupForm: View {
                     }.value
                     model = configured; draft.savedModel = configured; draft.secret = ""
                 }
-                try ModelSelectionManager.commitSelectedModel(model, using: service.application)
+                do {
+                    try ModelSelectionManager.commitSelectedModel(model, using: service.application)
+                } catch {
+                    draft.savedModel = nil
+                    throw error
+                }
                 draft = IOSModelSetupDraft()
                 onSaved(model)
             } catch { self.error = error.localizedDescription }

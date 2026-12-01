@@ -4,7 +4,7 @@
 import Compression
 import Foundation
 
-enum OfficeDocumentTextExtractor {
+nonisolated enum OfficeDocumentTextExtractor {
     static func extractDOCX(from data: Data) throws -> String {
         let archive = try OpenXMLArchive(data: data)
         let preferredParts = [
@@ -38,7 +38,7 @@ enum OfficeDocumentTextExtractor {
     }
 }
 
-private struct OpenXMLArchive {
+nonisolated private struct OpenXMLArchive {
     private struct Entry {
         let compressionMethod: UInt16
         let compressedSize: Int
@@ -116,7 +116,7 @@ private struct OpenXMLArchive {
     }
 }
 
-private final class WordprocessingMLTextParser: NSObject, XMLParserDelegate {
+nonisolated private final class WordprocessingMLTextParser: NSObject, XMLParserDelegate {
     private let data: Data
     private var output = ""
     private var isReadingText = false
@@ -187,7 +187,7 @@ private final class WordprocessingMLTextParser: NSObject, XMLParserDelegate {
     }
 }
 
-private extension Data {
+nonisolated private extension Data {
     func littleEndianUInt16(at offset: Int) throws -> UInt16 {
         guard offset >= 0, offset + 2 <= count else { throw OfficeExtractionError.invalidArchive }
         return UInt16(self[index(startIndex, offsetBy: offset)])
@@ -241,7 +241,7 @@ private extension Data {
     }
 }
 
-private enum OfficeExtractionError: LocalizedError {
+nonisolated private enum OfficeExtractionError: LocalizedError {
     case invalidArchive
     case missingDocumentPart
     case encryptedDocument

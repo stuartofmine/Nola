@@ -105,6 +105,7 @@
     <string name="chat_attachment_text_type">texto</string>
     <string name="chat_attachment_importing">Importando adjuntos…</string>
     <string name="chat_attachment_import_failed">Error al importar el adjunto.</string>
+    <string name="chat_attachment_open_failed">No se pudo abrir el archivo adjunto.</string>
     <string name="chat_attachment_limit">Solo se conservan los 10 adjuntos más recientes.</string>
     <string name="chat_attachment_remove">Quitar adjunto</string>
     <string name="chat_control_skills">Habilidades</string>
@@ -1522,4 +1523,22 @@
     <string name="chat_access_tools">Herramientas que puede usar el modelo</string>
     <string name="chat_access_sources">Datos para incluir en la conversación</string>
     <string name="chat_access_source_restricted">Activa arriba la herramienta correspondiente para usar esta fuente.</string>
+    <string name="models_discover">Descubrir modelos</string>
+    <string name="models_discover_empty">No se devolvieron modelos. Introduce un ID manualmente.</string>
+    <string name="models_discover_failed">Error al descubrir modelos. Aún puedes introducir el ID manualmente.</string>
+    <string name="models_discovered_choose">Elegir un modelo descubierto</string>
+    <string name="chat_regenerate">Regenerar</string>
+    <string name="chat_quote">Citar</string>
+    <string name="settings_language">Idioma</string>
+    <string name="settings_language_system">Predeterminado del sistema</string>
+    <string name="settings_diagnostic_logs">Registros de diagnóstico</string>
+    <string name="settings_diagnostic_logs_empty">No hay registros de diagnóstico recientes.</string>
+    <string name="models_local_search_hint">Buscar modelos GGUF o pegar URL / owner/repo</string>
+    <string name="models_local_search_empty">No se encontraron modelos GGUF.</string>
+    <string name="models_local_import_url">Descargar URL GGUF personalizada</string>
+    <string name="chat_prompt_template">Plantilla de prompt</string>
+    <string name="chat_prompt_template_none">Ninguna</string>
+    <string name="chat_prompt_template_add">Nueva plantilla</string>
+    <string name="chat_prompt_template_name">Nombre de plantilla</string>
+    <string name="chat_prompt_template_content">Contenido del prompt de sistema</string>
 </resources>

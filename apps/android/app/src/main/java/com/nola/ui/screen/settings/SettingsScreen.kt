@@ -10,6 +10,19 @@ import android.provider.Settings
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import android.app.LocaleManager
+import android.os.Build
+import android.os.LocaleList
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -223,21 +236,25 @@ internal fun SettingsContent(
     var operationFailed by rememberSaveable { mutableStateOf(false) }
 
     fun shareExportArchive(exportFile: java.io.File) {
-        val uri = androidx.core.content.FileProvider.getUriForFile(
-            context, "${context.packageName}.fileprovider", exportFile
-        )
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/zip"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        operationFailed = false
-        operationMessage = context.getString(R.string.settings_export_ready)
         runCatching {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context, "${context.packageName}.fileprovider", exportFile
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/zip"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri("", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             context.startActivity(Intent.createChooser(shareIntent, context.getString(R.string.settings_export_data)))
+        }.onSuccess {
+            operationFailed = false
+            operationMessage = context.getString(R.string.settings_export_ready)
         }.onFailure { error ->
+            val failureText = context.getString(R.string.settings_export_failed, error.message ?: "")
             operationFailed = true
-            operationMessage = context.getString(R.string.settings_export_failed, error.message ?: "")
+            operationMessage = failureText
+            Toast.makeText(context, failureText, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -428,6 +445,7 @@ internal fun SettingsContent(
         }
 
         if (activeDetail == "general") {
+            SettingsLanguageCard()
             SettingsNotificationsCard(onNotifications, { openNotificationSettings(context) }, notificationsAllowed)
         NolaCard(plain = true) {
             NolaSectionTitle(title = stringResource(R.string.settings_about))
@@ -438,6 +456,15 @@ internal fun SettingsContent(
             }
             SettingsInfoRow(stringResource(R.string.settings_version), versionName)
             SoftwareUpdateControls()
+            var showLogsDialog by remember { mutableStateOf(false) }
+            SettingsNavRow(
+                label = stringResource(R.string.settings_diagnostic_logs),
+                icon = Icons.Filled.Description,
+                onClick = { showLogsDialog = true },
+            )
+            if (showLogsDialog) {
+                DiagnosticLogsDialog(onDismiss = { showLogsDialog = false })
+            }
             SettingsCopyRow(
                 label = stringResource(R.string.settings_client_uuid),
                 value = state.clientUuid.ifBlank { stringResource(R.string.settings_generating) },
@@ -523,6 +550,133 @@ internal fun SettingsContent(
         }
     }
     }
+}
+
+@Composable
+private fun SettingsLanguageCard() {
+    val context = LocalContext.current
+    val systemLabel = stringResource(R.string.settings_language_system)
+    val options = remember(systemLabel) {
+        listOf(
+            "" to systemLabel,
+            "zh-Hans" to "简体中文",
+            "zh-Hant" to "繁體中文",
+            "en" to "English",
+            "ja" to "日本語",
+            "ko" to "한국어",
+            "de" to "Deutsch",
+            "es" to "Español",
+            "fr" to "Français",
+            "ru" to "Русский",
+        )
+    }
+    var selectedTag by remember {
+        val current = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.getSystemService(LocaleManager::class.java)?.applicationLocales?.toLanguageTags().orEmpty()
+        } else ""
+        mutableStateOf(current.substringBefore(","))
+    }
+    NolaCard(plain = true) {
+        NolaSectionTitle(icon = Icons.Filled.Language, title = stringResource(R.string.settings_language))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { (tag, label) ->
+                val isSelected = if (tag.isEmpty()) selectedTag.isBlank()
+                    else selectedTag.equals(tag, ignoreCase = true) || selectedTag.startsWith("$tag-", ignoreCase = true)
+                FilterChip(
+                    selected = isSelected,
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            selectedTag = tag
+                            val mgr = context.getSystemService(LocaleManager::class.java)
+                            mgr?.applicationLocales = if (tag.isEmpty()) LocaleList.getEmptyLocaleList()
+                                else LocaleList.forLanguageTags(tag)
+                        } else {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_LOCALE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    label = { Text(label, maxLines = 1) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticLogsDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var logText by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        logText = withContext(Dispatchers.IO) {
+            readRecentDiagnosticLogs(context)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_diagnostic_logs)) },
+        text = {
+            Box(Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 380.dp)) {
+                val content = logText
+                when {
+                    content == null -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp))
+                    content.isBlank() -> Text(
+                        stringResource(R.string.settings_diagnostic_logs_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    else -> Text(
+                        text = content,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !logText.isNullOrBlank(),
+                onClick = {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    if (clipboard != null && !logText.isNullOrBlank()) {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Nola Logs", logText))
+                        Toast.makeText(context, context.getString(R.string.chat_message_copied), Toast.LENGTH_SHORT).show()
+                    }
+                },
+            ) { Text(stringResource(R.string.chat_message_action_copy)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
+        },
+    )
+}
+
+private fun readRecentDiagnosticLogs(context: Context): String {
+    val logDir = java.io.File(context.filesDir, "logs")
+    if (logDir.isDirectory) {
+        val newest = logDir.listFiles()
+            ?.filter { it.isFile }
+            ?.maxByOrNull { it.lastModified() }
+        if (newest != null) {
+            val lines = runCatching { newest.readLines() }.getOrDefault(emptyList())
+            if (lines.isNotEmpty()) {
+                return lines.takeLast(120).joinToString("\n")
+            }
+        }
+    }
+    return runCatching {
+        val pid = android.os.Process.myPid().toString()
+        val proc = ProcessBuilder("logcat", "-d", "-t", "120", "--pid=$pid").redirectErrorStream(true).start()
+        val out = proc.inputStream.bufferedReader().use { it.readText() }
+        proc.waitFor()
+        out.trim()
+    }.getOrDefault("")
 }
 
 @Composable

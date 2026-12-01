@@ -691,6 +691,7 @@ struct ChatView: View {
     @State private var errorPresentation = ChatErrorPresentation()
     @State private var stateObservers = Set<AnyCancellable>()
     @State private var convObserver: AnyCancellable?
+    @State private var responseStateObservers: [UUID: AnyCancellable] = [:]
     @State private var responseAssistantIDs: [UUID: UUID] = [:]
     @State private var submittedTurns: [UUID: [ChatMessage]] = [:]
     @State private var activeResponseConversationID: UUID? = nil
@@ -1374,12 +1375,96 @@ struct ChatView: View {
 
     private func receiveConversationRewound(_ notification: Notification) {
         guard let owner = notification.object as? UUID else { return }
+        responseStateObservers.removeValue(forKey: owner)?.cancel()
         submittedTurns[owner] = nil
         responseAssistantIDs[owner] = nil
         guard container.chatManager.currentConversationId == owner else { return }
         activeAssistantMessageID = nil
         activeResponseConversationID = nil
         loadMessages(for: owner)
+        if let execution = container.chatManager.executionForConversation(owner),
+           execution.processingState.blocksInput {
+            let userMessageID = (notification.userInfo?["userMessageID"] as? UUID)
+                ?? messages.last(where: { $0.role == .user })?.id
+                ?? UUID()
+            let assistantMessageID = (notification.userInfo?["assistantMessageID"] as? UUID)
+                ?? UUID()
+            attachResponseStateObserver(
+                for: owner,
+                execution: execution,
+                userMessageID: userMessageID,
+                assistantMessageID: assistantMessageID
+            )
+        }
+    }
+
+    private func attachResponseStateObserver(
+        for owner: UUID,
+        execution: ChatManager,
+        userMessageID: UUID,
+        assistantMessageID: UUID
+    ) {
+        responseStateObservers.removeValue(forKey: owner)?.cancel()
+        activeResponseConversationID = owner
+        activeAssistantMessageID = assistantMessageID
+        responseAssistantIDs[owner] = assistantMessageID
+        if !messages.contains(where: { $0.id == assistantMessageID }) {
+            messages.append(ChatMessage(id: assistantMessageID, role: .assistant, content: "", includeInContext: true))
+        }
+        submittedTurns[owner] = messages.filter { $0.id == userMessageID || $0.id == assistantMessageID }
+
+        let reasoningState = Publishers.CombineLatest(
+            execution.$thinking.removeDuplicates(),
+            execution.$thinkingFinished.removeDuplicates()
+        )
+        let responseState = Publishers.CombineLatest4(
+            execution.$currentResponse.removeDuplicates(),
+            reasoningState,
+            execution.$hostToolEvents.removeDuplicates(),
+            execution.$agentTraceProjection.removeDuplicates(by: { lhs, rhs in
+                lhs.isVisuallyEquivalent(to: rhs)
+            })
+        )
+        let streamCancellable = Publishers.CombineLatest(
+            responseState, execution.$agentTaskProjection.removeDuplicates()
+        )
+            .coalescingChatFrames()
+            .sink { response, tasks in
+                let (content, reasoning, events, projection) = response
+                updateAssistantDraft(
+                    assistantId: assistantMessageID,
+                    afterUserId: userMessageID,
+                    content: content,
+                    thinking: reasoning.0,
+                    thinkingFinished: reasoning.1,
+                    hostToolEvents: events,
+                    traceActivities: projection.activities,
+                    tracePhase: projection.phase,
+                    taskProjection: tasks.tasks.isEmpty ? nil : tasks
+                )
+            }
+        let completionCancellable = execution.$processingState
+            .dropFirst()
+            .filter { !$0.blocksInput }
+            .first()
+            .receive(on: DispatchQueue.main)
+            .sink { _ in
+                responseStateObservers.removeValue(forKey: owner)?.cancel()
+                if responseAssistantIDs[owner] == assistantMessageID {
+                    responseAssistantIDs[owner] = nil
+                }
+                if activeAssistantMessageID == assistantMessageID {
+                    activeAssistantMessageID = nil
+                    activeResponseConversationID = nil
+                }
+                if container.chatManager.currentConversationId == owner {
+                    loadMessages(for: owner)
+                }
+            }
+        responseStateObservers[owner] = AnyCancellable {
+            streamCancellable.cancel()
+            completionCancellable.cancel()
+        }
     }
 
     private func receiveConversationRenamed(_ notification: Notification) {
@@ -1600,6 +1685,8 @@ struct ChatView: View {
                 attachmentImportTasks.removeAll()
                 stateObservers.removeAll()
                 convObserver?.cancel()
+                for observer in responseStateObservers.values { observer.cancel() }
+                responseStateObservers.removeAll()
                 hostSkillsFetchTask?.cancel()
                 hostSkillsFetchTask = nil
                 hostSkillsInFlightKey = nil
@@ -1859,6 +1946,15 @@ struct ChatView: View {
                 },
                 onRetryAssistantMessage: { assistantMessage in
                     retryAssistantMessage(assistantMessage)
+                },
+                onQuoteMessage: { quotedText in
+                    let trimmed = quotedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    let snippet = trimmed.count > 240 ? String(trimmed.prefix(240)) + "…" : trimmed
+                    let blockquote = snippet.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n") + "\n\n"
+                    let existing = composerDrafts.current.text
+                    composerDrafts.current.text = existing.isEmpty ? blockquote : blockquote + existing
+                    composerFocused = true
                 }
             )
             .environment(\.submittingHostPermissionRequestID, submittingHostPermissionRequestID)
@@ -2371,7 +2467,7 @@ struct ChatView: View {
                         attachmentImportMessage = nil
                     }
                 },
-                onSend: sendMessage,
+                onSend: { sendMessage() },
                 onStop: stopGeneration,
                 mentionsVisible: commandsVisible || expertMentionsVisible,
                 mentionCommand: handleComposerKey,
@@ -2864,17 +2960,20 @@ struct ChatView: View {
 
         let previousDraftText = inputText
         let previousAttachments = pendingAttachments
+        let previousMentions = composerDrafts.current.mentions
         pendingAttachments = []
         inputText = precedingUser.content
-        sendMessage()
-        if !previousDraftText.isEmpty || !previousAttachments.isEmpty {
+        composerDrafts.current.mentions = []
+        sendMessage(skipSlashCommands: true)
+        if !previousDraftText.isEmpty || !previousAttachments.isEmpty || !previousMentions.isEmpty {
             inputText = previousDraftText
             pendingAttachments = previousAttachments
+            composerDrafts.current.mentions = previousMentions
         }
     }
 
-    private func sendMessage() {
-        if executeComposerCommand() { return }
+    private func sendMessage(skipSlashCommands: Bool = false) {
+        if !skipSlashCommands, executeComposerCommand() { return }
         guard !processingState.blocksInput else { return }
         do { try container.chatManager.validateNewMessageAdmission() }
         catch {
@@ -3052,10 +3151,12 @@ struct ChatView: View {
                 }
                 let displayedError = ChatManager.mainExpertRejection(error)?.localizedDescription ?? error.localizedDescription
                 let renderedError = "\(L10n.chatErrorUnknown): \(displayedError)"
+                let partialContent = execution.currentResponse
+                let hasPartialContent = !partialContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 updateAssistantDraft(
                     assistantId: assistantMessageId,
                     afterUserId: userMessageId,
-                    content: renderedError,
+                    content: hasPartialContent ? partialContent : renderedError,
                     thinking: execution.thinking,
                     thinkingFinished: true,
                     hostToolEvents: execution.hostToolEvents,
@@ -3063,6 +3164,9 @@ struct ChatView: View {
                     tracePhase: execution.agentTraceProjection.phase,
                     taskProjection: execution.agentTaskProjection.tasks.isEmpty ? nil : execution.agentTaskProjection
                 )
+                if hasPartialContent, container.chatManager.currentConversationId == conversationId {
+                    attachmentImportMessage = renderedError
+                }
                 applyCommittedAssistantProjection(execution.committedAssistantProjection)
             }
         }

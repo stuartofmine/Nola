@@ -41,6 +41,8 @@ pub struct OAuthTokenSet {
     pub refresh_token: Option<String>,
     pub token_endpoint: String,
     pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
     pub expires_at_ms: Option<i64>,
 }
 
@@ -495,11 +497,17 @@ pub fn exchange_authorization_code(
         .filter(|&secs| secs > 0)
         .map(|secs| request_started_ms.saturating_add(secs.saturating_mul(1000)));
 
+    let stored_client_secret = client_secret
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
     Ok(OAuthTokenSet {
         access_token,
         refresh_token,
         token_endpoint: token_endpoint.to_string(),
         client_id: client_id.to_string(),
+        client_secret: stored_client_secret,
         expires_at_ms,
     })
 }
@@ -855,13 +863,22 @@ impl McpOAuthManager {
         let request_started_ms = now_ms();
         let allow_loopback = is_loopback_url(&existing.token_endpoint);
         let (client, parsed) = build_pinned_oauth_client(&existing.token_endpoint, allow_loopback)?;
+        let mut form: Vec<(&str, &str)> = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", existing.client_id.as_str()),
+        ];
+        if let Some(secret) = existing
+            .client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            form.push(("client_secret", secret));
+        }
         let resp = client
             .post(parsed)
-            .form(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh_token),
-                ("client_id", existing.client_id.as_str()),
-            ])
+            .form(&form)
             .send()
             .map_err(|e| McpError::OAuth(format!("token refresh request failed: {e}")))?;
         if !resp.status().is_success() {
@@ -888,6 +905,7 @@ impl McpOAuthManager {
             refresh_token: new_refresh,
             token_endpoint: existing.token_endpoint.clone(),
             client_id: existing.client_id.clone(),
+            client_secret: existing.client_secret.clone(),
             expires_at_ms,
         })
     }
@@ -964,6 +982,7 @@ mod tests {
             refresh_token: Some("ref_456".into()),
             token_endpoint: "https://auth.example.com/token".into(),
             client_id: "nola-cli".into(),
+            client_secret: None,
             expires_at_ms: Some(now_ms() + 3_600_000),
         };
         mgr.store_tokens("github", &tokens).unwrap();

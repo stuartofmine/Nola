@@ -3493,3 +3493,8 @@
 "chat.access.unavailable" = "No se pudieron abrir los permisos.";
 "chat.access.search_error" = "Los servicios de búsqueda no están disponibles. Inténtalo más tarde.";
 "chat.access.short" = "Acceso";
+"chat.message.quote" = "Citar";
+"settings.language" = "Idioma";
+"model.local.search_hint" = "Buscar modelos MLX o pegar owner/repo";
+"model.local.search_empty" = "No se encontraron modelos MLX.";
+"model.local.device_memory" = "Memoria del dispositivo: %.1f GB";

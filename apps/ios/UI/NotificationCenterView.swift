@@ -123,18 +123,7 @@ struct NotificationCenterView: View {
 
     private var content: some View {
         Group {
-            if history.scope == nil || isLoading && items.isEmpty {
-                ProgressView()
-                    .controlSize(.regular)
-                    .tint(DesignTokens.primaryColor)
-                    .padding(18)
-                    .background(
-                        DesignTokens.primaryColor.opacity(0.07),
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(.opacity)
-            } else if let loadError, items.isEmpty {
+            if let loadError, items.isEmpty {
                 VStack {
                     NolaInlineEmptyState(
                         icon: "exclamationmark.arrow.triangle.2.circlepath",
@@ -151,6 +140,17 @@ struct NotificationCenterView: View {
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            } else if history.scope == nil || (isLoading && items.isEmpty) {
+                ProgressView()
+                    .controlSize(.regular)
+                    .tint(DesignTokens.primaryColor)
+                    .padding(18)
+                    .background(
+                        DesignTokens.primaryColor.opacity(0.07),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
             } else if items.isEmpty {
                 emptyState
             } else {

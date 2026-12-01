@@ -82,10 +82,10 @@ struct ModelsView: View {
             }
             .padding(3)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                Capsule()
                     .fill(DesignTokens.rowFillColor)
                     .overlay {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        Capsule()
                             .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
                     }
             )
@@ -105,7 +105,35 @@ struct ModelsView: View {
                     existingModel: hostModels.first, embedded: true, presentsPasteControl: sourceTab == 2,
                     onDraftChanged: { hostHasDraft = $0 },
                     onVerificationChanged: { hostVerificationTask = $0 },
-                    onPairingForgotten: { hostAgentSettings = nil; hostPairingRevision += 1 }
+                    onPairingForgotten: { forgottenURL in
+                        hostAgentSettings = nil
+                        hostPairingRevision += 1
+                        NolaTailcatTransport.unregister(baseURL: forgottenURL)
+                        NolaTailcatTransport.unregisterTransient(origin: forgottenURL)
+                        let normalizedTarget = forgottenURL.absoluteString
+                            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            .lowercased()
+                        let matchingModels = models.filter { model in
+                            guard model.isWebBackend, let raw = model.baseURL else { return false }
+                            return raw.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() == normalizedTarget
+                        }
+                        for model in matchingModels {
+                            ModelSelectionManager.removeModel(model)
+                        }
+                        if let current = container.chatManager.selectedModelInfo,
+                           current.isWebBackend,
+                           let raw = current.baseURL,
+                           raw.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() == normalizedTarget {
+                            container.chatManager.selectedModelInfo = nil
+                            container.configurationModel = nil
+                            ModelSelectionManager.clearSelectedModel()
+                            selectedModel = nil
+                            container.reconfigureIfPossible(selectedModel: nil)
+                        } else if !matchingModels.isEmpty {
+                            container.reconfigureIfPossible(selectedModel: nil)
+                        }
+                        reloadModels()
+                    }
                 ) { configured, _ in
                     hostAgentSettings = nil
                     hostPairingRevision += 1
@@ -173,10 +201,10 @@ struct ModelsView: View {
                 .frame(maxWidth: .infinity, minHeight: 38)
                 .background {
                     if isSelected {
-                        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        Capsule()
                             .fill(colorScheme == .dark ? Color.white.opacity(0.11) : DesignTokens.surfaceColor)
                             .overlay {
-                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                Capsule()
                                     .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : DesignTokens.borderColor, lineWidth: 0.5)
                             }
                     }
@@ -649,7 +677,14 @@ struct ModelsView: View {
                 container.chatManager.selectModel(fallback)
                 selectedModel = fallback
             } else {
+                if model.isLocal || container.useLocalModel {
+                    MLXService.shared.stop()
+                }
                 container.chatManager.selectedModelInfo = nil
+                container.useLocalModel = false
+                container.configurationModel = nil
+                ModelSelectionManager.clearSelectedModel()
+                container.reconfigureIfPossible(selectedModel: nil)
                 selectedModel = nil
             }
         }
@@ -663,7 +698,14 @@ struct ModelsView: View {
                     container.chatManager.selectModel(fallback)
                     selectedModel = fallback
                 } else {
+                    if model.isLocal || container.useLocalModel {
+                        MLXService.shared.stop()
+                    }
                     container.chatManager.selectedModelInfo = nil
+                    container.useLocalModel = false
+                    container.configurationModel = nil
+                    ModelSelectionManager.clearSelectedModel()
+                    container.reconfigureIfPossible(selectedModel: nil)
                     selectedModel = nil
                 }
             }
@@ -858,7 +900,7 @@ struct WebHostConfigurationView: View {
     let presentsPasteControl: Bool
     let onDraftChanged: (Bool) -> Void
     let onVerificationChanged: (Task<Void, Never>?) -> Void
-    let onPairingForgotten: () -> Void
+    let onPairingForgotten: (URL) -> Void
     let onConnected: (ModelInfo, String) -> Void
 
     @State private var hostURL: String
@@ -884,7 +926,7 @@ struct WebHostConfigurationView: View {
         existingModel: ModelInfo?, embedded: Bool = false, presentsPasteControl: Bool = true,
         onDraftChanged: @escaping (Bool) -> Void = { _ in },
         onVerificationChanged: @escaping (Task<Void, Never>?) -> Void = { _ in },
-        onPairingForgotten: @escaping () -> Void = {},
+        onPairingForgotten: @escaping (URL) -> Void = { _ in },
         onConnected: @escaping (ModelInfo, String) -> Void
     ) {
         self.existingModel = existingModel
@@ -1122,7 +1164,9 @@ struct WebHostConfigurationView: View {
                     errorMessage = String(localized: "model.web_host.error.forget")
                     return
                 }
-                onPairingForgotten()
+                NolaTailcatTransport.unregister(baseURL: url)
+                NolaTailcatTransport.unregisterTransient(origin: url)
+                onPairingForgotten(url)
                 pairedHost = nil
                 verifiedAddress = nil
                 errorMessage = nil

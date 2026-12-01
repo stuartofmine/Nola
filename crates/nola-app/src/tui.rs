@@ -2631,34 +2631,56 @@ impl TuiApp {
     }
 
     fn handle_paste(&mut self, raw: &str) {
-        let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
-        let single_line = normalized.replace('\n', " ");
+        const MAX_PASTE_BYTES: usize = 64 * 1024;
+        let sanitize_paste = |input: &str, single_line: bool| -> String {
+            let mut out = String::with_capacity(input.len().min(MAX_PASTE_BYTES));
+            let mut chars = input.chars().peekable();
+            while let Some(raw_ch) = chars.next() {
+                let ch = if raw_ch == '\r' {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    '\n'
+                } else {
+                    raw_ch
+                };
+                if single_line {
+                    let mapped = if ch == '\n' { ' ' } else { ch };
+                    if !mapped.is_control() {
+                        if out.len() + mapped.len_utf8() > MAX_PASTE_BYTES {
+                            break;
+                        }
+                        out.push(mapped);
+                    }
+                } else if ch == '\t' {
+                    if out.len() + 4 > MAX_PASTE_BYTES {
+                        break;
+                    }
+                    out.push_str("    ");
+                } else if ch == '\n' || !ch.is_control() {
+                    if out.len() + ch.len_utf8() > MAX_PASTE_BYTES {
+                        break;
+                    }
+                    out.push(ch);
+                }
+            }
+            out
+        };
         match self.active_modal.as_mut() {
             Some(ActiveModal::Picker(picker)) => {
-                for ch in single_line.chars() {
-                    if !ch.is_control() {
-                        picker.filter.insert_char(ch);
-                    }
-                }
+                let sanitized = sanitize_paste(raw, true);
+                picker.filter.insert_str(&sanitized);
                 picker.selected = 0;
                 picker.clamp_selection(10);
             }
             Some(ActiveModal::AskUser { input, .. }) => {
-                for ch in single_line.chars() {
-                    if !ch.is_control() {
-                        input.insert_char(ch);
-                    }
-                }
+                let sanitized = sanitize_paste(raw, true);
+                input.insert_str(&sanitized);
             }
             Some(ActiveModal::Approval { .. }) => {}
             None => {
-                for ch in normalized.chars() {
-                    if ch == '\t' {
-                        self.composer.insert_str("    ");
-                    } else if ch == '\n' || !ch.is_control() {
-                        self.composer.insert_char(ch);
-                    }
-                }
+                let sanitized = sanitize_paste(raw, false);
+                self.composer.insert_str(&sanitized);
                 self.slash_menu_dismissed = false;
                 self.slash_menu_selected = 0;
             }
@@ -2960,6 +2982,18 @@ impl TuiApp {
         self.subagents
             .set_approval_callback(Some(Arc::clone(&approval_cb)));
 
+        let auto_recall_memory = self
+            .store
+            .get_kv("assistant_memory_default")
+            .ok()
+            .flatten()
+            .and_then(|v| {
+                v.get("enabled")
+                    .and_then(|b| b.as_bool())
+                    .or_else(|| v.as_bool())
+            })
+            .unwrap_or(true);
+
         let run_cfg = AgentRunConfig {
             session_id: Some(self.session_id.clone()),
             resume: !self.first_turn,
@@ -2977,7 +3011,7 @@ impl TuiApp {
             stream: true,
             json_schema: None,
             cancel: Arc::clone(&self.cancel),
-            auto_recall_memory: true,
+            auto_recall_memory,
             inbox: Some(inbox),
         };
 

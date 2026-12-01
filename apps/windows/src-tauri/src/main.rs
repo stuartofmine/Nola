@@ -360,6 +360,7 @@ fn start_host(app: &AppHandle, startup: Url, generation: u64) -> Result<(), Stri
                     .permission("allow-login-item")
                     .permission("allow-set-login-item")
                     .permission("allow-set-theme")
+                    .permission("allow-set-locale")
                     .permission("allow-open-logs-folder"),
             )
             .map_err(|e| e.to_string());

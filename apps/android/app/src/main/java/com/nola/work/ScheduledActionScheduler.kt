@@ -2,9 +2,7 @@ package com.nola.work
 
 import android.content.Context
 import androidx.work.BackoffPolicy
-import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
@@ -19,6 +17,7 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeParseException
 import java.util.concurrent.TimeUnit
@@ -44,9 +43,6 @@ class ScheduledActionScheduler @Inject constructor(
     }
 
     private fun enqueue(action: ScheduledActionEntity, policy: ExistingWorkPolicy) {
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
         val occurrence = nextOccurrence(action)
         val occurrenceMillis = occurrence.toInstant().toEpochMilli()
         val occurrenceID = "${action.id}:$occurrenceMillis"
@@ -58,7 +54,6 @@ class ScheduledActionScheduler @Inject constructor(
         val delay = Duration.between(Instant.now(), occurrence.toInstant())
             .coerceAtLeast(Duration.ZERO)
         val request = OneTimeWorkRequestBuilder<ScheduledActionWorker>()
-            .setConstraints(constraints)
             .setInputData(inputData)
             .setInitialDelay(delay)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
@@ -88,7 +83,7 @@ class ScheduledActionScheduler @Inject constructor(
     }
 
     private fun nextOccurrence(action: ScheduledActionEntity): ZonedDateTime {
-        val zone = ZoneId.of(action.timezone.ifBlank { "UTC" })
+        val zone = runCatching { ZoneId.of(action.timezone.ifBlank { "UTC" }) }.getOrDefault(ZoneOffset.UTC)
         val nowInstant = Instant.now()
         val now = nowInstant.toEpochMilli()
         val onceTarget = parseOnceTarget(action.scheduledTimeIso, zone)

@@ -143,6 +143,7 @@
     <string name="chat_attachment_text_type">텍스트</string>
     <string name="chat_attachment_importing">첨부 파일 가져오는 중…</string>
     <string name="chat_attachment_import_failed">첨부 파일을 가져오지 못했습니다.</string>
+    <string name="chat_attachment_open_failed">첨부 파일을 열 수 없습니다.</string>
     <string name="chat_attachment_limit">최근 첨부 파일 10개까지만 유지됩니다.</string>
     <string name="chat_attachment_remove">첨부 파일 제거</string>
     <string name="chat_control_skills">스킬</string>
@@ -1513,4 +1514,22 @@
     <string name="chat_access_tools">모델이 사용할 수 있는 도구</string>
     <string name="chat_access_sources">대화에 포함할 자료</string>
     <string name="chat_access_source_restricted">이 자료를 사용하려면 위에서 관련 도구를 켜세요.</string>
+    <string name="models_discover">모델 검색</string>
+    <string name="models_discover_empty">반환된 모델이 없습니다. 모델 ID를 직접 입력할 수 있습니다.</string>
+    <string name="models_discover_failed">모델 검색에 실패했습니다. 모델 ID를 직접 입력할 수 있습니다.</string>
+    <string name="models_discovered_choose">검색된 모델 선택</string>
+    <string name="chat_regenerate">다시 생성</string>
+    <string name="chat_quote">인용</string>
+    <string name="settings_language">언어</string>
+    <string name="settings_language_system">시스템 기본값</string>
+    <string name="settings_diagnostic_logs">진단 로그</string>
+    <string name="settings_diagnostic_logs_empty">최근 진단 로그가 없습니다.</string>
+    <string name="models_local_search_hint">GGUF 모델 검색 또는 URL / owner/repo 붙여넣기</string>
+    <string name="models_local_search_empty">일치하는 GGUF 모델을 찾을 수 없습니다.</string>
+    <string name="models_local_import_url">사용자 지정 GGUF URL 다운로드</string>
+    <string name="chat_prompt_template">프롬프트 템플릿</string>
+    <string name="chat_prompt_template_none">없음</string>
+    <string name="chat_prompt_template_add">새 템플릿</string>
+    <string name="chat_prompt_template_name">템플릿 이름</string>
+    <string name="chat_prompt_template_content">시스템 프롬프트 내용</string>
 </resources>

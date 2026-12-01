@@ -51,7 +51,7 @@
     }
 
     async function handleCreate() {
-        if (!branchDraft.trim() || creating) return;
+        if (!branchDraft.trim() || creating || busyId) return;
         creating = true;
         error = '';
         notice = '';
@@ -78,7 +78,7 @@
     }
 
     async function handleIntegrate(wt: V2GitWorktree) {
-        if (busyId || isDetachedWorktree(wt)) return;
+        if (busyId || creating || isDetachedWorktree(wt)) return;
         busyId = wt.id;
         error = '';
         notice = '';
@@ -96,7 +96,7 @@
     }
 
     async function handleRemove(wt: V2GitWorktree) {
-        if (busyId || wt.isMain) return;
+        if (busyId || creating || wt.isMain) return;
         const confirmed = confirmation
             ? await confirmation.ask({
                   title: t($locale, 'chatInspector.worktreeRemove'),
@@ -105,7 +105,7 @@
                   destructive: true,
               })
             : false;
-        if (!confirmed || disposed || busyId) return;
+        if (!confirmed || disposed || busyId || creating) return;
         busyId = wt.id;
         error = '';
         notice = '';
@@ -155,16 +155,16 @@
             bind:value={branchDraft}
             placeholder={t($locale, 'chatInspector.worktreeBranchPlaceholder')}
             aria-label={t($locale, 'chatInspector.worktreeBranchPlaceholder')}
-            disabled={creating}
+            disabled={creating || busyId !== null}
         />
         <input
             type="text"
             bind:value={pathDraft}
             placeholder={t($locale, 'chatInspector.worktreePathPlaceholder')}
             aria-label={t($locale, 'chatInspector.worktreePathPlaceholder')}
-            disabled={creating}
+            disabled={creating || busyId !== null}
         />
-        <button type="submit" class="primary wt-btn" disabled={creating || !branchDraft.trim()}>
+        <button type="submit" class="primary wt-btn" disabled={creating || busyId !== null || !branchDraft.trim()}>
             {t($locale, 'chatInspector.worktreeCreate')}
         </button>
     </form>
@@ -194,7 +194,7 @@
                             <button
                                 type="button"
                                 class="wt-btn"
-                                disabled={busyId !== null || isDetachedWorktree(wt)}
+                                disabled={busyId !== null || creating || isDetachedWorktree(wt)}
                                 onclick={() => void handleIntegrate(wt)}
                             >
                                 {t($locale, 'chatInspector.worktreeIntegrate')}
@@ -202,7 +202,7 @@
                             <button
                                 type="button"
                                 class="wt-btn danger"
-                                disabled={busyId !== null}
+                                disabled={busyId !== null || creating}
                                 onclick={() => void handleRemove(wt)}
                             >
                                 {t($locale, 'chatInspector.worktreeRemove')}

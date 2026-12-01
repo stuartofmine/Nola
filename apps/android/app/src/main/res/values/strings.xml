@@ -147,6 +147,7 @@
     <string name="chat_attachment_text_type">text</string>
     <string name="chat_attachment_importing">Importing attachments…</string>
     <string name="chat_attachment_import_failed">Attachment import failed.</string>
+    <string name="chat_attachment_open_failed">Unable to open attachment.</string>
     <string name="chat_attachment_limit">Only the latest 10 attachments are kept.</string>
     <string name="chat_attachment_remove">Remove attachment</string>
     <string name="chat_control_skills">Skills</string>
@@ -1533,4 +1534,22 @@
     <string name="chat_access_tools">Tools the model can use</string>
     <string name="chat_access_sources">Data to include in this conversation</string>
     <string name="chat_access_source_restricted">Enable the related tool above to use this source.</string>
+    <string name="models_discover">Discover models</string>
+    <string name="models_discover_empty">No models returned. Enter a model ID manually.</string>
+    <string name="models_discover_failed">Model discovery failed. You can still enter a model ID manually.</string>
+    <string name="models_discovered_choose">Choose a discovered model</string>
+    <string name="chat_regenerate">Regenerate</string>
+    <string name="chat_quote">Quote</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_language_system">System default</string>
+    <string name="settings_diagnostic_logs">Diagnostic logs</string>
+    <string name="settings_diagnostic_logs_empty">No recent diagnostic logs.</string>
+    <string name="models_local_search_hint">Search GGUF models or paste URL / owner/repo</string>
+    <string name="models_local_search_empty">No matching GGUF models found.</string>
+    <string name="models_local_import_url">Download custom GGUF URL</string>
+    <string name="chat_prompt_template">Prompt template</string>
+    <string name="chat_prompt_template_none">None</string>
+    <string name="chat_prompt_template_add">New template</string>
+    <string name="chat_prompt_template_name">Template name</string>
+    <string name="chat_prompt_template_content">System prompt content</string>
 </resources>

@@ -11,7 +11,6 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.net.ssl.TrustManagerFactory
@@ -41,8 +40,9 @@ class WebHostHttpClientFactory @Inject constructor(
 ) {
     internal val tailcatAvailable: Boolean get() = tailcat?.available == true
     private val routedSharedClient by lazy { tailcat?.route(sharedClient.config {}) ?: sharedClient }
-    private val pinnedClients = ConcurrentHashMap<String, HttpClient>()
-    private val controlClients = ConcurrentHashMap<String, HttpClient>()
+    private val clientCacheLock = Any()
+    private val pinnedClients = LinkedHashMap<String, HttpClient>(MAX_CACHED_CLIENTS + 1, 0.75f, true)
+    private val controlClients = LinkedHashMap<String, HttpClient>(MAX_CACHED_CLIENTS + 1, 0.75f, true)
 
     fun clientFor(hostBaseUrl: String, certificateSha256: String): HttpClient {
         require(isAllowedWebHostTransport(hostBaseUrl)) {
@@ -55,7 +55,7 @@ class WebHostHttpClientFactory @Inject constructor(
             "Certificate pinning requires an HTTPS Web Host URL"
         }
         val cacheKey = "${hostBaseUrl.trim().lowercase()}\u0000$pin"
-        return pinnedClients.getOrPut(cacheKey) {
+        return getOrCreateBoundedClient(pinnedClients, cacheKey) {
             createPinnedClient(pin, allowSelfSignedPin = isLocalOrPrivateWebHost(hostBaseUrl))
         }
     }
@@ -81,12 +81,53 @@ class WebHostHttpClientFactory @Inject constructor(
             }
         }
         val cacheKey = "${hostBaseUrl.trim().lowercase()}\u0000$pin"
-        return controlClients.getOrPut(cacheKey) {
+        return getOrCreateBoundedClient(controlClients, cacheKey) {
             createClient(
                 certificateSha256 = pin.takeIf(String::isNotEmpty),
                 allowSelfSignedPin = isLocalOrPrivateWebHost(hostBaseUrl),
             )
         }
+    }
+
+    private fun getOrCreateBoundedClient(
+        cache: LinkedHashMap<String, HttpClient>,
+        cacheKey: String,
+        create: () -> HttpClient,
+    ): HttpClient {
+        var evicted: List<HttpClient> = emptyList()
+        val client = synchronized(clientCacheLock) {
+            cache[cacheKey]?.let { return@synchronized it }
+            val created = create()
+            cache[cacheKey] = created
+            if (cache.size > MAX_CACHED_CLIENTS) {
+                val toClose = mutableListOf<HttpClient>()
+                val iterator = cache.entries.iterator()
+                while (cache.size > MAX_CACHED_CLIENTS && iterator.hasNext()) {
+                    val oldest = iterator.next()
+                    if (oldest.key == cacheKey) continue
+                    iterator.remove()
+                    toClose += oldest.value
+                }
+                evicted = toClose
+            }
+            created
+        }
+        evicted.forEach { runCatching { it.close() } }
+        return client
+    }
+
+    fun closeCachedClients() {
+        val toClose = synchronized(clientCacheLock) {
+            val all = pinnedClients.values.toList() + controlClients.values.toList()
+            pinnedClients.clear()
+            controlClients.clear()
+            all
+        }
+        toClose.forEach { runCatching { it.close() } }
+    }
+
+    private companion object {
+        const val MAX_CACHED_CLIENTS = 4
     }
 
     private fun createPinnedClient(certificateSha256: String, allowSelfSignedPin: Boolean): HttpClient =

@@ -309,14 +309,23 @@ private fun MermaidDiagramView(
                 factory = { context ->
                     WebView(context).apply {
                         setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        webViewClient = WebViewClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: android.webkit.WebResourceRequest?
+                            ): Boolean = true
+
+                            @Deprecated("Deprecated in Java")
+                            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
+                        }
                         isVerticalScrollBarEnabled = true
                         isHorizontalScrollBarEnabled = true
                         overScrollMode = WebView.OVER_SCROLL_NEVER
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = false
                         settings.cacheMode = WebSettings.LOAD_DEFAULT
-                        settings.allowFileAccess = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
                         settings.allowFileAccessFromFileURLs = false
                         settings.allowUniversalAccessFromFileURLs = false
                         settings.loadWithOverviewMode = true
@@ -430,8 +439,13 @@ private fun jsString(value: String): String =
     "\"" + value
         .replace("\\", "\\\\")
         .replace("\"", "\\\"")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("/", "\\/")
         .replace("\n", "\\n")
-        .replace("\r", "\\r") + "\""
+        .replace("\r", "\\r")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029") + "\""
 
 private data class MarkwonThemeKey(
     val density: Float,
@@ -1469,13 +1483,32 @@ fun MarkdownHeading(block: MarkdownBlock.Heading) {
 fun MarkdownParagraph(block: MarkdownBlock.Paragraph) {
     val annotatedText = buildInlineAnnotatedString(block.inlines)
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     androidx.compose.foundation.text.ClickableText(
         text = annotatedText,
         style = MaterialTheme.typography.bodyMedium,
         onClick = { offset ->
             annotatedText.getStringAnnotations(tag = "URL", start = offset, end = offset)
                 .firstOrNull()
-                ?.let { annotation -> runCatching { uriHandler.openUri(annotation.item) } }
+                ?.let { annotation ->
+                    val parsed = runCatching { android.net.Uri.parse(annotation.item) }.getOrNull()
+                    if (parsed?.scheme?.lowercase() in setOf("http", "https")) {
+                        runCatching { uriHandler.openUri(annotation.item) }
+                            .onFailure {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    context.getString(com.nola.R.string.chat_host_tool_status_failed),
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                    } else {
+                        android.widget.Toast.makeText(
+                            context,
+                            context.getString(com.nola.R.string.chat_host_tool_status_failed),
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
         }
     )
 }

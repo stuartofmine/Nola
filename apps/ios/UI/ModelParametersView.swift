@@ -30,6 +30,7 @@ struct ModelParametersView: View {
     let displayName: String
     let isLocal: Bool
 
+    @EnvironmentObject private var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -485,6 +486,7 @@ struct ModelParametersView: View {
         do {
             guard let editingSnapshot else { throw IOSApplicationRuntimeError.invalidResponse }
             try ModelParametersStore.shared.saveParameters(params, snapshot: editingSnapshot)
+            container.reconfigureIfPossible()
             dismiss()
         } catch {
             saveError = error.localizedDescription

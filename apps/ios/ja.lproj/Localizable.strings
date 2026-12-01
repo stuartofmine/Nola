@@ -3479,3 +3479,8 @@
 "chat.access.unavailable" = "会話の権限を開けませんでした。";
 "chat.access.search_error" = "検索サービスに接続できません。しばらくしてからやり直してください。";
 "chat.access.short" = "権限";
+"chat.message.quote" = "引用";
+"settings.language" = "言語";
+"model.local.search_hint" = "MLX モデルを検索、または owner/repo を貼り付け";
+"model.local.search_empty" = "一致する MLX モデルが見つかりません。";
+"model.local.device_memory" = "デバイスメモリ: %.1f GB";

@@ -234,6 +234,11 @@ impl Store {
         Self::init(conn)
     }
 
+    /// Returns true if both `Store` handles share the same underlying SQLite connection handle.
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.conn, &other.conn)
+    }
+
     fn init(conn: Connection) -> Result<Self, StoreError> {
         conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
 
@@ -685,15 +690,49 @@ impl Store {
         let todos_key = format!("todos:{id}");
         let plan_key = format!("plan:{id}");
         let host_session_key = format!("product_setting:web_host_chat_session/{id}");
+        let proj_scope = format!("__proj__:{id}");
+        let current_run_key = format!("current_run:{id}");
+        let in_place_resend_key = format!("prepared_in_place_resend:{id}");
+        let edited_resend_key = format!("prepared_edited_resend:{id}");
+        let exact_run_prefix = format!("exact_run_invocation:{id}:");
+        let exact_run_upper = format!("{exact_run_prefix}\u{10FFFF}");
+        let msg_admission_prefix = format!("msg_admission:{id}:");
+        let msg_admission_upper = format!("{msg_admission_prefix}\u{10FFFF}");
         let ts = now_ms();
         self.run_write_tx(|tx| {
             let deleted = tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
-            tx.execute("DELETE FROM events WHERE scope = ?1", params![id])?;
-            tx.execute("DELETE FROM events_fts WHERE scope_id = ?1", params![id])?;
-            tx.execute("DELETE FROM event_watermarks WHERE scope = ?1", params![id])?;
             tx.execute(
-                "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4)",
-                params![state_key, todos_key, plan_key, host_session_key],
+                "DELETE FROM events WHERE scope IN (?1, ?2)",
+                params![id, proj_scope],
+            )?;
+            tx.execute(
+                "DELETE FROM events_fts WHERE scope_id IN (?1, ?2)",
+                params![id, proj_scope],
+            )?;
+            tx.execute(
+                "DELETE FROM event_watermarks WHERE scope IN (?1, ?2)",
+                params![id, proj_scope],
+            )?;
+            tx.execute(
+                "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    state_key,
+                    todos_key,
+                    plan_key,
+                    host_session_key,
+                    current_run_key,
+                    in_place_resend_key,
+                    edited_resend_key
+                ],
+            )?;
+            tx.execute(
+                "DELETE FROM kv WHERE (key >= ?1 AND key < ?2) OR (key >= ?3 AND key < ?4)",
+                params![
+                    exact_run_prefix,
+                    exact_run_upper,
+                    msg_admission_prefix,
+                    msg_admission_upper
+                ],
             )?;
             if deleted > 0 {
                 Self::bump_conversations_projection_tx(tx, "session_deleted", id, ts)?;
@@ -2137,6 +2176,16 @@ impl Store {
             let _ = std::fs::remove_file(&tmp_dest);
             return Err(e);
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) =
+                std::fs::set_permissions(&tmp_dest, std::fs::Permissions::from_mode(0o600))
+            {
+                let _ = std::fs::remove_file(&tmp_dest);
+                return Err(StoreError::Io(e));
+            }
+        }
         if let Err(e) = std::fs::rename(&tmp_dest, destination) {
             let _ = std::fs::remove_file(&tmp_dest);
             return Err(StoreError::Io(e));
@@ -3135,5 +3184,43 @@ mod tests {
         let stored = store.get_kv("session_state:s-cas").unwrap().unwrap();
         assert_eq!(stored["revision"], 2);
         assert_eq!(stored["history"], serde_json::json!(["turn1", "turn2-winner"]));
+    }
+
+    #[test]
+    fn delete_session_removes_projection_events_and_paired_turn_kv_keys() {
+        let store = Store::open_in_memory().unwrap();
+        let sid = "sess_del_full";
+        store
+            .upsert_session(&Session {
+                id: sid.into(),
+                title: "To Delete".into(),
+                workspace_root: "/tmp".into(),
+                model_connection: None,
+                model_id: None,
+                created_at_ms: now_ms(),
+                updated_at_ms: now_ms(),
+            })
+            .unwrap();
+        store
+            .append_event(&format!("__proj__:{sid}"), "proj_update", serde_json::json!({"seq": 1}), 100)
+            .unwrap();
+        store.set_kv(&format!("current_run:{sid}"), &serde_json::json!({"id": "r1"})).unwrap();
+        store.set_kv(&format!("prepared_in_place_resend:{sid}"), &serde_json::json!({"ok": true})).unwrap();
+        store.set_kv(&format!("prepared_edited_resend:{sid}"), &serde_json::json!({"ok": true})).unwrap();
+        store.set_kv(&format!("exact_run_invocation:{sid}:inv1"), &serde_json::json!({"ok": true})).unwrap();
+        store.set_kv(&format!("msg_admission:{sid}:m1"), &serde_json::json!({"ok": true})).unwrap();
+        // Unrelated session key must survive
+        store.set_kv("msg_admission:other_sess:m1", &serde_json::json!({"keep": true})).unwrap();
+
+        store.delete_session(sid).unwrap();
+
+        assert_eq!(store.latest_event_sequence(&format!("__proj__:{sid}")).unwrap(), 0);
+        assert!(store.read_event_range(&format!("__proj__:{sid}"), 0, 10).unwrap().is_empty());
+        assert!(store.get_kv(&format!("current_run:{sid}")).unwrap().is_none());
+        assert!(store.get_kv(&format!("prepared_in_place_resend:{sid}")).unwrap().is_none());
+        assert!(store.get_kv(&format!("prepared_edited_resend:{sid}")).unwrap().is_none());
+        assert!(store.get_kv(&format!("exact_run_invocation:{sid}:inv1")).unwrap().is_none());
+        assert!(store.get_kv(&format!("msg_admission:{sid}:m1")).unwrap().is_none());
+        assert!(store.get_kv("msg_admission:other_sess:m1").unwrap().is_some());
     }
 }

@@ -11,11 +11,12 @@ enum MacLaunchAtLoginService {
     }
 
     static func setEnabled(_ enabled: Bool) throws {
+        let status = SMAppService.mainApp.status
         if enabled {
-            if SMAppService.mainApp.status != .enabled {
+            if status != .enabled {
                 try SMAppService.mainApp.register()
             }
-        } else if SMAppService.mainApp.status == .enabled {
+        } else if status == .enabled || status == .requiresApproval {
             try SMAppService.mainApp.unregister()
         }
     }

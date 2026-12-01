@@ -103,10 +103,10 @@ struct AppleActivityView: View {
                 }
                 .padding(3)
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    Capsule()
                         .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.045))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            Capsule()
                                 .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08), lineWidth: 0.75)
                         }
                 )
@@ -165,11 +165,11 @@ struct AppleActivityView: View {
                     .textFieldStyle(.plain)
                     .accessibilityIdentifier("activity.search")
                 }
-                .padding(.horizontal, 12)
-                .frame(minHeight: 44)
-                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 14)
+                .frame(minHeight: 42)
+                .background(DesignTokens.surfaceColor, in: Capsule())
                 .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    Capsule()
                         .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
                 }
                 #endif
@@ -182,9 +182,9 @@ struct AppleActivityView: View {
                 #else
                 .buttonStyle(.plain)
                 .foregroundStyle(DesignTokens.secondaryContentColor)
-                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(DesignTokens.surfaceColor, in: Circle())
                 .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    Circle()
                         .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
                 }
                 #endif
@@ -313,10 +313,10 @@ struct AppleActivityView: View {
                 .frame(maxWidth: .infinity, minHeight: max(36, actionSize - 6))
                 .background {
                     if isSelected {
-                        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        Capsule()
                             .fill(colorScheme == .dark ? Color.white.opacity(0.11) : Color("NolaSurface"))
                             .overlay {
-                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                Capsule()
                                     .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08), lineWidth: 0.5)
                             }
                     }

@@ -27,6 +27,15 @@ struct ModelDownloadView: View {
     @State private var refreshTrigger = false
     @State private var operationError: String?
     @State private var selectedModelID: String? = nil
+    @State private var searchQuery = ""
+    @State private var searchingOnline = false
+    @State private var onlineResults: [OnlineMLXModelResult] = []
+    @State private var searchError: String?
+
+    private struct OnlineMLXModelResult: Identifiable {
+        let id: String
+        let downloads: Int
+    }
     
     private var downloader: ModelDownloader {
         container.modelDownloader
@@ -79,6 +88,69 @@ struct ModelDownloadView: View {
                         .accessibilityIdentifier("model.download.source.picker")
                     }
                     .padding(.top, 2)
+
+                    let totalMemoryGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+                    Text(String(format: NSLocalizedString("model.local.device_memory", value: "Device memory: %.1f GB", comment: "Device physical memory"), totalMemoryGB))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        NSLocalizedString("model.local.search_hint", value: "Search MLX models or paste owner/repo", comment: "Search MLX models"),
+                        text: $searchQuery
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .onSubmit { Task { await searchOnlineMLXModels() } }
+                    .accessibilityIdentifier("model.local.search")
+                    if searchingOnline {
+                        ProgressView().scaleEffect(0.8)
+                    } else if !searchQuery.isEmpty {
+                        Button {
+                            searchQuery = ""
+                            onlineResults = []
+                            searchError = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if let searchError {
+                    Text(searchError)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(onlineResults) { item in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.id)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                            if item.downloads > 0 {
+                                Text("\(item.downloads.formatted()) downloads")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        if let url = URL(string: "https://huggingface.co/\(item.id)") {
+                            Link(destination: url) {
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(.subheadline)
+                                    .foregroundStyle(DesignTokens.actionColor)
+                            }
+                        }
+                    }
                 }
             }
             
@@ -150,6 +222,41 @@ struct ModelDownloadView: View {
         }
     }
     
+    private func searchOnlineMLXModels() async {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { onlineResults = []; searchError = nil; return }
+        searchingOnline = true
+        searchError = nil
+        defer { searchingOnline = false }
+        let normalizedRepo = q
+            .replacingOccurrences(of: "https://huggingface.co/", with: "")
+            .replacingOccurrences(of: "https://modelscope.cn/models/", with: "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if normalizedRepo.contains("/") && !normalizedRepo.contains(" ") {
+            onlineResults = [OnlineMLXModelResult(id: normalizedRepo, downloads: 0)]
+            return
+        }
+        guard let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://huggingface.co/api/models?search=\(encoded)&filter=mlx&sort=downloads&direction=-1&limit=10") else {
+            return
+        }
+        do {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                searchError = NSLocalizedString("model.local.search_empty", value: "No matching MLX models found.", comment: "Empty MLX search")
+                return
+            }
+            struct HFEntry: Decodable { let id: String; let downloads: Int? }
+            let decoded = try JSONDecoder().decode([HFEntry].self, from: data)
+            onlineResults = decoded.map { OnlineMLXModelResult(id: $0.id, downloads: $0.downloads ?? 0) }
+            if onlineResults.isEmpty {
+                searchError = NSLocalizedString("model.local.search_empty", value: "No matching MLX models found.", comment: "Empty MLX search")
+            }
+        } catch {
+            searchError = error.localizedDescription
+        }
+    }
+
     @ViewBuilder
     private var statusCard: some View {
         HStack {
@@ -325,7 +432,12 @@ struct ModelDownloadView: View {
                 container.chatManager.selectModel(fallback)
                 selectedModelID = fallback.isLocal ? fallback.id : nil
             } else {
+                MLXService.shared.stop()
                 container.chatManager.selectedModelInfo = nil
+                container.useLocalModel = false
+                container.configurationModel = nil
+                ModelSelectionManager.clearSelectedModel()
+                container.reconfigureIfPossible(selectedModel: nil)
                 selectedModelID = nil
             }
         }

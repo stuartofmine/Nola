@@ -3667,3 +3667,8 @@
 "chat.access.unavailable" = "Could not open conversation permissions.";
 "chat.access.search_error" = "Search providers are unavailable. Try again later.";
 "chat.access.short" = "Access";
+"chat.message.quote" = "Quote";
+"settings.language" = "Language";
+"model.local.search_hint" = "Search MLX models or paste owner/repo";
+"model.local.search_empty" = "No matching MLX models found.";
+"model.local.device_memory" = "Device memory: %.1f GB";

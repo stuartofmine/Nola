@@ -72,12 +72,18 @@ class MLXService {
         defer {
             if runtimeEpoch == startEpoch {
                 loadingModelName = nil
+                Task { @MainActor in
+                    if self.runtimeEpoch == startEpoch {
+                        self.modelDownloadProgress = nil
+                    }
+                }
             }
         }
 
         do {
             if activeModelName != nil {
                 modelCache.removeAllObjects()
+                activeModelName = nil
             }
             _ = try await load(model: model, expectedEpoch: startEpoch)
             guard runtimeEpoch == startEpoch else {
@@ -99,6 +105,9 @@ class MLXService {
         activeModelName = nil
         loadingModelName = nil
         lastStartError = nil
+        Task { @MainActor in
+            self.modelDownloadProgress = nil
+        }
         Logger.shared.log("Local model runtime stopped", level: .info)
     }
 
@@ -139,11 +148,20 @@ class MLXService {
                 }
 
             // Load model and track download progress
+            defer {
+                Task { @MainActor in
+                    if expectedEpoch == nil || self.runtimeEpoch == expectedEpoch {
+                        self.modelDownloadProgress = nil
+                    }
+                }
+            }
             let container = try await factory.loadContainer(
                 hub: .defaultHub, configuration: model.configuration
             ) { progress in
                 Task { @MainActor in
-                    self.modelDownloadProgress = progress
+                    if expectedEpoch == nil || self.runtimeEpoch == expectedEpoch {
+                        self.modelDownloadProgress = progress
+                    }
                 }
             }
 

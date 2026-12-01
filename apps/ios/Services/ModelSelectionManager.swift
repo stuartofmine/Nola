@@ -343,6 +343,20 @@ public final class ModelSelectionManager {
         }
     }
 
+    public static func clearSelectedModel() {
+        guard let store = IOSApplicationRuntime.shared else { return }
+        _ = try? store.deleteProductSetting(key: "chat.default_model")
+    }
+
+    public static func clearAllWebHostCredentials() {
+        _ = KeychainService.deleteAll(service: pairedWebHostIdentityService)
+        _ = KeychainService.deleteAll(service: webHostTokenService)
+        sessionCredentialLock.lock()
+        sessionWebHostIdentities.removeAll()
+        sessionWebHostTokens.removeAll()
+        sessionCredentialLock.unlock()
+    }
+
     static func commitSelectedModel(_ model: ModelInfo, using store: IOSApplicationRuntime) throws {
         let defaultSnapshot = try store.productSetting(key: "chat.default_model")
         let existing = try store.modelProfile(id: model.id)

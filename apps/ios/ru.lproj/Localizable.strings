@@ -3494,3 +3494,8 @@
 "chat.access.unavailable" = "Не удалось открыть настройки доступа.";
 "chat.access.search_error" = "Поисковые службы недоступны. Повторите попытку позже.";
 "chat.access.short" = "Доступ";
+"chat.message.quote" = "Цитировать";
+"settings.language" = "Язык";
+"model.local.search_hint" = "Поиск моделей MLX или вставка owner/repo";
+"model.local.search_empty" = "Подходящие модели MLX не найдены.";
+"model.local.device_memory" = "Память устройства: %.1f ГБ";

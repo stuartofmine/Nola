@@ -78,8 +78,12 @@ impl ToolHandler for CodeExecTool {
             rt.set_memory_limit(16 * 1024 * 1024);
             rt.set_max_stack_size(512 * 1024);
             let started = Instant::now();
+            let cancel = ctx.cancel.clone();
             rt.set_interrupt_handler(Some(Box::new(move || {
-                started.elapsed() > Duration::from_secs(JS_CPU_TIMEOUT_SECS)
+                cancel
+                    .as_ref()
+                    .is_some_and(|c| c.load(Ordering::Relaxed))
+                    || started.elapsed() > Duration::from_secs(JS_CPU_TIMEOUT_SECS)
             })));
             let context = match Context::full(&rt) {
                 Ok(c) => c,

@@ -509,6 +509,7 @@ class ModelsViewModel @Inject constructor(
                         connectionTestSucceeded = true
                     )
                 }
+                loadConnectionInventory()
                 onSaved()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -613,6 +614,7 @@ class ModelsViewModel @Inject constructor(
                 val wasSelected = _uiState.value.selectedModelId == model.selectionId &&
                     _uiState.value.selectedModelSource == ModelInfo.ModelSource.Cloud
                 if (wasSelected) {
+                    openAiProvider.config = null
                     modelService.usePlaceholder()
                     prefs.clearDefaultModelSelection()
                 }
@@ -621,8 +623,12 @@ class ModelsViewModel @Inject constructor(
                         configuredApiModels = configuredModels,
                         selectedModelId = if (wasSelected) null else it.selectedModelId,
                         selectedModelSource = if (wasSelected) null else it.selectedModelSource,
+                        apiEndpoint = if (wasSelected) "" else it.apiEndpoint,
+                        apiKey = if (wasSelected) "" else it.apiKey,
+                        apiModel = if (wasSelected) "" else it.apiModel,
                     )
                 }
+                loadConnectionInventory()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {

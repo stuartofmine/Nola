@@ -353,6 +353,16 @@ test('dispatchV2StreamFrame handles ui_surface, expert_reply, room_reply, compac
     assert.deepEqual(compacted, ['Compacted 12 messages.']);
 });
 
+test('dispatchV2StreamFrame dispatches stream_reset to onStreamReset', () => {
+    let resetCount = 0;
+    dispatchV2StreamFrame(
+        `data: ${JSON.stringify({ type: 'stream_reset' })}`,
+        { onStreamReset: () => { resetCount += 1; } },
+        false,
+    );
+    assert.equal(resetCount, 1);
+});
+
 test('sleepWithAbort removes abort listeners on completion and rejects cleanly when aborted', async () => {
     const controller = new AbortController();
     const signal = controller.signal;

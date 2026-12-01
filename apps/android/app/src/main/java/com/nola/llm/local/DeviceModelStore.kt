@@ -63,7 +63,9 @@ class DeviceModelStore @Inject constructor(
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _downloadState = MutableStateFlow(DeviceModelDownloadState())
     val downloadState: StateFlow<DeviceModelDownloadState> = _downloadState.asStateFlow()
+    @Volatile
     private var activeDownloadJob: Job? = null
+    @Volatile
     private var activeDownloadModelId: String? = null
     private val explicitCancelIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -79,6 +81,7 @@ class DeviceModelStore @Inject constructor(
         var lastEmittedTimeMs = Long.MIN_VALUE
         var lastEmittedFraction = -1f
         activeDownloadJob = downloadScope.launch {
+            val currentJob = coroutineContext[Job]
             try {
                 install(
                     id = entry.id,
@@ -88,6 +91,7 @@ class DeviceModelStore @Inject constructor(
                     contextWindow = entry.contextWindow,
                     recommendedRamBytes = entry.recommendedRamBytes,
                 ) { progress ->
+                    if (activeDownloadJob !== currentJob) return@install
                     val total = progress.totalBytes?.takeIf { it > 0L }
                     val fraction = total?.let { (progress.downloadedBytes.toFloat() / it.toFloat()).coerceIn(0f, 1f) }
                     val nowMs = System.nanoTime() / 1_000_000L
@@ -106,25 +110,33 @@ class DeviceModelStore @Inject constructor(
                         }
                     }
                 }
-                _downloadState.value = DeviceModelDownloadState(
-                    completedModelId = entry.id,
-                    completedDisplayName = entry.displayName,
-                )
+                if (activeDownloadJob === currentJob) {
+                    _downloadState.value = DeviceModelDownloadState(
+                        completedModelId = entry.id,
+                        completedDisplayName = entry.displayName,
+                    )
+                }
             } catch (cancelled: CancellationException) {
                 if (explicitCancelIds.remove(entry.id)) {
                     partialFile(entry.id).delete()
                 }
-                _downloadState.value = DeviceModelDownloadState()
+                if (activeDownloadJob === currentJob) {
+                    _downloadState.value = DeviceModelDownloadState()
+                }
                 throw cancelled
             } catch (error: Throwable) {
-                _downloadState.value = DeviceModelDownloadState(
-                    error = error.message.orEmpty(),
-                )
-            } finally {
-                if (activeDownloadModelId == entry.id) {
-                    activeDownloadModelId = null
+                if (activeDownloadJob === currentJob) {
+                    _downloadState.value = DeviceModelDownloadState(
+                        error = error.message.orEmpty(),
+                    )
                 }
-                activeDownloadJob = null
+            } finally {
+                if (activeDownloadJob === currentJob) {
+                    if (activeDownloadModelId == entry.id) {
+                        activeDownloadModelId = null
+                    }
+                    activeDownloadJob = null
+                }
             }
         }
     }
@@ -170,7 +182,7 @@ class DeviceModelStore @Inject constructor(
         onProgress: (DeviceModelDownloadProgress) -> Unit = {},
     ): DeviceModelRecord = withContext(Dispatchers.IO) {
         require(id.matches(Regex("[A-Za-z0-9._-]+"))) { "Invalid model identifier" }
-        require(expectedSha256.matches(Regex("[A-Fa-f0-9]{64}"))) { "A complete SHA-256 digest is required" }
+        require(expectedSha256.isBlank() || expectedSha256.matches(Regex("[A-Fa-f0-9]{64}"))) { "A complete SHA-256 digest is required" }
         require(contextWindow > 0) { "Context window must be positive" }
         require(recommendedRamBytes > 0) { "Recommended RAM must be positive" }
 
@@ -258,7 +270,7 @@ class DeviceModelStore @Inject constructor(
         }
 
         val actualSha256 = sha256(partial)
-        if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+        if (expectedSha256.isNotBlank() && !actualSha256.equals(expectedSha256, ignoreCase = true)) {
             partial.delete()
             throw IllegalArgumentException("Model checksum verification failed")
         }

@@ -107,7 +107,10 @@ struct AppleSoftwareUpdateSection: View {
                 if let release = snapshot.release {
                     Text("\(release.version) (\(release.build))").font(.subheadline.weight(.medium))
                     if !release.notes.isEmpty { Text(release.notes).textSelection(.enabled) }
-                    if release.artifact.kind == "store", let url = URL(string: release.artifact.url) {
+                    if release.artifact.kind == "store",
+                       let url = URL(string: release.artifact.url),
+                       let scheme = url.scheme?.lowercased(),
+                       scheme == "http" || scheme == "https" {
                         Button("softwareUpdate.store") { openURL(url) }.disabled(busy)
                     } else {
                         #if os(macOS)

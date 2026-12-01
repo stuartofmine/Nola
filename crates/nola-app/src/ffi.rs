@@ -258,7 +258,18 @@ pub extern "C" fn nola_core_application_last_open_error() -> *const c_char {
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_application_free(app: *mut NolaCoreApplication) {
     if !app.is_null() {
-        drop(unsafe { Box::from_raw(app) });
+        let boxed = unsafe { Box::from_raw(app) };
+        if Arc::strong_count(&boxed.inner) == 1 {
+            if let Ok(mut slot) = active_app_store_slot().lock() {
+                if slot
+                    .as_ref()
+                    .is_some_and(|active| active.ptr_eq(&boxed.inner.store))
+                {
+                    *slot = None;
+                }
+            }
+        }
+        drop(boxed);
     }
 }
 
@@ -3345,8 +3356,12 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                         transport_finished: false,
                                         error: None,
                                     });
+                                    let approval_deadline =
+                                        std::time::Instant::now() + Duration::from_secs(300);
                                     let decision = loop {
-                                        if cancel_approval.load(Ordering::Acquire) {
+                                        if cancel_approval.load(Ordering::Acquire)
+                                            || std::time::Instant::now() >= approval_deadline
+                                        {
                                             break false;
                                         }
                                         match rx.recv_timeout(Duration::from_millis(50)) {
@@ -3368,6 +3383,15 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                     decision
                                 });
 
+                            let control_state =
+                                crate::runtime_state::load_conversation_control_state(
+                                    &store, &conv_id,
+                                );
+                            let perm_profile = PermissionProfile::parse_strict(
+                                &control_state.permission_profile,
+                            )
+                            .unwrap_or(PermissionProfile::Cautious);
+
                             let run_cfg = AgentRunConfig {
                                 session_id: Some(conv_id.clone()),
                                 resume: true,
@@ -3381,7 +3405,7 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                     &workspace_root,
                                     None,
                                     true,
-                                    Some(PermissionProfile::Cautious),
+                                    Some(perm_profile),
                                     true,
                                 ),
                                 hooks: HookRunner::default(),
@@ -3394,8 +3418,9 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                 auto_recall_memory: false,
                                 inbox: None,
                             };
-                            let ctx =
+                            let mut ctx =
                                 ToolContext::new(&workspace_root).with_session_id(conv_id.clone());
+                            ctx.permission_profile = perm_profile;
                             let ev_tx_stream = ev_tx_worker.clone();
                             match engine.run(&ctx, &user_prompt, run_cfg, |agent_ev| {
                                 let kind = match &agent_ev {

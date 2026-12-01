@@ -251,11 +251,33 @@ class NolaTailcatTransport internal constructor(
             null
         }
         val previous = transientPairing
+        val existingEntry = origin?.let { synchronized(guard) { entries[it] } }
         transientPairing = draft
+        var succeeded = false
         try {
-            return block()
+            return block().also { succeeded = true }
         } finally {
             transientPairing = previous
+            if (!succeeded && draft != null) {
+                val leaked = synchronized(guard) {
+                    val current = entries[draft.origin]
+                    val matchesDraft = current != null &&
+                        current !== existingEntry &&
+                        current.configuration.origin == draft.origin &&
+                        current.configuration.token == draft.token &&
+                        (draft.host.isEmpty() || current.configuration.host == draft.host)
+                    if (matchesDraft) {
+                        entries.remove(draft.origin, current)
+                        current
+                    } else {
+                        null
+                    }
+                }
+                if (leaked != null) {
+                    leaked.ready.cancel()
+                    close(leaked)
+                }
+            }
         }
     }
 

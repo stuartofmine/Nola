@@ -346,15 +346,18 @@ struct MacModelTestView: View {
                             action: run,
                             dismiss: { self.errorMessage = nil }
                         )
-                    } else if let journalReference {
+                    }
+                    if let journalReference {
                         MacJournalMessageTextView(reference: journalReference)
                     } else if response.isEmpty {
-                        ContentUnavailableView(
-                            macModelTestText("mac.model_test.empty.title", "No Output Yet"),
-                            systemImage: "text.bubble",
-                            description: Text(macModelTestText("mac.model_test.empty.detail", "Run a model test to inspect its response here."))
-                        )
-                        .frame(maxWidth: .infinity, minHeight: 360)
+                        if errorMessage == nil {
+                            ContentUnavailableView(
+                                macModelTestText("mac.model_test.empty.title", "No Output Yet"),
+                                systemImage: "text.bubble",
+                                description: Text(macModelTestText("mac.model_test.empty.detail", "Run a model test to inspect its response here."))
+                            )
+                            .frame(maxWidth: .infinity, minHeight: 360)
+                        }
                     } else {
                         MacMarkdownView(markdown: response, isStreaming: isRunning, animatesAppends: isRunning)
                             .textSelection(.enabled)
@@ -473,6 +476,13 @@ struct MacModelTestView: View {
                 }
                 for try await event in stream {
                     guard runGeneration == generation else { return }
+                    if event.kind == .failed {
+                        let trimmedText = event.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedDetail = event.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        errorMessage = !trimmedText.isEmpty
+                            ? trimmedText
+                            : (!trimmedDetail.isEmpty ? trimmedDetail : macModelTestText("mac.model_test.failed", "Model Test Failed"))
+                    }
                     guard let cursor = event.assistantJournalCursor else { continue }
                     guard cursor.identity.conversation_id == request.conversationID,
                           cursor.identity.run_id == request.submissionID,

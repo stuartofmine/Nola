@@ -3343,6 +3343,15 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 isError: false,
                 v2Event: .sessionStarted(sessionID: sessionID, model: model)
             ).bindingCanonicalRun(expectedRunID)
+        case "stream_reset":
+            return MacLocalAgentEvent(
+                kind: .status,
+                text: "",
+                title: "stream_reset",
+                detail: nil,
+                isError: false,
+                v2Event: .streamReset
+            ).bindingCanonicalRun(expectedRunID)
         case "text_delta":
             let delta = (object["delta"] as? String) ?? ""
             return MacLocalAgentEvent(
@@ -3428,6 +3437,26 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 detail: phase,
                 isError: false,
                 v2Event: .uiSurface(snapshotJSON: snapshotJSON)
+            ).bindingCanonicalRun(expectedRunID)
+        case "expert_reply", "room_reply":
+            let payload = (object["reply"] as? [String: Any]) ?? object
+            let rawName = (payload["expert_name"] as? String)
+                ?? (payload["expertName"] as? String)
+                ?? (payload["name"] as? String)
+                ?? ""
+            let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let expertName = trimmedName.isEmpty ? "Expert" : trimmedName
+            let content = (payload["content"] as? String)
+                ?? (payload["text"] as? String)
+                ?? (payload["reply"] as? String)
+                ?? ""
+            return MacLocalAgentEvent(
+                kind: .status,
+                text: content,
+                title: expertName,
+                detail: content,
+                isError: false,
+                v2Event: .expertReply(expertName: expertName, content: content)
             ).bindingCanonicalRun(expectedRunID)
         case "permission_requested":
             let requestID = (object["request_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
