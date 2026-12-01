@@ -43,6 +43,7 @@ COMPUTER_ACTIONS = [
     "screenshot",
     "screenshot_element",
     "screenshot_window",
+    "zoom",
     "read_text",
     "find_text",
     "move_to_text",
@@ -5260,6 +5261,8 @@ def handle(payload):
         return screenshot_element(args, state_dir)
     if action == "computer_screenshot_window":
         return screenshot_window(args, state_dir)
+    if action == "computer_zoom":
+        return zoom_region(args, state_dir)
     if action == "computer_read_text":
         return read_text(args, state_dir)
     if action == "computer_find_text":
@@ -5375,9 +5378,84 @@ def handle(payload):
     raise RuntimeError(f"unknown computer action: {action}")
 
 
-try:
-    payload = json.loads(sys.stdin.read() or "{}")
+def zoom_region(args, state_dir):
+    region = args.get("region") if isinstance(args.get("region"), dict) else args
+    try:
+        x = int(round(float(region["x"])))
+        y = int(round(float(region["y"])))
+        w = int(round(float(region["width"])))
+        h = int(round(float(region["height"])))
+    except (KeyError, TypeError, ValueError):
+        return err("zoom requires numeric region {x, y, width, height}")
+    if w <= 0 or h <= 0 or w > 10000 or h > 10000:
+        return err(f"invalid zoom region size: {w}x{h}")
+    if platform.system() != "Darwin":
+        return err("zoom is currently supported on macOS")
+    out_dir = Path(state_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"computer-zoom-{int(time.time() * 1000)}.png"
+    cmd = ["screencapture", "-x", "-R", f"{x},{y},{w},{h}", str(out_path)]
+    completed = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    if completed.returncode != 0 or not out_path.is_file():
+        detail = (completed.stderr or completed.stdout or "screencapture zoom failed").strip()
+        return err(f"zoom capture failed: {detail}")
+    return {
+        "ok": True,
+        "text": f"Captured zoom region ({x},{y},{w}x{h})\nScreenshot: {out_path}",
+        "display": f"Zoom ({x},{y} {w}x{h})",
+        "screenshot_path": str(out_path),
+        "region": {"x": x, "y": y, "width": w, "height": h},
+    }
+
+
+def dispatch_with_post_observe(payload):
     result = handle(payload)
-except Exception as exc:
-    result = err(f"Computer tool failed: {exc}")
-print(json.dumps(result, ensure_ascii=False), flush=True)
+    args = payload.get("args") or {}
+    action = str(payload.get("action") or "")
+    include_shot = bool(args.get("include_screenshot"))
+    if (
+        include_shot
+        and isinstance(result, dict)
+        and result.get("ok") is True
+        and not result.get("screenshot_path")
+        and action not in ("computer_screenshot", "computer_observe", "computer_zoom", "computer_status")
+    ):
+        settle_ms = max(50, min(3000, int(args.get("settle_ms", 250))))
+        time.sleep(settle_ms / 1000.0)
+        state_dir = str(payload.get("state_dir") or tempfile.gettempdir())
+        try:
+            shot = screenshot_result({}, state_dir)
+            if isinstance(shot, dict) and shot.get("ok") is True:
+                shot_text = str(shot.get("text") or "")
+                shot_path = shot.get("screenshot_path")
+                if not shot_path:
+                    for line in shot_text.splitlines():
+                        if line.strip().startswith("Screenshot:"):
+                            shot_path = line.strip()[len("Screenshot:"):].strip()
+                            break
+                if shot_path:
+                    result["screenshot_path"] = shot_path
+                    result["post_action_screenshot"] = True
+        except Exception:
+            pass
+    return result
+
+
+if "--serve" in sys.argv[1:]:
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            payload = json.loads(line)
+            result = dispatch_with_post_observe(payload)
+        except Exception as exc:
+            result = err(f"Computer tool failed: {exc}")
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+else:
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+        result = dispatch_with_post_observe(payload)
+    except Exception as exc:
+        result = err(f"Computer tool failed: {exc}")
+    print(json.dumps(result, ensure_ascii=False), flush=True)

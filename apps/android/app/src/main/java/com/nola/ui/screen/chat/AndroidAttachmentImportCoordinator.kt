@@ -2,7 +2,6 @@ package com.nola.ui.screen.chat
 
 import android.content.ContentResolver
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -22,6 +21,7 @@ import kotlinx.coroutines.withContext
 
 private const val MAX_CHAT_ATTACHMENT_CHARS = 40_000
 private const val MAX_CHAT_ATTACHMENT_BYTES = 30 * 1024 * 1024
+private const val MAX_DOCX_DOCUMENT_XML_BYTES = 4 * 1024 * 1024
 
 internal data class AndroidAttachmentImportRequest(
     val uris: List<Uri>,
@@ -102,12 +102,6 @@ internal class AndroidAttachmentImportCoordinator(
         }
 
     private fun importOne(uri: Uri): AndroidChatAttachment {
-        runCatching {
-            contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        }
         val bytes = contentResolver.openInputStream(uri)?.use { input ->
             readLimitedAttachmentBytes(input)
         } ?: ByteArray(0)
@@ -257,7 +251,10 @@ private fun extractDocxText(bytes: ByteArray): String {
         while (true) {
             val entry = archive.nextEntry ?: break
             if (entry.name == "word/document.xml") {
-                val xml = archive.readBytes().toString(Charsets.UTF_8)
+                val xml = readLimitedAttachmentBytes(
+                    input = archive,
+                    maximumBytes = MAX_DOCX_DOCUMENT_XML_BYTES,
+                ).toString(Charsets.UTF_8)
                 return xml
                     .replace(Regex("</w:p>"), "\n")
                     .replace(Regex("</w:tab>"), "\t")

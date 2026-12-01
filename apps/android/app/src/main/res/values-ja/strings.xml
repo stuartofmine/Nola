@@ -105,6 +105,7 @@
     <string name="chat_attachment_text_type">テキスト</string>
     <string name="chat_attachment_importing">添付ファイルを読み込み中…</string>
     <string name="chat_attachment_import_failed">添付の読み込みに失敗しました。</string>
+    <string name="chat_attachment_open_failed">添付ファイルを開けませんでした。</string>
     <string name="chat_attachment_limit">最新の添付ファイル10件のみ保持されます。</string>
     <string name="chat_attachment_remove">添付を削除</string>
     <string name="chat_control_skills">スキル</string>
@@ -1524,4 +1525,22 @@
     <string name="chat_access_tools">モデルが使えるツール</string>
     <string name="chat_access_sources">会話に追加できる資料</string>
     <string name="chat_access_source_restricted">この資料を使うには、上で関連するツールを有効にしてください。</string>
+    <string name="models_discover">モデルを検出</string>
+    <string name="models_discover_empty">モデルが返されませんでした。モデル ID を手動で入力できます。</string>
+    <string name="models_discover_failed">モデルの検出に失敗しました。モデル ID を手動で入力できます。</string>
+    <string name="models_discovered_choose">検出されたモデルを選択</string>
+    <string name="chat_regenerate">再生成</string>
+    <string name="chat_quote">引用</string>
+    <string name="settings_language">言語</string>
+    <string name="settings_language_system">システムに従う</string>
+    <string name="settings_diagnostic_logs">診断ログ</string>
+    <string name="settings_diagnostic_logs_empty">最近の診断ログはありません。</string>
+    <string name="models_local_search_hint">GGUF モデルを検索、または URL / owner/repo を貼り付け</string>
+    <string name="models_local_search_empty">一致する GGUF モデルが見つかりません。</string>
+    <string name="models_local_import_url">カスタム GGUF URL をダウンロード</string>
+    <string name="chat_prompt_template">プロンプトテンプレート</string>
+    <string name="chat_prompt_template_none">なし</string>
+    <string name="chat_prompt_template_add">新規テンプレート</string>
+    <string name="chat_prompt_template_name">テンプレート名</string>
+    <string name="chat_prompt_template_content">システムプロンプト内容</string>
 </resources>

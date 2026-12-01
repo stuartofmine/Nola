@@ -14,6 +14,21 @@ struct ContextFileImportOwner {
     let conversationID: UUID?
 }
 
+private struct LocalSkillDetailContainer<Content: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    let exists: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .onChange(of: exists) { _, stillExists in
+                if !stillExists {
+                    dismiss()
+                }
+            }
+    }
+}
+
 enum IOSContextFileImportPolicy {
     static func importFiles(_ urls: [URL], existing: [UserUploadedContextItem]) -> (items: [UserUploadedContextItem], problems: [String]) {
         var items = existing
@@ -52,6 +67,12 @@ enum IOSContextFileImportPolicy {
     nonisolated static func readText(from url: URL, maximumCharacters: Int) throws -> String {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey])
+        guard values.isRegularFile == true else {
+            throw IOSApplicationRuntimeError.rejected(String(format: NSLocalizedString(
+                "chat.context.import.invalid_text", value: "Choose a nonempty UTF-8 text file with at most %d characters (192 KB).", comment: "Invalid context text import"
+            ), maximumCharacters))
+        }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let data = try handle.read(upToCount: 192_001) ?? Data()
@@ -191,6 +212,8 @@ struct ChatContextSheet: View {
     @State private var initialDocuments: [UserUploadedContextItem]?
     @State private var initialMemoryText: [String]?
     @State private var initialKnowledgeText: [String]?
+    @State private var initialSkills: [UserUploadedContextItem]?
+    @State private var initialMCPServers: [UserMCPServer]?
     @State private var confirmsDiscard = false
     @State private var showContextDiagnostics = false
     @State private var delegatedTasks: [IOSDelegatedTaskNode] = []
@@ -256,13 +279,17 @@ struct ChatContextSheet: View {
         _initialDocuments = State(initialValue: uploadedDocuments.wrappedValue)
         _initialMemoryText = State(initialValue: [sessionMemory.wrappedValue, longTermMemory.wrappedValue, userPreferences.wrappedValue])
         _initialKnowledgeText = State(initialValue: [knowledgePoints.wrappedValue, conversationWiki.wrappedValue])
+        _initialSkills = State(initialValue: uploadedSkills.wrappedValue)
+        _initialMCPServers = State(initialValue: mcpServers.wrappedValue)
     }
 
     private var hasUnsavedChanges: Bool {
         let memoryChanged = initialMemoryText.map { $0 != [sessionMemory, longTermMemory, userPreferences] } ?? false
         let knowledgeChanged = initialKnowledgeText.map { $0 != [knowledgePoints, conversationWiki] } ?? false
         let documentsChanged = initialDocuments.map { $0 != uploadedDocuments } ?? false
-        return memoryChanged || knowledgeChanged || documentsChanged
+        let skillsChanged = initialSkills.map { $0 != uploadedSkills } ?? false
+        let mcpChanged = initialMCPServers.map { $0 != mcpServers } ?? false
+        return memoryChanged || knowledgeChanged || documentsChanged || skillsChanged || mcpChanged
     }
 
     var body: some View {
@@ -630,6 +657,8 @@ struct ChatContextSheet: View {
                                     initialDocuments = uploadedDocuments
                                     initialMemoryText = [sessionMemory, longTermMemory, userPreferences]
                                     initialKnowledgeText = [knowledgePoints, conversationWiki]
+                                    initialSkills = uploadedSkills
+                                    initialMCPServers = mcpServers
                                 } catch { errorMessage = error.localizedDescription }
                             }
                         }
@@ -836,6 +865,8 @@ struct ChatContextSheet: View {
             initialDocuments = uploadedDocuments
             initialMemoryText = [sessionMemory, longTermMemory, userPreferences]
             initialKnowledgeText = [knowledgePoints, conversationWiki]
+            initialSkills = uploadedSkills
+            initialMCPServers = mcpServers
             errorMessage = nil
             noticeMessage = nil
         }
@@ -914,9 +945,14 @@ struct ChatContextSheet: View {
                 defer { isSavingMemoryProfile = false }
                 var savedAnyPart = false
                 do {
-                    if initialMemoryText != [sessionMemory, longTermMemory, userPreferences] {
+                    let memoryProfileChanged = initialMemoryText != [sessionMemory, longTermMemory, userPreferences]
+                        || initialSkills != uploadedSkills
+                        || initialMCPServers != mcpServers
+                    if memoryProfileChanged {
                         try await onSaveMemoryProfile()
                         initialMemoryText = [sessionMemory, longTermMemory, userPreferences]
+                        initialSkills = uploadedSkills
+                        initialMCPServers = mcpServers
                         savedAnyPart = true
                     }
                     if let onSaveUploadedDocuments, let initialDocuments, initialDocuments != uploadedDocuments {
@@ -1097,19 +1133,24 @@ struct ChatContextSheet: View {
             }
         } else {
             ForEach(SkillVisualCategory.allCases) { category in
-                let localIndices = items.wrappedValue.indices.filter {
-                    skillCategory(for: items.wrappedValue[$0]) == category
+                let localItems = items.wrappedValue.filter {
+                    skillCategory(for: $0) == category
                 }
                 let remoteItems = hostItems.filter { skillCategory(for: $0) == category }
-                if !localIndices.isEmpty || !remoteItems.isEmpty {
+                if !localItems.isEmpty || !remoteItems.isEmpty {
                     Section {
                         LazyVGrid(
                             columns: [GridItem(.adaptive(minimum: 148), spacing: 12)],
                             alignment: .leading,
                             spacing: 12
                         ) {
-                            ForEach(localIndices, id: \.self) { index in
-                                localSkillCard(item: items[index], category: category)
+                            ForEach(localItems) { skill in
+                                localSkillCard(
+                                    item: safeSkillBinding(for: skill.id, fallback: skill, in: items),
+                                    skillID: skill.id,
+                                    items: items,
+                                    category: category
+                                )
                             }
                             ForEach(remoteItems) { item in
                                 hostSkillCard(item: item, category: category)
@@ -1124,8 +1165,27 @@ struct ChatContextSheet: View {
         }
     }
 
+    private func safeSkillBinding(
+        for id: UUID,
+        fallback: UserUploadedContextItem,
+        in items: Binding<[UserUploadedContextItem]>
+    ) -> Binding<UserUploadedContextItem> {
+        Binding(
+            get: {
+                items.wrappedValue.first(where: { $0.id == id }) ?? fallback
+            },
+            set: { updated in
+                if let index = items.wrappedValue.firstIndex(where: { $0.id == id }) {
+                    items.wrappedValue[index] = updated
+                }
+            }
+        )
+    }
+
     private func localSkillCard(
         item: Binding<UserUploadedContextItem>,
+        skillID: UUID,
+        items: Binding<[UserUploadedContextItem]>,
         category: SkillVisualCategory
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1139,7 +1199,9 @@ struct ChatContextSheet: View {
             }
 
             NavigationLink {
-                localSkillDetail(item: item, category: category)
+                LocalSkillDetailContainer(exists: items.wrappedValue.contains { $0.id == skillID }) {
+                    localSkillDetail(item: item, category: category)
+                }
             } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(skillDisplayName(item.wrappedValue))

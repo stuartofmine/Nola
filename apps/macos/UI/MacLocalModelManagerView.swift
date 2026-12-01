@@ -163,9 +163,15 @@ struct MacLocalModelManagerView: View {
         ), titleVisibility: .visible) {
             Button(String(localized: "Cancel", table: "ModelCenter"), role: .cancel) { deletionTarget = nil }
             Button(String(localized: "Delete", table: "ModelCenter"), role: .destructive) {
-                guard let model = deletionTarget else { return }
+                guard let model = deletionTarget, removingID == nil else { return }
                 deletionTarget = nil
+                removingID = model.rawValue
                 Task {
+                    defer {
+                        removingID = nil
+                        MacLocalModelConfigurationStore.shared.invalidateReadinessCache()
+                        preference.scheduleReload()
+                    }
                     let mlx = MacMLXOpenAIService.shared
                     if MacLocalModelDeletionPolicy.shouldStopRuntime(
                         deletingModelID: model.rawValue,
@@ -176,8 +182,19 @@ struct MacLocalModelManagerView: View {
                             MacMLXOpenAIService.shared.stop()
                         }.value
                     }
-                    do { try downloader.deleteModel(model) }
-                    catch { errorMessage = error.localizedDescription }
+                    do {
+                        try downloader.deleteModel(model)
+                        if selectedModelID == model.rawValue {
+                            let fallback = MacLocalModelProfile.recommended
+                            try? MacLocalModelConfigurationStore.shared.select(fallback)
+                            selectedModelID = fallback.id
+                        }
+                        if inspectedModelID == model.rawValue {
+                            inspectedModelID = nil
+                        }
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
                 }
             }
         } message: {

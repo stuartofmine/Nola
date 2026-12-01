@@ -572,11 +572,35 @@ impl ToolHandler for GithubSkillTool {
                                 None,
                             );
                         }
-                        let dest_dir = self.suite.workspace_root.join(".nola/skills").join(&safe_name);
+                        let reject_symlink = |p: &Path| -> Result<(), String> {
+                            if let Ok(meta) = fs::symlink_metadata(p) {
+                                if meta.file_type().is_symlink() {
+                                    return Err(format!(
+                                        "refusing to write through symlink '{}'",
+                                        p.display()
+                                    ));
+                                }
+                            }
+                            Ok(())
+                        };
+                        let skills_root = self.suite.workspace_root.join(".nola/skills");
+                        if let Err(e) = reject_symlink(&skills_root) {
+                            return ToolExecutionResult::err_structured("symlink_rejected", e, None);
+                        }
+                        let dest_dir = skills_root.join(&safe_name);
+                        if let Err(e) = reject_symlink(&dest_dir) {
+                            return ToolExecutionResult::err_structured("symlink_rejected", e, None);
+                        }
                         if let Err(e) = fs::create_dir_all(&dest_dir) {
                             return ToolExecutionResult::err_structured("write_error", e.to_string(), None);
                         }
+                        if let Err(e) = reject_symlink(&dest_dir) {
+                            return ToolExecutionResult::err_structured("symlink_rejected", e, None);
+                        }
                         let dest = dest_dir.join("SKILL.md");
+                        if let Err(e) = reject_symlink(&dest) {
+                            return ToolExecutionResult::err_structured("symlink_rejected", e, None);
+                        }
                         if let Err(e) = fs::write(&dest, &buf) {
                             return ToolExecutionResult::err_structured("write_error", e.to_string(), None);
                         }
@@ -609,7 +633,15 @@ impl ToolHandler for GithubSkillTool {
                                 {
                                     if let Ok(manifest_val) = serde_json::from_slice::<Value>(&m_buf)
                                     {
-                                        let _ = fs::write(dest_dir.join("NOLA_MANIFEST.json"), &m_buf);
+                                        let manifest_dest = dest_dir.join("NOLA_MANIFEST.json");
+                                        if let Err(e) = reject_symlink(&manifest_dest) {
+                                            return ToolExecutionResult::err_structured(
+                                                "symlink_rejected",
+                                                e,
+                                                None,
+                                            );
+                                        }
+                                        let _ = fs::write(&manifest_dest, &m_buf);
                                         manifest_loaded = true;
                                         match extract_manifest_supporting_files(&manifest_val) {
                                             Ok(rel_files) => {
@@ -621,6 +653,9 @@ impl ToolHandler for GithubSkillTool {
                                                     };
                                                     let target = dest_dir.join(&clean_rel);
                                                     if !path_within_workspace(&dest_dir, &target) {
+                                                        continue;
+                                                    }
+                                                    if reject_symlink(&target).is_err() {
                                                         continue;
                                                     }
                                                     let file_url = if base_rel.is_empty() {
@@ -645,7 +680,16 @@ impl ToolHandler for GithubSkillTool {
                                                                     <= MAX_SKILL_DOWNLOAD_BYTES
                                                             {
                                                                 if let Some(parent) = target.parent() {
-                                                                    let _ = fs::create_dir_all(parent);
+                                                                    if reject_symlink(parent).is_err()
+                                                                        || fs::create_dir_all(parent).is_err()
+                                                                    {
+                                                                        continue;
+                                                                    }
+                                                                }
+                                                                if reject_symlink(&target).is_err()
+                                                                    || !path_within_workspace(&dest_dir, &target)
+                                                                {
+                                                                    continue;
                                                                 }
                                                                 if fs::write(&target, &f_buf).is_ok() {
                                                                     installed_files.push(rel);

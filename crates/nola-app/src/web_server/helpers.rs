@@ -4418,6 +4418,47 @@ pub(super) fn handle_sse_chat_turn(
         })
         .unwrap_or(true);
 
+    // Resolve manual `@ExpertName` mentions in prompt when `selectedExperts` was not explicitly passed.
+    let mut selected_expert_ids = selected_expert_ids;
+    if selected_expert_ids.is_empty() && prompt.contains('@') {
+        let mentions = nola_modules::parse_expert_mentions(&prompt);
+        if !mentions.is_empty() {
+            let saved_experts = suite.list_records::<Value>("expert_peer").unwrap_or_default();
+            for mention in mentions {
+                let needle = mention.trim().to_ascii_lowercase();
+                if needle.is_empty() {
+                    continue;
+                }
+                if let Some(found) = saved_experts.iter().find(|e| {
+                    let avail = e
+                        .get("availability")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("active");
+                    if matches!(avail, "disabled" | "archived") {
+                        return false;
+                    }
+                    let id_match = e
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.eq_ignore_ascii_case(&needle))
+                        .unwrap_or(false);
+                    let name_match = e
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.eq_ignore_ascii_case(&needle))
+                        .unwrap_or(false);
+                    id_match || name_match
+                }) {
+                    if let Some(eid) = found.get("id").and_then(|v| v.as_str()) {
+                        if !selected_expert_ids.iter().any(|x| x == eid) {
+                            selected_expert_ids.push(eid.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Real multi-agent `@expert` execution via `RoomRuntime::send_message_with_parallel` when `selectedExperts` is non-empty!
     if !selected_expert_ids.is_empty() {
         let suite_for_room = Arc::clone(&suite);
@@ -4425,6 +4466,7 @@ pub(super) fn handle_sse_chat_turn(
         let conv_id_room = conversation_id.clone();
         let cancel_for_reader = Arc::clone(&cancel);
         let store_room = store.clone();
+        let pending_room = Arc::clone(&pending);
         let crypto_for_room = crypto_tok;
         let requested_room_id = body
             .get("roomId")
@@ -4440,6 +4482,13 @@ pub(super) fn handle_sse_chat_turn(
         }
         std::thread::spawn(move || {
             let _cancel_guard = cancel_guard;
+            let room_run_id = new_id();
+            pending_room.runtime.begin_turn(
+                &conv_id_room,
+                room_run_id,
+                route.model.clone(),
+                Arc::clone(&cancel),
+            );
             let room_res = dispatch_selected_experts_parallel(
                 &suite_for_room,
                 Arc::clone(&caller),
@@ -4450,11 +4499,15 @@ pub(super) fn handle_sse_chat_turn(
                 requested_room_id.as_deref(),
                 &selected_expert_ids,
                 &prompt,
+                Arc::clone(&cancel),
             );
             match room_res {
                 Ok((room_id, replies)) => {
                     let mut combined_sections: Vec<String> = Vec::new();
                     for reply in &replies {
+                        pending_room
+                            .runtime
+                            .record_expert_reply(&conv_id_room, reply.clone());
                         let expert_name = reply
                             .get("expert_name")
                             .or_else(|| reply.get("name"))
@@ -4486,27 +4539,38 @@ pub(super) fn handle_sse_chat_turn(
                         }
                     }
                     let final_content = combined_sections.join("\n\n");
-                    let _ = store_room.append_event(
+                    let was_cancelled = cancel.load(Ordering::Acquire);
+                    let _ = pending_room.runtime.finish_turn_ok(
                         &conv_id_room,
-                        "chat_assistant",
-                        json!({
-                            "content": final_content,
-                            "reasoning": "",
-                            "toolCalls": [],
-                            "uiSurfaces": [],
-                            "roomId": room_id,
-                            "expertReplies": replies
-                        }),
-                        50_000,
+                        &final_content,
+                        nola_types::TokenUsage::default(),
+                        was_cancelled,
                     );
-                    let status = if cancel.load(Ordering::Acquire) {
+                    let status = if was_cancelled {
                         "cancelled"
                     } else if final_content.is_empty() {
                         "incomplete"
                     } else {
                         "completed"
                     };
-                    PairedTurnJournal::finish(paired_turn, &store_room, status, &final_content);
+                    if store_room.get_session(&conv_id_room).ok().flatten().is_some() {
+                        let _ = store_room.append_event(
+                            &conv_id_room,
+                            "chat_assistant",
+                            json!({
+                                "content": final_content,
+                                "reasoning": "",
+                                "toolCalls": [],
+                                "uiSurfaces": [],
+                                "roomId": room_id,
+                                "expertReplies": replies
+                            }),
+                            50_000,
+                        );
+                        PairedTurnJournal::finish(paired_turn, &store_room, status, &final_content);
+                    } else {
+                        let _ = store_room.delete_session(&conv_id_room);
+                    }
                     let completed_frame = json!({
                         "type": "turn_completed",
                         "session_id": conv_id_room,
@@ -4520,7 +4584,12 @@ pub(super) fn handle_sse_chat_turn(
                     ));
                 }
                 Err(e) => {
-                    PairedTurnJournal::finish(paired_turn,&store_room,"failed","");
+                    let _ = pending_room.runtime.finish_turn_error(&conv_id_room, e.clone());
+                    if store_room.get_session(&conv_id_room).ok().flatten().is_some() {
+                        PairedTurnJournal::finish(paired_turn, &store_room, "failed", "");
+                    } else {
+                        let _ = store_room.delete_session(&conv_id_room);
+                    }
                     let err_frame = json!({
                         "type": "error",
                         "session_id": conv_id_room,
@@ -4788,10 +4857,16 @@ pub(super) fn handle_sse_chat_turn(
                 crypto_tok: crypto_tok.clone(),
             }));
         }
+        let source_delivery_check: nola_engine::SourceDeliveryCheck =
+            |store, conversation, source, cloud| {
+                crate::daemon::conversation_source_allowed(store, conversation, source, cloud)
+                    .map_err(|(_, message)| nola_store::StoreError::Other(message))
+            };
         let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
         subagents.configure_parent(route.clone(), policy.clone());
         subagents.configure_runtime(hooks.clone(), Some(Arc::clone(&cancel)));
         subagents.set_approval_callback(Some(Arc::clone(&approval_cb)));
+        subagents.set_source_delivery_check(Some(source_delivery_check));
         subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(
             &suite,
             discovered_mcp_tools,
@@ -4805,10 +4880,7 @@ pub(super) fn handle_sse_chat_turn(
 
         let discloses_externally = caller.discloses_externally(&route);
         let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller)
-            .with_source_delivery_check(|store, conversation, source, cloud| {
-                crate::daemon::conversation_source_allowed(store, conversation, source, cloud)
-                    .map_err(|(_, message)| nola_store::StoreError::Other(message))
-            });
+            .with_source_delivery_check(source_delivery_check);
         let mut ctx = ToolContext::new(&effective_workspace_root);
         ctx.permission_profile = policy.profile;
         ctx.sandbox_mode = SandboxMode::from_env();
@@ -4845,123 +4917,134 @@ pub(super) fn handle_sse_chat_turn(
             inbox: None,
         };
 
-        let mut collected_text = String::new();
-        let mut collected_reasoning = String::new();
-        let mut collected_tools: Vec<Value> = Vec::new();
-        let mut collected_surfaces: Vec<Value> = Vec::new();
         let run_res = engine.run_with_media(&ctx, &prompt, user_media, run_cfg, |ev| {
             pending.runtime.apply_event(&conv_id_c, &ev);
-            match &ev {
-                AgentEvent::TextDelta { delta } => collected_text.push_str(delta),
-                AgentEvent::ReasoningDelta { delta } => collected_reasoning.push_str(delta),
-                AgentEvent::StreamReset => {
-                    collected_text.clear();
-                    collected_reasoning.clear();
-                }
-                AgentEvent::ToolFinished {
-                    call_id,
-                    name,
-                    is_error,
-                    summary,
-                    ..
-                } => {
-                    collected_tools.push(json!({
-                        "callId": call_id,
-                        "name": name,
-                        "ok": !is_error,
-                        "summary": summary
-                    }));
-                    if !is_error && (name == "render_ui_surface" || name == "delete_ui_surface") {
-                        let surfaces = list_conversation_surfaces(&store_persist, &conv_id_c);
-                        for snap in surfaces {
-                            if let Ok(val) = serde_json::to_value(&snap) {
-                                let sid = snap.identity.surface_id.clone();
-                                collected_surfaces.retain(|existing| {
-                                    existing
-                                        .pointer("/identity/surface_id")
-                                        .and_then(|v| v.as_str())
-                                        != Some(sid.as_str())
-                                });
-                                collected_surfaces.push(val.clone());
-                                pending.runtime.record_ui_surface(&conv_id_c, val.clone());
-                                let ui_frame = json!({ "type": "ui_surface", "snapshot": val });
-                                let _ = tx.send(encode_sse_frame(
-                                    &ui_frame,
-                                    crypto_for_stream.as_deref(),
-                                ));
-                            }
+            if let AgentEvent::ToolFinished {
+                name, is_error, ..
+            } = &ev
+            {
+                if !is_error && (name == "render_ui_surface" || name == "delete_ui_surface") {
+                    let surfaces = list_conversation_surfaces(&store_persist, &conv_id_c);
+                    for snap in surfaces {
+                        if let Ok(val) = serde_json::to_value(&snap) {
+                            pending.runtime.record_ui_surface(&conv_id_c, val.clone());
+                            let ui_frame = json!({ "type": "ui_surface", "snapshot": val });
+                            let _ = tx.send(encode_sse_frame(
+                                &ui_frame,
+                                crypto_for_stream.as_deref(),
+                            ));
                         }
                     }
                 }
-                _ => {}
             }
             if let Ok(ev_val) = serde_json::to_value(&ev) {
                 let _ = tx.send(encode_sse_frame(&ev_val, crypto_for_stream.as_deref()));
             }
         });
+        let format_artifact_tools = |tools: &[nola_engine::ToolCallRecord]| -> Vec<Value> {
+            tools.iter().map(|t| t.to_legacy_web_json()).collect()
+        };
         match run_res {
             Ok(res) => {
-                let final_content = if !res.final_text.trim().is_empty() {
-                    res.final_text
-                } else {
-                    collected_text
-                };
-                let _ = pending.runtime.finish_turn_ok(
+                let artifact = pending.runtime.finish_turn_ok(
                     &conv_id_c,
-                    &final_content,
+                    &res.final_text,
                     res.usage.clone(),
                     res.cancelled,
                 );
+                let final_content = artifact
+                    .as_ref()
+                    .map(|a| a.text.clone())
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| res.final_text.clone());
+                let reasoning = artifact
+                    .as_ref()
+                    .map(|a| a.reasoning.clone())
+                    .unwrap_or_default();
+                let tool_calls = artifact
+                    .as_ref()
+                    .map(|a| format_artifact_tools(&a.tool_calls))
+                    .unwrap_or_default();
+                let ui_surfaces = artifact
+                    .as_ref()
+                    .map(|a| a.ui_surfaces.clone())
+                    .unwrap_or_default();
                 let status = if res.cancelled {"cancelled"} else if res.stop_reason.is_some() || final_content.is_empty() {"incomplete"} else {"completed"};
-                PairedTurnJournal::finish(paired_turn,&store_persist,status,&final_content);
-                let _ = store_persist.append_event(
-                    &conv_id_c,
-                    "chat_assistant",
-                    json!({
-                        "content": final_content,
-                        "reasoning": collected_reasoning,
-                        "toolCalls": collected_tools,
-                        "uiSurfaces": collected_surfaces,
-                        "usage": res.usage
-                    }),
-                    50_000,
-                );
-            }
-            Err(e) => {
-                PairedTurnJournal::finish(paired_turn,&store_persist,"failed",&collected_text);
-                let friendly_msg = e.user_friendly_message();
-                let _ = pending.runtime.finish_turn_error(&conv_id_c, friendly_msg.clone());
-                if !collected_text.trim().is_empty()
-                    || !collected_reasoning.trim().is_empty()
-                    || !collected_tools.is_empty()
-                {
+                if store_persist.get_session(&conv_id_c).ok().flatten().is_some() {
+                    PairedTurnJournal::finish(paired_turn, &store_persist, status, &final_content);
                     let _ = store_persist.append_event(
                         &conv_id_c,
                         "chat_assistant",
                         json!({
-                            "content": collected_text,
-                            "reasoning": collected_reasoning,
-                            "toolCalls": collected_tools,
-                            "uiSurfaces": collected_surfaces,
-                            "partial": true,
-                            "error": friendly_msg
+                            "content": final_content,
+                            "reasoning": reasoning,
+                            "toolCalls": tool_calls,
+                            "uiSurfaces": ui_surfaces,
+                            "usage": res.usage
                         }),
                         50_000,
                     );
+                } else {
+                    let _ = store_persist.delete_session(&conv_id_c);
                 }
-                let _ = store_persist.append_event(
-                    &conv_id_c,
-                    "turn_failed",
-                    json!({
-                        "type": "turn_failed",
-                        "session_id": conv_id_c,
-                        "message": friendly_msg,
-                        "error": friendly_msg,
-                        "raw_error": e.to_string(),
-                        "partial_text_len": collected_text.len()
-                    }),
-                    50_000,
-                );
+            }
+            Err(e) => {
+                let friendly_msg = e.user_friendly_message();
+                let artifact = pending
+                    .runtime
+                    .finish_turn_error(&conv_id_c, friendly_msg.clone());
+                let partial_text = artifact
+                    .as_ref()
+                    .map(|a| a.text.clone())
+                    .unwrap_or_default();
+                let partial_reasoning = artifact
+                    .as_ref()
+                    .map(|a| a.reasoning.clone())
+                    .unwrap_or_default();
+                let partial_tools = artifact
+                    .as_ref()
+                    .map(|a| format_artifact_tools(&a.tool_calls))
+                    .unwrap_or_default();
+                let partial_surfaces = artifact
+                    .as_ref()
+                    .map(|a| a.ui_surfaces.clone())
+                    .unwrap_or_default();
+                if store_persist.get_session(&conv_id_c).ok().flatten().is_some() {
+                    PairedTurnJournal::finish(paired_turn, &store_persist, "failed", &partial_text);
+                    if !partial_text.trim().is_empty()
+                        || !partial_reasoning.trim().is_empty()
+                        || !partial_tools.is_empty()
+                    {
+                        let _ = store_persist.append_event(
+                            &conv_id_c,
+                            "chat_assistant",
+                            json!({
+                                "content": partial_text,
+                                "reasoning": partial_reasoning,
+                                "toolCalls": partial_tools,
+                                "uiSurfaces": partial_surfaces,
+                                "partial": true,
+                                "error": friendly_msg
+                            }),
+                            50_000,
+                        );
+                    }
+                    let _ = store_persist.append_event(
+                        &conv_id_c,
+                        "turn_failed",
+                        json!({
+                            "type": "turn_failed",
+                            "session_id": conv_id_c,
+                            "message": friendly_msg,
+                            "error": friendly_msg,
+                            "raw_error": e.to_string(),
+                            "partial_text_len": partial_text.len()
+                        }),
+                        50_000,
+                    );
+                } else {
+                    let _ = store_persist.delete_session(&conv_id_c);
+                }
                 let err_frame = json!({
                     "type": "error",
                     "session_id": conv_id_c,
@@ -5716,7 +5799,7 @@ pub(super) fn stream_conversation_task_events(
                 .flatten()
                 .unwrap_or(Value::Null);
             let todos = load_session_todos(&store, &conv_id);
-            let tasks: Vec<Value> = todos
+            let mut tasks: Vec<Value> = todos
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -5729,6 +5812,49 @@ pub(super) fn stream_conversation_task_events(
                     })
                 })
                 .collect();
+            if let Ok(durable_tasks) = store.list_module_records::<Value>("durable_task") {
+                for rec in durable_tasks {
+                    let parent = rec
+                        .get("parent_session_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if parent != conv_id {
+                        continue;
+                    }
+                    let tid = rec
+                        .get("task_id")
+                        .or_else(|| rec.get("id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if tid.is_empty() {
+                        continue;
+                    }
+                    let title = rec
+                        .get("role")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Subagent");
+                    let status = rec
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("running")
+                        .to_ascii_lowercase();
+                    let summary = rec
+                        .get("error")
+                        .or_else(|| rec.get("output"))
+                        .or_else(|| rec.get("prompt"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.chars().take(240).collect::<String>())
+                        .unwrap_or_default();
+                    tasks.push(json!({
+                        "id": tid,
+                        "title": title,
+                        "status": status,
+                        "summary": summary,
+                        "kind": "subagent",
+                        "child_session_id": rec.get("session_id").cloned().unwrap_or(Value::Null)
+                    }));
+                }
+            }
             let initial_frame = if emit_task_projection {
                 json!({
                     "type": "task_projection",
@@ -7629,6 +7755,7 @@ pub(super) fn dispatch_selected_experts_parallel(
     requested_room_id: Option<&str>,
     selected_expert_ids: &[String],
     prompt: &str,
+    cancel: Arc<AtomicBool>,
 ) -> Result<(String, Vec<Value>), String> {
     let stored_experts = suite
         .list_records::<ExpertPeer>("expert_peer")
@@ -7694,6 +7821,28 @@ pub(super) fn dispatch_selected_experts_parallel(
         return Err("no matching expert peers found for selectedExperts".into());
     }
 
+    if workspace_root
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!(
+            "workspace '{}' contains forbidden parent traversal",
+            workspace_root.display()
+        ));
+    }
+    let canonical_ws = std::fs::canonicalize(workspace_root).map_err(|_| {
+        format!(
+            "workspace '{}' does not exist or cannot be resolved",
+            workspace_root.display()
+        )
+    })?;
+    if !canonical_ws.is_dir() {
+        return Err(format!(
+            "workspace '{}' is not a directory",
+            workspace_root.display()
+        ));
+    }
+
     let room_id = requested_room_id
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("conv-room-{conversation_id}"));
@@ -7704,14 +7853,15 @@ pub(super) fn dispatch_selected_experts_parallel(
         .unwrap_or_else(|| AgentRoom {
             id: room_id.clone(),
             name: format!("Conversation {conversation_id}"),
-            workspace_root: workspace_root.display().to_string(),
+            workspace_root: canonical_ws.display().to_string(),
             participant_expert_ids: participant_ids.clone(),
             session_id: conversation_id.to_string(),
             created_at_ms: now,
             updated_at_ms: now,
         });
     room.participant_expert_ids = participant_ids.clone();
-    room.workspace_root = workspace_root.display().to_string();
+    room.session_id = conversation_id.to_string();
+    room.workspace_root = canonical_ws.display().to_string();
     room.updated_at_ms = now;
     suite
         .upsert_record("agent_room", &room.id, &room)
@@ -7723,7 +7873,7 @@ pub(super) fn dispatch_selected_experts_parallel(
         None
     };
 
-    let replies = RoomRuntime::send_message_with_parallel(
+    let replies = RoomRuntime::send_message_with_parallel_cancellable(
         suite,
         caller,
         route,
@@ -7732,6 +7882,7 @@ pub(super) fn dispatch_selected_experts_parallel(
         prompt,
         target_recipient,
         true,
+        cancel,
     )?;
     Ok((room.id, replies))
 }

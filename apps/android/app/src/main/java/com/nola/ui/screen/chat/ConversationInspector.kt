@@ -590,14 +590,28 @@ internal fun ConversationResourcesPanel(
 
     if (activePreview != null) {
         var previewBitmap by remember(activePreview.uri, activePreview.mimeType) { mutableStateOf<android.graphics.Bitmap?>(null) }
+        var previewPdfPages by remember(activePreview.uri, activePreview.mimeType) { mutableStateOf<List<android.graphics.Bitmap>>(emptyList()) }
         var previewText by remember(activePreview.uri, activePreview.mimeType) { mutableStateOf<String?>(null) }
         var loadingPreview by remember(activePreview.uri, activePreview.mimeType) { mutableStateOf(true) }
+        DisposableEffect(previewPdfPages) {
+            onDispose {
+                previewPdfPages.forEach { bitmap ->
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            }
+        }
         LaunchedEffect(activePreview.uri, activePreview.mimeType) {
             loadingPreview = true
             previewBitmap = null
+            previewPdfPages = emptyList()
             previewText = null
             if (isImagePreviewUri(activePreview.uri, activePreview.mimeType)) {
                 previewBitmap = loadArtifactImageBitmap(context, activePreview.uri)
+            } else if (isPdfPreviewUri(activePreview.uri, activePreview.mimeType)) {
+                previewPdfPages = loadPdfPreviewPages(context, activePreview.uri)
+                if (previewPdfPages.isEmpty()) {
+                    previewText = loadAttachmentPreviewText(context, activePreview.uri, activePreview.mimeType)
+                }
             } else {
                 previewText = loadAttachmentPreviewText(context, activePreview.uri, activePreview.mimeType)
             }
@@ -637,61 +651,89 @@ internal fun ConversationResourcesPanel(
                 if (loadingPreview) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                previewBitmap?.let { bitmap ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(0.75.dp, NolaColors.hairlineBorder, RoundedCornerShape(14.dp))
-                            .padding(12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            bitmap = bitmap.asImageBitmap(),
-                            contentDescription = activePreview.title,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 160.dp, max = 460.dp)
-                                .clip(RoundedCornerShape(8.dp)),
-                            contentScale = ContentScale.Fit,
-                        )
-                    }
-                } ?: previewText?.let { text ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(0.75.dp, NolaColors.hairlineBorder, RoundedCornerShape(14.dp))
-                            .horizontalScroll(rememberScrollState())
-                            .padding(14.dp)
-                    ) {
-                        SelectionContainer {
+                if (previewPdfPages.isNotEmpty()) {
+                    previewPdfPages.forEachIndexed { pageIdx, pageBitmap ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(androidx.compose.ui.graphics.Color.White)
+                                    .border(0.75.dp, NolaColors.hairlineBorder, RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    bitmap = pageBitmap.asImageBitmap(),
+                                    contentDescription = "${activePreview.title} (${pageIdx + 1})",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentScale = androidx.compose.ui.layout.ContentScale.FillWidth,
+                                )
+                            }
                             Text(
-                                text = text,
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                softWrap = false,
+                                text = "${pageIdx + 1} / ${previewPdfPages.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.End),
                             )
                         }
                     }
-                } ?: if (!loadingPreview) {
-                    NolaCard {
-                        Text(activePreview.title, style = MaterialTheme.typography.titleSmall)
-                        activePreview.mimeType?.takeIf { it.isNotBlank() }?.let { mime ->
-                            Text(mime, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        TextButton(
-                            onClick = {
-                                openAttachmentPreview(context, activePreview.uri, activePreview.mimeType, activePreview.title)
-                            },
-                            modifier = Modifier.heightIn(min = 48.dp),
+                } else {
+                    previewBitmap?.let { bitmap ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .border(0.75.dp, NolaColors.hairlineBorder, RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(stringResource(R.string.intelligence_view))
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = activePreview.title,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 160.dp, max = 460.dp)
+                                    .clip(RoundedCornerShape(8.dp)),
+                                contentScale = ContentScale.Fit,
+                            )
                         }
-                    }
-                } else Unit
+                    } ?: previewText?.let { text ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .border(0.75.dp, NolaColors.hairlineBorder, RoundedCornerShape(14.dp))
+                                .horizontalScroll(rememberScrollState())
+                                .padding(14.dp)
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    text = text,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    } ?: if (!loadingPreview) {
+                        NolaCard {
+                            Text(activePreview.title, style = MaterialTheme.typography.titleSmall)
+                            activePreview.mimeType?.takeIf { it.isNotBlank() }?.let { mime ->
+                                Text(mime, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(
+                                onClick = {
+                                    openAttachmentPreview(context, activePreview.uri, activePreview.mimeType, activePreview.title)
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(stringResource(R.string.intelligence_view))
+                            }
+                        }
+                    } else Unit
+                }
             }
         }
         return
@@ -778,5 +820,45 @@ internal fun ConversationResourcesPanel(
                 }
             }
         }
+    }
+}
+
+private fun isPdfPreviewUri(uri: String, mimeType: String?): Boolean {
+    if (mimeType?.equals("application/pdf", ignoreCase = true) == true) return true
+    return uri.substringBefore('?').endsWith(".pdf", ignoreCase = true)
+}
+
+private suspend fun loadPdfPreviewPages(
+    context: android.content.Context,
+    rawUri: String,
+    maxPages: Int = 6,
+): List<android.graphics.Bitmap> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val parsed = android.net.Uri.parse(rawUri)
+    val pfd = when (parsed.scheme?.lowercase()) {
+        "content" -> runCatching { context.contentResolver.openFileDescriptor(parsed, "r") }.getOrNull()
+        "file", null -> {
+            val file = java.io.File(parsed.path ?: rawUri)
+            if (file.isFile) runCatching { android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull() else null
+        }
+        else -> null
+    } ?: return@withContext emptyList()
+    pfd.use { descriptor ->
+        runCatching {
+            android.graphics.pdf.PdfRenderer(descriptor).use { renderer ->
+                val count = renderer.pageCount.coerceAtMost(maxPages)
+                buildList {
+                    for (i in 0 until count) {
+                        renderer.openPage(i).use { page ->
+                            val targetW = 800
+                            val targetH = ((page.height.toFloat() / page.width.coerceAtLeast(1).toFloat()) * targetW).toInt().coerceIn(200, 1800)
+                            val bmp = android.graphics.Bitmap.createBitmap(targetW, targetH, android.graphics.Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            add(bmp)
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 }

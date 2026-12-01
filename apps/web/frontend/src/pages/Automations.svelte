@@ -53,11 +53,13 @@
     let formElement = $state<HTMLFormElement>();
     let editorDialog = $state<HTMLDialogElement>();
     let editorOpener: HTMLElement | undefined;
-    async function openEditor(action?: Automation) {
+    async function openEditor(action?: Automation, initialName?: string) {
         if (busy || creating) return;
         editorOpener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
         editing = action ? structuredClone($state.snapshot(action)) : undefined;
-        draft = editing ? automationEditDraft(editing) : { ...newAutomationDraft(), permissionProfile: 'cautious' };
+        draft = editing
+            ? automationEditDraft(editing)
+            : { ...newAutomationDraft(), ...(initialName ? { name: initialName } : {}), permissionProfile: 'cautious' };
         draftBaseline = JSON.stringify(draft);
         creating = true; error = ''; workspaceInvalid = false; revisionConflict = false;
         void refreshSkills();
@@ -187,7 +189,7 @@
         finally { if (!disposed) busy = false; }
     }
     onMount(() => { const initialDraft = pageLocation.read().searchParams.get('draft');
-        if (initialDraft) { void openEditor().then(() => { draft.name = initialDraft; }); }
+        if (initialDraft) { void openEditor(undefined, initialDraft); }
         void refresh(); return () => { disposed = true; controller?.abort(); }; });
 </script>
 

@@ -150,7 +150,12 @@ pub fn is_external_send(spec: &ToolSpec, args: &Value) -> bool {
         {
             return true;
         }
-        if !spec.read_only && action != "list" && action != "get" && action != "status" {
+        if !spec.read_only
+            && !matches!(
+                action.as_str(),
+                "list" | "get" | "status" | "find" | "search"
+            )
+        {
             return true;
         }
     }
@@ -464,8 +469,11 @@ impl EffectivePolicy {
             );
         let is_safe_subagent_delegation = matches!(tool_name, "spawn_agent" | "delegate_expert")
             && !args.get("worktree").and_then(|v| v.as_bool()).unwrap_or(false);
+        let is_read_only_action = is_read_only_multi_action_tool(tool_name, args);
+        let is_reversible_coordination = is_reversible_internal_action(tool_name, args);
         let is_plan_mode_allowed = spec.read_only
             || is_git_read_only
+            || is_read_only_action
             || is_safe_subagent_delegation
             || matches!(
                 tool_name,
@@ -474,12 +482,7 @@ impl EffectivePolicy {
                     | "request_user_input"
                     | "render_ui_surface"
                     | "delete_ui_surface"
-            )
-            || (tool_name == "task_control"
-                && matches!(
-                    args.get("action").and_then(|v| v.as_str()).unwrap_or("list"),
-                    "list" | "read" | "wait"
-                ));
+            );
 
         // Plan Mode gate: blocks all mutating/write/exec tools until the plan is approved
         // or Plan Mode is disabled (`approve_agent_plan` / `set_plan_mode(false)`).
@@ -626,12 +629,16 @@ impl EffectivePolicy {
             };
         }
 
-        // Default profile behavior: read-only, internal coordination, and non-worktree subagent
-        // delegation (child subagents strictly inherit this EffectivePolicy, including plan_mode
-        // and cautious restrictions on any mutating tool).
+        // Default profile behavior: read-only, public search, internal reversible coordination,
+        // non-worktree subagent delegation (child subagents strictly inherit this EffectivePolicy),
+        // and creating a brand-new non-sensitive file within the workspace.
+        // Note: workspace-escape (Deny), explicit rules, sensitive paths (Ask), external sends (Ask),
+        // and Plan Mode (Deny) have ALL already been enforced above.
         if spec.read_only
             || is_git_read_only
+            || is_read_only_action
             || is_safe_subagent_delegation
+            || is_reversible_coordination
             || matches!(
                 tool_name,
                 "update_agent_todos"
@@ -640,15 +647,29 @@ impl EffectivePolicy {
                     | "render_ui_surface"
                     | "delete_ui_surface"
             )
-            || (tool_name == "task_control"
-                && matches!(
-                    args.get("action").and_then(|v| v.as_str()).unwrap_or("list"),
-                    "list" | "read" | "wait"
-                ))
         {
             return PermissionDecision {
                 action: PermissionAction::Allow,
-                reason: "read-only or internal coordination tool allowed".into(),
+                reason: "read-only or reversible non-destructive tool allowed".into(),
+                domain,
+            };
+        }
+
+        // Design invariant (执行权限与证据边界 / 权限配置与恢复交互):
+        // Under `cautious`, creating a brand-new non-sensitive file inside the workspace is allowed
+        // without prompting, while overwriting/modifying an existing file or deleting requires approval.
+        // Using `symlink_metadata().is_err()` ensures even a broken symlink is treated as existing.
+        if matches!(tool_name, "write_file" | "append_file")
+            && !write_paths.is_empty()
+            && write_paths
+                .iter()
+                .all(|target| target.symlink_metadata().is_err())
+        {
+            return PermissionDecision {
+                action: PermissionAction::Allow,
+                reason: format!(
+                    "creating new non-sensitive file within workspace via {tool_name} allowed under cautious profile"
+                ),
                 domain,
             };
         }
@@ -659,12 +680,99 @@ impl EffectivePolicy {
                 reason: "allow_all profile".into(),
                 domain,
             },
-            PermissionProfile::Cautious => PermissionDecision {
-                action: PermissionAction::Ask,
-                reason: format!("cautious profile requires approval for {tool_name}"),
-                domain,
-            },
+            PermissionProfile::Cautious => {
+                let reason = if matches!(tool_name, "write_file" | "append_file") {
+                    format!("cautious profile requires approval to overwrite existing file via {tool_name}")
+                } else {
+                    format!("cautious profile requires approval for {tool_name}")
+                };
+                PermissionDecision {
+                    action: PermissionAction::Ask,
+                    reason,
+                    domain,
+                }
+            }
         }
+    }
+}
+
+/// Returns true for read-only actions on multi-action tools (list/read/search/inspect/diagnostics)
+/// that do not mutate files, system state, or external services.
+fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match tool_name {
+        "lsp" => true,
+        "notebook" => action == "read",
+        "workspace_checkpoint" => matches!(action.as_str(), "list" | "diff"),
+        "task_control" => matches!(action.as_str(), "" | "list" | "read" | "wait"),
+        "bash_control" => matches!(action.as_str(), "status" | "wait"),
+        "goal_manage" | "sop_manage" | "automation_manage" | "messaging_manage" => {
+            action == "list"
+        }
+        "data_source_manage" => matches!(action.as_str(), "list" | "search" | "usage" | "touch"),
+        "room_manage" => matches!(
+            action.as_str(),
+            "list_experts" | "list_templates" | "list_rooms"
+        ),
+        "github_skill" => action == "find",
+        "local_model_manage" | "plugin_manage" => matches!(action.as_str(), "list" | "status"),
+        "browser" => matches!(
+            action.as_str(),
+            "status"
+                | "snapshot"
+                | "accessibility_snapshot"
+                | "console_logs"
+                | "network_events"
+                | "screenshot"
+                | "tabs"
+        ),
+        "computer" => matches!(
+            action.as_str(),
+            "status"
+                | "observe"
+                | "screenshot"
+                | "screenshot_window"
+                | "screenshot_element"
+                | "zoom"
+                | "list_displays"
+                | "list_windows"
+                | "list_apps"
+                | "list_menus"
+                | "accessibility_snapshot"
+                | "read_text"
+                | "find_text"
+                | "element_at"
+                | "get_position"
+                | "assert_text"
+                | "assert_element"
+                | "assert_app"
+                | "assert_window"
+        ),
+        _ => false,
+    }
+}
+
+/// Returns true for reversible internal Nola coordination, local memory/index, or safety snapshot
+/// operations that neither overwrite/delete user files nor contact external services.
+fn is_reversible_internal_action(tool_name: &str, args: &Value) -> bool {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match tool_name {
+        "memory_save" | "codebase_index" | "code_memory_snapshot" | "skill_skip"
+        | "goal_complete" | "sop_run_update" => true,
+        "workspace_checkpoint" => action == "create",
+        "goal_manage" => matches!(action.as_str(), "create" | "update" | "resume"),
+        "sop_manage" => action == "create",
+        _ => false,
     }
 }
 
@@ -1043,4 +1151,27 @@ fn extract_resources(tool_name: &str, args: &Value, workspace_root: &Path) -> Ve
         out.push(tool_name.to_string());
     }
     out
+}
+
+/// Canonical narrow target key for session-scoped approval grants across Web, CLI, and TUI.
+/// Always scopes a session grant to the concrete path/command/URL/endpoint (or argument hash),
+/// never widening to tool-wide authorization.
+pub fn approval_target_key(args: &Value) -> String {
+    for key in [
+        "path",
+        "file_path",
+        "target_path",
+        "command",
+        "url",
+        "endpoint",
+    ] {
+        if let Some(s) = args.get(key).and_then(|v| v.as_str()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return format!("{key}:{trimmed}");
+            }
+        }
+    }
+    let serialized = serde_json::to_string(args).unwrap_or_default();
+    format!("args:{}", nola_types::sha256_hex(serialized.as_bytes()))
 }

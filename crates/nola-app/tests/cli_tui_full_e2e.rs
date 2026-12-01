@@ -998,6 +998,7 @@ fn cli_run_json_tools_reasoning_profiles_and_sessions_e2e() {
         text: "Blocked under cautious profile.".into(),
     });
 
+    std::fs::write(env.workspace.join("blocked.txt"), "keep-original").unwrap();
     let run2_out = env.run_ok(&[
         "run",
         "--json",
@@ -1005,16 +1006,17 @@ fn cli_run_json_tools_reasoning_profiles_and_sessions_e2e() {
         "high",
         "--profile",
         "cautious",
-        "Try writing blocked.txt",
+        "Try overwriting blocked.txt",
     ]);
     let run2_events: Vec<Value> = run2_out
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert!(
-        !env.workspace.join("blocked.txt").exists(),
-        "cautious profile MUST NOT write blocked.txt without approval!"
+    assert_eq!(
+        std::fs::read_to_string(env.workspace.join("blocked.txt")).unwrap(),
+        "keep-original",
+        "cautious profile MUST NOT overwrite existing blocked.txt without approval!"
     );
     assert!(
         run2_events.iter().any(|ev| {

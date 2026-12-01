@@ -1881,6 +1881,8 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
     )
     .with_persistence(store.clone(), "sess_grant_test");
     let reg_std = ToolRegistry::with_builtin_tools();
+    std::fs::write(ctx.workspace_root.join("approved.txt"), "v0").unwrap();
+    let _ = reg_std.execute("read_file", &ctx, json!({"path": "approved.txt"}));
     let out1 = mw.execute(
         &reg_std,
         &ctx,
@@ -4546,6 +4548,20 @@ fn p0_1_subagent_inherits_parent_approval_callback_in_cautious_mode() {
     let store = Store::open_in_memory().unwrap();
     let caller = Arc::new(ScriptedCaller::new(vec![
         NormalizedModelResponse {
+            response_id: Some("sub_r0".into()),
+            response_model: Some("mock".into()),
+            content: String::new(),
+            reasoning: None,
+            tool_calls: vec![ModelToolCall {
+                call_id: "sub_c0".into(),
+                name: "read_file".into(),
+                arguments: json!({"path": "sub_created.txt"}),
+            }],
+            stop_reason: ModelStopReason::ToolCalls,
+            usage: TokenUsage::default(),
+            continuation: None,
+        },
+        NormalizedModelResponse {
             response_id: Some("sub_r1".into()),
             response_model: Some("mock".into()),
             content: String::new(),
@@ -4589,6 +4605,7 @@ fn p0_1_subagent_inherits_parent_approval_callback_in_cautious_mode() {
     })));
 
     let ctx = ToolContext::new(dir.path());
+    std::fs::write(dir.path().join("sub_created.txt"), "initial").unwrap();
     let snap = mgr
         .spawn(
             &ctx,
@@ -4615,6 +4632,7 @@ fn p0_1_subagent_inherits_parent_approval_callback_in_cautious_mode() {
 #[test]
 fn p0_2_noninteractive_cautious_middleware_returns_actionable_cli_hint() {
     let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("blocked.txt"), "existing").unwrap();
     let reg = ToolRegistry::with_builtin_tools();
     let ctx = ToolContext::new(dir.path());
     let mw = crate::ToolExecutionMiddleware::new(
@@ -5018,4 +5036,294 @@ fn p1_11_concurrent_session_state_write_returns_conflict_instead_of_clobbering()
     assert_eq!(saved["revision"], 6);
     assert!(saved.to_string().contains("newer turn from another client"));
     assert!(!saved.to_string().contains("stale writer reply"));
+}
+
+#[test]
+fn cautious_policy_allows_new_files_and_reversible_actions_while_asking_on_overwrite_delete_and_sensitive() {
+    use nola_types::{CapabilityDomain, ToolSchema, ToolSpec, ToolTier};
+
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::write(ws.path().join("existing.txt"), "original\n").unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+    let cautious = EffectivePolicy::default();
+
+    let write_spec = reg.get("write_file").unwrap().spec();
+    let append_spec = reg.get("append_file").unwrap().spec();
+    let edit_spec = reg.get("edit_file").unwrap().spec();
+    let delete_spec = reg.get("delete_file").unwrap().spec();
+    let checkpoint_spec = reg.get("workspace_checkpoint").unwrap().spec();
+    let notebook_spec = reg.get("notebook").unwrap().spec();
+    let lsp_spec = reg.get("lsp").unwrap().spec();
+    let bash_control_spec = reg.get("bash_control").unwrap().spec();
+    let browser_spec = reg.get("browser").unwrap().spec();
+
+    // 1. Creating a brand-new non-sensitive file within workspace is Allowed without prompting.
+    assert_eq!(
+        cautious
+            .evaluate(
+                &write_spec,
+                &json!({"path": "docs/new_notes.md", "content": "# Hello\n"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Allow,
+        "creating a brand-new non-sensitive file must be allowed in cautious mode"
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &append_spec,
+                &json!({"path": "brand_new.log", "content": "line1\n"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Allow,
+        "append_file on a non-existent file must be allowed in cautious mode"
+    );
+
+    // 2. Overwriting/modifying an existing file, editing, or deleting MUST Ask.
+    let overwrite_dec = cautious.evaluate(
+        &write_spec,
+        &json!({"path": "existing.txt", "content": "overwritten\n"}),
+        ws.path(),
+    );
+    assert_eq!(overwrite_dec.action, PermissionAction::Ask);
+    assert!(overwrite_dec.reason.contains("overwrite existing file"));
+    assert_eq!(
+        cautious
+            .evaluate(
+                &append_spec,
+                &json!({"path": "existing.txt", "content": "more\n"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &edit_spec,
+                &json!({"path": "existing.txt", "old_text": "original", "new_text": "updated"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&delete_spec, &json!({"path": "existing.txt"}), ws.path())
+            .action,
+        PermissionAction::Ask
+    );
+
+    // 3. Creating a brand-new SENSITIVE file (e.g. `.env`) MUST still Ask; escaping workspace MUST Deny.
+    assert_eq!(
+        cautious
+            .evaluate(
+                &write_spec,
+                &json!({"path": ".env", "content": "API_KEY=secret"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &write_spec,
+                &json!({"path": "../outside.txt", "content": "nope"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Deny
+    );
+
+    // 4. Plan Mode MUST still block even new file creation!
+    let plan_policy = EffectivePolicy::default().with_plan_mode(true);
+    assert_eq!(
+        plan_policy
+            .evaluate(
+                &write_spec,
+                &json!({"path": "brand_new_in_plan.md", "content": "blocked"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Deny
+    );
+
+    // 5. Read-only & reversible multi-action tools are Allowed; destructive/mutating actions Ask.
+    assert_eq!(
+        cautious
+            .evaluate(&lsp_spec, &json!({"action": "diagnostics"}), ws.path())
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &notebook_spec,
+                &json!({"action": "read", "path": "demo.ipynb"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &notebook_spec,
+                &json!({"action": "delete_cell", "path": "demo.ipynb", "cell_index": 0}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&checkpoint_spec, &json!({"action": "create"}), ws.path())
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&checkpoint_spec, &json!({"action": "list"}), ws.path())
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&checkpoint_spec, &json!({"action": "restore"}), ws.path())
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&bash_control_spec, &json!({"action": "status"}), ws.path())
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&bash_control_spec, &json!({"action": "stop"}), ws.path())
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&browser_spec, &json!({"action": "snapshot"}), ws.path())
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &browser_spec,
+                &json!({"action": "navigate", "url": "https://example.com"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &browser_spec,
+                &json!({"action": "upload_file", "path": "existing.txt"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Ask
+    );
+
+    let computer_spec = reg.get("computer").unwrap().spec();
+    for ro_action in ["status", "observe", "screenshot", "zoom", "accessibility_snapshot"] {
+        assert_eq!(
+            cautious
+                .evaluate(&computer_spec, &json!({"action": ro_action}), ws.path())
+                .action,
+            PermissionAction::Allow,
+            "computer({ro_action}) read-only observation must be Allowed in cautious mode"
+        );
+    }
+    for mut_action in ["click", "type_text", "get_clipboard", "set_clipboard", "quit_app"] {
+        assert_eq!(
+            cautious
+                .evaluate(&computer_spec, &json!({"action": mut_action}), ws.path())
+                .action,
+            PermissionAction::Ask,
+            "computer({mut_action}) must require approval in cautious mode"
+        );
+    }
+
+    // 6. Module tools: read-only list/find and reversible memory/goal saves Allow; delete/send/install Ask.
+    let make_spec = |name: &str, domain: CapabilityDomain| ToolSpec {
+        schema: ToolSchema {
+            name: name.into(),
+            description: name.into(),
+            parameters: json!({}),
+        },
+        tier: ToolTier::Deferred,
+        domain,
+        read_only: false,
+    };
+    assert_eq!(
+        cautious
+            .evaluate(
+                &make_spec("memory_save", CapabilityDomain::Memory),
+                &json!({"content": "User prefers Rust"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &make_spec("codebase_index", CapabilityDomain::Memory),
+                &json!({}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &make_spec("github_skill", CapabilityDomain::Network),
+                &json!({"action": "find", "query": "rust"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &make_spec("github_skill", CapabilityDomain::Network),
+                &json!({"action": "install", "repo": "owner/skill"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &make_spec("goal_manage", CapabilityDomain::System),
+                &json!({"action": "create", "title": "Ship v2"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &make_spec("goal_manage", CapabilityDomain::System),
+                &json!({"action": "delete", "id": "g1"}),
+                ws.path()
+            )
+            .action,
+        PermissionAction::Ask
+    );
 }

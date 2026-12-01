@@ -14,11 +14,11 @@ enum ChatAttachmentPipeline {
     // Keep the client import contract aligned with Agent Host and the model
     // media pipeline. Images between the legacy 8 MB boundary and 30 MB stay
     // intact; larger files fail before they can be presented as ready.
-    private static let maximumFileBytes = 30 * 1024 * 1024
-    private static let maximumWebHostFileBytes = 80 * 1024 * 1024
-    private static let maximumExtractedCharacters = 80_000
-    private static let maximumPDFPages = 500
-    private static let maximumOCRPages = 12
+    nonisolated private static let maximumFileBytes = 30 * 1024 * 1024
+    nonisolated private static let maximumWebHostFileBytes = 80 * 1024 * 1024
+    nonisolated private static let maximumExtractedCharacters = 80_000
+    nonisolated private static let maximumPDFPages = 500
+    nonisolated private static let maximumOCRPages = 12
 
     static func importFiles(
         from result: Result<[URL], Error>,
@@ -136,117 +136,135 @@ enum ChatAttachmentPipeline {
         let typeLabel = url.pathExtension.isEmpty
             ? (contentType?.localizedDescription ?? "File")
             : url.pathExtension.uppercased()
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        _ = try ChatAttachmentStorage.persist(data, digest: digest, filename: filename)
+        let (digest, existedBefore) = try await Task.detached(priority: .userInitiated) {
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            let existed = ChatAttachmentStorage.existingURL(digest: digest, filename: filename) != nil
+            _ = try ChatAttachmentStorage.persist(data, digest: digest, filename: filename)
+            return (digest, existed)
+        }.value
 
-        if contentType?.conforms(to: .image) == true {
-            let payload = try normalizedImagePayload(data: data, contentType: contentType)
-            return ChatAttachmentDraft(
-                name: filename,
-                typeLabel: typeLabel,
-                sizeBytes: data.count,
-                extractedContent: localized("chat.attachment.image_reference", "Image attached for visual analysis."),
-                isImage: true,
-                imageBase64Data: payload.data.base64EncodedString(),
-                imageMimeType: payload.mimeType,
-                extractionLabel: localized("chat.attachment.extraction.image", "Image"),
-                contentDigest: digest
-            )
-        }
+        do {
+            if contentType?.conforms(to: .image) == true {
+                let payload = try await Task.detached(priority: .userInitiated) {
+                    let normalized = try Self.normalizedImagePayload(data: data, contentType: contentType)
+                    return (base64: normalized.data.base64EncodedString(), mimeType: normalized.mimeType)
+                }.value
+                return ChatAttachmentDraft(
+                    name: filename,
+                    typeLabel: typeLabel,
+                    sizeBytes: data.count,
+                    extractedContent: localized("chat.attachment.image_reference", "Image attached for visual analysis."),
+                    isImage: true,
+                    imageBase64Data: payload.base64,
+                    imageMimeType: payload.mimeType,
+                    extractionLabel: localized("chat.attachment.extraction.image", "Image"),
+                    contentDigest: digest
+                )
+            }
 
-        if contentType?.conforms(to: .pdf) == true || url.pathExtension.lowercased() == "pdf" {
-            return try await parsePDF(
-                data: data,
-                filename: filename,
-                typeLabel: typeLabel,
-                mimeType: mimeType,
-                digest: digest,
-                parserHost: parserHost
-            )
-        }
+            if contentType?.conforms(to: .pdf) == true || url.pathExtension.lowercased() == "pdf" {
+                return try await parsePDF(
+                    data: data,
+                    filename: filename,
+                    typeLabel: typeLabel,
+                    mimeType: mimeType,
+                    digest: digest,
+                    parserHost: parserHost
+                )
+            }
 
-        if url.pathExtension.lowercased() == "docx" {
-            do {
-                let text = try OfficeDocumentTextExtractor.extractDOCX(from: data)
+            if url.pathExtension.lowercased() == "docx" {
+                do {
+                    let text = try await Task.detached(priority: .userInitiated) {
+                        try OfficeDocumentTextExtractor.extractDOCX(from: data)
+                    }.value
+                    return ChatAttachmentDraft(
+                        name: filename,
+                        typeLabel: typeLabel,
+                        sizeBytes: data.count,
+                        extractedContent: limited(text),
+                        isImage: false,
+                        extractionLabel: localized("chat.attachment.extraction.docx", "DOCX text"),
+                        contentDigest: digest,
+                        importWarning: truncationWarning(for: text)
+                    )
+                } catch {
+                    if parserHost == nil {
+                        return unavailableDraft(
+                            filename: filename,
+                            typeLabel: typeLabel,
+                            sizeBytes: data.count,
+                            digest: digest,
+                            warning: error.localizedDescription
+                        )
+                    }
+                }
+            }
+
+            if isLocallyReadableText(contentType: contentType, fileExtension: url.pathExtension) {
+                let text = try await Task.detached(priority: .userInitiated) {
+                    try Self.extractText(data: data, contentType: contentType)
+                }.value
                 return ChatAttachmentDraft(
                     name: filename,
                     typeLabel: typeLabel,
                     sizeBytes: data.count,
                     extractedContent: limited(text),
                     isImage: false,
-                    extractionLabel: localized("chat.attachment.extraction.docx", "DOCX text"),
+                    extractionLabel: localized("chat.attachment.extraction.local_text", "Local text"),
                     contentDigest: digest,
                     importWarning: truncationWarning(for: text)
                 )
-            } catch {
-                if parserHost == nil {
+            }
+
+            if let parserHost {
+                do {
+                    let parsed = try await parseWithWebHost(
+                        data: data,
+                        filename: filename,
+                        mimeType: mimeType,
+                        parserHost: parserHost
+                    )
+                    return ChatAttachmentDraft(
+                        name: filename,
+                        typeLabel: typeLabel,
+                        sizeBytes: data.count,
+                        extractedContent: limited(parsed),
+                        isImage: false,
+                        extractionLabel: localized("chat.attachment.extraction.web_host", "Host parser"),
+                        contentDigest: digest,
+                        importWarning: truncationWarning(for: parsed)
+                    )
+                } catch {
                     return unavailableDraft(
                         filename: filename,
                         typeLabel: typeLabel,
                         sizeBytes: data.count,
                         digest: digest,
-                        warning: error.localizedDescription
+                        warning: String(
+                            format: localized("chat.attachment.warning.web_host_failed", "Host parsing failed: %@"),
+                            error.localizedDescription
+                        )
                     )
                 }
             }
-        }
 
-        if isLocallyReadableText(contentType: contentType, fileExtension: url.pathExtension) {
-            let text = try extractText(data: data, contentType: contentType)
-            return ChatAttachmentDraft(
-                name: filename,
+            return unavailableDraft(
+                filename: filename,
                 typeLabel: typeLabel,
                 sizeBytes: data.count,
-                extractedContent: limited(text),
-                isImage: false,
-                extractionLabel: localized("chat.attachment.extraction.local_text", "Local text"),
-                contentDigest: digest,
-                importWarning: truncationWarning(for: text)
+                digest: digest,
+                warning: localized(
+                    "chat.attachment.warning.web_host_required",
+                    "This format needs a connected host for text extraction."
+                )
             )
-        }
-
-        if let parserHost {
-            do {
-                let parsed = try await parseWithWebHost(
-                    data: data,
-                    filename: filename,
-                    mimeType: mimeType,
-                    parserHost: parserHost
-                )
-                return ChatAttachmentDraft(
-                    name: filename,
-                    typeLabel: typeLabel,
-                    sizeBytes: data.count,
-                    extractedContent: limited(parsed),
-                    isImage: false,
-                    extractionLabel: localized("chat.attachment.extraction.web_host", "Host parser"),
-                    contentDigest: digest,
-                    importWarning: truncationWarning(for: parsed)
-                )
-            } catch {
-                return unavailableDraft(
-                    filename: filename,
-                    typeLabel: typeLabel,
-                    sizeBytes: data.count,
-                    digest: digest,
-                    warning: String(
-                        format: localized("chat.attachment.warning.web_host_failed", "Host parsing failed: %@"),
-                        error.localizedDescription
-                    )
-                )
+        } catch {
+            if !existedBefore {
+                ChatAttachmentStorage.remove(digest: digest, filename: filename)
             }
+            throw error
         }
-
-        return unavailableDraft(
-            filename: filename,
-            typeLabel: typeLabel,
-            sizeBytes: data.count,
-            digest: digest,
-            warning: localized(
-                "chat.attachment.warning.web_host_required",
-                "This format needs a connected host for text extraction."
-            )
-        )
     }
 
     private static func parsePDF(
@@ -257,41 +275,54 @@ enum ChatAttachmentPipeline {
         digest: String,
         parserHost: ChatAttachmentParserHost?
     ) async throws -> ChatAttachmentDraft {
-        guard let document = PDFDocument(data: data) else {
-            throw AttachmentPipelineError.invalidPDF
-        }
-
-        var sections: [String] = []
-        var usedOCR = false
-        var skippedOCRPages = 0
-        var ocrPageCount = 0
-        var extractedCharacterCount = 0
-
-        let pageLimit = min(document.pageCount, maximumPDFPages)
-        for index in 0..<pageLimit {
-            guard let page = document.page(at: index) else { continue }
-            let selectableText = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !selectableText.isEmpty {
-                sections.append("[Page \(index + 1)]\n\(selectableText)")
-                extractedCharacterCount += selectableText.count
-                if extractedCharacterCount >= maximumExtractedCharacters { break }
-                continue
+        let pdfResult = try await Task.detached(priority: .userInitiated) {
+            guard let document = PDFDocument(data: data) else {
+                throw AttachmentPipelineError.invalidPDF
             }
 
-            guard ocrPageCount < maximumOCRPages else {
-                skippedOCRPages += 1
-                continue
-            }
-            ocrPageCount += 1
-            if let recognized = (try? recognizeText(on: page)) ?? nil, !recognized.isEmpty {
-                usedOCR = true
-                sections.append("[Page \(index + 1), OCR]\n\(recognized)")
-                extractedCharacterCount += recognized.count
-                if extractedCharacterCount >= maximumExtractedCharacters { break }
-            }
-        }
+            var sections: [String] = []
+            var usedOCR = false
+            var skippedOCRPages = 0
+            var ocrPageCount = 0
+            var extractedCharacterCount = 0
 
-        var extracted = sections.joined(separator: "\n\n")
+            let pageLimit = min(document.pageCount, Self.maximumPDFPages)
+            for index in 0..<pageLimit {
+                guard let page = document.page(at: index) else { continue }
+                let selectableText = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !selectableText.isEmpty {
+                    sections.append("[Page \(index + 1)]\n\(selectableText)")
+                    extractedCharacterCount += selectableText.count
+                    if extractedCharacterCount >= Self.maximumExtractedCharacters { break }
+                    continue
+                }
+
+                guard ocrPageCount < Self.maximumOCRPages else {
+                    skippedOCRPages += 1
+                    continue
+                }
+                ocrPageCount += 1
+                if let recognized = (try? Self.recognizeText(on: page)) ?? nil, !recognized.isEmpty {
+                    usedOCR = true
+                    sections.append("[Page \(index + 1), OCR]\n\(recognized)")
+                    extractedCharacterCount += recognized.count
+                    if extractedCharacterCount >= Self.maximumExtractedCharacters { break }
+                }
+            }
+
+            let skippedPDFPages = max(0, document.pageCount - pageLimit)
+            return (
+                extracted: sections.joined(separator: "\n\n"),
+                usedOCR: usedOCR,
+                skippedOCRPages: skippedOCRPages,
+                skippedPDFPages: skippedPDFPages
+            )
+        }.value
+
+        var extracted = pdfResult.extracted
+        let usedOCR = pdfResult.usedOCR
+        let skippedOCRPages = pdfResult.skippedOCRPages
+        let skippedPDFPages = pdfResult.skippedPDFPages
         if extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let parserHost {
             do {
                 extracted = try await parseWithWebHost(
@@ -325,7 +356,6 @@ enum ChatAttachmentPipeline {
         }
 
         let warning: String?
-        let skippedPDFPages = max(0, document.pageCount - pageLimit)
         if skippedPDFPages > 0 {
             warning = String(
                 format: localized("chat.attachment.warning.pdf_page_limit", "%d PDF pages were not processed."),
@@ -362,7 +392,7 @@ enum ChatAttachmentPipeline {
         }.value
     }
 
-    private static func recognizeText(on page: PDFPage) throws -> String? {
+    nonisolated private static func recognizeText(on page: PDFPage) throws -> String? {
         let image = page.thumbnail(of: CGSize(width: 1_600, height: 2_200), for: .mediaBox)
         guard let cgImage = image.cgImage else { return nil }
         let request = VNRecognizeTextRequest()
@@ -396,12 +426,11 @@ enum ChatAttachmentPipeline {
         )
     }
 
-    private static func extractText(data: Data, contentType: UTType?) throws -> String {
-        if contentType?.conforms(to: .rtf) == true || contentType?.conforms(to: .html) == true {
-            let documentType: NSAttributedString.DocumentType = contentType?.conforms(to: .rtf) == true ? .rtf : .html
+    nonisolated private static func extractText(data: Data, contentType: UTType?) throws -> String {
+        if contentType?.conforms(to: .rtf) == true {
             if let attributed = try? NSAttributedString(
                 data: data,
-                options: [.documentType: documentType],
+                options: [.documentType: NSAttributedString.DocumentType.rtf],
                 documentAttributes: nil
             ) {
                 return attributed.string
@@ -409,9 +438,73 @@ enum ChatAttachmentPipeline {
         }
 
         for encoding in [String.Encoding.utf8, .utf16, .unicode, .isoLatin1] {
-            if let text = String(data: data, encoding: encoding) { return text }
+            if let text = String(data: data, encoding: encoding) {
+                if contentType?.conforms(to: .html) == true {
+                    return stripHTML(text)
+                }
+                return text
+            }
         }
         throw AttachmentPipelineError.unreadableText
+    }
+
+    nonisolated private static func stripHTML(_ html: String) -> String {
+        var result = html
+        let patterns: [(String, String)] = [
+            (#"(?is)<script\b[^>]*>.*?</script>"#, ""),
+            (#"(?is)<style\b[^>]*>.*?</style>"#, ""),
+            (#"(?is)<!--.*?-->"#, ""),
+            (#"(?i)<br\s*/?>"#, "\n"),
+            (#"(?i)</(p|div|li|tr|h[1-6]|section|article|blockquote)>"#, "\n"),
+            (#"<[^>]+>"#, "")
+        ]
+        for (pattern, replacement) in patterns {
+            result = result.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
+        }
+        result = decodeHTMLEntities(result)
+        result = result.replacingOccurrences(of: #"[ \t]+\n"#, with: "\n", options: .regularExpression)
+        result = result.replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    nonisolated private static func decodeHTMLEntities(_ text: String) -> String {
+        var decoded = text
+        let named: [(String, String)] = [
+            ("&nbsp;", " "),
+            ("&quot;", "\""),
+            ("&apos;", "'"),
+            ("&#39;", "'"),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&amp;", "&")
+        ]
+        for (entity, value) in named {
+            decoded = decoded.replacingOccurrences(of: entity, with: value)
+        }
+        if let regex = try? NSRegularExpression(pattern: #"&#(x[0-9A-Fa-f]+|\d+);"#) {
+            let nsString = decoded as NSString
+            let matches = regex.matches(in: decoded, range: NSRange(location: 0, length: nsString.length))
+            if !matches.isEmpty {
+                var mutable = decoded
+                for match in matches.reversed() {
+                    guard match.numberOfRanges >= 2,
+                          let fullRange = Range(match.range, in: mutable),
+                          let codeRange = Range(match.range(at: 1), in: mutable) else { continue }
+                    let token = String(mutable[codeRange])
+                    let scalarValue: UInt32?
+                    if token.hasPrefix("x") || token.hasPrefix("X") {
+                        scalarValue = UInt32(token.dropFirst(), radix: 16)
+                    } else {
+                        scalarValue = UInt32(token, radix: 10)
+                    }
+                    if let scalarValue, let scalar = UnicodeScalar(scalarValue) {
+                        mutable.replaceSubrange(fullRange, with: String(Character(scalar)))
+                    }
+                }
+                decoded = mutable
+            }
+        }
+        return decoded
     }
 
     private static func isLocallyReadableText(contentType: UTType?, fileExtension: String) -> Bool {
@@ -420,7 +513,7 @@ enum ChatAttachmentPipeline {
             .contains(fileExtension.lowercased())
     }
 
-    private static func normalizedImagePayload(data: Data, contentType: UTType?) throws -> (data: Data, mimeType: String) {
+    nonisolated private static func normalizedImagePayload(data: Data, contentType: UTType?) throws -> (data: Data, mimeType: String) {
         let originalMimeType = contentType?.preferredMIMEType ?? "image/jpeg"
         guard let image = UIImage(data: data) else {
             throw AttachmentPipelineError.imageNormalizationFailed
@@ -500,6 +593,22 @@ nonisolated enum ChatAttachmentStorage {
             return nil
         }
         return destination
+    }
+
+    static func remove(digest: String, filename: String) {
+        guard let destination = try? destinationURL(
+            digest: digest,
+            filename: filename,
+            createDirectory: false
+        ) else {
+            return
+        }
+        let fileManager = FileManager.default
+        try? fileManager.removeItem(at: destination)
+        let parentDir = destination.deletingLastPathComponent()
+        if let contents = try? fileManager.contentsOfDirectory(atPath: parentDir.path), contents.isEmpty {
+            try? fileManager.removeItem(at: parentDir)
+        }
     }
 
     private static func destinationURL(

@@ -340,6 +340,7 @@ export interface V2SendOptions {
 
 export interface V2StreamCallbacks {
     onSessionStarted?: (sessionId: string) => void;
+    onStreamReset?: () => void;
     onTextDelta?: (delta: string) => void;
     onReasoningDelta?: (delta: string) => void;
     onToolStarted?: (callId: string, name: string, argumentsJson?: unknown) => void;
@@ -1198,6 +1199,9 @@ export function dispatchV2StreamFrame(
         case 'session_started':
             if (typeof ev.session_id === 'string') callbacks.onSessionStarted?.(ev.session_id);
             break;
+        case 'stream_reset':
+            callbacks.onStreamReset?.();
+            break;
         case 'text_delta':
             if (typeof ev.delta === 'string') callbacks.onTextDelta?.(ev.delta);
             break;
@@ -1445,7 +1449,7 @@ export async function upsertV2Expert(
         role?: string;
         description?: string;
         systemPrompt?: string;
-        modelOverride?: string;
+        modelOverride?: string | null;
         allowedTools?: string[];
         subagentCallable?: boolean;
         color?: string;
@@ -1461,7 +1465,9 @@ export async function upsertV2Expert(
                 role: input.role?.trim() || 'specialist',
                 description: input.description?.trim() ?? '',
                 system_prompt: input.systemPrompt?.trim() ?? '',
-                ...(input.modelOverride?.trim() ? { model_override: input.modelOverride.trim() } : {}),
+                ...(input.modelOverride !== undefined
+                    ? { model_override: input.modelOverride?.trim() ? input.modelOverride.trim() : null }
+                    : {}),
                 allowed_tools: input.allowedTools ?? [],
                 defaults: {
                     systemPrompt: input.systemPrompt?.trim() ?? '',

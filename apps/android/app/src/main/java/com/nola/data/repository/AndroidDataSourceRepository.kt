@@ -185,33 +185,59 @@ object DataSourceDocumentInspector {
 class AndroidDataSourceReader @Inject constructor(
     private val client: HttpClient
 ) {
+    private val noRedirectClient: HttpClient by lazy {
+        client.config { followRedirects = false }
+    }
+
     suspend fun read(source: CustomDataSourceConfig): DataSourceReadResult = kotlinx.coroutines.withTimeoutOrNull(20_000) {
         val location = source.location.trim()
-        val uri = runCatching { URI(location) }.getOrNull()
-        require(uri != null && uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank()) {
-            "Enter a valid HTTP or HTTPS address"
+        var currentUrl = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.nola.core.AndroidMobileWebGuard.validatePublicUrl(location, resolveDns = true)
         }
-        client.prepareGet(location).execute { response ->
-            require(response.status.isSuccess()) { "Data source returned HTTP ${response.status.value}" }
-            val declaredBytes = response.headers["Content-Length"]?.toLongOrNull()
-            require(declaredBytes == null || declaredBytes <= 1_000_000L) {
-                "Data source response exceeds the 1 MB limit"
+        var redirects = 0
+        while (true) {
+            var nextLocation: String? = null
+            val result = noRedirectClient.prepareGet(currentUrl.toString()).execute { response ->
+                if (response.status.value in 300..399) {
+                    val redirectTarget = response.headers[io.ktor.http.HttpHeaders.Location]?.trim()
+                    require(!redirectTarget.isNullOrEmpty()) { "Data source redirect missing Location header" }
+                    nextLocation = java.net.URL(currentUrl, redirectTarget).toString()
+                    null
+                } else {
+                    require(response.status.isSuccess()) { "Data source returned HTTP ${response.status.value}" }
+                    val declaredBytes = response.headers["Content-Length"]?.toLongOrNull()
+                    require(declaredBytes == null || declaredBytes <= 1_000_000L) {
+                        "Data source response exceeds the 1 MB limit"
+                    }
+                    // execute scopes the streaming response; never materialize an
+                    // unbounded body before enforcing the limit, including chunked data.
+                    val bytes = response.bodyAsChannel().readRemaining(limit = 1_000_001L).readBytes()
+                    require(bytes.size <= 1_000_000) { "Data source response exceeds the 1 MB limit" }
+                    val contentType = response.headers["Content-Type"]
+                    val charset = contentType?.let { runCatching { io.ktor.http.ContentType.parse(it).charset() }.getOrNull() } ?: Charsets.UTF_8
+                    DataSourceDocumentInspector.inspect(
+                        sourceId = source.id,
+                        location = source.location,
+                        contentType = contentType,
+                        rawContent = bytes.toString(charset),
+                        maximumAgeMinutes = source.maximumAgeMinutes
+                    )
+                }
             }
-            // execute scopes the streaming response; never materialize an
-            // unbounded body before enforcing the limit, including chunked data.
-            val bytes = response.bodyAsChannel().readRemaining(limit = 1_000_001L).readBytes()
-            require(bytes.size <= 1_000_000) { "Data source response exceeds the 1 MB limit" }
-            val contentType = response.headers["Content-Type"]
-            val charset = contentType?.let { runCatching { io.ktor.http.ContentType.parse(it).charset() }.getOrNull() } ?: Charsets.UTF_8
-            DataSourceDocumentInspector.inspect(
-                sourceId = source.id,
-                location = source.location,
-                contentType = contentType,
-                rawContent = bytes.toString(charset),
-                maximumAgeMinutes = source.maximumAgeMinutes
-            )
+            if (result != null) return@withTimeoutOrNull result
+            redirects += 1
+            require(redirects <= MAX_DATA_SOURCE_REDIRECTS) { "Data source exceeded redirect limit" }
+            val target = requireNotNull(nextLocation) { "Data source redirect missing Location header" }
+            currentUrl = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.nola.core.AndroidMobileWebGuard.validatePublicUrl(target, resolveDns = true)
+            }
         }
+        error("Data source request failed")
     } ?: error("Data source request timed out")
+
+    private companion object {
+        const val MAX_DATA_SOURCE_REDIRECTS = 5
+    }
 }
 
 @Singleton

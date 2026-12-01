@@ -1787,9 +1787,13 @@ extension OpenAIProvider: LLMControlledEventStreamingClient {
                                 )
                                 if let function = call["function"] as? [String: Any] {
                                     if let name = function["name"] as? String, !name.isEmpty {
-                                        if name.hasPrefix(state.capabilityId) {
+                                        if state.capabilityId.isEmpty {
                                             state.capabilityId = name
-                                        } else if !state.capabilityId.hasSuffix(name) {
+                                        } else if name == state.capabilityId {
+                                            // Provider resent the full tool name in a subsequent chunk.
+                                        } else if name.hasPrefix(state.capabilityId) {
+                                            state.capabilityId = name
+                                        } else {
                                             state.capabilityId += name
                                         }
                                     }

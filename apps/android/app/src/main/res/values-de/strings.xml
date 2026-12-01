@@ -105,6 +105,7 @@
     <string name="chat_attachment_text_type">Text</string>
     <string name="chat_attachment_importing">Anhänge werden importiert…</string>
     <string name="chat_attachment_import_failed">Anhang konnte nicht importiert werden.</string>
+    <string name="chat_attachment_open_failed">Anhang konnte nicht geöffnet werden.</string>
     <string name="chat_attachment_limit">Es werden nur die letzten 10 Anhänge beibehalten.</string>
     <string name="chat_attachment_remove">Anhang entfernen</string>
     <string name="chat_control_skills">Fähigkeiten</string>
@@ -1522,4 +1523,22 @@
     <string name="chat_access_tools">Werkzeuge für das Modell</string>
     <string name="chat_access_sources">Daten für dieses Gespräch</string>
     <string name="chat_access_source_restricted">Aktiviere oben das zugehörige Werkzeug, um diese Quelle zu verwenden.</string>
+    <string name="models_discover">Modelle suchen</string>
+    <string name="models_discover_empty">Keine Modelle zurückgegeben. Modell-ID manuell eingeben.</string>
+    <string name="models_discover_failed">Modellerkennung fehlgeschlagen. Modell-ID kann manuell eingegeben werden.</string>
+    <string name="models_discovered_choose">Erkanntes Modell auswählen</string>
+    <string name="chat_regenerate">Neu generieren</string>
+    <string name="chat_quote">Zitieren</string>
+    <string name="settings_language">Sprache</string>
+    <string name="settings_language_system">Systemstandard</string>
+    <string name="settings_diagnostic_logs">Diagnoseprotokolle</string>
+    <string name="settings_diagnostic_logs_empty">Keine aktuellen Diagnoseprotokolle.</string>
+    <string name="models_local_search_hint">GGUF-Modelle suchen oder URL / owner/repo einfügen</string>
+    <string name="models_local_search_empty">Keine passenden GGUF-Modelle gefunden.</string>
+    <string name="models_local_import_url">Benutzerdefinierte GGUF-URL laden</string>
+    <string name="chat_prompt_template">Prompt-Vorlage</string>
+    <string name="chat_prompt_template_none">Keine</string>
+    <string name="chat_prompt_template_add">Neue Vorlage</string>
+    <string name="chat_prompt_template_name">Vorlagenname</string>
+    <string name="chat_prompt_template_content">System-Prompt-Inhalt</string>
 </resources>

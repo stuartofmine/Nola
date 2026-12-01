@@ -24,7 +24,9 @@ use serde_json::{json, Value};
 
 use crate::catalog::ForceToolSet;
 use crate::hooks::HookRunner;
-use crate::loop_runner::{AgentEngine, AgentEvent, AgentRunConfig, ModelCaller};
+use crate::loop_runner::{
+    AgentEngine, AgentEvent, AgentRunConfig, ModelCaller, SourceDeliveryCheck,
+};
 use crate::middleware::ApprovalCallback;
 use crate::policy::EffectivePolicy;
 
@@ -118,6 +120,7 @@ pub struct SubagentManager {
     parent_inbox: Mutex<Option<Arc<Mutex<Vec<String>>>>>,
     approval_callback: Mutex<Option<ApprovalCallback>>,
     tool_factory: Mutex<Option<SubagentToolFactory>>,
+    source_delivery_check: Mutex<Option<SourceDeliveryCheck>>,
     observer: Mutex<Option<SubagentObserver>>,
     tasks: Mutex<BTreeMap<String, Arc<SubagentEntry>>>,
     completion_signal: Arc<(Mutex<u64>, Condvar)>,
@@ -135,6 +138,7 @@ impl SubagentManager {
             parent_inbox: Mutex::new(None),
             approval_callback: Mutex::new(None),
             tool_factory: Mutex::new(None),
+            source_delivery_check: Mutex::new(None),
             observer: Mutex::new(None),
             tasks: Mutex::new(BTreeMap::new()),
             completion_signal: Arc::new((Mutex::new(0), Condvar::new())),
@@ -168,6 +172,17 @@ impl SubagentManager {
     /// Replace or clear the child tool registry factory on a shared `SubagentManager`.
     pub fn set_tool_factory(&self, factory: Option<SubagentToolFactory>) {
         *self.tool_factory.lock().unwrap() = factory;
+    }
+
+    /// Attach a source-delivery authorization check propagated into every child `AgentEngine`.
+    pub fn with_source_delivery_check(self, check: SourceDeliveryCheck) -> Self {
+        *self.source_delivery_check.lock().unwrap() = Some(check);
+        self
+    }
+
+    /// Replace or clear the child source-delivery authorization check on a shared `SubagentManager`.
+    pub fn set_source_delivery_check(&self, check: Option<SourceDeliveryCheck>) {
+        *self.source_delivery_check.lock().unwrap() = check;
     }
 
     /// Attach or clear a live observer receiving `SubagentTaskSnapshot` updates on spawn,
@@ -510,6 +525,7 @@ impl SubagentManager {
         let signal_done = Arc::clone(&self.completion_signal);
         let notify_parent_inbox = if background { parent_inbox } else { None };
         let allowed_tools = options.allowed_tools;
+        let source_delivery_check = *self.source_delivery_check.lock().unwrap();
         let run_child = move || {
             let done_observer = live_observer.clone();
             let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -529,7 +545,10 @@ impl SubagentManager {
                     reg = filtered;
                 }
                 let child_registry = Arc::new(reg);
-                let engine = AgentEngine::new(store, child_registry, caller);
+                let mut engine = AgentEngine::new(store, child_registry, caller);
+                if let Some(check) = source_delivery_check {
+                    engine = engine.with_source_delivery_check(check);
+                }
                 if parent_cancel
                     .as_ref()
                     .is_some_and(|pc| pc.load(Ordering::Relaxed))
@@ -568,6 +587,40 @@ impl SubagentManager {
                 };
                 let parent_c = parent_cancel.clone();
                 let child_c = Arc::clone(&cancel);
+                let mut child_ctx = child_ctx;
+                child_ctx.cancel = Some(Arc::clone(&cancel));
+                struct CancelWatcherGuard {
+                    state: Arc<(Mutex<bool>, Condvar)>,
+                }
+                impl Drop for CancelWatcherGuard {
+                    fn drop(&mut self) {
+                        if let Ok(mut done) = self.state.0.lock() {
+                            *done = true;
+                        }
+                        self.state.1.notify_all();
+                    }
+                }
+                let _cancel_watcher_guard = parent_cancel.as_ref().map(|pc| {
+                    let state = Arc::new((Mutex::new(false), Condvar::new()));
+                    let watcher_state = Arc::clone(&state);
+                    let watcher_parent = Arc::clone(pc);
+                    let watcher_child = Arc::clone(&cancel);
+                    std::thread::spawn(move || {
+                        let (lock, cvar) = &*watcher_state;
+                        let mut done = lock.lock().unwrap();
+                        while !*done && !watcher_child.load(Ordering::Relaxed) {
+                            if watcher_parent.load(Ordering::Relaxed) {
+                                watcher_child.store(true, Ordering::SeqCst);
+                                break;
+                            }
+                            let (guard, _) = cvar
+                                .wait_timeout(done, Duration::from_millis(15))
+                                .unwrap();
+                            done = guard;
+                        }
+                    });
+                    CancelWatcherGuard { state }
+                });
                 let ev_entry = Arc::clone(&child_entry);
                 let ev_observer = live_observer.clone();
                 let run_res = engine.run(&child_ctx, &task_prompt, cfg, |event| {
@@ -1246,10 +1299,32 @@ impl ToolHandler for SpawnAgentTool {
                 timeout_secs,
             },
         ) {
-            Ok(snap) => ToolExecutionResult::ok_structured(
-                serde_json::to_value(&snap).unwrap_or(json!({})),
-                format!("Subagent {} ({}) -> {:?}", snap.task_id, snap.role, snap.status),
-            ),
+            Ok(snap) => {
+                let payload = serde_json::to_value(&snap).unwrap_or(json!({}));
+                if matches!(snap.status, TaskStatus::Failed | TaskStatus::Stopped) {
+                    let detail = snap
+                        .error
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("subagent did not complete");
+                    ToolExecutionResult::err_structured(
+                        "subagent_failed",
+                        format!("Subagent {} ({}) -> {:?}: {}", snap.task_id, snap.role, snap.status, detail),
+                        Some(payload),
+                    )
+                } else {
+                    let trimmed_out = snap.output.trim();
+                    let preview = if trimmed_out.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", trimmed_out.chars().take(240).collect::<String>())
+                    };
+                    ToolExecutionResult::ok_structured(
+                        payload,
+                        format!("Subagent {} ({}) -> {:?}{}", snap.task_id, snap.role, snap.status, preview),
+                    )
+                }
+            }
             Err(e) => ToolExecutionResult::err_structured("subagent_error", e, None),
         }
     }
@@ -1447,10 +1522,32 @@ impl ToolHandler for DelegateExpertTool {
                 timeout_secs,
             },
         ) {
-            Ok(snap) => ToolExecutionResult::ok_structured(
-                serde_json::to_value(&snap).unwrap_or(json!({})),
-                format!("Delegated to expert '{}' -> {:?}", expert.name, snap.status),
-            ),
+            Ok(snap) => {
+                let payload = serde_json::to_value(&snap).unwrap_or(json!({}));
+                if matches!(snap.status, TaskStatus::Failed | TaskStatus::Stopped) {
+                    let detail = snap
+                        .error
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("delegated expert did not complete");
+                    ToolExecutionResult::err_structured(
+                        "delegate_failed",
+                        format!("Delegated to expert '{}' -> {:?}: {}", expert.name, snap.status, detail),
+                        Some(payload),
+                    )
+                } else {
+                    let trimmed_out = snap.output.trim();
+                    let preview = if trimmed_out.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", trimmed_out.chars().take(240).collect::<String>())
+                    };
+                    ToolExecutionResult::ok_structured(
+                        payload,
+                        format!("Delegated to expert '{}' -> {:?}{}", expert.name, snap.status, preview),
+                    )
+                }
+            }
             Err(e) => ToolExecutionResult::err_structured("delegate_error", e, None),
         }
     }

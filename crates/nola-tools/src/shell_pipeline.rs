@@ -239,10 +239,12 @@ fn kill_process_group(child: &mut Child) {
             let grace_deadline = Instant::now() + Duration::from_millis(150);
             while Instant::now() < grace_deadline {
                 if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
+                    break;
                 }
                 thread::sleep(Duration::from_millis(15));
             }
+            // Always SIGKILL the entire process group so any SIGTERM-ignoring
+            // grandchild holding stdout/stderr pipes cannot hang pipe readers.
             unsafe {
                 libc::kill(-pgid, libc::SIGKILL);
             }
@@ -250,6 +252,17 @@ fn kill_process_group(child: &mut Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+fn read_workspace_regular_artifact(workspace_root: &Path, path: &Path) -> Option<Vec<u8>> {
+    if !path_within_workspace(workspace_root, path) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    fs::read(path).ok()
 }
 
 fn configure_process_group(cmd: &mut std::process::Command) {
@@ -564,12 +577,12 @@ impl ToolHandler for BashTool {
             })
             .unwrap_or_default();
 
-        // Capture before-hashes for any declared output_artifacts
+        // Capture before-hashes for any declared output_artifacts within workspace
         let before_hashes: Vec<(std::path::PathBuf, Option<ContentVersion>)> = artifacts
             .iter()
+            .filter(|p| path_within_workspace(&ctx.workspace_root, p))
             .map(|p| {
-                let ver = fs::read(p)
-                    .ok()
+                let ver = read_workspace_regular_artifact(&ctx.workspace_root, p)
                     .map(|b| ContentVersion::Sha256(sha256_hex(&b)));
                 (p.clone(), ver)
             })
@@ -695,7 +708,7 @@ impl ToolHandler for BashTool {
         // Compute authoritative VersionTransitions for declared output_artifacts
         let mut effects = Vec::new();
         for (path, before) in before_hashes {
-            let after = fs::read(&path).ok().map(|b| {
+            let after = read_workspace_regular_artifact(&ctx.workspace_root, &path).map(|b| {
                 let sha = sha256_hex(&b);
                 ctx.file_state.record(&path, sha.clone());
                 ContentVersion::Sha256(sha)

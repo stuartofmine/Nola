@@ -234,7 +234,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         guard let manifest = try manifest(owner) else {
             revisions[owner] = 0
             if case .conversation(let id) = owner,
-               let snap = try? IOSApplicationRuntime.shared?.conversationRuntimeSnapshot(conversationID: id.uuidString.lowercased()),
+               let snap = try? IOSApplicationRuntime.shared?.conversationRuntimeSnapshot(conversationID: id.uuidString),
                !snap.control.draftText.isEmpty {
                 return .init(text: snap.control.draftText, mentions: [], attachments: [], notice: nil, configuration: nil, restored: true)
             }
@@ -300,7 +300,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         revisions[owner] = expected + 1
         if case .conversation(let id) = owner {
             _ = try? IOSApplicationRuntime.shared?.patchConversationControlState(
-                conversationID: id.uuidString.lowercased(),
+                conversationID: id.uuidString,
                 patch: AppleConversationControlPatch(draftText: draft.text)
             )
         }
@@ -361,7 +361,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
             do { try FileManager.default.removeItem(at: editURL(id)) }
             catch let error as CocoaError where error.code == .fileNoSuchFile {}
             _ = try? IOSApplicationRuntime.shared?.patchConversationControlState(
-                conversationID: id.uuidString.lowercased(),
+                conversationID: id.uuidString,
                 patch: AppleConversationControlPatch(draftText: "")
             )
         }

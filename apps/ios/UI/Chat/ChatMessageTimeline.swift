@@ -356,6 +356,7 @@ struct ChatMessageTimeline: View {
     var ownerIsRunning: Bool = false
     var onEditAndResend: ((AppleMessageEditSubmission) async throws -> Void)? = nil
     var onRetryAssistantMessage: ((ChatMessage) -> Void)? = nil
+    var onQuoteMessage: ((String) -> Void)? = nil
 
     private var followSignal: ChatTimelineFollowSignal {
         let metrics = messages.last?.timelineFollowMetrics
@@ -645,7 +646,8 @@ struct ChatMessageTimeline: View {
                             ownerIsRunning: ownerIsRunning,
                             hostPinnedSHA256: resolvedHostPinnedSHA256,
                             onEditAndResend: onEditAndResend,
-                            onRetry: canRetryAssistant ? { onRetryAssistantMessage?(message) } : nil
+                            onRetry: canRetryAssistant ? { onRetryAssistantMessage?(message) } : nil,
+                            onQuote: onQuoteMessage
                         )
                         if message.role == .assistant, let cursor = message.canonicalJournalCursor {
                             IOSCanonicalRunFeedbackView(cursor: cursor, store: container.applicationRuntime,

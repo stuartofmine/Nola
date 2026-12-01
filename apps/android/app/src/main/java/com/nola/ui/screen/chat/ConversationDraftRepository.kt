@@ -15,8 +15,19 @@ internal class ConversationDraftRepository(
     private val attachmentAuthority: String,
     private val runtimeBridge: com.nola.data.local.AndroidApplicationRuntime? = null,
 ) {
-    private fun conversationIdFor(key: String): String? =
-        key.removePrefix("conversation:").takeIf { key.startsWith("conversation:") && it.isNotBlank() }
+    private fun conversationIdFor(key: String): String? {
+        key.removePrefix("conversation:")
+            .takeIf { key.startsWith("conversation:") && it.isNotBlank() }
+            ?.let { return it }
+        if (key.startsWith("draft:")) {
+            return runCatching { bindings() }.getOrNull()
+                ?.entries
+                ?.firstOrNull { it.value == key }
+                ?.key
+                ?.takeIf { it.isNotBlank() }
+        }
+        return null
+    }
     companion object {
         private val disk = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
             Thread(task, "conversation-drafts-disk").apply { isDaemon = true }
@@ -69,6 +80,17 @@ internal class ConversationDraftRepository(
         require(owner !in current.values && manifest("conversation:$conversationId") == null)
         validateRevision(owner)
         atomicWrite(File(root, "conversation-owners.json"), json.encodeToString(current + (conversationId to owner)))
+        val existing = manifest(owner)
+        if (existing != null && !existing.deleted && existing.text.isNotEmpty()) {
+            runtimeBridge?.let { rt ->
+                runCatching {
+                    rt.patchConversationControlState(
+                        conversationId,
+                        com.nola.data.local.ConversationControlPatch(draftText = existing.text),
+                    )
+                }
+            }
+        }
     } }
     suspend fun pendingOwner(): String = withContext(dispatcher) { locked {
         val index = File(root, "pending-owner.json")
@@ -161,12 +183,13 @@ internal class ConversationDraftRepository(
         return SubmissionRevision(key, revision)
     }
     suspend fun remove(key: String) = withContext(dispatcher) { locked { removeFromDisk(key) } }
-    private fun validateRevision(key: String) {
+    private fun validateRevision(key: String, allowObservedDeleted: Boolean = false) {
         val current = manifest(key)
-        if (current?.deleted == true || current?.revision != revisions[key]) throw Conflict()
+        if (current?.revision != revisions[key]) throw Conflict()
+        if (!allowObservedDeleted && current?.deleted == true) throw Conflict()
     }
     suspend fun submissionRevision(key: String): SubmissionRevision = withContext(dispatcher) { locked {
-        validateRevision(key)
+        validateRevision(key, allowObservedDeleted = true)
         SubmissionRevision(key, revisions[key])
     } }
     suspend fun validateForSubmission(frozen: SubmissionRevision) = withContext(dispatcher) { locked {

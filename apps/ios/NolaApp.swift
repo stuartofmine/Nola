@@ -335,8 +335,12 @@ struct NolaApp: App {
                             .foregroundStyle(DesignTokens.secondaryContentColor)
                         Button {
                             do {
-                                container = try Self.makeServiceContainer()
+                                let serviceContainer = try Self.makeServiceContainer()
+                                container = serviceContainer
                                 startupFailure = nil
+                                if !Self.isRunningUnitTests && !Self.isRunningUITests {
+                                    serviceContainer.modelDownloader.restoreDownload()
+                                }
                             } catch {
                                 startupFailure = error.localizedDescription
                                 NSLog("Nola application startup failed: %@", error.localizedDescription)

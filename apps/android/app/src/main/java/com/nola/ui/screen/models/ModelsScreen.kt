@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -63,6 +64,7 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -97,9 +99,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -269,12 +280,22 @@ fun ModelsScreen(
     }
 
     NolaPage(modifier = Modifier.imePadding(), scrollKey = sourceTab) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             if (onBack != null) {
-                IconButton(onClick = onBack) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = stringResource(R.string.common_back),
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             }
@@ -286,15 +307,23 @@ fun ModelsScreen(
             ) {
                 val refreshLabel = stringResource(R.string.common_refresh)
                 val loadingLabel = stringResource(R.string.models_loading)
-                NolaIconButton(label = refreshLabel, onClick = { viewModel.loadModels() }, enabled = !state.isLoading,
-                    modifier = Modifier.size(48.dp).testTag("models.refresh").semantics {
-                        contentDescription = refreshLabel
-                        if (state.isLoading) stateDescription = loadingLabel
-                    }) {
+                NolaIconButton(
+                    label = refreshLabel,
+                    onClick = { viewModel.loadModels() },
+                    enabled = !state.isLoading,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                        .testTag("models.refresh")
+                        .semantics {
+                            contentDescription = refreshLabel
+                            if (state.isLoading) stateDescription = loadingLabel
+                        },
+                ) {
                     if (state.isLoading) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.primary,
                             trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
                             strokeCap = StrokeCap.Round,
@@ -303,7 +332,7 @@ fun ModelsScreen(
                         Icon(
                             Icons.Filled.Refresh,
                             contentDescription = null,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(19.dp),
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
@@ -316,8 +345,8 @@ fun ModelsScreen(
         val isDark = NolaColors.isDark
         Row(
             Modifier.fillMaxWidth().selectableGroup()
-                .background(NolaColors.segmentTrack, RoundedCornerShape(10.dp))
-                .then(if (isDark) Modifier.border(0.75.dp, NolaColors.hairlineBorder, RoundedCornerShape(10.dp)) else Modifier)
+                .background(NolaColors.segmentTrack, CircleShape)
+                .then(if (isDark) Modifier.border(0.75.dp, NolaColors.hairlineBorder, CircleShape) else Modifier)
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
@@ -334,7 +363,7 @@ fun ModelsScreen(
                     label = "models-source-tab-fg",
                 )
                 Box(
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).clip(CircleShape)
                         .background(tabBg)
                         .selectable(selected = selected, role = Role.Tab, onClick = {
                             if (!selected) {
@@ -343,7 +372,7 @@ fun ModelsScreen(
                             }
                             sourceTab = index
                         })
-                        .padding(horizontal = 4.dp),
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -511,19 +540,73 @@ fun ModelsScreen(
             }
 
             val deviceRamBytes = remember(context) { DeviceModelCatalog.deviceTotalRamBytes(context) }
+            val localSearchScope = rememberCoroutineScope()
+            var localSearchQuery by rememberSaveable { mutableStateOf("") }
+            var localSearching by remember { mutableStateOf(false) }
+            var remoteLocalEntries by remember { mutableStateOf<List<DeviceModelCatalogEntry>>(emptyList()) }
+            var localSearchError by remember { mutableStateOf<String?>(null) }
+            var localSearchJob by remember { mutableStateOf<Job?>(null) }
+            val localSearchEmptyMsg = stringResource(R.string.models_local_search_empty)
+            fun triggerLocalSearch() {
+                val q = localSearchQuery.trim()
+                localSearchJob?.cancel()
+                if (q.isEmpty()) {
+                    remoteLocalEntries = emptyList()
+                    localSearchError = null
+                    localSearching = false
+                    return
+                }
+                if ((q.startsWith("https://", ignoreCase = true) || q.startsWith("http://", ignoreCase = true)) &&
+                    q.contains(".gguf", ignoreCase = true)
+                ) {
+                    val fileName = q.substringAfterLast('/').substringBefore('?').ifBlank { "custom.gguf" }
+                    val cleanId = fileName.removeSuffix(".gguf").lowercase().replace(Regex("[^a-z0-9._-]+"), "-")
+                    remoteLocalEntries = listOf(
+                        DeviceModelCatalogEntry(
+                            id = "custom-$cleanId",
+                            displayName = fileName.removeSuffix(".gguf"),
+                            publisher = "Custom URL",
+                            quantization = "GGUF",
+                            downloadUrl = q,
+                            modelScopeUrl = q,
+                            sha256 = "",
+                            byteSize = 0L,
+                            contextWindow = 32_768,
+                            recommendedRamBytes = 4L * 1024 * 1024 * 1024,
+                            recommended = false,
+                        )
+                    )
+                    localSearchError = null
+                    return
+                }
+                localSearching = true
+                localSearchError = null
+                localSearchJob = localSearchScope.launch {
+                    try {
+                        val found = withContext(Dispatchers.IO) { searchRemoteGgufModels(q) }
+                        remoteLocalEntries = found
+                        if (found.isEmpty()) localSearchError = localSearchEmptyMsg
+                    } catch (_: kotlinx.coroutines.CancellationException) {
+                    } catch (e: Exception) {
+                        localSearchError = e.message ?: localSearchEmptyMsg
+                    } finally {
+                        localSearching = false
+                    }
+                }
+            }
             NolaCard {
                 NolaSectionTitle(icon = Icons.Filled.Download, title = stringResource(R.string.models_download_models))
                 Row(
                     Modifier.fillMaxWidth().selectableGroup()
-                        .background(NolaColors.segmentTrack, RoundedCornerShape(10.dp))
-                        .then(if (isDark) Modifier.border(0.75.dp, NolaColors.hairlineBorder, RoundedCornerShape(10.dp)) else Modifier)
+                        .background(NolaColors.segmentTrack, CircleShape)
+                        .then(if (isDark) Modifier.border(0.75.dp, NolaColors.hairlineBorder, CircleShape) else Modifier)
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     LocalModelDownloadSource.entries.forEach { source ->
                         val selected = state.downloadSource == source
                         Box(
-                            modifier = Modifier.weight(1f).heightIn(min = 40.dp).clip(RoundedCornerShape(8.dp))
+                            modifier = Modifier.weight(1f).heightIn(min = 40.dp).clip(CircleShape)
                                 .background(if (selected) NolaColors.segmentSelected else Color.Transparent)
                                 .selectable(selected = selected, role = Role.Tab, onClick = {
                                     if (!selected) tabHaptics.selection()
@@ -541,7 +624,54 @@ fun ModelsScreen(
                         }
                     }
                 }
-                state.deviceCatalog.forEach { entry ->
+                OutlinedTextField(
+                    value = localSearchQuery,
+                    onValueChange = {
+                        localSearchQuery = it
+                        if (it.isBlank()) {
+                            localSearchJob?.cancel()
+                            remoteLocalEntries = emptyList()
+                            localSearchError = null
+                            localSearching = false
+                        }
+                    },
+                    placeholder = {
+                        Text(
+                            stringResource(R.string.models_local_search_hint),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    singleLine = true,
+                    shape = CircleShape,
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (localSearching) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else if (localSearchQuery.isNotBlank()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { triggerLocalSearch() }) {
+                                    Icon(Icons.Filled.Download, contentDescription = stringResource(R.string.models_local_import_url), modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = {
+                                    localSearchQuery = ""
+                                    remoteLocalEntries = emptyList()
+                                    localSearchError = null
+                                }) {
+                                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.common_close), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { triggerLocalSearch() }),
+                    modifier = Modifier.fillMaxWidth().testTag("models.local.search"),
+                )
+                localSearchError?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val visibleEntries = if (remoteLocalEntries.isNotEmpty()) remoteLocalEntries else state.deviceCatalog
+                visibleEntries.forEach { entry ->
                     DeviceModelCatalogRow(
                         entry = entry,
                         deviceRamBytes = deviceRamBytes,
@@ -1405,6 +1535,85 @@ internal class EndpointConfigDraft(endpoint: String, key: String, model: String,
     var protocol by mutableStateOf(protocol)
 }
 
+private fun searchRemoteGgufModels(query: String): List<DeviceModelCatalogEntry> {
+    val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+    val url = "https://huggingface.co/api/models?search=$encoded&filter=gguf&sort=downloads&direction=-1&limit=10"
+    val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 10_000
+        readTimeout = 10_000
+        setRequestProperty("Accept", "application/json")
+    }
+    return try {
+        if (conn.responseCode !in 200..299) return emptyList()
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        val arr = Json.parseToJsonElement(body).jsonArray
+        arr.mapNotNull { el ->
+            val obj = el.jsonObject
+            val repoId = obj["id"]?.jsonPrimitive?.content?.takeIf { it.contains("/") } ?: return@mapNotNull null
+            val siblings = obj["siblings"]?.jsonArray?.mapNotNull { it.jsonObject["rfilename"]?.jsonPrimitive?.content }.orEmpty()
+            val ggufFile = siblings.firstOrNull { it.endsWith(".gguf", ignoreCase = true) && it.contains("Q4_K_M", ignoreCase = true) }
+                ?: siblings.firstOrNull { it.endsWith(".gguf", ignoreCase = true) && it.contains("Q4", ignoreCase = true) }
+                ?: siblings.firstOrNull { it.endsWith(".gguf", ignoreCase = true) }
+                ?: return@mapNotNull null
+            val publisher = repoId.substringBefore("/")
+            val name = repoId.substringAfter("/")
+            val cleanId = "hf-${repoId.lowercase().replace(Regex("[^a-z0-9._-]+"), "-")}"
+            DeviceModelCatalogEntry(
+                id = cleanId,
+                displayName = name,
+                publisher = publisher,
+                quantization = ggufFile.substringAfterLast('-').removeSuffix(".gguf").take(12).ifBlank { "GGUF" },
+                downloadUrl = "https://huggingface.co/$repoId/resolve/main/$ggufFile",
+                modelScopeUrl = "https://modelscope.cn/models/$repoId/resolve/master/$ggufFile",
+                sha256 = "",
+                byteSize = 0L,
+                contextWindow = 32_768,
+                recommendedRamBytes = 4L * 1024 * 1024 * 1024,
+                recommended = false,
+            )
+        }
+    } finally {
+        conn.disconnect()
+    }
+}
+
+private fun discoverRemoteModels(endpoint: String, apiKey: String): List<String> {
+    val base = endpoint.trim().trimEnd('/')
+    require(RemoteModelEndpointURL.isValid(base)) { "Invalid endpoint URL" }
+    val modelsUrl = if (base.endsWith("/models")) base else "$base/models"
+    val conn = (java.net.URL(modelsUrl).openConnection() as java.net.HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 10_000
+        readTimeout = 10_000
+        setRequestProperty("Accept", "application/json")
+        if (apiKey.isNotEmpty()) {
+            if (base.contains("anthropic.com", ignoreCase = true)) {
+                setRequestProperty("x-api-key", apiKey)
+                setRequestProperty("anthropic-version", "2023-06-01")
+            } else {
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+        }
+    }
+    return try {
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code !in 200..299) {
+            throw IllegalStateException("HTTP $code")
+        }
+        val root = Json.parseToJsonElement(body).jsonObject
+        val arr = root["data"]?.jsonArray ?: root["models"]?.jsonArray ?: return emptyList()
+        arr.mapNotNull { item ->
+            val obj = item.jsonObject
+            obj["id"]?.jsonPrimitive?.content ?: obj["name"]?.jsonPrimitive?.content
+        }.distinct().sorted()
+    } finally {
+        conn.disconnect()
+    }
+}
+
 private data class ApiProviderPreset(
     val id: String,
     val label: String?,
@@ -1439,7 +1648,19 @@ private fun EndpointConfigFields(
     var protocol by draft::protocol
     var showApiKey by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var discovering by remember { mutableStateOf(false) }
+    var discoveredModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var discoveryError by remember { mutableStateOf<String?>(null) }
+    var discoveryJob by remember { mutableStateOf<Job?>(null) }
     val endpointInvalid = endpoint.isNotBlank() && !RemoteModelEndpointURL.isValid(endpoint)
+    LaunchedEffect(endpoint, key) {
+        discoveryJob?.cancel()
+        discoveryJob = null
+        discovering = false
+        discoveredModels = emptyList()
+        discoveryError = null
+    }
     val selectedPresetId = remember(endpoint) {
         val trimmed = endpoint.trim().trimEnd('/')
         API_PROVIDER_PRESETS.firstOrNull { preset ->
@@ -1523,6 +1744,83 @@ private fun EndpointConfigFields(
             keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }),
             modifier = Modifier.fillMaxWidth().testTag("model.setup.modelID")
         )
+        val discoverEmptyMsg = stringResource(R.string.models_discover_empty)
+        val discoverFailedMsg = stringResource(R.string.models_discover_failed)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                    discoveryJob?.cancel()
+                    discovering = true
+                    discoveryError = null
+                    val targetEndpoint = endpoint.trim()
+                    val targetKey = key.trim()
+                    discoveryJob = scope.launch {
+                        try {
+                            val found = withContext(Dispatchers.IO) {
+                                discoverRemoteModels(targetEndpoint, targetKey)
+                            }
+                            discoveredModels = found
+                            if (found.isEmpty()) {
+                                discoveryError = discoverEmptyMsg
+                            }
+                        } catch (_: kotlinx.coroutines.CancellationException) {
+                            // Route changed or cancelled
+                        } catch (e: Exception) {
+                            discoveryError = e.message?.takeIf { it.isNotBlank() }?.let { "$it · $discoverFailedMsg" } ?: discoverFailedMsg
+                        } finally {
+                            discovering = false
+                        }
+                    }
+                },
+                enabled = !saving && !discovering && endpoint.isNotBlank() && !endpointInvalid,
+                shape = CircleShape,
+                modifier = Modifier.testTag("model.setup.discover"),
+            ) {
+                if (discovering) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.models_discover))
+            }
+            if (discovering) {
+                TextButton(onClick = { discoveryJob?.cancel(); discovering = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        }
+        discoveryError?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (discoveredModels.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    stringResource(R.string.models_discovered_choose),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    discoveredModels.take(40).forEach { id ->
+                        FilterChip(
+                            selected = model.trim() == id,
+                            onClick = { model = id },
+                            shape = CircleShape,
+                            label = { Text(id, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+            }
+        }
         NolaDisclosureBar(
             title = stringResource(R.string.models_advanced_settings),
             subtitle = stringResource(

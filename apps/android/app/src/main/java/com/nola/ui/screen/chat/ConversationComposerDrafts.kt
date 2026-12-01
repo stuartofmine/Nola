@@ -182,7 +182,7 @@ internal class ConversationComposerDrafts(private val repository: ConversationDr
     }
     fun restoreBlockedSubmission(ticket: SubmissionTicket, conversationId: String): Boolean {
         val capture=ticket.capture
-        if(ownerKey(conversationId)!=capture.owner || (editRevisions[capture.owner]?:0)!=capture.editRevision)return false
+        if(storageOwner(ownerKey(conversationId))!=capture.owner || (editRevisions[capture.owner]?:0)!=capture.editRevision)return false
         val original=capture.draft?:return false
         val current=forConversation(conversationId)
         if(current.text.value.isNotEmpty()||current.attachments.value.isNotEmpty())return false

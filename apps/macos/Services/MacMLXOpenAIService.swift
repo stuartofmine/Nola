@@ -311,6 +311,8 @@ nonisolated final class MacMLXOpenAIService: @unchecked Sendable {
             }
             try Task.checkCancellation()
             try child.run()
+            try? standardOutput.fileHandleForWriting.close()
+            try? standardInput.fileHandleForReading.close()
             MacOwnedChildProcessRegistry.shared.register(child)
             lock.withLock { process = child }
             func markReady(_ port: UInt16) throws -> Endpoint {

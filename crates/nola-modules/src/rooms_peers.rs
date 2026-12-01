@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -363,6 +363,7 @@ struct ExpertTurnContext<'a> {
     hooks: &'a HookRunner,
     room: &'a AgentRoom,
     room_ws: &'a Path,
+    cancel: &'a Arc<AtomicBool>,
 }
 
 fn execute_single_expert_turn(
@@ -400,6 +401,7 @@ fn execute_single_expert_turn(
     ctx.permission_profile = turn_ctx.policy.profile;
     ctx.network_allowed = turn_ctx.policy.network_allowed;
     ctx.sandbox_mode = SandboxMode::from_env();
+    ctx.cancel = Some(Arc::clone(turn_ctx.cancel));
 
     let cfg = AgentRunConfig {
         session_id: Some(format!("{}:{}", turn_ctx.room.session_id, expert.id)),
@@ -423,7 +425,7 @@ fn execute_single_expert_turn(
         force_tool_set: ForceToolSet::Auto,
         stream: false,
         json_schema: None,
-        cancel: Arc::new(AtomicBool::new(false)),
+        cancel: Arc::clone(turn_ctx.cancel),
         auto_recall_memory: true,
         inbox: None,
     };
@@ -442,6 +444,60 @@ fn execute_single_expert_turn(
 
 /// Real multi-expert AgentRoom router & turn executor.
 pub struct RoomRuntime;
+
+fn resolve_room_workspace(suite: &ModulesSuite, room: &AgentRoom) -> Result<PathBuf, String> {
+    let raw = room.workspace_root.trim();
+    if raw.is_empty() {
+        return Err("room workspace cannot be empty".into());
+    }
+    let room_ws = Path::new(raw);
+    if room_ws
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(format!(
+            "room workspace '{}' contains forbidden parent traversal",
+            room.workspace_root
+        ));
+    }
+    let room_canon = std::fs::canonicalize(room_ws).map_err(|_| {
+        format!(
+            "room workspace '{}' does not exist or cannot be resolved",
+            room.workspace_root
+        )
+    })?;
+    if !room_canon.is_dir() {
+        return Err(format!(
+            "room workspace '{}' is not a directory",
+            room.workspace_root
+        ));
+    }
+    if path_within_workspace(&suite.workspace_root, room_ws) {
+        return Ok(room_canon);
+    }
+    // Allow an explicit valid existing directory bound to the room's conversation session,
+    // while still rejecting symlink escapes or paths outside the bound conversation workspace.
+    if let Ok(Some(session)) = suite.store.get_session(&room.session_id) {
+        let sess_raw = session.workspace_root.trim();
+        if !sess_raw.is_empty() {
+            let sess_ws = Path::new(sess_raw);
+            if !sess_ws
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+            {
+                if let Ok(sess_canon) = std::fs::canonicalize(sess_ws) {
+                    if sess_canon.is_dir() && room_canon.starts_with(&sess_canon) {
+                        return Ok(room_canon);
+                    }
+                }
+            }
+        }
+    }
+    Err(format!(
+        "room workspace '{}' escapes active workspace root",
+        room.workspace_root
+    ))
+}
 
 impl RoomRuntime {
     /// Backward-compatible room message dispatch (routes via `@mentions` or broadcasts to room experts).
@@ -491,17 +547,38 @@ impl RoomRuntime {
         target_recipient: Option<&str>,
         parallel: bool,
     ) -> Result<Vec<Value>, String> {
+        Self::send_message_with_parallel_cancellable(
+            suite,
+            caller,
+            base_route,
+            policy,
+            room_id,
+            user_message,
+            target_recipient,
+            parallel,
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    /// Room message dispatch with explicit parallel/sequential control and cooperative cancellation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_message_with_parallel_cancellable(
+        suite: &Arc<ModulesSuite>,
+        caller: Arc<dyn ModelCaller>,
+        base_route: ModelRouteConfig,
+        policy: EffectivePolicy,
+        room_id: &str,
+        user_message: &str,
+        target_recipient: Option<&str>,
+        parallel: bool,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Vec<Value>, String> {
         let room = suite
             .get_record::<AgentRoom>(KIND_ROOM, room_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("room '{room_id}' not found"))?;
-        let room_ws = Path::new(&room.workspace_root);
-        if !path_within_workspace(&suite.workspace_root, room_ws) {
-            return Err(format!(
-                "room workspace '{}' escapes active workspace root",
-                room.workspace_root
-            ));
-        }
+        let room_ws_buf = resolve_room_workspace(suite, &room)?;
+        let room_ws = room_ws_buf.as_path();
 
         let scoped_experts = list_active_room_experts(&suite.store, &room);
         let selected = select_room_experts(scoped_experts, user_message, target_recipient)
@@ -533,6 +610,7 @@ impl RoomRuntime {
             hooks: &hooks,
             room: &room,
             room_ws,
+            cancel: &cancel,
         };
 
         let replies: Vec<Value> = if parallel && selected.len() > 1 {
@@ -1037,5 +1115,60 @@ mod tests {
             &json!({"prompt": "hi"}),
         );
         assert!(ssrf.is_err());
+    }
+
+    #[test]
+    fn custom_conversation_workspace_allowed_while_traversal_and_escapes_rejected() {
+        let suite_dir = tempfile::tempdir().unwrap();
+        let conv_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let suite = ModulesSuite::new(store.clone(), suite_dir.path().to_path_buf(), None);
+
+        store
+            .upsert_session(&nola_types::Session {
+                id: "conv-custom-ws".into(),
+                title: "Custom WS".into(),
+                workspace_root: conv_dir.path().display().to_string(),
+                model_connection: None,
+                model_id: None,
+                created_at_ms: now_ms(),
+                updated_at_ms: now_ms(),
+            })
+            .unwrap();
+
+        let mk_room = |ws: String| AgentRoom {
+            id: "r1".into(),
+            name: "Room".into(),
+            workspace_root: ws,
+            participant_expert_ids: vec![],
+            session_id: "conv-custom-ws".into(),
+            created_at_ms: now_ms(),
+            updated_at_ms: now_ms(),
+        };
+
+        // 1. Valid existing directory bound to the conversation succeeds
+        let resolved = resolve_room_workspace(&suite, &mk_room(conv_dir.path().display().to_string()));
+        assert!(resolved.is_ok(), "bound custom workspace should be allowed: {resolved:?}");
+
+        // 2. Unrelated outside directory is rejected
+        assert!(resolve_room_workspace(&suite, &mk_room(outside_dir.path().display().to_string())).is_err());
+
+        // 3. Path traversal is rejected
+        let trav = format!("{}/../{}", conv_dir.path().display(), outside_dir.path().file_name().unwrap().to_string_lossy());
+        assert!(resolve_room_workspace(&suite, &mk_room(trav)).is_err());
+
+        // 4. Non-directory file is rejected
+        let file_path = conv_dir.path().join("not_a_dir.txt");
+        std::fs::write(&file_path, "hi").unwrap();
+        assert!(resolve_room_workspace(&suite, &mk_room(file_path.display().to_string())).is_err());
+
+        // 5. Symlink escape outside conversation workspace is rejected
+        #[cfg(unix)]
+        {
+            let link_path = conv_dir.path().join("escape_link");
+            std::os::unix::fs::symlink(outside_dir.path(), &link_path).unwrap();
+            assert!(resolve_room_workspace(&suite, &mk_room(link_path.display().to_string())).is_err());
+        }
     }
 }

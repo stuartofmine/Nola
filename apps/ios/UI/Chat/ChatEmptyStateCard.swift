@@ -63,12 +63,18 @@ struct ChatEmptyStateCard: View {
 
             if hasModels && modelIsReady {
                 let items = suggestions
-                let columns = horizontalSizeClass == .compact
-                    ? [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-                    : [GridItem(.adaptive(minimum: 200), spacing: 12)]
-                LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(items, id: \.0) { item in
-                        suggestionButton(item)
+                if horizontalSizeClass == .compact {
+                    VStack(spacing: 8) {
+                        ForEach(items, id: \.0) { item in
+                            suggestionButton(item)
+                        }
+                    }
+                } else {
+                    let columns = [GridItem(.adaptive(minimum: 220), spacing: 10)]
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(items, id: \.0) { item in
+                            suggestionButton(item)
+                        }
                     }
                 }
             } else if selectedModel?.isWebBackend == true,
@@ -102,23 +108,32 @@ struct ChatEmptyStateCard: View {
             NolaHaptics.selection()
             onSuggestion(item.1)
         } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                suggestionIcon(item.0)
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.045))
+                        .frame(width: 32, height: 32)
+                    suggestionIcon(item.0)
+                }
                 suggestionText(item.1)
-                Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "arrow.up.right")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.65))
+                    .accessibilityHidden(true)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.05) : DesignTokens.surfaceColor)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.045) : DesignTokens.surfaceColor)
                     .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07), lineWidth: 0.5)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06), lineWidth: 0.5)
                     }
-                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.03), radius: 8, y: 2)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(NolaPressableStyle())
     }

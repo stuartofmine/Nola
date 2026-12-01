@@ -541,12 +541,14 @@ nonisolated struct MacRemoteUserInputRequest: Identifiable, Hashable, Sendable {
 
 nonisolated enum MacV2StreamEvent: Sendable, Equatable {
     case sessionStarted(sessionID: String, model: String)
+    case streamReset
     case textDelta(String)
     case reasoningDelta(String)
     case toolStarted(callID: String, name: String)
     case toolFinished(callID: String, name: String, isError: Bool, summary: String)
     case compacted(summary: String)
     case uiSurface(snapshotJSON: String)
+    case expertReply(expertName: String, content: String)
     case permissionRequested(requestID: String, tool: String, reason: String, argumentsJSON: String)
     case userQuestion(requestID: String, question: String, options: [String])
     case turnCompleted(sessionID: String, finalText: String)
@@ -3112,6 +3114,15 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 isError: false,
                 v2Event: .sessionStarted(sessionID: sessionID, model: model)
             )
+        case "stream_reset":
+            return MacLocalAgentEvent(
+                kind: .status,
+                text: "",
+                title: "stream_reset",
+                detail: nil,
+                isError: false,
+                v2Event: .streamReset
+            )
         case "text_delta":
             let delta = (object["delta"] as? String) ?? ""
             return MacLocalAgentEvent(
@@ -3197,6 +3208,26 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 detail: phase,
                 isError: false,
                 v2Event: .uiSurface(snapshotJSON: snapshotJSON)
+            )
+        case "expert_reply", "room_reply":
+            let payload = (object["reply"] as? [String: Any]) ?? object
+            let rawName = (payload["expert_name"] as? String)
+                ?? (payload["expertName"] as? String)
+                ?? (payload["name"] as? String)
+                ?? ""
+            let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let expertName = trimmedName.isEmpty ? "Expert" : trimmedName
+            let content = (payload["content"] as? String)
+                ?? (payload["text"] as? String)
+                ?? (payload["reply"] as? String)
+                ?? ""
+            return MacLocalAgentEvent(
+                kind: .status,
+                text: content,
+                title: expertName,
+                detail: content,
+                isError: false,
+                v2Event: .expertReply(expertName: expertName, content: content)
             )
         case "permission_requested":
             let requestID = (object["request_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString

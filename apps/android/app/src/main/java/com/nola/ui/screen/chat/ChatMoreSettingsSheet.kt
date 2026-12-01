@@ -33,9 +33,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.AlertDialog
@@ -622,6 +624,16 @@ fun ChatMoreSettingsScreen(
 
                 Spacer(Modifier.height(NolaSpacing.md))
 
+                PromptTemplateSelectorBlock(
+                    currentInstructions = localUserPreferences,
+                    onApply = { content ->
+                        localUserPreferences = content
+                        onUserPreferencesChange(content)
+                    },
+                )
+
+                Spacer(Modifier.height(NolaSpacing.md))
+
                 TextButton(
                     modifier = Modifier.testTag("chat-conversation-generation-limits"),
                     enabled = conversationId != null && selectedModel != null &&
@@ -814,6 +826,126 @@ fun ChatMoreSettingsScreen(
     if (showPersonalIntelligence) {
         PersonalIntelligenceDialog(onDismiss = { showPersonalIntelligence = false })
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PromptTemplateSelectorBlock(
+    currentInstructions: String,
+    onApply: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("nola_prompt_templates", android.content.Context.MODE_PRIVATE) }
+    var templates by remember {
+        mutableStateOf(loadSavedPromptTemplates(prefs))
+    }
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var newContent by remember { mutableStateOf("") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                stringResource(R.string.chat_prompt_template),
+                style = MaterialTheme.typography.labelMedium,
+            )
+            TextButton(onClick = { newName = ""; newContent = ""; showCreateDialog = true }) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.chat_prompt_template_add))
+            }
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs),
+        ) {
+            FilterChip(
+                selected = currentInstructions.isBlank(),
+                onClick = { onApply("") },
+                label = { Text(stringResource(R.string.chat_prompt_template_none)) },
+            )
+            templates.forEach { (name, content) ->
+                FilterChip(
+                    selected = currentInstructions.trim() == content.trim() && content.isNotBlank(),
+                    onClick = { onApply(content) },
+                    label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            title = { Text(stringResource(R.string.chat_prompt_template_add)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text(stringResource(R.string.chat_prompt_template_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = newContent,
+                        onValueChange = { newContent = it },
+                        label = { Text(stringResource(R.string.chat_prompt_template_content)) },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newName.isNotBlank() && newContent.isNotBlank(),
+                    onClick = {
+                        val updated = templates + (newName.trim() to newContent.trim())
+                        savePromptTemplates(prefs, updated)
+                        templates = updated
+                        onApply(newContent.trim())
+                        showCreateDialog = false
+                    },
+                ) { Text(stringResource(R.string.common_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDialog = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+}
+
+private fun loadSavedPromptTemplates(prefs: android.content.SharedPreferences): List<Pair<String, String>> {
+    val raw = prefs.getString("templates_v1", null) ?: return emptyList()
+    return runCatching {
+        kotlinx.serialization.json.Json.decodeFromString<List<Map<String, String>>>(raw)
+            .mapNotNull { m ->
+                val n = m["name"]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val c = m["content"]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                n to c
+            }
+    }.getOrDefault(emptyList())
+}
+
+private fun savePromptTemplates(prefs: android.content.SharedPreferences, items: List<Pair<String, String>>) {
+    val arr = kotlinx.serialization.json.JsonArray(
+        items.map { (name, content) ->
+            kotlinx.serialization.json.JsonObject(
+                mapOf(
+                    "name" to kotlinx.serialization.json.JsonPrimitive(name),
+                    "content" to kotlinx.serialization.json.JsonPrimitive(content),
+                )
+            )
+        }
+    )
+    prefs.edit().putString("templates_v1", arr.toString()).apply()
 }
 
 @Composable

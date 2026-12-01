@@ -175,3 +175,13 @@ enum ScheduledActionRunText {
             .replacingOccurrences(of: " ", with: "_")
     }
 }
+
+// MARK: - Text Sanitization
+extension String {
+    func nolaSanitizedSummary() -> String {
+        self
+            .replacingOccurrences(of: "{{", with: "")
+            .replacingOccurrences(of: "}}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

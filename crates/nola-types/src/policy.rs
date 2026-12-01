@@ -39,6 +39,14 @@ impl PermissionProfile {
         }
     }
 
+    /// Canonical wire string for this permission profile (`"cautious"` or `"allow_all"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cautious => "cautious",
+            Self::AllowAll => "allow_all",
+        }
+    }
+
     /// Returns true if this profile is one of the strict canonical profiles.
     pub fn is_strict_canonical(self) -> bool {
         matches!(self, Self::Cautious | Self::AllowAll)

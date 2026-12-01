@@ -13,6 +13,7 @@ nonisolated private func macExtensionContentDigest(_ data: Data) -> String {
 
 nonisolated private func macExtensionBoundedData(at url: URL) -> Data? {
     guard FileManager.default.fileExists(atPath: url.path),
+          (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
           let handle = try? FileHandle(forReadingFrom: url) else { return nil }
     defer { try? handle.close() }
     guard let data = try? handle.read(upToCount: macExtensionMaximumTrustBytes + 1),

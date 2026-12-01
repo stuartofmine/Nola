@@ -3524,3 +3524,8 @@
 "chat.access.unavailable" = "Impossible d’ouvrir les autorisations.";
 "chat.access.search_error" = "Les services de recherche sont indisponibles. Réessayez plus tard.";
 "chat.access.short" = "Accès";
+"chat.message.quote" = "Citer";
+"settings.language" = "Langue";
+"model.local.search_hint" = "Rechercher des modèles MLX ou coller owner/repo";
+"model.local.search_empty" = "Aucun modèle MLX correspondant.";
+"model.local.device_memory" = "Mémoire de l'appareil : %.1f GB";

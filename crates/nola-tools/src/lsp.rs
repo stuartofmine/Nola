@@ -22,7 +22,7 @@ use std::time::Duration;
 use nola_types::{now_ms, CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
 use serde_json::{json, Value};
 
-use crate::file_pipeline::resolve_path;
+use crate::file_pipeline::{path_within_workspace, resolve_path};
 use crate::{ToolContext, ToolHandler};
 
 const LSP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -289,6 +289,7 @@ pub(crate) fn build_reverse_request_reply(req_id: Value, method: &str) -> Value 
 type PendingLspResponses = Arc<Mutex<BTreeMap<u64, mpsc::Sender<Result<Value, String>>>>>;
 
 struct LspSession {
+    workspace_root: PathBuf,
     child: Mutex<Child>,
     writer_tx: Mutex<Option<mpsc::Sender<Value>>>,
     next_id: AtomicU64,
@@ -307,6 +308,16 @@ impl Drop for LspSession {
             let _ = tx.take();
         }
         if let Ok(mut ch) = self.child.lock() {
+            #[cfg(unix)]
+            {
+                let pid = ch.id() as libc::pid_t;
+                if pid > 0 {
+                    // SAFETY: Child was spawned with process_group(0), so its pgid equals its pid.
+                    unsafe {
+                        libc::kill(-pid, libc::SIGKILL);
+                    }
+                }
+            }
             let _ = ch.kill();
             let _ = ch.wait();
         }
@@ -315,12 +326,18 @@ impl Drop for LspSession {
 
 impl LspSession {
     fn spawn(spec: &LspServerSpec, workspace_root: &Path) -> Result<Self, String> {
-        let mut child = Command::new(&spec.bin)
-            .args(&spec.args)
+        let mut cmd = Command::new(&spec.bin);
+        cmd.args(&spec.args)
             .current_dir(workspace_root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("{} unavailable: {e}", spec.bin))?;
         let mut stdin_raw = child.stdin.take().ok_or("missing lsp stdin")?;
@@ -404,6 +421,7 @@ impl LspSession {
         });
 
         let session = Self {
+            workspace_root: workspace_root.to_path_buf(),
             child: Mutex::new(child),
             writer_tx: Mutex::new(Some(writer_tx)),
             next_id: AtomicU64::new(1),
@@ -495,6 +513,17 @@ impl LspSession {
     }
 
     fn sync_document(&self, path: &Path, language_id: &str) -> Result<String, String> {
+        if !path_within_workspace(&self.workspace_root, path) {
+            return Err(format!("path '{}' escapes workspace root", path.display()));
+        }
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "refusing to read non-regular file '{}'",
+                path.display()
+            ));
+        }
         let uri = path_to_uri(path);
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let current_ver = self
@@ -832,6 +861,32 @@ impl ToolHandler for LspDiagnosticsTool {
         let character = args.get("character").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
         let query = args.get("query").and_then(|v| v.as_str());
         let path = resolve_path(&ctx.workspace_root, raw_path);
+        if !path_within_workspace(&ctx.workspace_root, &path) {
+            return ToolExecutionResult::err_structured(
+                "path_outside_workspace",
+                format!("path '{}' escapes workspace root", path.display()),
+                None,
+            );
+        }
+        if action != "workspace_symbols" {
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_file() => {}
+                Ok(_) => {
+                    return ToolExecutionResult::err_structured(
+                        "invalid_file_type",
+                        format!("refusing to inspect non-regular file '{}'", path.display()),
+                        None,
+                    );
+                }
+                Err(e) => {
+                    return ToolExecutionResult::err_structured(
+                        "io_error",
+                        format!("cannot stat '{}': {e}", path.display()),
+                        None,
+                    );
+                }
+            }
+        }
 
         match ctx.lsp.query_scoped(
             &ctx.session_id,

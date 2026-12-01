@@ -19,12 +19,23 @@ pub fn session_draft_key(conversation_id: &str) -> String {
     format!("session_draft:{conversation_id}")
 }
 
+/// Canonical reasoning-effort normalizer shared across Web, Daemon, CLI, and TUI.
+/// `"automatic"` or empty strings clear the override (`None`); recognized levels normalize to lowercase.
+pub fn normalize_reasoning_effort(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "" | "automatic" | "auto" | "default" => None,
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => Some(trimmed),
+        _ => None,
+    }
+}
+
 fn conversation_projection_sequence(store: &Store, conversation_id: &str) -> u64 {
     let raw = store
         .latest_event_sequence(conversation_id)
         .unwrap_or(0)
         .max(0) as u64;
-    let proj_scope = format!("projection:conversation:{conversation_id}");
+    let proj_scope = Store::conversation_projection_scope(conversation_id);
     let proj = store.latest_event_sequence(&proj_scope).unwrap_or(0).max(0) as u64;
     raw.max(proj)
 }
@@ -57,16 +68,19 @@ pub fn load_conversation_control_state(
         .unwrap_or_default();
     let model_override = draft_kv
         .get("model_override")
+        .or_else(|| meta_kv.get("selectedModelId"))
+        .or_else(|| meta_kv.get("selected_model_id"))
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let reasoning_effort = draft_kv
-        .get("reasoning_effort")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+    let reasoning_effort = normalize_reasoning_effort(
+        draft_kv
+            .get("reasoning_effort")
+            .or_else(|| meta_kv.get("reasoningEffort"))
+            .or_else(|| meta_kv.get("reasoning_effort"))
+            .and_then(|v| v.as_str()),
+    );
     let persisted_cursor = draft_kv
         .get("projection_cursor")
         .and_then(|v| v.as_u64())
@@ -121,7 +135,9 @@ pub fn patch_conversation_control_state(
     let mut state = load_conversation_control_state(store, conversation_id);
 
     // 1. Validate permission_profile strictly BEFORE mutating anything.
-    let mut perm_changed = false;
+    let mut meta_dirty = false;
+    let mut model_changed = false;
+    let mut reasoning_changed = false;
     if let Some(raw_perm) = patch
         .get("permission_profile")
         .or_else(|| patch.get("permissionProfile"))
@@ -129,12 +145,8 @@ pub fn patch_conversation_control_state(
     {
         let parsed = PermissionProfile::parse_strict(raw_perm)
             .map_err(|err| ("invalid_permission_profile", err))?;
-        let canonical = match parsed {
-            PermissionProfile::AllowAll => "allow_all",
-            PermissionProfile::Cautious => "cautious",
-        };
-        state.permission_profile = canonical.to_string();
-        perm_changed = true;
+        state.permission_profile = parsed.as_str().to_string();
+        meta_dirty = true;
     }
 
     // 2. Apply draft text / attachments / model overrides / projection cursor.
@@ -161,16 +173,16 @@ pub fn patch_conversation_control_state(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
+        model_changed = true;
+        meta_dirty = true;
     }
     if let Some(val) = patch
         .get("reasoning_effort")
         .or_else(|| patch.get("reasoningEffort"))
     {
-        state.reasoning_effort = val
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
+        state.reasoning_effort = normalize_reasoning_effort(val.as_str());
+        reasoning_changed = true;
+        meta_dirty = true;
     }
     if let Some(cursor) = patch
         .get("projection_cursor")
@@ -213,7 +225,7 @@ pub fn patch_conversation_control_state(
         .set_kv(&session_draft_key(conversation_id), &draft_payload)
         .map_err(|e| ("storage_error", e.to_string()))?;
 
-    if perm_changed {
+    if meta_dirty {
         let meta_key = session_meta_key(conversation_id);
         let mut meta = store
             .get_kv(&meta_key)
@@ -225,6 +237,30 @@ pub fn patch_conversation_control_state(
             "permissionProfile".to_string(),
             Value::String(state.permission_profile.clone()),
         );
+        if model_changed {
+            match &state.model_override {
+                Some(m) => {
+                    meta.insert("selectedModelId".to_string(), Value::String(m.clone()));
+                    meta.remove("selected_model_id");
+                }
+                None => {
+                    meta.remove("selectedModelId");
+                    meta.remove("selected_model_id");
+                }
+            }
+        }
+        if reasoning_changed {
+            match &state.reasoning_effort {
+                Some(r) => {
+                    meta.insert("reasoningEffort".to_string(), Value::String(r.clone()));
+                    meta.remove("reasoning_effort");
+                }
+                None => {
+                    meta.remove("reasoningEffort");
+                    meta.remove("reasoning_effort");
+                }
+            }
+        }
         store
             .set_kv(&meta_key, &Value::Object(meta))
             .map_err(|e| ("storage_error", e.to_string()))?;
@@ -328,5 +364,55 @@ mod tests {
         delete_conversation_control_state(&store, &runtime, conv_id);
         let after_del = load_conversation_control_state(&store, conv_id);
         assert_eq!(after_del.draft_text, "");
+    }
+
+    #[test]
+    fn rc13_rc20_projection_scope_and_clearing_snake_case_overrides() {
+        let store = Store::open_in_memory().unwrap();
+        let runtime = ConversationRuntime::new();
+        let conv_id = "conv-rc13-20";
+
+        // RC-13: conversation_projection_sequence reads Store::conversation_projection_scope
+        let proj_scope = Store::conversation_projection_scope(conv_id);
+        for _ in 0..3 {
+            store
+                .append_event(&proj_scope, "projection", json!({}), 100)
+                .unwrap();
+        }
+        let loaded = load_conversation_control_state(&store, conv_id);
+        assert_eq!(loaded.projection_cursor, 3);
+
+        // RC-20: clearing model_override / reasoning_effort removes BOTH camelCase and snake_case keys
+        store
+            .set_kv(
+                &session_meta_key(conv_id),
+                &json!({
+                    "selectedModelId": "gpt-5",
+                    "selected_model_id": "gpt-5-legacy",
+                    "reasoningEffort": "high",
+                    "reasoning_effort": "medium"
+                }),
+            )
+            .unwrap();
+        let cleared = patch_conversation_control_state(
+            &store,
+            &runtime,
+            conv_id,
+            &json!({
+                "model_override": "",
+                "reasoning_effort": "automatic"
+            }),
+        )
+        .unwrap();
+        assert!(cleared.control.model_override.is_none());
+        assert!(cleared.control.reasoning_effort.is_none());
+        let meta = store.get_kv(&session_meta_key(conv_id)).unwrap().unwrap();
+        assert!(meta.get("selectedModelId").is_none());
+        assert!(meta.get("selected_model_id").is_none());
+        assert!(meta.get("reasoningEffort").is_none());
+        assert!(meta.get("reasoning_effort").is_none());
+        let rehydrated = load_conversation_control_state(&store, conv_id);
+        assert!(rehydrated.model_override.is_none());
+        assert!(rehydrated.reasoning_effort.is_none());
     }
 }

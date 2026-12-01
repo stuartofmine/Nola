@@ -42,11 +42,11 @@ struct MacExpertChildHistoryView: View {
                     hasEarlierStoredMessages: reader.hasMore, isLoadingHistoryPage: reader.isLoading,
                     onLoadEarlierHistory: { Task { await reader.load(earlier: true) } },
                     readUIChanges: { identity, revision in
-                        guard let source = reader.sourceOwner, let execution else { throw MacApplicationPortError.invalidResponse }
+                        guard presentation.remoteIdentity == nil, let source = reader.sourceOwner, let execution else { throw MacApplicationPortError.invalidResponse }
                         return try await execution.readHistoryUIChanges(childID: presentation.child.id, source: source, identity: identity, baseRevision: revision)
                     },
                     readUIRevision: { reference in
-                        guard let source = reader.sourceOwner, let execution else { throw MacApplicationPortError.invalidResponse }
+                        guard presentation.remoteIdentity == nil, let source = reader.sourceOwner, let execution else { throw MacApplicationPortError.invalidResponse }
                         return try await execution.readHistoryUIRevision(childID: presentation.child.id, source: source, reference: reference)
                     },
                     readLocalSource: { presentation.remoteIdentity == nil && reader.sourceOwner == .local }, permitsFollowupUIActions: false,
@@ -85,7 +85,11 @@ struct MacExpertChildHistoryView: View {
             }
         }.frame(minWidth: 560, minHeight: 480).background(MacDesignColor.canvas)
             .task(id: presentation.id) {
-                if presentation.remoteIdentity != nil, let remoteRead {
+                if presentation.remoteIdentity != nil {
+                    guard let remoteRead else {
+                        error = String(localized: "Expert history is unavailable")
+                        return
+                    }
                     let value = MacExpertChildHistoryReader(parentID: presentation.parentID, childID: presentation.child.id, readJournal: remoteText, read: remoteRead)
                     reader = value
                     await value.load()

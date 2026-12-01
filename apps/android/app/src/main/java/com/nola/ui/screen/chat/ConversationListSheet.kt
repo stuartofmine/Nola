@@ -77,6 +77,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -200,8 +202,13 @@ fun ConversationListScreen(
             NolaRootPageTitle(stringResource(R.string.conversations_title), Modifier.padding(horizontal = nolaPageGutter()))
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = onNewConversation, containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.testTag("chat.conversations.new")) {
+            FloatingActionButton(
+                onClick = onNewConversation,
+                shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.testTag("chat.conversations.new"),
+            ) {
                 Icon(painterResource(R.drawable.nola_edit), stringResource(R.string.chat_new_chat))
             }
         }
@@ -209,18 +216,18 @@ fun ConversationListScreen(
         Column(Modifier.fillMaxSize().padding(padding).imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             OutlinedTextField(value = search, onValueChange = onSearchChange,
                 placeholder = { Text(stringResource(R.string.conversations_search_title)) }, singleLine = true,
-                leadingIcon = { Icon(painterResource(R.drawable.nola_search), contentDescription = null, modifier = Modifier.size(18.dp)) },
+                leadingIcon = { Icon(painterResource(R.drawable.nola_search), contentDescription = null, modifier = Modifier.size(17.dp)) },
                 trailingIcon = if (search.isNotEmpty()) { {
                     IconButton(onClick = { onSearchChange("") }) {
                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.notifications_clear_search))
                     }
                 } } else null,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(999.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedBorderColor = NolaColors.hairlineBorder,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary
+                    unfocusedContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
+                    focusedContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    focusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); keyboard?.hide() }),
@@ -285,19 +292,23 @@ fun ConversationListScreen(
                     val isBusy = activity[conv.id]?.processingState?.blocksInput == true
                     val isCurrent = currentConversationId != null && conv.id == currentConversationId
                     Row(Modifier.fillMaxWidth()
-                        .background(if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else Color.Transparent)
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (isCurrent) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f) else Color.Transparent)
                         .combinedClickable(onClick = { onConversationSelected(conv.id) }, onLongClick = { menuTargetId = conv.id })
-                        .testTag("chat.conversation.${conv.id}").padding(start = nolaPageGutter(), top = 15.dp, bottom = 16.dp, end = nolaPageGutter()),
-                        verticalAlignment = Alignment.Top) {
+                        .testTag("chat.conversation.${conv.id}").padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.Top) {
                                 Text(displayedTitle,
                                     modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.Medium),
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Spacer(Modifier.width(8.dp))
-                                Text((if (android.text.format.DateUtils.isToday(conv.lastActiveAt)) timeFmt else dayFmt).format(Date(conv.lastActiveAt)),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+                                if (conv.lastActiveAt > 0L) {
+                                    Text((if (android.text.format.DateUtils.isToday(conv.lastActiveAt)) timeFmt else dayFmt).format(Date(conv.lastActiveAt)),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+                                }
                             }
                             val live = activity[conv.id]
                             val draft = drafts[conv.id].orEmpty()

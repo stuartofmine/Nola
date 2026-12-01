@@ -288,7 +288,7 @@ public final class IOSAgentPermissionBroker {
 @MainActor
 private final class AgentLocationPermissionRequester: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
-    private var continuation: CheckedContinuation<Bool, Never>?
+    private var continuations: [CheckedContinuation<Bool, Never>] = []
 
     override init() {
         super.init()
@@ -303,8 +303,11 @@ private final class AgentLocationPermissionRequester: NSObject, CLLocationManage
             return false
         case .notDetermined:
             return await withCheckedContinuation { continuation in
-                self.continuation = continuation
-                manager.requestWhenInUseAuthorization()
+                let shouldRequest = self.continuations.isEmpty
+                self.continuations.append(continuation)
+                if shouldRequest {
+                    manager.requestWhenInUseAuthorization()
+                }
             }
         @unknown default:
             return false
@@ -313,13 +316,15 @@ private final class AgentLocationPermissionRequester: NSObject, CLLocationManage
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         guard manager.authorizationStatus != .notDetermined,
-              let continuation else {
+              !continuations.isEmpty else {
             return
         }
-        self.continuation = nil
-        continuation.resume(
-            returning: manager.authorizationStatus == .authorizedAlways
-                || manager.authorizationStatus == .authorizedWhenInUse
-        )
+        let granted = manager.authorizationStatus == .authorizedAlways
+            || manager.authorizationStatus == .authorizedWhenInUse
+        let pending = continuations
+        continuations.removeAll()
+        for continuation in pending {
+            continuation.resume(returning: granted)
+        }
     }
 }

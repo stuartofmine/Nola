@@ -329,7 +329,7 @@ public final class ServiceContainer: ObservableObject {
     private var lastCloudConfiguration: OpenAIProvider.Config?
     /// The workspace's explicit selection owns provider refreshes. The persisted
     /// default only seeds configuration before any conversation selects a model.
-    private(set) var configurationModel: ModelInfo?
+    var configurationModel: ModelInfo?
     private var isReconfiguring: Bool = false
 
     init(
@@ -457,6 +457,9 @@ public final class ServiceContainer: ObservableObject {
         )
         if !isRunningUnitTests {
             loadInitialConfig()
+            if let persisted = ModelSelectionManager.getLastSelectedModel(), persisted.isLocal {
+                useLocalModel = true
+            }
             reconfigureIfPossible()
         }
 

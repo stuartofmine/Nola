@@ -188,7 +188,7 @@
                 role: expertRole,
                 description: expertDescription,
                 systemPrompt: expertPrompt,
-                modelOverride: expertModel || undefined,
+                modelOverride: expertModel.trim() ? expertModel.trim() : null,
                 allowedTools: expertTools,
                 subagentCallable: expertSubagentCallable,
                 color: expertColor,

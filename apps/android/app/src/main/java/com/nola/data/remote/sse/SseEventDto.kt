@@ -125,6 +125,7 @@ data class SseEventDto(
                 backendId = backendId ?: "",
                 sessionId = sessionId ?: externalSessionId ?: ""
             )
+            "stream_reset" -> com.nola.data.remote.sse.SseEvent.V2StreamReset
             "expert_reply" -> com.nola.data.remote.sse.SseEvent.V2ExpertReply(
                 roomId = roomId.orEmpty(),
                 expertId = expertId.orEmpty(),

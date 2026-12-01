@@ -1117,13 +1117,33 @@ pub(super) fn dispatch_begin_assistant_turn(
         }
     }
 
-    let host_invocation = core_config
+    let mut host_invocation = core_config
         .pointer("/turn_identity/host_invocation")
         .cloned()
+        .unwrap_or_else(|| json!({"version": 1}));
+    if let Some(obj) = host_invocation.as_object_mut() {
+        obj.entry("version".to_string()).or_insert(json!(1));
+    }
+    let mut context_budget = core_config
+        .get("context_window")
+        .cloned()
         .unwrap_or_else(|| json!({}));
-    let context_budget = core_config.get("context_window").cloned().unwrap_or_else(
-        || json!({"context_window_tokens": 128_000, "reserved_output_tokens": 4_096}),
-    );
+    if let Some(cb) = context_budget.as_object_mut() {
+        let win = cb.get("context_window_tokens").and_then(|v| v.as_i64()).unwrap_or(128_000);
+        let res = cb.get("reserved_output_tokens").and_then(|v| v.as_i64()).unwrap_or(4_096);
+        let lim = (win - res).max(1_024);
+        cb.entry("context_window_tokens".to_string()).or_insert(json!(win));
+        cb.entry("reserved_output_tokens".to_string()).or_insert(json!(res));
+        cb.entry("prompt_token_limit".to_string()).or_insert(json!(lim));
+        cb.entry("auto_compact_tokens".to_string()).or_insert(json!((lim * 80) / 100));
+        cb.entry("compaction_target_tokens".to_string()).or_insert(json!((lim * 50) / 100));
+        cb.entry("auto_compact_percent".to_string()).or_insert(json!(80));
+        cb.entry("compaction_target_percent".to_string()).or_insert(json!(50));
+    }
+    let remote_tool_plan = input
+        .get("remote_tool_plan")
+        .cloned()
+        .unwrap_or(Value::Null);
     let checkpoint_sha256 = sha256_hex(format!("ckpt:{conv_id}:{run_id}:{inv_digest}").as_bytes());
     let _ = store.set_kv(
         &format!("exact_run_invocation:{conv_id}:{run_id}"),
@@ -1137,8 +1157,9 @@ pub(super) fn dispatch_begin_assistant_turn(
             "host_invocation": host_invocation,
             "context_budget": context_budget,
             "checkpoint_sha256": checkpoint_sha256,
-            "checkpoint_revision": "1",
-            "checkpoint_event_cursor": "1"
+            "checkpoint_revision": 1,
+            "checkpoint_event_cursor": 1,
+            "remote_tool_plan": remote_tool_plan
         }),
     );
 
@@ -2566,7 +2587,7 @@ fn reduce_host_response(
             }
         }
         store
-            .append_event(&eff_conv, "assistant_message", message, now_ms())
+            .append_event(&eff_conv, "assistant_message", message, 50_000)
             .map_err(|e| ("storage_error", e.to_string()))?;
         clear_active_run(store, &eff_conv);
         let t_part_id = run
@@ -2703,6 +2724,16 @@ pub(super) fn dispatch_reduce_and_commit_active_submission(
     if let Some(response) = close_interrupted_permission_wait(store, &run, &conv_id)? {
         return Ok(response);
     }
+    if sub_type == "interrupt" || sub_type == "cancel" {
+        run["status"] = json!("cancelled");
+        persist_run_response(store, &key, &run, None)?;
+        if !conv_id.is_empty()
+            && lookup_active_run(store, &conv_id)
+                .is_some_and(|active| active["run_id"].as_str() == Some(run_id))
+        {
+            clear_active_run(store, &conv_id);
+        }
+    }
     let perm_rev = run
         .get("permission_projection_revision")
         .and_then(|v| v.as_u64())
@@ -2712,7 +2743,7 @@ pub(super) fn dispatch_reduce_and_commit_active_submission(
         "traces": [],
         "control": {
             "session_id": session_id,
-            "active_turn_id": turn_id,
+            "active_turn_id": if run_is_terminal(&run) { Value::Null } else { json!(turn_id) },
             "turn_status": run.get("turn_status").and_then(|v| v.as_str()).unwrap_or("running"),
             "permission_projection_revision": perm_rev,
             "last_event_cursor": {"sequence": next_seq}

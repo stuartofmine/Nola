@@ -136,6 +136,7 @@ private fun SurfaceContent(
                         is UiSubmissionOutcome.Unknown -> failure = result.message
                     }
                 } catch (cancelled: CancellationException) {
+                    if (unresolved === input) unresolved = null
                     throw cancelled
                 } catch (error: Exception) {
                     failure = error.message ?: context.getString(R.string.ui_submission_unconfirmed)

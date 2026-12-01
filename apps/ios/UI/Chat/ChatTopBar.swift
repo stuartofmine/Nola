@@ -85,13 +85,30 @@ struct ChatTopBar: View {
         }
     }
 
+    private var topBarPillFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)
+    }
+
+    @ViewBuilder
+    private func topBarIconCircle<Content: View>(@ViewBuilder _ icon: () -> Content) -> some View {
+        ZStack {
+            Circle()
+                .fill(topBarPillFill)
+                .frame(width: 34, height: 34)
+            icon()
+        }
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+    }
+
     private var fullBar: some View {
         HStack(spacing: 4) {
             if let onBack {
                 Button(action: onBack) {
-                    Image("nola-back").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 20, height: 20)
-                        .frame(width: 44, height: 44)
+                    topBarIconCircle {
+                        Image("nola-back").renderingMode(.template).resizable().scaledToFit()
+                            .frame(width: 17, height: 17)
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(L10n.chatTitle))
@@ -121,13 +138,22 @@ struct ChatTopBar: View {
                 ReasoningEffortMenu(efforts: reasoningEfforts, preference: reasoningPreference,
                     disabled: !reasoningSelectionEnabled, select: onSelectReasoning).layoutPriority(1)
             }
-            headerIconButton(systemImage: "hand.raised", accessibilityLabel: String(localized: "chat.access.title"), action: onShowAccess)
-                .accessibilityIdentifier("chat.access.open")
+            Button(action: onShowAccess) {
+                topBarIconCircle {
+                    Image(systemName: "hand.raised")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "chat.access.title"))
+            .accessibilityIdentifier("chat.access.open")
             if let onSearch {
                 Button(action: onSearch) {
-                    Image("nola-search").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 20, height: 20)
-                        .frame(width: 44, height: 44)
+                    topBarIconCircle {
+                        Image("nola-search").renderingMode(.template).resizable().scaledToFit()
+                            .frame(width: 17, height: 17)
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("chat.search.loaded.title"))
@@ -137,9 +163,9 @@ struct ChatTopBar: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 12)
-        .padding(.vertical, 5)
+        .padding(.vertical, 6)
         .background(DesignTokens.chromeColor.ignoresSafeArea(edges: .top))
-        .overlay(Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.75), alignment: .bottom)
+        .overlay(Rectangle().fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05)).frame(height: 0.5), alignment: .bottom)
     }
 
     // The same model picker is used in the phone navigation bar and wider layouts.
@@ -189,7 +215,7 @@ struct ChatTopBar: View {
                         }
                         HStack(spacing: 5) {
                             Text(currentModelShortLabel)
-                                .font(presentation == .composer ? .system(size: 12.5, weight: .medium) : .footnote.weight(.semibold))
+                                .font(presentation == .composer ? .footnote.weight(.medium) : .footnote.weight(.semibold))
                                 .foregroundStyle(presentation == .composer ? DesignTokens.contentColor : modelTint)
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                 .truncationMode(.tail)
@@ -201,15 +227,15 @@ struct ChatTopBar: View {
                         .frame(width: 9, height: 9).rotationEffect(.degrees(90))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, presentation == .composer ? 10 : 6)
+                .padding(.horizontal, presentation == .composer ? 12 : 6)
                 .padding(.vertical, presentation == .composer ? 6 : 0)
                 .background {
                     if presentation == .composer {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(colorScheme == .dark ? Color.white.opacity(0.06) : DesignTokens.rowFillColor)
+                        Capsule(style: .continuous)
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
                             .overlay {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                                Capsule(style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), lineWidth: 0.5)
                             }
                     }
                 }
@@ -251,8 +277,10 @@ struct ChatTopBar: View {
                    systemImage: "slider.horizontal.3", action: onShowConversationSettings)
                 .accessibilityIdentifier("chat.conversation.settings")
         } label: {
-            Image("nola-more").renderingMode(.template).resizable().scaledToFit()
-                .frame(width: 20, height: 20).frame(width: 44, height: 44).contentShape(Rectangle())
+            topBarIconCircle {
+                Image("nola-more").renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 17, height: 17)
+            }
         }
         .accessibilityLabel(Text(NSLocalizedString("chat.more_settings.title", value: "Conversation Settings", comment: "Conversation actions")))
         .accessibilityIdentifier("chat.topbar.more")

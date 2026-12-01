@@ -25,25 +25,40 @@ pub(super) const SESSION_TTL_MS: i64 = 7 * 24 * 3600 * 1000;
 pub(super) const MAX_SESSIONS: usize = 256;
 pub(super) const MOBILE_CRYPTO_AAD: &[u8] = b"nola-mobile-bridge-v1";
 
-/// O(1) bounded replay-nonce cache.
+/// O(1) bounded replay-nonce cache with separate buckets for mobile HMAC nonces
+/// and `X-Nola-Nonce` header nonces so header traffic cannot evict mobile nonces.
 #[derive(Default)]
 pub struct BoundedNonceCache {
     order: VecDeque<String>,
     set: HashSet<String>,
+    header_order: VecDeque<String>,
+    header_set: HashSet<String>,
 }
 
 impl BoundedNonceCache {
     pub fn record_if_fresh(&mut self, nonce: String) -> bool {
-        if self.set.contains(&nonce) {
+        Self::record_in_bucket(&mut self.order, &mut self.set, nonce)
+    }
+
+    pub fn record_header_if_fresh(&mut self, nonce: String) -> bool {
+        Self::record_in_bucket(&mut self.header_order, &mut self.header_set, nonce)
+    }
+
+    fn record_in_bucket(
+        order: &mut VecDeque<String>,
+        set: &mut HashSet<String>,
+        nonce: String,
+    ) -> bool {
+        if set.contains(&nonce) {
             return false;
         }
-        if self.order.len() >= MAX_TRACKED_NONCES {
-            if let Some(oldest) = self.order.pop_front() {
-                self.set.remove(&oldest);
+        if order.len() >= MAX_TRACKED_NONCES {
+            if let Some(oldest) = order.pop_front() {
+                set.remove(&oldest);
             }
         }
-        self.set.insert(nonce.clone());
-        self.order.push_back(nonce);
+        set.insert(nonce.clone());
+        order.push_back(nonce);
         true
     }
 }
@@ -494,16 +509,19 @@ pub(super) fn method_as_str(m: &Method) -> &'static str {
     }
 }
 
-pub(super) fn read_raw_body(req: &mut Request) -> Vec<u8> {
+pub(super) fn read_raw_body(req: &mut Request) -> Result<Vec<u8>, &'static str> {
     if matches!(req.method(), Method::Get | Method::Head | Method::Options) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut bytes = Vec::new();
     let _ = req
         .as_reader()
-        .take(MAX_HTTP_BODY_BYTES)
+        .take(MAX_HTTP_BODY_BYTES + 1)
         .read_to_end(&mut bytes);
-    bytes
+    if bytes.len() as u64 > MAX_HTTP_BODY_BYTES {
+        return Err("payload_too_large");
+    }
+    Ok(bytes)
 }
 
 pub(super) fn parse_json_or_empty(bytes: &[u8]) -> Value {

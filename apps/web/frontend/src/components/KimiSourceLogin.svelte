@@ -19,6 +19,17 @@
     let alive = true, generation = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
+    function safeVerificationUrl(raw: string | null): string | null {
+        if (!raw) return null;
+        try {
+            const parsed = new URL(raw);
+            if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+            return parsed.href;
+        } catch {
+            return null;
+        }
+    }
+    const verificationUrl = $derived(safeVerificationUrl(snapshot?.verification_url ?? null));
     function stopObserving() {
         generation++; clearTimeout(timer); controller?.abort(); controller = undefined;
         observing = false; busy = false;
@@ -102,7 +113,7 @@
         <label class="consent"><input type="checkbox" bind:checked={loginConsent} disabled={busy} />{t($locale, 'sourceAccounts.loginConsent')}</label>
         <button type="button" disabled={busy || !loginConsent || !kimiCanStartLogin(snapshot.state)} onclick={() => request('start')}>{t($locale, 'sourceAccounts.startKimi')}</button>
         <button type="button" disabled={busy} onclick={() => request('status')}>{t($locale, 'sourceAccounts.readState')}</button>
-        {#if snapshot.verification_url}<a href={snapshot.verification_url} target="_blank" rel="noopener noreferrer">{t($locale, 'sourceAccounts.continueKimi')}</a><p>{t($locale, 'sourceAccounts.userCode', {code: snapshot.user_code ?? ''})}</p>{/if}
+        {#if verificationUrl}<a href={verificationUrl} target="_blank" rel="noopener noreferrer">{t($locale, 'sourceAccounts.continueKimi')}</a><p>{t($locale, 'sourceAccounts.userCode', {code: snapshot.user_code ?? ''})}</p>{/if}
         {#if snapshot.state === 'pending'}
             <button type="button" disabled={!observing && !busy} onclick={stopObserving}>{t($locale, 'sourceAccounts.stopObservation')}</button>
             <label class="consent"><input type="checkbox" bind:checked={cancelConsent} disabled={busy} />{t($locale, 'sourceAccounts.cancelConsent')}</label>

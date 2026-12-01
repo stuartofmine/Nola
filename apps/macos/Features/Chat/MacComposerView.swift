@@ -574,13 +574,9 @@ struct MacComposerView: View {
     @State private var fileImporterConversationID: String?
     @State private var fileImportFailure: (conversationID: String, message: String)?
     @State private var dropTargeted = false
-    @State private var voiceInput = MacVoiceInputService()
     @State private var isInputHovered = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @State private var dictationDraft = MacDictationDraft()
-    @State private var dictationActive = false
-    @State private var dictationConversationID: String?
     @State private var attachmentThumbnails: [MacAttachment.ID: NSImage] = [:]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.macOpenFileReference) private var openFileReference
@@ -608,10 +604,6 @@ struct MacComposerView: View {
             if let failure = fileImportFailure, failure.conversationID == state.conversationID {
                 MacInlineNotice(message: failure.message, kind: .failure, dismiss: { fileImportFailure = nil })
                     .accessibilityIdentifier("chat.attachments.import-error")
-            }
-            if let error = voiceInput.errorMessage {
-                MacInlineNotice(message: error, kind: .failure, dismiss: { voiceInput.errorMessage = nil })
-                    .accessibilityIdentifier("chat.dictation.error")
             }
             if state.permissionConfigurationState == .failed {
                 HStack(spacing: 8) {
@@ -701,28 +693,6 @@ struct MacComposerView: View {
                 conversationID: state.conversationID,
                 pasteboard: .general
             ))
-        }
-        .task(id: voiceInput.transcript) {
-            let transcript = voiceInput.transcript
-            guard !transcript.isEmpty else { return }
-            await Task.yield()
-            guard !Task.isCancelled, dictationActive,
-                  dictationConversationID == state.conversationID else { return }
-            guard let updated = dictationDraft.applying(transcript, currentDraft: state.draft, conversationID: state.conversationID) else {
-                dictationActive = false
-                voiceInput.stop()
-                return
-            }
-            actions.perform(.updateDraft(conversationID: state.conversationID, value: updated))
-        }
-        .onChange(of: state.conversationID) { _, _ in
-            dictationActive = false
-            dictationConversationID = nil
-            voiceInput.stop()
-        }
-        .onDisappear {
-            dictationActive = false
-            voiceInput.stop()
         }
     }
 
@@ -887,8 +857,6 @@ struct MacComposerView: View {
                         // SwiftUI renders the next display snapshot. The action
                         // sink validates current draft and conversation authority.
                         guard actions.perform(.submit(conversationID: state.conversationID)) else { return }
-                        dictationActive = false
-                        voiceInput.stop()
                     },
                     mentionCommand: mentionCommand, mentionEditor: mentionEditor
                 )
@@ -905,7 +873,7 @@ struct MacComposerView: View {
 
     private var bottomToolbar: some View {
         HStack(alignment: .center, spacing: 6) {
-            // Left: Attach button + Plan/Build mode toggle
+            // Left: Attach button
             Button {
                 fileImportFailure = nil
                 fileImporterConversationID = state.conversationID
@@ -921,53 +889,19 @@ struct MacComposerView: View {
             .help("Attach Files")
             .accessibilityLabel(String(localized: "Attach Files"))
 
-            planModeToggle
-
             Spacer(minLength: 6)
 
-            // Right: Execution (Model picker, Reasoning effort, Permission mode, Mic, Send/Stop)
+            // Right: Execution (Model picker, Reasoning effort, Permission mode, Send/Stop)
             HStack(alignment: .center, spacing: 4) {
                 trailingControls
                 reasoningMenu
                 permissionModeMenu
-                micButton
                 sendOrStopButton
             }
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 9)
         .padding(.top, 2)
-    }
-
-    private var micButton: some View {
-        Button {
-            if voiceInput.isRecording || voiceInput.isStarting {
-                dictationActive = false
-                voiceInput.stop()
-            } else {
-                dictationConversationID = state.conversationID
-                dictationDraft = MacDictationDraft(draft: state.draft, conversationID: state.conversationID)
-                dictationActive = true
-                Task { await voiceInput.start() }
-            }
-        } label: {
-            Image(systemName: voiceInput.isRecording ? "waveform" : voiceInput.isStarting ? "hourglass" : "mic")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(voiceInput.isRecording ? MacDesignColor.danger : Color.secondary)
-        }
-        .buttonStyle(MacCircularComposerButtonStyle(
-            baseFill: voiceInput.isRecording ? MacDesignColor.danger.opacity(0.12) : Color.primary.opacity(0.045)
-        ))
-        .help(
-            (voiceInput.isRecording || voiceInput.isStarting)
-                ? String(localized: "Stop Dictation")
-                : String(localized: "Start Dictation")
-        )
-        .accessibilityLabel(
-            (voiceInput.isRecording || voiceInput.isStarting)
-                ? String(localized: "Stop Dictation")
-                : String(localized: "Start Dictation")
-        )
     }
 
     nonisolated static func isSlashCommandDraft(_ draft: String) -> Bool {
@@ -1003,8 +937,6 @@ struct MacComposerView: View {
             if state.isVisiblyRunning {
                 actions.perform(.stop(conversationID: state.conversationID))
             } else if state.canSend && isModelConfigured {
-                dictationActive = false
-                voiceInput.stop()
                 actions.perform(.submit(conversationID: state.conversationID))
             }
         } label: {
@@ -1032,35 +964,6 @@ struct MacComposerView: View {
                 ? String(localized: "Stop")
                 : String(localized: "Send")
         )
-    }
-
-    private var planModeToggle: some View {
-        Button {
-            actions.perform(.setPlanMode(conversationID: state.conversationID, !state.isPlanMode))
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: state.isPlanMode ? "map.fill" : "hammer")
-                    .font(.system(size: 11, weight: .semibold))
-                Text(state.isPlanMode ? String(localized: "Plan") : String(localized: "Build"))
-                    .font(.system(size: 11, weight: state.isPlanMode ? .bold : .medium, design: state.isPlanMode ? .rounded : .default))
-                    .tracking(state.isPlanMode ? 0.4 : 0)
-            }
-            .foregroundStyle(state.isPlanMode ? MacDesignColor.brand : Color.secondary)
-            .padding(.horizontal, 9)
-            .frame(height: 28)
-            .macComposerPill(isActive: state.isPlanMode, tint: MacDesignColor.brand)
-        }
-        .buttonStyle(.plain)
-        .fixedSize(horizontal: true, vertical: false)
-        .disabled(state.isRunning || state.isSubmissionBlocked)
-        .help(
-            state.isPlanMode
-                ? String(localized: "Plan mode (read-only): inspects files and designs a plan without modifying your workspace. Click to switch to Build mode.")
-                : String(localized: "Build mode: full editing and execution tools enabled with automatic turn checkpoints. Click to switch to read-only Plan mode.")
-        )
-        .accessibilityLabel(state.isPlanMode ? String(localized: "Plan Mode (Read-Only)") : String(localized: "Build Mode"))
-        .accessibilityValue(state.isPlanMode ? String(localized: "Plan") : String(localized: "Build"))
-        .accessibilityIdentifier("mac-composer-plan-mode")
     }
 
     private var permissionModeMenu: some View {
@@ -1146,7 +1049,6 @@ struct MacComposerView: View {
 
     private var composerStrokeColor: Color {
         if dropTargeted { return MacDesignColor.info }
-        if state.isPlanMode { return MacDesignColor.brand.opacity(colorScheme == .dark ? 0.45 : 0.38) }
         if composerFocused.wrappedValue {
             return colorScheme == .dark ? Color.white.opacity(0.26) : Color.black.opacity(0.24)
         }

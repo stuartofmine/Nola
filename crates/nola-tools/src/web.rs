@@ -174,6 +174,17 @@ impl ToolHandler for WebFetchTool {
         let mut current_url_str = raw_url.to_string();
         let mut resp_opt = None;
         for hop in 0..=MAX_REDIRECTS {
+            if ctx
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+            {
+                return ToolExecutionResult::err_structured(
+                    "cancelled",
+                    "web_fetch cancelled by user",
+                    Some(json!({"url": current_url_str})),
+                );
+            }
             let (url, host, addrs) = match resolve_and_validate_public_url(&current_url_str) {
                 Ok(v) => v,
                 Err(e) => return ToolExecutionResult::err_structured("ssrf_blocked", e, None),
@@ -281,9 +292,13 @@ impl ToolHandler for WebFetchTool {
 }
 
 fn extract_html_text(html: &str) -> String {
+    const MAX_DOM_DEPTH: usize = 64;
     let doc = Html::parse_document(html);
     let mut chunks = Vec::new();
-    fn visit(node: scraper::ElementRef<'_>, out: &mut Vec<String>) {
+    fn visit(node: scraper::ElementRef<'_>, out: &mut Vec<String>, depth: usize) {
+        if depth >= MAX_DOM_DEPTH {
+            return;
+        }
         let tag = node.value().name();
         if matches!(tag, "script" | "style" | "noscript" | "svg") {
             return;
@@ -298,13 +313,44 @@ fn extract_html_text(html: &str) -> String {
                 }
                 Node::Element(_) => {
                     if let Some(el) = scraper::ElementRef::wrap(child) {
-                        visit(el, out);
+                        visit(el, out, depth + 1);
                     }
                 }
                 _ => {}
             }
         }
     }
-    visit(doc.root_element(), &mut chunks);
+    visit(doc.root_element(), &mut chunks, 0);
     chunks.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    #[test]
+    fn rc7_extract_html_text_caps_deep_dom_and_web_fetch_honors_cancel() {
+        let mut deep_html = String::new();
+        for _ in 0..200 {
+            deep_html.push_str("<div>");
+        }
+        deep_html.push_str("too-deep");
+        for _ in 0..200 {
+            deep_html.push_str("</div>");
+        }
+        let html = format!("<html><body><p>top</p>{deep_html}</body></html>");
+        let extracted = extract_html_text(&html);
+        assert!(extracted.contains("top"));
+        assert!(!extracted.contains("too-deep"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ToolContext::new(dir.path());
+        ctx.network_allowed = true;
+        ctx.cancel = Some(Arc::new(AtomicBool::new(true)));
+        let res = WebFetchTool.execute(&ctx, json!({"url": "https://example.com"}));
+        assert!(res.is_error);
+        assert!(format!("{:?}", res.payload).contains("cancelled"));
+    }
 }

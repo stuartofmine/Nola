@@ -543,24 +543,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
     }
 
-    // SEC-1: Check `x-nola-nonce` independently (NEVER `.or_else(|| x-nola-mobile-nonce)`).
-    // Mobile HMAC nonces are checked & recorded ONLY AFTER signature + timestamp validation succeeds.
-    if let Some(nonce) = header_value(&req, "x-nola-nonce")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-    {
-        if !nonces
-            .lock()
-            .unwrap()
-            .record_if_fresh(format!("hdr:{nonce}"))
-        {
-            let _ = respond_json(req, 409, &json!({"error": "replayed_nonce"}));
+    let raw_body = match read_raw_body(&mut req) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let _ = respond_json(req, 413, &json!({"error": err}));
             return;
         }
-    }
-
-    let raw_body = read_raw_body(&mut req);
+    };
     let is_public_api = matches!(
         path,
         "/api/health" | "/api/web/session" | "/api/web/login" | "/api/login"
@@ -591,6 +580,25 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     if !local_trust && path.starts_with("/api/") && !is_public_api && !req_authenticated {
         let _ = respond_json(req, 401, &json!({"error": "unauthorized"}));
         return;
+    }
+
+    // SEC-1: Check `x-nola-nonce` independently AFTER authentication succeeds and in its own
+    // bounded bucket so unauthenticated flooding cannot evict mobile HMAC nonces.
+    if req_authenticated || local_trust {
+        if let Some(nonce) = header_value(&req, "x-nola-nonce")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+        {
+            if !nonces
+                .lock()
+                .unwrap()
+                .record_header_if_fresh(format!("hdr:{nonce}"))
+            {
+                let _ = respond_json(req, 409, &json!({"error": "replayed_nonce"}));
+                return;
+            }
+        }
     }
 
     let use_mobile_crypto = wants_mobile_crypto(&req);

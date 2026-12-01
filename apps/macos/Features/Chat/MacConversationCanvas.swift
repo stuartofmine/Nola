@@ -124,8 +124,31 @@ struct MacConversationCanvas: View {
                     }
                     MacExecutionReadinessBanner(location: model.executionLocation)
                     if let expertWorkspace, expertWorkspace.conversationAssociation?.conversationID == model.selectedConversationID {
-                        MacUnifiedExpertTranscript(model: model, workspace: expertWorkspace, width: viewport.size.width, viewportStore: viewportStore)
-                            .id(model.selectedConversationID)
+                        VStack(spacing: 0) {
+                            MacUnifiedExpertTranscript(model: model, workspace: expertWorkspace, width: viewport.size.width, viewportStore: viewportStore)
+                                .id(model.selectedConversationID)
+                            if model.isSelectedConversationVisiblyRunning && !model.isViewingStoredHistory,
+                               let activeStep = model.visibleActivity.last(where: { !$0.state.isTerminal }) ?? model.visibleActivity.last {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text(activeStep.title)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    if !activeStep.detail.isEmpty {
+                                        Text(activeStep.detail)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                                .background(.bar)
+                            }
+                        }
                     } else if model.isSelectedConversationLoading {
                         MacConversationLoadingView()
                     } else if model.selectedMessages.isEmpty {
@@ -774,18 +797,34 @@ private struct MacV2UISurfaceCard: View {
                                 "surface_id": submission.interaction.identity.surface_id,
                                 "action_id": submission.interaction.action?.action_id ?? "",
                                 "submission_id": submission.submission_id,
+                                "submitted_at_ms": submission.submitted_at_ms,
                                 "interaction": interactionObj,
                             ]
                             let payloadData = try JSONSerialization.data(withJSONObject: payload)
                             let responseData = try await onSubmit(targetConvID, payloadData)
-                            if let root = try? JSONSerialization.jsonObject(with: responseData) as? [String: Any],
-                               let rawSnap = root["snapshot"],
-                               JSONSerialization.isValidJSONObject(rawSnap),
-                               let snapData = try? JSONSerialization.data(withJSONObject: rawSnap),
-                               let updated = try? JSONDecoder().decode(AppleUISnapshot<MacCanonicalJSONValue>.self, from: snapData) {
-                                return .committed(AppleUIInteractionReceipt(snapshot: updated, queued_submission_id: submission.submission_id))
+                            if let root = try? JSONSerialization.jsonObject(with: responseData) as? [String: Any] {
+                                let status = (root["status"] as? String)?.lowercased()
+                                if status == "rejected" {
+                                    let message = (root["error"] as? String)
+                                        ?? (root["message"] as? String)
+                                        ?? String(localized: "UI interaction was rejected.")
+                                    return .rejected(message)
+                                }
+                                if status == "committed" {
+                                    if let rawSnap = root["snapshot"],
+                                       JSONSerialization.isValidJSONObject(rawSnap),
+                                       let snapData = try? JSONSerialization.data(withJSONObject: rawSnap),
+                                       let updated = try? JSONDecoder().decode(AppleUISnapshot<MacCanonicalJSONValue>.self, from: snapData) {
+                                        return .committed(AppleUIInteractionReceipt(snapshot: updated, queued_submission_id: submission.submission_id))
+                                    }
+                                    return .committed(AppleUIInteractionReceipt(snapshot: activeSnapshot, queued_submission_id: submission.submission_id))
+                                }
+                                let message = (root["error"] as? String)
+                                    ?? (root["message"] as? String)
+                                    ?? String(localized: "UI interaction was not committed.")
+                                return .rejected(message)
                             }
-                            return .committed(AppleUIInteractionReceipt(snapshot: activeSnapshot, queued_submission_id: submission.submission_id))
+                            return .rejected(String(localized: "Unexpected UI interaction response."))
                         } catch {
                             return .rejected(error.localizedDescription)
                         }
