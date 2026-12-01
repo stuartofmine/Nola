@@ -128,7 +128,7 @@
         }
         const heading = `<div class="status-heading status-${state.kind}"><span class="status-dot" aria-hidden="true"></span>${escape(kindNames[state.kind])} · 样例状态</div><h3>${escape(state.title)}</h3>`;
         let content = `${heading}${specialMarkup(state)}${domainMarkup(state)}${formMarkup(state)}<p id="field-error" class="inline-error" role="alert"></p><div class="actions">${actions}</div>`;
-        if (platform === 'cli') content = `<section class="terminal"><pre class="terminal-command">$ ${escape(scene.command || 'nola')}\n# 文本布局草图；下方按钮为原型审阅控制，不是终端命令。</pre>${content}</section>`;
+        if (platform === 'cli') content = `<section class="terminal"><pre class="terminal-command">${scene.command?.startsWith('/') ? '›' : '$'} ${escape(scene.command || 'nola')}\n# 文本布局草图；下方按钮为原型审阅控制，不是终端命令。</pre>${content}</section>`;
         else content = `<section class="app-content">${content}</section>`;
         $('#device').innerHTML = shell(content);
         $('#visit-count').textContent = `本页已检查 ${visited.size} 个平台状态`;
@@ -140,6 +140,9 @@
         }
     });
     function render() {
+        const references = {mac:'macos.html', ios:'mobile.html?platform=ios', android:'mobile.html?platform=android',
+            web:'web-windows.html', windows:'web-windows.html#recovery', cli:'terminal.html'};
+        $('#platform-reference').href = references[platform];
         $('#group-name').textContent = catalog.groups.find(group=>group.id===scene.group).title;
         $('#preview-title').textContent = scene.title;
         $('#scene-entry').textContent = scene.entry;

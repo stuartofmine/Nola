@@ -106,6 +106,15 @@ struct ConversationComposerDraftStore {
         }
     }
 
+    mutating func bindPending(to conversationID: UUID) throws {
+        guard case .unsent = selected else { return }
+        let draft = current
+        try repository?.movePendingDraft(draft, from: selected, to: conversationID)
+        drafts[selected] = nil
+        selected = .conversation(conversationID)
+        drafts[selected] = draft
+    }
+
     mutating func beginImport() -> Import? {
         guard current.importID == nil else { return nil }
         let operation = Import(owner: selected, id: UUID())

@@ -44,6 +44,7 @@ internal class ChatRunSession(
     val observer = RemoteConversationObserver()
     val trace = AgentTraceCoordinator(traceRepository)
     val capabilities = CapabilityActivationBuffer()
+    val v2DeltaCoalescer = V2StreamDeltaCoalescer()
     var configuration: WebAgentProvider.Config? = null
     var initialKey: RemoteRunKey? = null
     var visibleHeads: List<JsonObject> = emptyList()
@@ -61,6 +62,7 @@ internal class ChatRunSession(
     var journalProjection: ConversationProjectionV1? = null
     @Volatile var retired = false
     var presentationJob: kotlinx.coroutines.Job? = null
+    var directPrepared: RemoteSubmissionIntent? = null
     var directHostHistory = false
     var directHistoryJob: Job? = null
     var directHistoryMissing = false
@@ -81,6 +83,7 @@ internal class ChatRunSession(
         observer.reset()
         taskObservation.reset()
         permission.clear()
+        v2DeltaCoalescer.reset()
         presentationJob?.cancel()
         lifetime.cancel()
     }
@@ -112,7 +115,7 @@ internal class ChatRunRegistry(
     fun find(key: String): ChatRunSession? = sessions[key]?.takeUnless { it.retired }
     fun permissionOwner(requestId: String): ChatRunSession? = sessions.values.filter {
         !it.retired && (it.state.value.agentPermissionRequest?.requestId == requestId ||
-            it.permission.deviceToolRequest()?.id == requestId || it.permission.findHostRequest(requestId) != null)
+            it.permission.hasDeviceToolRequest(requestId) || it.permission.findHostRequest(requestId) != null)
     }.singleOrNull()
     fun session(key: String, initial: ChatUiState): ChatRunSession = find(key) ?: create(key, initial)
     fun localAvailable(key: String): Boolean = ChatDeviceExecutionLease.available()

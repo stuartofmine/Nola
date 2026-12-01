@@ -1695,8 +1695,25 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
     assert!(cancel_res.cancelled);
     assert!(*cancel_caller.seen_cancel_flag.lock().unwrap());
 
+    // A loopback relay is external unless the Host attests every reachable model route.
+    let primary = mock_route(ModelProtocol::OpenAiChat);
+    let http = crate::HttpModelCaller::new(1).unwrap();
+    assert!(http.discloses_externally(&primary));
+    let http = http.with_local_runtime_verifier(|route| route.connection_id == "mock");
+    assert!(!http.discloses_externally(&primary));
+    let mut fallback = primary.clone();
+    fallback.connection_id = "unverified-relay".into();
+    assert!(http.with_fallbacks(vec![fallback]).discloses_externally(&primary));
+
     // 2. QuickJS `code_exec` host tool proxy runs through `ToolExecutionMiddleware` (Plan Mode + Policy enforced!)
     let session_id = "sess_plan_and_code";
+    nola_store::conversation_access::bind_child(&store, session_id, "group-owner").unwrap();
+    store.set_kv("conversation_access:group-owner",&json!(["web","memory"])).unwrap();
+    let ns = crate::workspace_memory_namespace(dir.path());
+    store.upsert_memory(&nola_types::MemoryItem {
+        id:"restricted".into(), namespace: ns.clone(), title:"Inspect plan".into(), content:"hidden-recall-marker".into(),
+        tags:vec![ns], created_at_ms:1, updated_at_ms:1,
+    }).unwrap();
     crate::set_plan_mode(&store, session_id, true).unwrap();
     assert!(crate::is_plan_mode(&store, session_id));
 
@@ -1723,7 +1740,12 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
                         } catch (e) {
                             blocked = String(e.message || e);
                         }
-                        return { hasTools: ALL_TOOLS.includes("read_file"), content: r.content, blocked };
+                        let webError = "";
+                        try { tools.web_fetch({url:"https://example.invalid"}); } catch (e) { webError = String(e); }
+                        const discovered = tools.tool_search({query:"web_fetch"});
+                        return { hasTools: ALL_TOOLS.includes("read_file"), content: r.content, blocked,
+                            webVisible: ALL_TOOLS.includes("web_fetch"), webError,
+                            webFound: discovered.tools.some(t => t.name === "web_fetch") };
                     "#
                 }),
             }],
@@ -1749,6 +1771,11 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
             usage: TokenUsage::default(),
             continuation: None,
         },
+        NormalizedModelResponse {
+            response_id:Some("stale-read".into()), response_model:Some("mock".into()), content:String::new(),reasoning:None,
+            tool_calls:vec![ModelToolCall {call_id:"late-read".into(), name:"read_file".into(),arguments:json!({"path":"note.txt"})}],
+            stop_reason:ModelStopReason::ToolCalls, usage:Default::default(), continuation:None,
+        },
         // Step 3: done
         NormalizedModelResponse {
             response_id: Some("c3".into()),
@@ -1762,7 +1789,10 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
         },
     ]));
 
-    let engine2 = AgentEngine::new(store.clone(), Arc::new(reg), code_caller.clone());
+    let engine2 = AgentEngine::new(store.clone(), Arc::new(reg), code_caller.clone())
+        .with_source_delivery_check(|store, owner, source, _| {
+            Ok(store.get_kv(&format!("revoked:{owner}:{source}"))?.is_none())
+        });
     let run_res = engine2
         .run(
             &ctx,
@@ -1771,7 +1801,7 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
                 session_id: Some(session_id.into()),
                 resume: false,
                 route: mock_route(ModelProtocol::OpenAiChat),
-                frozen_system_blocks: vec![],
+                frozen_system_blocks: vec![FrozenSystemBlock::from_conversation_source("doc", "synthetic reference".into())],
                 host_capabilities: HostCapabilities::default(),
                 policy: EffectivePolicy {
                     profile: PermissionProfile::AllowAll,
@@ -1787,10 +1817,15 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
                 stream: false,
                 json_schema: None,
                 cancel: Arc::new(AtomicBool::new(false)),
-                auto_recall_memory: false,
+                auto_recall_memory: true,
                 inbox: None,
             },
-            |_| {},
+            |ev| {
+                if matches!(ev, crate::AgentEvent::ToolStarted{ref call_id,..} if call_id == "late-read") {
+                    store.set_kv("conversation_access:group-owner", &json!(["files","web","memory"])).unwrap();
+                    store.set_kv(&format!("revoked:{session_id}:doc"), &json!(true)).unwrap();
+                }
+            },
         )
         .unwrap();
     assert_eq!(run_res.final_text, "Plan proposed.");
@@ -1798,6 +1833,8 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
 
     // Verify JS returned read_file content and caught plan_mode_blocked error
     let captured = code_caller.captured.lock().unwrap();
+    assert!(captured[0].frozen_system_prefix.iter().any(|b| b.conversation_source_id() == Some("doc")));
+    assert!(captured.last().unwrap().frozen_system_prefix.iter().all(|b| b.conversation_source_id().is_none()));
     let js_tool_msg = captured[1]
         .history
         .iter()
@@ -1808,6 +1845,14 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
             _ => None,
         })
         .expect("expected code_exec tool result");
+    assert!(!captured[0].prefix_stable_tools.iter().any(|s|s.name=="web_fetch"));
+    assert!(!captured[0].ephemeral_tail_reminders.iter().any(|r|r.tag=="recalled_memory"));
+    assert_eq!(js_tool_msg["result"]["webVisible"],false);
+    assert_eq!(js_tool_msg["result"]["webFound"],false);
+    assert!(js_tool_msg["result"]["webError"].as_str().unwrap().contains("conversation_access_denied"));
+    let last = captured.last().unwrap();
+    assert!(!last.prefix_stable_tools.iter().any(|s|s.name=="read_file"));
+    assert!(last.history.iter().any(|m| matches!(m,HistoryMessage::Tool{call_id,is_error:true,payload,..} if call_id=="late-read" && payload.to_model_string().contains("conversation_access_denied"))));
     assert_eq!(js_tool_msg["result"]["hasTools"], true);
     assert!(js_tool_msg["result"]["content"].as_str().unwrap().contains("hello_from_file"));
     assert!(js_tool_msg["result"]["blocked"].as_str().unwrap().contains("plan_mode_blocked"));
@@ -2417,7 +2462,7 @@ fn subagent_watchdog_timeout_wait_any_and_modified_worktree_preserved() {
 
     let store = Store::open_in_memory().unwrap();
     let mgr = Arc::new(crate::SubagentManager::new(
-        store,
+        store.clone(),
         Arc::new(CancellableSlowCaller),
     ));
     mgr.configure_parent(
@@ -2446,6 +2491,10 @@ fn subagent_watchdog_timeout_wait_any_and_modified_worktree_preserved() {
             },
         )
         .unwrap();
+    assert_eq!(
+        nola_store::conversation_access::lineage(&store, &snap.session_id).unwrap(),
+        vec![snap.session_id.clone(), ctx.session_id.clone()]
+    );
     let wt_path = snap.worktree_path.clone().expect("expected worktree");
     // Modify a file inside the worktree so explicit `stop` MUST preserve it for integration!
     std::fs::write(std::path::Path::new(&wt_path).join("work.txt"), "changes\n").unwrap();
@@ -4160,4 +4209,813 @@ fn spawn_agent_and_delegate_expert_inherit_editable_prompt_and_tool_suite_and_fi
         json!({ "expert_id": "exp-muted", "task": "Write draft" }),
     );
     assert!(blocked.is_error);
+}
+
+#[test]
+fn cautious_and_plan_mode_allow_non_worktree_subagent_delegation_but_gate_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let caller: Arc<dyn ModelCaller> = Arc::new(ScriptedCaller::new(vec![]));
+    let mgr = Arc::new(crate::SubagentManager::new(store, caller));
+    let mut reg = ToolRegistry::with_builtin_tools();
+    crate::register_subagent_tools(&mgr, &mut reg);
+
+    let spawn_spec = reg.get("spawn_agent").unwrap().spec();
+    let cautious = EffectivePolicy::default();
+    assert_eq!(
+        cautious.evaluate(&spawn_spec, &json!({"role": "Researcher", "prompt": "Audit repo"}), dir.path()).action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious.evaluate(&spawn_spec, &json!({"role": "Coder", "prompt": "Edit", "worktree": true}), dir.path()).action,
+        PermissionAction::Ask
+    );
+
+    let plan_policy = EffectivePolicy::default().with_plan_mode(true);
+    assert_eq!(
+        plan_policy.evaluate(&spawn_spec, &json!({"role": "Researcher", "prompt": "Audit repo"}), dir.path()).action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        plan_policy.evaluate(&spawn_spec, &json!({"role": "Coder", "prompt": "Edit", "worktree": true}), dir.path()).action,
+        PermissionAction::Deny
+    );
+}
+
+#[test]
+fn p0_policy_mcp_wildcard_boundary_redos_guard_bash_symlink_and_hook_truncation() {
+    use nola_types::{
+        CapabilityDomain, CommandHookConfig, HookDecision, HookEvent, PermissionRule, RuleScope,
+        ToolSchema, ToolSpec, ToolTier,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let make_mcp_spec = |name: &str| ToolSpec {
+        schema: ToolSchema {
+            name: name.into(),
+            description: "mcp test".into(),
+            parameters: json!({"type": "object"}),
+        },
+        tier: ToolTier::Deferred,
+        domain: CapabilityDomain::Mcp,
+        read_only: false,
+    };
+
+    // 1. MCP server-name boundary: `mcp__a*` or `mcp__a` MUST NOT match `mcp__admin__delete` or `mcp__a__delete`!
+    let mut pol = EffectivePolicy::default();
+    pol.add_rule(PermissionRule {
+        scope: RuleScope::User,
+        action: PermissionAction::Allow,
+        tool_pattern: "mcp__a*".into(),
+        resource_pattern: None,
+    });
+    pol.add_rule(PermissionRule {
+        scope: RuleScope::User,
+        action: PermissionAction::Allow,
+        tool_pattern: "mcp_a*".into(),
+        resource_pattern: None,
+    });
+    assert_eq!(
+        pol.evaluate(&make_mcp_spec("mcp__admin__delete"), &json!({}), dir.path()).action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        pol.evaluate(&make_mcp_spec("mcp_admin_delete"), &json!({}), dir.path()).action,
+        PermissionAction::Ask
+    );
+
+    // Explicit `mcp__a__*` matches server `a` tools ONLY, never server `admin`!
+    pol.add_rule(PermissionRule {
+        scope: RuleScope::User,
+        action: PermissionAction::Allow,
+        tool_pattern: "mcp__a__*".into(),
+        resource_pattern: None,
+    });
+    assert_eq!(
+        pol.evaluate(&make_mcp_spec("mcp__a__list"), &json!({}), dir.path()).action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        pol.evaluate(&make_mcp_spec("mcp__admin__list"), &json!({}), dir.path()).action,
+        PermissionAction::Ask
+    );
+
+    // 2. Excess-wildcard ReDoS guard finishes instantly without pathological backtracking!
+    let mut redos_pol = EffectivePolicy::default();
+    redos_pol.add_rule(PermissionRule {
+        scope: RuleScope::User,
+        action: PermissionAction::Allow,
+        tool_pattern: "bash".into(),
+        resource_pattern: Some("*a*b*c*d*e*f*g*h*i*j*k*".into()),
+    });
+    let reg = ToolRegistry::with_builtin_tools();
+    let bash_spec = reg.get("bash").unwrap().spec();
+    let huge_cmd = "a".repeat(20_000);
+    let started = std::time::Instant::now();
+    let dec = redos_pol.evaluate(&bash_spec, &json!({"command": huge_cmd}), dir.path());
+    assert_eq!(dec.action, PermissionAction::Ask);
+    assert!(started.elapsed().as_millis() < 500);
+
+    // 3. Symlink in bash command targeting sensitive `.env` triggers sensitive-path Ask even under Project Allow!
+    #[cfg(unix)]
+    {
+        std::fs::write(dir.path().join(".env"), "SECRET=123\n").unwrap();
+        std::os::unix::fs::symlink(dir.path().join(".env"), dir.path().join("harmless.txt"))
+            .unwrap();
+        let mut sym_pol = EffectivePolicy::default();
+        sym_pol.add_rule(PermissionRule {
+            scope: RuleScope::Project,
+            action: PermissionAction::Allow,
+            tool_pattern: "bash".into(),
+            resource_pattern: None,
+        });
+        let sym_dec = sym_pol.evaluate(
+            &bash_spec,
+            &json!({"command": "cat harmless.txt"}),
+            dir.path(),
+        );
+        assert_eq!(
+            sym_dec.action,
+            PermissionAction::Ask,
+            "bash reading a symlink to .env must require confirmation"
+        );
+        assert!(sym_dec.reason.contains(".env"));
+    }
+
+    // 4. Runaway hook emitting >128 KiB stderr completes cleanly and truncates Block reason!
+    #[cfg(unix)]
+    {
+        let runner = HookRunner::from_configs(
+            dir.path().to_path_buf(),
+            vec![CommandHookConfig {
+                event: HookEvent::PreToolUse,
+                matcher: "bash".into(),
+                command: "python3 -c 'import sys; sys.stderr.write(\"X\" * 200000); sys.exit(2)'"
+                    .into(),
+                timeout_ms: 5_000,
+                fail_closed: true,
+            }],
+        );
+        let decisions = runner.run_event(HookEvent::PreToolUse, "bash", &json!({}));
+        assert_eq!(decisions.len(), 1);
+        match &decisions[0] {
+            HookDecision::Block { reason } => {
+                assert!(reason.chars().count() < 4_200, "reason too long: {}", reason.len());
+                assert!(reason.contains("truncated"));
+            }
+            other => panic!("expected Block decision, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn p1_compaction_summary_retries_output_limit_and_preserves_recent_reasoning() {
+    // 1. Tier-1 compaction preserves reasoning on the last 2 assistant turns (never wipes recent thinking!)
+    let mut history = vec![
+        HistoryMessage::User { content: "goal".into(), media: vec![] },
+        HistoryMessage::Assistant {
+            content: "step 1".into(),
+            reasoning: Some("old reasoning ".repeat(80)),
+            tool_calls: vec![],
+            continuation: None,
+        },
+        HistoryMessage::Assistant {
+            content: "step 2".into(),
+            reasoning: Some("recent reasoning A ".repeat(40)),
+            tool_calls: vec![],
+            continuation: None,
+        },
+        HistoryMessage::Assistant {
+            content: "step 3".into(),
+            reasoning: Some("recent reasoning B ".repeat(40)),
+            tool_calls: vec![],
+            continuation: None,
+        },
+    ];
+    let budget = nola_types::ContextBudget::for_window(4_096, true);
+    let _ = crate::compaction::compact_history(&mut history, budget, 1_500, None);
+    let asst_reasonings: Vec<Option<&str>> = history
+        .iter()
+        .filter_map(|m| match m {
+            HistoryMessage::Assistant { reasoning, .. } => Some(reasoning.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asst_reasonings.len(), 3);
+    assert!(asst_reasonings[0].is_none(), "oldest reasoning (>2 turns ago) should be pruned");
+    assert!(asst_reasonings[1].is_some(), "second-to-last reasoning must be preserved");
+    assert!(asst_reasonings[2].is_some(), "latest reasoning must be preserved");
+
+    // 2. Summarizer hitting OutputLimit on attempt 1 retries concisely and succeeds on attempt 2!
+    struct RetrySummaryCaller {
+        attempts: Mutex<usize>,
+        saw_concise_prompt: Mutex<bool>,
+    }
+    impl ModelCaller for RetrySummaryCaller {
+        fn call(
+            &self,
+            _route: &ModelRouteConfig,
+            req: &StructuredModelRequest,
+            _stream: bool,
+            _on_delta: &mut dyn FnMut(ModelStreamDelta),
+        ) -> Result<NormalizedModelResponse, LlmError> {
+            let mut n = self.attempts.lock().unwrap();
+            *n += 1;
+            let is_summary = req
+                .frozen_system_prefix
+                .iter()
+                .any(|b| b.id == "compaction_summarizer");
+            if is_summary {
+                if *n == 1 {
+                    return Ok(NormalizedModelResponse {
+                        response_id: Some("sum1".into()),
+                        response_model: Some("mock".into()),
+                        content: "Truncated half-written summary...".into(),
+                        reasoning: None,
+                        tool_calls: vec![],
+                        stop_reason: ModelStopReason::OutputLimit,
+                        usage: TokenUsage::default(),
+                        continuation: None,
+                    });
+                }
+                if req
+                    .frozen_system_prefix
+                    .iter()
+                    .any(|b| b.text.contains("under 400 words"))
+                {
+                    *self.saw_concise_prompt.lock().unwrap() = true;
+                }
+                return Ok(NormalizedModelResponse {
+                    response_id: Some("sum2".into()),
+                    response_model: Some("mock".into()),
+                    content: "Concise clean handoff summary.".into(),
+                    reasoning: None,
+                    tool_calls: vec![],
+                    stop_reason: ModelStopReason::Stop,
+                    usage: TokenUsage::default(),
+                    continuation: None,
+                });
+            }
+            Ok(NormalizedModelResponse {
+                response_id: Some("main".into()),
+                response_model: Some("mock".into()),
+                content: "Done.".into(),
+                reasoning: None,
+                tool_calls: vec![],
+                stop_reason: ModelStopReason::Stop,
+                usage: TokenUsage::default(),
+                continuation: None,
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let caller = Arc::new(RetrySummaryCaller {
+        attempts: Mutex::new(0),
+        saw_concise_prompt: Mutex::new(false),
+    });
+    let engine = AgentEngine::new(
+        store.clone(),
+        Arc::new(ToolRegistry::with_builtin_tools()),
+        caller.clone(),
+    );
+    let mut long_history = Vec::new();
+    for i in 0..10 {
+        long_history.push(HistoryMessage::User {
+            content: format!("turn {i}: {}", "payload ".repeat(220)),
+            media: vec![],
+        });
+        long_history.push(HistoryMessage::Assistant {
+            content: format!("reply {i}: {}", "details ".repeat(220)),
+            reasoning: None,
+            tool_calls: vec![],
+            continuation: None,
+        });
+    }
+    store
+        .set_kv(
+            "session_state:sess-retry-sum",
+            &json!({
+                "history": long_history,
+                "policy": EffectivePolicy::default(),
+                "activated_tools": []
+            }),
+        )
+        .unwrap();
+    let mut route = mock_route(ModelProtocol::OpenAiChat);
+    route.context_window = 4_096;
+    let ctx = ToolContext::new(dir.path());
+    let _ = engine
+        .run(
+            &ctx,
+            "continue",
+            AgentRunConfig {
+                session_id: Some("sess-retry-sum".into()),
+                resume: true,
+                route,
+                frozen_system_blocks: vec![],
+                host_capabilities: HostCapabilities::default(),
+                policy: EffectivePolicy::default(),
+                hooks: HookRunner::default(),
+                approval: None,
+                max_steps: 2,
+                force_tool_set: ForceToolSet::Auto,
+                stream: false,
+                json_schema: None,
+                cancel: Arc::new(AtomicBool::new(false)),
+                auto_recall_memory: false,
+                inbox: None,
+            },
+            |_| {},
+        )
+        .unwrap();
+    assert!(
+        *caller.saw_concise_prompt.lock().unwrap(),
+        "expected concise retry after OutputLimit compaction summary"
+    );
+    let saved = store.get_kv("session_state:sess-retry-sum").unwrap().unwrap();
+    let saved_str = serde_json::to_string(&saved).unwrap();
+    assert!(saved_str.contains("Concise clean handoff summary."));
+    assert!(!saved_str.contains("Truncated half-written summary..."));
+}
+
+#[test]
+fn p0_1_subagent_inherits_parent_approval_callback_in_cautious_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let caller = Arc::new(ScriptedCaller::new(vec![
+        NormalizedModelResponse {
+            response_id: Some("sub_r1".into()),
+            response_model: Some("mock".into()),
+            content: String::new(),
+            reasoning: None,
+            tool_calls: vec![ModelToolCall {
+                call_id: "sub_c1".into(),
+                name: "write_file".into(),
+                arguments: json!({"path": "sub_created.txt", "content": "approved_via_parent"}),
+            }],
+            stop_reason: ModelStopReason::ToolCalls,
+            usage: TokenUsage::default(),
+            continuation: None,
+        },
+        NormalizedModelResponse {
+            response_id: Some("sub_r2".into()),
+            response_model: Some("mock".into()),
+            content: "subagent done".into(),
+            reasoning: None,
+            tool_calls: vec![],
+            stop_reason: ModelStopReason::Stop,
+            usage: TokenUsage::default(),
+            continuation: None,
+        },
+    ]));
+
+    let mgr = Arc::new(crate::SubagentManager::new(store, caller));
+    let cautious = EffectivePolicy {
+        profile: PermissionProfile::Cautious,
+        workspace_trusted: false,
+        network_allowed: true,
+        rules: vec![],
+        plan_mode: false,
+    };
+    mgr.configure_parent(mock_route(ModelProtocol::OpenAiChat), cautious);
+
+    let approval_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let calls_cb = Arc::clone(&approval_calls);
+    mgr.set_approval_callback(Some(Arc::new(move |spec, _args, _reason| {
+        calls_cb.lock().unwrap().push(spec.schema.name.clone());
+        true
+    })));
+
+    let ctx = ToolContext::new(dir.path());
+    let snap = mgr
+        .spawn(
+            &ctx,
+            "Writer".into(),
+            String::new(),
+            "Create sub_created.txt".into(),
+            false,
+            6,
+        )
+        .unwrap();
+    assert_eq!(snap.status, crate::TaskStatus::Completed);
+    assert_eq!(snap.output, "subagent done");
+    assert_eq!(
+        *approval_calls.lock().unwrap(),
+        vec!["write_file".to_string()],
+        "parent approval callback must be invoked by child subagent in Cautious mode"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("sub_created.txt")).unwrap(),
+        "approved_via_parent"
+    );
+}
+
+#[test]
+fn p0_2_noninteractive_cautious_middleware_returns_actionable_cli_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+    let ctx = ToolContext::new(dir.path());
+    let mw = crate::ToolExecutionMiddleware::new(
+        EffectivePolicy {
+            profile: PermissionProfile::Cautious,
+            workspace_trusted: false,
+            network_allowed: true,
+            rules: vec![],
+            plan_mode: false,
+        },
+        HookRunner::default(),
+        None,
+    );
+    let outcome = mw.execute(
+        &reg,
+        &ctx,
+        "write_file",
+        json!({"path": "blocked.txt", "content": "x"}),
+    );
+    assert!(outcome.result.is_error);
+    let payload = outcome.result.payload.to_model_value();
+    assert_eq!(payload["error"], "approval_required");
+    let msg = payload["message"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("--yes") && msg.contains("allow_all"),
+        "expected actionable CLI hint in non-interactive error, got: {msg}"
+    );
+}
+
+#[test]
+fn p0_3_corrupted_session_state_is_refused_and_raw_kv_is_preserved_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let sid = "sess-corrupted-keep";
+    let raw_corrupted = json!({
+        "schema_version": 999,
+        "history": "not_an_array_broken_schema",
+        "important_user_payload": "must_never_be_wiped"
+    });
+    store
+        .set_kv(&format!("session_state:{sid}"), &raw_corrupted)
+        .unwrap();
+
+    let caller = Arc::new(ScriptedCaller::new(vec![]));
+    let reg = Arc::new(ToolRegistry::with_builtin_tools());
+    let engine = AgentEngine::new(store.clone(), reg, caller);
+    let ctx = ToolContext::new(dir.path());
+    let err = engine
+        .run(
+            &ctx,
+            "hello",
+            AgentRunConfig {
+                session_id: Some(sid.into()),
+                resume: true,
+                route: mock_route(ModelProtocol::OpenAiChat),
+                frozen_system_blocks: vec![],
+                host_capabilities: HostCapabilities::default(),
+                policy: EffectivePolicy::default(),
+                hooks: HookRunner::default(),
+                approval: None,
+                max_steps: 2,
+                force_tool_set: ForceToolSet::Auto,
+                stream: false,
+                json_schema: None,
+                cancel: Arc::new(AtomicBool::new(false)),
+                auto_recall_memory: false,
+                inbox: None,
+            },
+            |_| {},
+        )
+        .unwrap_err();
+
+    assert!(
+        matches!(err, crate::AgentError::CorruptedSessionState { ref session_id, .. } if session_id == sid),
+        "expected CorruptedSessionState error, got: {err:?}"
+    );
+    // Raw KV entry MUST remain completely untouched in SQLite!
+    let preserved = store
+        .get_kv(&format!("session_state:{sid}"))
+        .unwrap()
+        .expect("corrupted session_state KV entry must not be deleted");
+    assert_eq!(preserved, raw_corrupted);
+}
+
+#[test]
+fn p1_5_resume_preserves_existing_session_workspace_root() {
+    let dir_orig = tempfile::tempdir().unwrap();
+    let dir_other = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let registry = Arc::new(ToolRegistry::with_builtin_tools());
+
+    let caller = Arc::new(ScriptedCaller::new(vec![
+        NormalizedModelResponse {
+            response_id: None,
+            response_model: None,
+            content: "first reply".into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            stop_reason: ModelStopReason::Stop,
+            usage: TokenUsage::default(),
+            continuation: None,
+        },
+        NormalizedModelResponse {
+            response_id: None,
+            response_model: None,
+            content: "second reply".into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            stop_reason: ModelStopReason::Stop,
+            usage: TokenUsage::default(),
+            continuation: None,
+        },
+    ]));
+    let engine = AgentEngine::new(store.clone(), registry, caller);
+    let sid = "sess-ws-preserve";
+
+    let ctx_orig = ToolContext::new(dir_orig.path());
+    engine
+        .run(
+            &ctx_orig,
+            "start in original workspace",
+            AgentRunConfig {
+                session_id: Some(sid.into()),
+                resume: false,
+                route: mock_route(ModelProtocol::OpenAiChat),
+                frozen_system_blocks: Vec::new(),
+                host_capabilities: HostCapabilities::default(),
+                policy: EffectivePolicy::default(),
+                hooks: HookRunner::default(),
+                approval: None,
+                max_steps: 4,
+                force_tool_set: ForceToolSet::Auto,
+                stream: false,
+                json_schema: None,
+                cancel: Arc::new(AtomicBool::new(false)),
+                auto_recall_memory: false,
+                inbox: None,
+            },
+            |_| {},
+        )
+        .unwrap();
+
+    // Resume from a DIFFERENT working directory -> session's workspace_root must stay dir_orig!
+    let ctx_other = ToolContext::new(dir_other.path());
+    engine
+        .run(
+            &ctx_other,
+            "continue from elsewhere",
+            AgentRunConfig {
+                session_id: Some(sid.into()),
+                resume: true,
+                route: mock_route(ModelProtocol::OpenAiChat),
+                frozen_system_blocks: Vec::new(),
+                host_capabilities: HostCapabilities::default(),
+                policy: EffectivePolicy::default(),
+                hooks: HookRunner::default(),
+                approval: None,
+                max_steps: 4,
+                force_tool_set: ForceToolSet::Auto,
+                stream: false,
+                json_schema: None,
+                cancel: Arc::new(AtomicBool::new(false)),
+                auto_recall_memory: false,
+                inbox: None,
+            },
+            |_| {},
+        )
+        .unwrap();
+
+    let saved_sess = store.get_session(sid).unwrap().unwrap();
+    let canon = |p: &str| {
+        std::fs::canonicalize(p)
+            .map(|c| c.display().to_string())
+            .unwrap_or_else(|_| p.to_string())
+    };
+    assert_eq!(
+        canon(&saved_sess.workspace_root),
+        canon(&dir_orig.path().display().to_string()),
+        "resuming a session must preserve its original workspace_root"
+    );
+}
+
+#[test]
+fn p1_9_engine_emits_stream_reset_event_when_caller_resets_stream() {
+    struct ResettingCaller;
+    impl crate::ModelCaller for ResettingCaller {
+        fn call(
+            &self,
+            _route: &ModelRouteConfig,
+            _req: &StructuredModelRequest,
+            _stream: bool,
+            _on_delta: &mut dyn FnMut(ModelStreamDelta),
+        ) -> Result<NormalizedModelResponse, nola_llm::LlmError> {
+            unreachable!()
+        }
+
+        fn call_cancellable(
+            &self,
+            _route: &ModelRouteConfig,
+            _req: &StructuredModelRequest,
+            call_params: &nola_llm::CallParams,
+            _stream: bool,
+            on_delta: &mut dyn FnMut(ModelStreamDelta),
+        ) -> Result<NormalizedModelResponse, nola_llm::LlmError> {
+            on_delta(ModelStreamDelta::Text("stale draft".into()));
+            if let Some(reset) = &call_params.on_stream_reset {
+                reset();
+            }
+            on_delta(ModelStreamDelta::Text("clean final".into()));
+            Ok(NormalizedModelResponse {
+                response_id: None,
+                response_model: None,
+                content: "clean final".into(),
+                reasoning: None,
+                tool_calls: Vec::new(),
+                stop_reason: ModelStopReason::Stop,
+                usage: TokenUsage::default(),
+                continuation: None,
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let engine = AgentEngine::new(
+        store,
+        Arc::new(ToolRegistry::with_builtin_tools()),
+        Arc::new(ResettingCaller),
+    );
+    let ctx = ToolContext::new(dir.path());
+    let mut events = Vec::new();
+    let res = engine
+        .run(
+            &ctx,
+            "hello",
+            AgentRunConfig {
+                session_id: Some("sess-stream-reset".into()),
+                resume: false,
+                route: mock_route(ModelProtocol::OpenAiChat),
+                frozen_system_blocks: Vec::new(),
+                host_capabilities: HostCapabilities::default(),
+                policy: EffectivePolicy::default(),
+                hooks: HookRunner::default(),
+                approval: None,
+                max_steps: 4,
+                force_tool_set: ForceToolSet::Auto,
+                stream: true,
+                json_schema: None,
+                cancel: Arc::new(AtomicBool::new(false)),
+                auto_recall_memory: false,
+                inbox: None,
+            },
+            |ev| events.push(ev),
+        )
+        .unwrap();
+
+    assert_eq!(res.final_text, "clean final");
+    let reset_ev = events
+        .iter()
+        .find(|ev| matches!(ev, crate::AgentEvent::StreamReset))
+        .expect("expected AgentEvent::StreamReset to be emitted");
+    assert_eq!(
+        serde_json::to_value(reset_ev).unwrap(),
+        serde_json::json!({"type": "stream_reset"})
+    );
+
+    // Simulating a streaming client that clears its buffer on StreamReset produces no duplicates.
+    let mut client_buf = String::new();
+    for ev in &events {
+        match ev {
+            crate::AgentEvent::TextDelta { delta } => client_buf.push_str(delta),
+            crate::AgentEvent::StreamReset => client_buf.clear(),
+            _ => {}
+        }
+    }
+    assert_eq!(client_buf, "clean final");
+}
+
+#[test]
+fn p1_11_concurrent_session_state_write_returns_conflict_instead_of_clobbering() {
+    struct InterleavedWriterCaller {
+        store: Store,
+        state_key: String,
+    }
+    impl crate::ModelCaller for InterleavedWriterCaller {
+        fn call(
+            &self,
+            _route: &ModelRouteConfig,
+            _req: &StructuredModelRequest,
+            _stream: bool,
+            _on_delta: &mut dyn FnMut(ModelStreamDelta),
+        ) -> Result<NormalizedModelResponse, nola_llm::LlmError> {
+            // Simulate another client/process committing a newer revision mid-turn!
+            let mut cur = self.store.get_kv(&self.state_key).unwrap().unwrap();
+            let rev = cur["revision"].as_u64().unwrap_or(0);
+            cur["revision"] = serde_json::json!(rev + 5);
+            cur["history"].as_array_mut().unwrap().push(serde_json::json!({
+                "User": { "content": "newer turn from another client", "media": [] }
+            }));
+            self.store.set_kv(&self.state_key, &cur).unwrap();
+
+            Ok(NormalizedModelResponse {
+                response_id: None,
+                response_model: None,
+                content: "stale writer reply".into(),
+                reasoning: None,
+                tool_calls: Vec::new(),
+                stop_reason: ModelStopReason::Stop,
+                usage: TokenUsage::default(),
+                continuation: None,
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let sid = "sess-concurrent-cas";
+    let state_key = format!("session_state:{sid}");
+
+    // Seed initial revision 1 via a normal turn.
+    let engine1 = AgentEngine::new(
+        store.clone(),
+        Arc::new(ToolRegistry::with_builtin_tools()),
+        Arc::new(ScriptedCaller::new(vec![NormalizedModelResponse {
+            response_id: None,
+            response_model: None,
+            content: "turn 1".into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            stop_reason: ModelStopReason::Stop,
+            usage: TokenUsage::default(),
+            continuation: None,
+        }])),
+    );
+    let ctx = ToolContext::new(dir.path());
+    engine1
+        .run(
+            &ctx,
+            "first",
+            AgentRunConfig {
+                session_id: Some(sid.into()),
+                resume: false,
+                route: mock_route(ModelProtocol::OpenAiChat),
+                frozen_system_blocks: Vec::new(),
+                host_capabilities: HostCapabilities::default(),
+                policy: EffectivePolicy::default(),
+                hooks: HookRunner::default(),
+                approval: None,
+                max_steps: 4,
+                force_tool_set: ForceToolSet::Auto,
+                stream: false,
+                json_schema: None,
+                cancel: Arc::new(AtomicBool::new(false)),
+                auto_recall_memory: false,
+                inbox: None,
+            },
+            |_| {},
+        )
+        .unwrap();
+
+    // Now run a second engine whose LLM call has another writer advance the revision mid-flight.
+    let engine2 = AgentEngine::new(
+        store.clone(),
+        Arc::new(ToolRegistry::with_builtin_tools()),
+        Arc::new(InterleavedWriterCaller {
+            store: store.clone(),
+            state_key: state_key.clone(),
+        }),
+    );
+    let err = engine2
+        .run(
+            &ctx,
+            "stale concurrent turn",
+            AgentRunConfig {
+                session_id: Some(sid.into()),
+                resume: true,
+                route: mock_route(ModelProtocol::OpenAiChat),
+                frozen_system_blocks: Vec::new(),
+                host_capabilities: HostCapabilities::default(),
+                policy: EffectivePolicy::default(),
+                hooks: HookRunner::default(),
+                approval: None,
+                max_steps: 4,
+                force_tool_set: ForceToolSet::Auto,
+                stream: false,
+                json_schema: None,
+                cancel: Arc::new(AtomicBool::new(false)),
+                auto_recall_memory: false,
+                inbox: None,
+            },
+            |_| {},
+        )
+        .unwrap_err();
+
+    assert!(
+        matches!(err, crate::AgentError::ConcurrentSessionConflict { ref session_id, .. } if session_id == sid),
+        "expected ConcurrentSessionConflict, got {err:?}"
+    );
+    // The newer client's state (revision 6) must remain intact!
+    let saved = store.get_kv(&state_key).unwrap().unwrap();
+    assert_eq!(saved["revision"], 6);
+    assert!(saved.to_string().contains("newer turn from another client"));
+    assert!(!saved.to_string().contains("stale writer reply"));
 }

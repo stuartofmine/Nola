@@ -244,7 +244,15 @@ struct ChatConversationsList: View {
         ), presenting: pendingDelete) { conversation in
             Button(L10n.chatClearAction, role: .destructive) {
                 pendingDelete = nil
-                Task { await container.chatManager.clearConversation(conversation.id); await refresh() }
+                Task {
+                    do {
+                        try await container.chatManager.clearConversation(conversation.id)
+                        await refresh()
+                    } catch {
+                        await refresh()
+                        loadError = error.localizedDescription
+                    }
+                }
             }
             Button(L10n.cancel, role: .cancel) { pendingDelete = nil }
         }

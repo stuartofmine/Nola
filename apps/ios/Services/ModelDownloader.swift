@@ -190,16 +190,15 @@ public final class ModelDownloader: ObservableObject {
             }
         }
         
-        var requiredFiles: [(name: String, size: Int64, sha256: String)] {
+        nonisolated var requiredFiles: [(name: String, size: Int64, sha256: String)] {
+            // These estimates are for space planning and progress only.
             switch self {
-            case .qwen3_5_0_8b:
-                return Self.qwen35Files(weightBytes: 625_229_487)
-            case .qwen3_5_4b:
-                return Self.qwen35Files(weightBytes: 3_030_000_000)
+            case .qwen3_5_0_8b: return Self.qwen35Files(weightBytes: 625_229_487)
+            case .qwen3_5_4b: return Self.qwen35Files(weightBytes: 3_030_000_000)
             }
         }
 
-        private static func qwen35Files(weightBytes: Int64) -> [(name: String, size: Int64, sha256: String)] {
+        private nonisolated static func qwen35Files(weightBytes: Int64) -> [(name: String, size: Int64, sha256: String)] {
             [
                 ("config.json", 4_000, ""),
                 ("model.safetensors", weightBytes, ""),
@@ -220,6 +219,7 @@ public final class ModelDownloader: ObservableObject {
 
         nonisolated func validatesDownloadedFiles(at directory: URL) -> Bool {
             let fileManager = FileManager.default
+            let receipts = ModelDownloader.loadVerifiedReceipts(in: directory)
             for file in requiredFiles {
                 let url = directory.appendingPathComponent(file.name)
                 guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
@@ -227,9 +227,9 @@ public final class ModelDownloader: ObservableObject {
                       size.int64Value > 0 else {
                     return false
                 }
-                if file.name == "model.safetensors", size.int64Value != file.size {
-                    return false
-                }
+                if file.name == "model.safetensors",
+                   ModelDownloader.isVerifiedShardOnDisk(at: url, fileName: file.name,
+                        expectedHash: file.sha256, receipts: receipts) == nil { return false }
                 if file.name.hasSuffix(".json") {
                     guard let data = try? Data(contentsOf: url),
                           (try? JSONSerialization.jsonObject(with: data)) != nil else {
@@ -306,11 +306,18 @@ public final class ModelDownloader: ObservableObject {
     }
     
     private let logger: Logger
+    private let transfers = IOSModelBackgroundTransfers.shared
     private var activeDownloadTask: URLSessionDownloadTask?
     private var progressObservation: NSKeyValueObservation?
     // resume data is stored per-model + per-file on disk to avoid conflicts
     private var currentDownloadingFile: String? // filename currently downloading
-    private var currentModel: ModelType?
+    @Published private var currentModel: ModelType?
+    @Published private var downloadInFlight = false
+    @Published private var savingPauseCheckpoint = false
+
+    var canResumeDownload: Bool { isPaused && !downloadInFlight && !savingPauseCheckpoint }
+    var canStartDownload: Bool { currentModel == nil && !downloadInFlight && !savingPauseCheckpoint }
+    private var currentSource: ModelSource = .preferred
     private var isPaused: Bool = false
     private enum ControlError: Error {
         case paused
@@ -327,7 +334,17 @@ public final class ModelDownloader: ObservableObject {
         refreshDownloadedModelsAsync()
         scheduleDiskUsageUpdate(reason: "init")
     }
-    
+
+    /// Reattach to the system-owned task after iOS relaunches the application.
+    func restoreDownload() {
+        guard canStartDownload, let intent = transfers.intent else { return }
+        Task {
+            guard canStartDownload, let latest = transfers.intent,
+                  latest.model == intent.model, latest.source == intent.source else { return }
+            try? await downloadModel(intent.model, source: intent.source)
+        }
+    }
+
     // MARK: - Public Methods
     
     /// Check which models are already downloaded
@@ -388,7 +405,7 @@ public final class ModelDownloader: ObservableObject {
         incompleteModels.contains(model) && !downloadedModels.contains(model)
     }
 
-    private struct VerifiedFileReceipt: Codable, Equatable, Sendable {
+    private nonisolated struct VerifiedFileReceipt: Codable, Equatable, Sendable {
         let size: Int64
         let mtime: Double
         let sha256: String
@@ -433,6 +450,66 @@ public final class ModelDownloader: ObservableObject {
         receipt.size == size
             && abs(receipt.mtime - mtime) < 0.001
             && receipt.sha256.lowercased() == expectedHash.lowercased()
+    }
+
+    private nonisolated static func isVerifiedShardOnDisk(
+        at url: URL,
+        fileName: String,
+        expectedHash: String,
+        receipts: [String: VerifiedFileReceipt],
+        justDownloaded: Bool = false
+    ) -> VerifiedFileReceipt? {
+        guard let metadata = fileMetadata(at: url), metadata.size > 0 else {
+            return nil
+        }
+        let normalizedHash = expectedHash.lowercased()
+        if !normalizedHash.isEmpty {
+            if let receipt = receipts[fileName],
+               receiptMatches(receipt, size: metadata.size, mtime: metadata.mtime, expectedHash: normalizedHash) {
+                return receipt
+            }
+            guard let actualHash = try? calculateSHA256(for: url),
+                  actualHash.lowercased() == normalizedHash else {
+                return nil
+            }
+            return VerifiedFileReceipt(size: metadata.size, mtime: metadata.mtime, sha256: normalizedHash)
+        }
+
+        if fileName.hasSuffix(".json") {
+            guard let data = try? Data(contentsOf: url),
+                  (try? JSONSerialization.jsonObject(with: data)) != nil else {
+                return nil
+            }
+            return VerifiedFileReceipt(size: metadata.size, mtime: metadata.mtime, sha256: "")
+        }
+        if fileName != "model.safetensors", let receipt = receipts[fileName],
+           receiptMatches(receipt, size: metadata.size, mtime: metadata.mtime, expectedHash: "") {
+            return receipt
+        }
+        if fileName == "model.safetensors" ? weightPayloadIsComplete(at: url, fileSize: metadata.size) : justDownloaded {
+            return VerifiedFileReceipt(size: metadata.size, mtime: metadata.mtime, sha256: "")
+        }
+        return nil
+    }
+
+    /// Old installations may have no transfer receipt. Safetensors records the
+    /// payload extent in its header; neither reading nor hashing the weights is necessary.
+    nonisolated static func weightPayloadIsComplete(at url: URL, fileSize: Int64) -> Bool {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? file.close() }
+        guard let prefix = try? file.read(upToCount: 8), prefix.count == 8 else { return false }
+        let headerBytes = prefix.enumerated().reduce(UInt64(0)) { $0 | (UInt64($1.element) << (8 * $1.offset)) }
+        guard headerBytes > 0, headerBytes <= 100_000_000, fileSize > 8 + Int64(headerBytes),
+              let data = try? file.read(upToCount: Int(headerBytes)), data.count == headerBytes,
+              let entries = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        let payloadBytes = fileSize - 8 - Int64(headerBytes)
+        var end: Int64 = 0
+        for (name, entry) in entries where name != "__metadata__" {
+            guard let tensor = entry as? [String: Any], let offsets = tensor["data_offsets"] as? [Int64],
+                  offsets.count == 2, offsets[0] >= 0, offsets[0] <= offsets[1], offsets[1] <= payloadBytes else { return false }
+            end = max(end, offsets[1])
+        }
+        return end == payloadBytes
     }
 
     /// Validate a model directory on disk (safe to run off @MainActor).
@@ -500,13 +577,21 @@ public final class ModelDownloader: ObservableObject {
     
     /// Download a model
     public func downloadModel(_ model: ModelType) async throws {
-        guard !isDownloading else {
+        try await downloadModel(model, source: preferredSource)
+    }
+
+    private func downloadModel(_ model: ModelType, source: ModelSource) async throws {
+        guard !downloadInFlight, !savingPauseCheckpoint, !isPaused else {
             logger.log(.warn, "ModelDownloader", "Download already in progress")
             return
         }
 
+        downloadInFlight = true
+        transfers.setIntent(model, source: source)
+        defer { downloadInFlight = false; transfers.clearIntent() }
         // mark current model for resume semantics
         currentModel = model
+        currentSource = source
         
         isCancelled = false
         
@@ -515,6 +600,7 @@ public final class ModelDownloader: ObservableObject {
         let alreadyDownloaded = await Task.detached(priority: .utility) {
             Self.validateDownloadedModelOnDisk(model, at: modelDirectory)
         }.value
+        guard !isCancelled else { return }
         if alreadyDownloaded {
             logger.log(.info, "ModelDownloader", "Model already downloaded")
             await MainActor.run {
@@ -550,7 +636,7 @@ public final class ModelDownloader: ObservableObject {
         
         logger.log(.info, "ModelDownloader", "Starting download", metadata: [
             "model": model.rawValue,
-            "source": preferredSource.displayName,
+            "source": source.displayName,
             "files": "\(model.requiredFiles.count)",
             "totalSize": formatBytes(model.totalSize)
         ])
@@ -560,14 +646,44 @@ public final class ModelDownloader: ObservableObject {
             try FileManager.default.createDirectory(at: modelPath, withIntermediateDirectories: true)
             
             var accumulatedBytes: Int64 = 0
-            var verifiedReceipts: [String: VerifiedFileReceipt] = [:]
+            var verifiedReceipts = Self.loadVerifiedReceipts(in: modelPath)
             for (index, fileInfo) in model.requiredFiles.enumerated() {
-                guard let fileURL = model.fileURL(fileName: fileInfo.name, source: preferredSource) else {
+                guard let fileURL = model.fileURL(fileName: fileInfo.name, source: source) else {
                     throw NSError(domain: "ModelDownloader", code: -2, userInfo: [
                         NSLocalizedDescriptionKey: "Invalid download URL for \(fileInfo.name)"
                     ])
                 }
                 let destinationURL = modelPath.appendingPathComponent(fileInfo.name)
+
+                let receiptsSnapshot = verifiedReceipts
+                let existingReceipt = await Task.detached(priority: .utility) {
+                    Self.isVerifiedShardOnDisk(
+                        at: destinationURL,
+                        fileName: fileInfo.name,
+                        expectedHash: fileInfo.sha256,
+                        receipts: receiptsSnapshot
+                    )
+                }.value
+                if isCancelled { throw CancellationError() }
+                if let existingReceipt {
+                    verifiedReceipts[fileInfo.name] = existingReceipt
+                    Self.saveVerifiedReceipts(verifiedReceipts, in: modelPath)
+                    accumulatedBytes += fileInfo.size
+                    let skippedProgress = model.totalSize > 0
+                        ? max(0.0, min(0.99, Double(accumulatedBytes) / Double(model.totalSize)))
+                        : 0.0
+                    await MainActor.run {
+                        guard !self.isPaused, !self.isCancelled else { return }
+                        self.downloadedBytes = accumulatedBytes
+                        self.lastDownloadedBytes = accumulatedBytes
+                        self.state = .downloading(progress: skippedProgress)
+                    }
+                    logger.log(.info, "ModelDownloader", "Reusing verified local shard", metadata: [
+                        "file": fileInfo.name,
+                        "progress": "\(index + 1)/\(model.requiredFiles.count)"
+                    ])
+                    continue
+                }
                 
                 logger.log(.info, "ModelDownloader", "Downloading file", metadata: [
                     "file": fileInfo.name,
@@ -581,7 +697,7 @@ public final class ModelDownloader: ObservableObject {
                 
                 while attemptCount < maxRetries && !downloadSucceeded {
                     attemptCount += 1
-                    
+                    if isPaused { throw ControlError.paused }
                     if isCancelled {
                         throw NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled, userInfo: [
                             NSLocalizedDescriptionKey: L10n.string("model_downloader.error.download_cancelled")
@@ -605,20 +721,18 @@ public final class ModelDownloader: ObservableObject {
                                 totalBytes: model.totalSize
                             )
                         logger.log(.info, "ModelDownloader", "Verifying file integrity", metadata: ["file": fileInfo.name])
-                        let isValid = try verifyFileIntegrity(at: destinationURL, expectedHash: fileInfo.sha256)
-                        
-                        if isValid {
-                            if let metadata = Self.fileMetadata(at: destinationURL) {
-                                verifiedReceipts[fileInfo.name] = VerifiedFileReceipt(
-                                    size: metadata.size,
-                                    mtime: metadata.mtime,
-                                    sha256: fileInfo.sha256.lowercased()
-                                )
-                            }
+                        let receipt = await Task.detached(priority: .utility) {
+                            Self.isVerifiedShardOnDisk(at: destinationURL, fileName: fileInfo.name,
+                                expectedHash: fileInfo.sha256, receipts: [:], justDownloaded: true)
+                        }.value
+                        if isCancelled { throw CancellationError() }
+                        if let receipt {
+                            verifiedReceipts[fileInfo.name] = receipt
+                            Self.saveVerifiedReceipts(verifiedReceipts, in: modelPath)
                             logger.log(.info, "ModelDownloader", "File verified", metadata: ["file": fileInfo.name])
                             downloadSucceeded = true
                         } else {
-                            logger.log(.warn, "ModelDownloader", "Hash verification failed", metadata: [
+                            logger.log(.warn, "ModelDownloader", "File verification failed", metadata: [
                                 "file": fileInfo.name,
                                 "attempt": "\(attemptCount)/\(maxRetries)"
                             ])
@@ -652,6 +766,8 @@ public final class ModelDownloader: ObservableObject {
                 accumulatedBytes += fileInfo.size
             }
 
+            if isCancelled { throw CancellationError() }
+            if isPaused { throw ControlError.paused }
             Self.saveVerifiedReceipts(verifiedReceipts, in: modelPath)
 
             await MainActor.run {
@@ -686,15 +802,12 @@ public final class ModelDownloader: ObservableObject {
                 return
             }
 
-            let isCancellationError = isCancelled || (error as NSError).code == NSURLErrorCancelled || error is CancellationError
-            // Pause returns above. A failure or explicit cancellation must not
-            // leave an invalid model directory behind as apparent local
-            // storage or contaminate the next clean retry.
-            try? FileManager.default.removeItem(at: getModelPath(for: model))
-
-            if isCancellationError {
+            if isCancelled {
+                // Explicit cancellation discards the model directory cleanly.
+                try? FileManager.default.removeItem(at: getModelPath(for: model))
                 logger.log(.info, "ModelDownloader", "Download cancelled")
                 await MainActor.run {
+                    incompleteModels.remove(model)
                     state = .notDownloaded
                     downloadedBytes = 0
                     totalBytes = 0
@@ -707,14 +820,14 @@ public final class ModelDownloader: ObservableObject {
                 return
             }
 
+            // Preserve already-downloaded valid shard files and resume data across
+            // transient errors so retrying does not discard multi-GB progress.
             logger.log(.error, "ModelDownloader", "Download failed", metadata: ["error": error.localizedDescription])
             
             await MainActor.run {
+                incompleteModels.insert(model)
                 state = .failed(error: error.localizedDescription)
-                downloadedBytes = 0
-                totalBytes = 0
                 downloadSpeed = 0
-                lastDownloadedBytes = 0
                 currentDownloadingFile = nil
                 currentModel = nil
                 scheduleDiskUsageUpdate(reason: "downloadFailed")
@@ -781,6 +894,7 @@ public final class ModelDownloader: ObservableObject {
     public func cancelDownload() {
         let cancelledModel = currentModel
         isCancelled = true
+        transfers.clearIntent()
         // Cancel means discard. Pause is the explicit resumable operation.
         progressObservation?.invalidate()
         progressObservation = nil
@@ -809,12 +923,19 @@ public final class ModelDownloader: ObservableObject {
     
     /// Pause download
     public func pauseDownload() {
-        guard let task = activeDownloadTask else { return }
+        guard !isPaused, let task = activeDownloadTask, let model = currentModel, let fileName = currentDownloadingFile else { return }
+        transfers.clearIntent()
+        savingPauseCheckpoint = true
         isPaused = true
+        progressObservation?.invalidate()
+        progressObservation = nil
+        state = .paused
 
         let resumeHandler: (Data?) -> Void = { data in
             Task { @MainActor in
-                if let d = data, let model = self.currentModel, let fileName = self.currentDownloadingFile {
+                defer { self.savingPauseCheckpoint = false }
+                guard !self.isCancelled else { return }
+                if let d = data {
                     do {
                         try self.saveResumeDataToDisk(d, for: model, fileName: fileName)
                         self.logger.log(.info, "ModelDownloader", "Saved resumeData to disk", metadata: ["model": model.rawValue, "file": fileName])
@@ -824,28 +945,27 @@ public final class ModelDownloader: ObservableObject {
                 } else {
                     self.logger.log(.warn, "ModelDownloader", "No resumeData produced when pausing or missing context")
                 }
-                self.progressObservation?.invalidate()
-                self.progressObservation = nil
-                self.activeDownloadTask = nil
+                if self.activeDownloadTask === task {
+                    self.activeDownloadTask = nil
+                }
             }
         }
 
         task.cancel(byProducingResumeData: resumeHandler)
-
-        state = .paused
         logger.log(.info, "ModelDownloader", "Download paused")
     }
     
     /// Resume download
     public func resumeDownload() {
         // If we have resume data and a current model, restart the download flow
-        guard isPaused else { return }
+        guard canResumeDownload else { return }
         isPaused = false
         logger.log(.info, "ModelDownloader", "Resuming download")
         if let model = currentModel {
             Task {
+                guard currentModel == model, !isCancelled else { return }
                 do {
-                    try await downloadModel(model)
+                    try await downloadModel(model, source: currentSource)
                 } catch {
                     self.logger.log(.error, "ModelDownloader", "Resume failed", metadata: ["error": error.localizedDescription])
                 }
@@ -938,8 +1058,14 @@ public final class ModelDownloader: ObservableObject {
 
     /// Download a single file with native URLSession progress and resume support.
     private func downloadSingleFile(from url: URL, fileName: String, to destinationURL: URL, fileSize: Int64, previousBytes: Int64, totalBytes: Int64) async throws {
+        let key = url.absoluteString
+        let previousTasks = await transfers.session.allTasks
+        let recovered = previousTasks.compactMap { $0 as? URLSessionDownloadTask }.first {
+            $0.taskDescription == key && ($0.state == .running || $0.state == .suspended)
+        }
         return try await withCheckedThrowingContinuation { continuation in
             if isCancelled {
+                recovered?.cancel()
                 continuation.resume(throwing: NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled, userInfo: [NSLocalizedDescriptionKey: L10n.string("model_downloader.error.download_cancelled")]))
                 return
             }
@@ -950,12 +1076,16 @@ public final class ModelDownloader: ObservableObject {
             // If we have resume data for the current download file on disk, try resuming
             var usedResume: Data? = nil
             if let model = self.currentModel {
-                usedResume = try? self.loadResumeDataFromDisk(for: model, fileName: fileName)
+                usedResume = transfers.recoveredResumeData(for: key) ?? (try? self.loadResumeDataFromDisk(for: model, fileName: fileName))
             }
 
             let completion: @Sendable (URL?, URLResponse?, Error?) -> Void = { temporaryURL, response, error in
                 if let error {
+                    let resumeData = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
                     Task { @MainActor in
+                        if let resumeData, !self.isCancelled, let model = self.currentModel {
+                            try? self.saveResumeDataToDisk(resumeData, for: model, fileName: fileName)
+                        }
                         self.progressObservation?.invalidate()
                         self.progressObservation = nil
                         self.activeDownloadTask = nil
@@ -1021,19 +1151,31 @@ public final class ModelDownloader: ObservableObject {
                 }
             }
 
-            let task: URLSessionDownloadTask
-            if let resume = usedResume {
-                task = URLSession.shared.downloadTask(withResumeData: resume, completionHandler: completion)
-            } else {
-                task = URLSession.shared.downloadTask(with: url, completionHandler: completion)
+            if let staged = transfers.stagedFile(for: key), FileManager.default.fileExists(atPath: staged.path) {
+                completion(staged, nil, nil)
+                return
             }
+            let task: URLSessionDownloadTask
+            if let recovered { task = recovered }
+            else if let resume = usedResume {
+                let candidate = transfers.session.downloadTask(withResumeData: resume)
+                if candidate.originalRequest?.url == url { task = candidate }
+                else {
+                    candidate.cancel()
+                    task = transfers.session.downloadTask(with: url)
+                }
+            }
+            else { task = transfers.session.downloadTask(with: url) }
+            task.taskDescription = key
+            transfers.observe(task, completion: completion)
             self.activeDownloadTask = task
             self.progressObservation = task.progress.observe(\.fractionCompleted, options: [.new]) { progress, _ in
                 let currentFileBytes = Int64(Double(fileSize) * progress.fractionCompleted)
                 let totalDownloaded = previousBytes + currentFileBytes
                 Task { @MainActor in
+                    guard !self.isPaused, !self.isCancelled, self.activeDownloadTask === task else { return }
                     self.downloadedBytes = totalDownloaded
-                    let overallProgress = Double(totalDownloaded) / Double(totalBytes)
+                    let overallProgress = totalBytes > 0 ? Double(totalDownloaded) / Double(totalBytes) : 0
                     let now = Date()
                     let timeElapsed = now.timeIntervalSince(self.lastProgressUpdate)
                     if timeElapsed >= 1 {
@@ -1055,6 +1197,7 @@ public final class ModelDownloader: ObservableObject {
                 }
             }
             task.resume()
+            transfers.finishBackgroundWakeIfReady()
         }
     }
     
@@ -1156,24 +1299,135 @@ public final class ModelDownloader: ObservableObject {
     }
     
     /// Verify file integrity by comparing SHA256 hash
-    private func verifyFileIntegrity(at fileURL: URL, expectedHash: String) throws -> Bool {
-        guard !expectedHash.isEmpty else {
-            logger.log(.warn, "ModelDownloader", "Skipping hash verification (no hash provided)", metadata: ["file": fileURL.lastPathComponent])
-            return true
-        }
 
-        let actualHash = try Self.calculateSHA256(for: fileURL)
-        let isValid = actualHash.lowercased() == expectedHash.lowercased()
 
-        if !isValid {
-            logger.log(.error, "ModelDownloader", "Hash mismatch", metadata: [
-                "file": fileURL.lastPathComponent,
-                "expected": expectedHash,
-                "actual": actualHash
-            ])
-        }
+}
 
-        return isValid
+/// CFNetwork retains a background transfer across suspension and system termination.
+/// Delegate delivery is serialized on the main queue. A finished file outlives its
+/// temporary delegate URL even when the application has not rebuilt its model service.
+@MainActor
+final class IOSModelBackgroundTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate {
+    static let shared = IOSModelBackgroundTransfers(sessionID: identifier, defaults: .standard)
+    static let identifier = (Bundle.main.bundleIdentifier ?? "nola") + ".model-downloads"
+    private let sessionID: String
+    private let defaults: UserDefaults
+    private let storageRoot: URL?
+    init(sessionID: String, defaults: UserDefaults, storageRoot: URL? = nil) {
+        self.sessionID = sessionID
+        self.defaults = defaults
+        self.storageRoot = storageRoot
     }
 
+    private let intentKey = "nola.model-download.in-flight"
+    typealias Completion = @Sendable (URL?, URLResponse?, Error?) -> Void
+    private var observers: [Int: Completion] = [:]
+    private var stagingErrors: [Int: Error] = [:]
+    var eventsDelivered: (() -> Void)?
+    private var backgroundBatchEnded = false
+    private var wakeDeadline: Task<Void, Never>?
+
+    lazy var session: URLSession = {
+        let config = URLSessionConfiguration.background(withIdentifier: sessionID)
+        config.sessionSendsLaunchEvents = true
+        config.timeoutIntervalForResource = 7 * 24 * 60 * 60
+        return URLSession(configuration: config, delegate: self, delegateQueue: .main)
+    }()
+
+    var intent: (model: ModelDownloader.ModelType, source: ModelDownloader.ModelSource)? {
+        guard let values = defaults.stringArray(forKey: intentKey), values.count == 2,
+              let model = ModelDownloader.ModelType(rawValue: values[0]),
+              let source = ModelDownloader.ModelSource(rawValue: values[1]) else { return nil }
+        return (model, source)
+    }
+
+    func setIntent(_ model: ModelDownloader.ModelType, source: ModelDownloader.ModelSource) {
+        defaults.set([model.rawValue, source.rawValue], forKey: intentKey)
+    }
+
+    func clearIntent() {
+        defaults.removeObject(forKey: intentKey)
+        finishBackgroundWakeIfReady()
+    }
+
+    func observe(_ task: URLSessionDownloadTask, completion: @escaping Completion) {
+        observers[task.taskIdentifier] = completion
+    }
+
+    func stagedFile(for key: String) -> URL? {
+        guard let intent, let file = intent.model.requiredFiles.first(where: {
+            intent.model.fileURL(fileName: $0.name, source: intent.source)?.absoluteString == key
+        }) else { return nil }
+        return (storageRoot?.appendingPathComponent(intent.model.rawValue) ?? ModelDownloader.modelPath(for: intent.model))
+            .appendingPathComponent(".transfers")
+            .appendingPathComponent(intent.source.rawValue)
+            .appendingPathComponent(file.name)
+    }
+
+    func recoveredResumeData(for key: String) -> Data? {
+        guard let resume = stagedFile(for: key)?.appendingPathExtension("resume") else { return nil }
+        return try? Data(contentsOf: resume)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        guard let http = downloadTask.response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let key = downloadTask.taskDescription, let output = stagedFile(for: key) else { return }
+        do {
+            let manager = FileManager.default
+            if http.statusCode == 200, http.expectedContentLength >= 0,
+               http.value(forHTTPHeaderField: "Content-Encoding") == nil {
+                let size = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                guard size.map(Int64.init) == http.expectedContentLength else { throw URLError(.cannotDecodeContentData) }
+            }
+            try manager.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if manager.fileExists(atPath: output.path) {
+                _ = try manager.replaceItemAt(output, withItemAt: location)
+            } else {
+                try manager.moveItem(at: location, to: output)
+            }
+            try? manager.removeItem(at: output.appendingPathExtension("resume"))
+        } catch { stagingErrors[downloadTask.taskIdentifier] = error }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let failure = stagingErrors.removeValue(forKey: task.taskIdentifier) ?? error
+        let staged = task.taskDescription.flatMap(stagedFile(for:))
+        if let observer = observers.removeValue(forKey: task.taskIdentifier) {
+            observer(staged, task.response, failure)
+        } else if let staged, let error = error as NSError?,
+                  let resume = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
+            // The OS can deliver a network failure before the app's runner reattaches.
+            try? FileManager.default.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? resume.write(to: staged.appendingPathExtension("resume"), options: .atomic)
+        }
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        guard eventsDelivered != nil else { return }
+        backgroundBatchEnded = true
+        finishBackgroundWakeIfReady()
+        if backgroundBatchEnded {
+            // Let the runner enqueue the next shard before UIKit suspends us.
+            // Release the OS wake even if the store or runner cannot start.
+            wakeDeadline?.cancel()
+            wakeDeadline = Task {
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                finishBackgroundWake()
+            }
+        }
+    }
+
+    func finishBackgroundWakeIfReady() {
+        if backgroundBatchEnded && (intent == nil || !observers.isEmpty) { finishBackgroundWake() }
+    }
+
+    private func finishBackgroundWake() {
+        wakeDeadline?.cancel()
+        wakeDeadline = nil
+        backgroundBatchEnded = false
+        let completion = eventsDelivered
+        eventsDelivered = nil
+        completion?()
+    }
 }

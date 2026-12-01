@@ -377,12 +377,52 @@ impl ModelCaller for LlmClientCaller {
     }
 }
 
+/// Resolves the model route used for one scheduler tick (re-evaluated on every run so
+/// config/model changes made after startup take effect).
+pub type SchedulerRouteResolver = Arc<dyn Fn() -> Option<ModelRoute> + Send + Sync>;
+
+/// Run one scheduler tick: resolve the route dynamically, then execute due automations.
+pub fn scheduler_tick(
+    suite: &Arc<ModulesSuite>,
+    llm: &Option<Arc<LlmClient>>,
+    resolver: &SchedulerRouteResolver,
+) {
+    let Some(client) = llm else { return };
+    let Some(model_route) = resolver() else { return };
+    let caller: Arc<dyn ModelCaller> = Arc::new(LlmClientCaller {
+        client: Arc::clone(client),
+    });
+    let _ = AutomationScheduler::run_due(
+        suite,
+        caller,
+        model_route,
+        EffectivePolicy::default(),
+        Utc::now(),
+    );
+}
+
 /// Spawn a clean background daemon thread ticking every 30s until the returned `stop` flag is set.
+/// The route is a startup snapshot; prefer [`spawn_background_scheduler_dynamic`].
 pub fn spawn_background_scheduler(
     store: Store,
     workspace_root: PathBuf,
     llm: Option<Arc<LlmClient>>,
     route: Option<ModelRoute>,
+) -> Arc<AtomicBool> {
+    spawn_background_scheduler_dynamic(
+        store,
+        workspace_root,
+        llm,
+        Arc::new(move || route.clone()),
+    )
+}
+
+/// Like [`spawn_background_scheduler`], but resolves the model route on every job run.
+pub fn spawn_background_scheduler_dynamic(
+    store: Store,
+    workspace_root: PathBuf,
+    llm: Option<Arc<LlmClient>>,
+    resolver: SchedulerRouteResolver,
 ) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_worker = Arc::clone(&stop);
@@ -391,19 +431,7 @@ pub fn spawn_background_scheduler(
         .spawn(move || {
             let suite = Arc::new(ModulesSuite::new(store, workspace_root, None));
             while !stop_worker.load(Ordering::Relaxed) {
-                if let (Some(ref client), Some(ref model_route)) = (&llm, &route) {
-                    let caller: Arc<dyn ModelCaller> = Arc::new(LlmClientCaller {
-                        client: Arc::clone(client),
-                    });
-                    let policy = EffectivePolicy::default();
-                    let _ = AutomationScheduler::run_due(
-                        &suite,
-                        caller,
-                        model_route.clone(),
-                        policy,
-                        Utc::now(),
-                    );
-                }
+                scheduler_tick(&suite, &llm, &resolver);
                 // Sleep 30 seconds in 1-second slices so shutdown is responsive.
                 for _ in 0..30 {
                     if stop_worker.load(Ordering::Relaxed) {
@@ -700,5 +728,28 @@ mod tests {
         assert!(next_jan1.is_some());
         let dt = DateTime::from_timestamp_millis(next_jan1.unwrap()).unwrap();
         assert_eq!((dt.year(), dt.month(), dt.day(), dt.hour(), dt.minute()), (2027, 1, 1, 9, 0));
+    }
+
+    #[test]
+    fn scheduler_tick_resolves_route_dynamically_on_each_run() {
+        use std::sync::atomic::AtomicUsize;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let suite = Arc::new(ModulesSuite::new(store, dir.path().to_path_buf(), None));
+        let llm = LlmClient::new(1).ok().map(Arc::new);
+        assert!(llm.is_some());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = Arc::clone(&calls);
+        let resolver: SchedulerRouteResolver = Arc::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        scheduler_tick(&suite, &llm, &resolver);
+        scheduler_tick(&suite, &llm, &resolver);
+        scheduler_tick(&suite, &llm, &resolver);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        // Without an LLM client the resolver is not consulted.
+        scheduler_tick(&suite, &None, &resolver);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 }

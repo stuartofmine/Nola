@@ -92,7 +92,27 @@ impl ToolHandler for GitTool {
             return ToolExecutionResult::err_structured("missing_param", "missing 'action'", None);
         };
         match action {
-            "status" => run_git(ctx, &["status", "--short", "--branch"], "git status"),
+            "status" => {
+                if let Some(p) = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if let Err(e) = reject_flag_injection(p, "path") {
+                        return e;
+                    }
+                    let resolved = resolve_path(&ctx.workspace_root, p);
+                    if resolved.is_dir() {
+                        let p_str = resolved.to_string_lossy().into_owned();
+                        run_git(ctx, &["-C", &p_str, "status", "--short", "--branch"], "git status")
+                    } else {
+                        run_git(ctx, &["status", "--short", "--branch", "--", p], "git status")
+                    }
+                } else {
+                    run_git(ctx, &["status", "--short", "--branch"], "git status")
+                }
+            }
             "diff" => {
                 let staged = args.get("staged").and_then(|v| v.as_bool()).unwrap_or(false);
                 let stat_only = args.get("stat_only").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -116,6 +136,7 @@ impl ToolHandler for GitTool {
                 let n = args
                     .get("limit")
                     .and_then(|v| v.as_u64())
+                    .filter(|&n| n > 0)
                     .unwrap_or(10)
                     .clamp(1, 100);
                 let n_str = n.to_string();
@@ -130,14 +151,24 @@ impl ToolHandler for GitTool {
                 run_git(ctx, &cmd_args, "git log")
             }
             "show" => {
-                let rev = args.get("target").and_then(|v| v.as_str()).unwrap_or("HEAD");
+                let rev = args
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("HEAD");
                 if let Err(e) = reject_flag_injection(rev, "target") {
                     return e;
                 }
                 run_git(ctx, &["show", "--stat", rev, "--"], "git show")
             }
             "blame" => {
-                let Some(path) = args.get("target").and_then(|v| v.as_str()) else {
+                let Some(path) = args
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
                     return ToolExecutionResult::err_structured(
                         "missing_param",
                         "blame requires 'target' file path",
@@ -150,11 +181,13 @@ impl ToolHandler for GitTool {
                 let start_line = args
                     .get("start_line")
                     .and_then(|v| v.as_u64())
-                    .map(|n| (n as usize).max(1))
+                    .filter(|&n| n > 0)
+                    .map(|n| n as usize)
                     .unwrap_or(1);
                 let raw_end = args
                     .get("end_line")
                     .and_then(|v| v.as_u64())
+                    .filter(|&n| n > 0)
                     .map(|n| n as usize)
                     .unwrap_or_else(|| start_line.saturating_add(119));
                 if raw_end < start_line {
@@ -187,7 +220,12 @@ impl ToolHandler for GitTool {
                     );
                 }
                 let path_s = resolved.to_string_lossy().into_owned();
-                if let Some(branch) = args.get("branch").and_then(|v| v.as_str()) {
+                if let Some(branch) = args
+                    .get("branch")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     if let Err(e) = reject_flag_injection(branch, "branch") {
                         return e;
                     }

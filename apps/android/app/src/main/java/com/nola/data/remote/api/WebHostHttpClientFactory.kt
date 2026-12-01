@@ -55,7 +55,9 @@ class WebHostHttpClientFactory @Inject constructor(
             "Certificate pinning requires an HTTPS Web Host URL"
         }
         val cacheKey = "${hostBaseUrl.trim().lowercase()}\u0000$pin"
-        return pinnedClients.getOrPut(cacheKey) { createPinnedClient(pin) }
+        return pinnedClients.getOrPut(cacheKey) {
+            createPinnedClient(pin, allowSelfSignedPin = isLocalOrPrivateWebHost(hostBaseUrl))
+        }
     }
 
     /**
@@ -79,13 +81,18 @@ class WebHostHttpClientFactory @Inject constructor(
             }
         }
         val cacheKey = "${hostBaseUrl.trim().lowercase()}\u0000$pin"
-        return controlClients.getOrPut(cacheKey) { createClient(pin.takeIf(String::isNotEmpty)) }
+        return controlClients.getOrPut(cacheKey) {
+            createClient(
+                certificateSha256 = pin.takeIf(String::isNotEmpty),
+                allowSelfSignedPin = isLocalOrPrivateWebHost(hostBaseUrl),
+            )
+        }
     }
 
-    private fun createPinnedClient(certificateSha256: String): HttpClient =
-        createClient(certificateSha256)
+    private fun createPinnedClient(certificateSha256: String, allowSelfSignedPin: Boolean): HttpClient =
+        createClient(certificateSha256, allowSelfSignedPin)
 
-    private fun createClient(certificateSha256: String?): HttpClient = HttpClient(CIO) {
+    private fun createClient(certificateSha256: String?, allowSelfSignedPin: Boolean = false): HttpClient = HttpClient(CIO) {
         install(HttpTimeout) {
             requestTimeoutMillis = 60_000
             connectTimeoutMillis = 20_000
@@ -94,7 +101,10 @@ class WebHostHttpClientFactory @Inject constructor(
         if (certificateSha256 != null) {
             engine {
                 https {
-                    trustManager = PinnedCertificateTrustManager(certificateSha256)
+                    trustManager = PinnedCertificateTrustManager(
+                        expectedSha256 = certificateSha256,
+                        allowSelfSignedPin = allowSelfSignedPin,
+                    )
                 }
             }
         }
@@ -111,8 +121,9 @@ class WebHostHttpClientFactory @Inject constructor(
     }.let { client -> if (certificateSha256 == null) tailcat?.route(client) ?: client else client }
 }
 
-private class PinnedCertificateTrustManager(
-    expectedSha256: String
+internal class PinnedCertificateTrustManager(
+    expectedSha256: String,
+    private val allowSelfSignedPin: Boolean = false,
 ) : X509TrustManager {
     private val expected = expectedSha256.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     private val platformTrustManager: X509TrustManager = TrustManagerFactory
@@ -123,16 +134,23 @@ private class PinnedCertificateTrustManager(
         .single()
 
     override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-        val certificates = chain ?: throw CertificateException("Client certificate chain is empty")
+        val certificates = chain?.takeIf { it.isNotEmpty() }
+            ?: throw CertificateException("Client certificate chain is empty")
         platformTrustManager.checkClientTrusted(certificates, authType.orEmpty())
     }
 
     override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-        val certificates = chain ?: throw CertificateException("Server certificate chain is empty")
-        platformTrustManager.checkServerTrusted(certificates, authType.orEmpty())
-        val actual = MessageDigest.getInstance("SHA-256").digest(certificates.first().encoded)
+        val certificates = chain?.takeIf { it.isNotEmpty() }
+            ?: throw CertificateException("Server certificate chain is empty")
+        val leaf = certificates.first()
+        val actual = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
         if (!MessageDigest.isEqual(expected, actual)) {
             throw CertificateException("Web Host certificate fingerprint does not match the paired certificate")
+        }
+        if (allowSelfSignedPin) {
+            leaf.checkValidity()
+        } else {
+            platformTrustManager.checkServerTrusted(certificates, authType.orEmpty())
         }
     }
 

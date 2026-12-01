@@ -12,6 +12,13 @@ const repoRoot = path.resolve(__dirname, "../../..");
 const webRoot = path.join(repoRoot, "apps/web");
 const ALL_LOCALES = ["en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "es", "fr", "ru"] as const;
 
+const palette = JSON.parse(fs.readFileSync(path.join(repoRoot, 'shared/design-tokens/tokens.json'), 'utf8'));
+
+function cssRgb(hex: string): string {
+    const channels = hex.slice(1).match(/../g)!.map(value => parseInt(value, 16));
+    return `rgb(${channels.join(', ')})`;
+}
+
 function parseRgb(raw: string): [number, number, number] {
     const match = raw.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
     if (!match) throw new Error(`Expected RGB color, got ${raw}`);
@@ -89,7 +96,7 @@ async function stopHost(child: ChildProcessByStdio<null, Readable, Readable>): P
     ]);
 }
 
-test("startupPageHtml enforces Warm Paper/Ink tokens, WCAG contrast, layout bounds, XSS safety, and 9 locales", async ({ browser }) => {
+test("startupPageHtml enforces shared palette tokens, WCAG contrast, layout bounds, XSS safety, and 9 locales", async ({ browser }) => {
     const hostileDetail = '<script>window.untrustedMarkup=true</script> ' + "Long diagnostic path 中文 ".repeat(24);
     const cases: Array<{
         locale: string;
@@ -130,8 +137,8 @@ test("startupPageHtml enforces Warm Paper/Ink tokens, WCAG contrast, layout boun
             expect(await page.locator("h1").textContent()).toBe(item.mode === "failed" ? strings.failedTitle : strings.startingTitle);
 
             if (item.forcedColors !== "active") {
-                const expectedBodyBg = item.scheme === "dark" ? "rgb(11, 11, 12)" : "rgb(250, 250, 250)";
-                const expectedCardBg = item.scheme === "dark" ? "rgb(19, 19, 21)" : "rgb(255, 255, 255)";
+                const expectedBodyBg = cssRgb(palette.color[item.scheme].canvas);
+                const expectedCardBg = cssRgb(palette.color[item.scheme].surface);
                 const styles = await page.evaluate(() => ({
                     bodyBg: getComputedStyle(document.body).backgroundColor,
                     cardBg: getComputedStyle(document.querySelector(".card")!).backgroundColor,
@@ -173,7 +180,11 @@ test("the startup mark stays anchored from the first paint through host failure"
     const strings = stringsFor("zh-Hans");
     for (const viewport of [{ width: 720, height: 520 }, { width: 320, height: 568 }]) {
         await page.setViewportSize(viewport);
+        const scheme = viewport.width > 400 ? 'dark' : 'light';
+        await page.emulateMedia({colorScheme: scheme});
         await page.setContent(firstPage);
+        expect(await page.locator('html').evaluate(el => getComputedStyle(el).backgroundColor))
+            .toBe(cssRgb(palette.color[scheme].canvas));
         const bounds = () => page.locator(".mark").evaluate(el => el.getBoundingClientRect().toJSON());
         const initial = await bounds();
         for (const mode of ["starting", "failed"] as const) {
@@ -387,7 +398,7 @@ test("Windows desktop shell integration against isolated real nola web renders S
         await page.goto(origin + '/chat');
         await expect(page.locator('html')).toHaveAttribute('data-nola-desktop', 'windows');
         await expect(page.locator('.chat-main')).toBeVisible();
-        expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(11, 11, 12)');
+        expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(cssRgb(palette.color.dark.canvas));
         const composer = page.locator('#chat-composer');
         const settings = page.locator('.settings-overview');
         const settingsSidebar = page.locator('.settings-sidebar');
@@ -410,6 +421,61 @@ test("Windows desktop shell integration against isolated real nola web renders S
                 await expect(page.getByRole('link', {name:'Add a chat model'})).toBeVisible();
                 await expect(composer).toHaveValue('Windows desktop shell roundtrip');
             });
+        await page.route('**/api/chat/conversations', async route => {
+            if (route.request().method() === 'POST') {
+                await route.fulfill({status: 503, json: {error: 'Test host unavailable'}});
+            } else {
+                await route.continue();
+            }
+        });
+        await action('clear-retry-preserves-draft', async () => {
+            await page.locator('.composer-wrap input[type=file]').setInputFiles({
+                name: 'pending.txt', mimeType: 'text/plain', buffer: Buffer.from('retained across failure'),
+            });
+            await expect(page.locator('.composer-staged-chips')).toContainText('pending.txt');
+            await composer.fill('/clear');
+            await page.getByRole('button', {name: 'Send', exact: true}).click();
+        }, async () => {
+            await expect(page.locator('.composer-wrap [role="alert"]')).toBeVisible();
+            await expect(composer).toHaveValue('/clear');
+            await expect(page.locator('.composer-staged-chips')).toContainText('pending.txt');
+            expect(new URL(page.url()).searchParams.get('conversation')).toBe(owner);
+        });
+        await page.unroute('**/api/chat/conversations');
+        let releaseCreate!: () => void;
+        let startedCreate!: () => void;
+        let finishedCreate!: () => void;
+        const createFinished = new Promise<void>(resolve => { finishedCreate = resolve; });
+        const heldCreate = new Promise<void>(resolve => { releaseCreate = resolve; });
+        const createStarted = new Promise<void>(resolve => { startedCreate = resolve; });
+        let holdNext = true;
+        await page.route('**/api/chat/conversations', async route => {
+            if (!holdNext || route.request().method() !== 'POST') return route.continue();
+            holdNext = false;
+            startedCreate();
+            await heldCreate;
+            await route.fulfill({status: 503, json: {error: 'Previous conversation request failed'}});
+            finishedCreate();
+        });
+        try {
+            await page.getByRole('button', {name: 'Send', exact: true}).click();
+            await createStarted;
+            await action('switch-while-clear-pending', async () => {
+                await page.getByRole('button', {name: 'New conversation', exact: true}).click();
+                await expect(page).not.toHaveURL(new RegExp(owner!));
+                await composer.fill('Draft in the new conversation');
+            }, async () => {
+                await expect(page.getByRole('button', {name: 'Send', exact: true})).toBeEnabled();
+                await expect(page.locator('.composer-staged-chips')).toHaveCount(0);
+            });
+        } finally {
+            releaseCreate();
+            await createFinished;
+        }
+        await page.unroute('**/api/chat/conversations');
+        await expect(composer).toHaveValue('Draft in the new conversation');
+        await expect(page.locator('.composer-wrap [role="alert"]')).toHaveCount(0);
+
         await action('03-open-settings', () => page.getByRole('button', {name:'Settings', exact:true}).click(),
             () => expect(settingsSidebar).toBeVisible());
         const categories = [

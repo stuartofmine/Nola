@@ -530,5 +530,13 @@ nonisolated final class IOSAgentRoomService: Sendable {
         ])])
     }
 
+    func deleteRoom(id: String) throws {
+        let _: AgentCoreJSONValue = try command(["type": .string("delete_room"), "room_id": .string(id)])
+    }
+
+    func deleteAgent(id: String) throws {
+        let _: AgentCoreJSONValue = try command(["type": .string("delete_agent"), "agent_id": .string(id)])
+    }
+
     private var timestamp: AgentCoreJSONValue { .signedInteger(Int64(Date().timeIntervalSince1970 * 1000)) }
 }

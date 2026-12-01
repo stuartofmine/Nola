@@ -55,6 +55,9 @@ import Foundation
         } ?? false
         var metadata = ["nola.canonicalMessageID": projected.messageID]
         metadata[ChatConversationSurfaceMeta.stateKey] = projected.state.rawValue
+        if projected.state == .failed, let error = projected.error {
+            metadata["nola.failureMessage"] = error
+        }
         if let surface {
             metadata[ChatConversationSurfaceMeta.liveKey] = String(surface.liveMessageID == projected.messageID)
             metadata[ChatConversationSurfaceMeta.placeholderKey] = String(

@@ -27,6 +27,7 @@
     --user-bubble-bg: #eef0f5; --user-bubble-border: #e0e3ec;
     --topbar-height: 48px;
     --primary: #18181b; --on-primary: #ffffff;
+    --action: var(--primary); --on-action: var(--on-primary);
     --accent: #18181b; --on-accent: #ffffff; --accent-subtle: #ebebf0; --outline: #71717a;
     --switch-on: #166e43; --switch-off: #e4e4e9; --switch-off-border: #d4d4d8;
     --hover: var(--accent-subtle);
@@ -60,7 +61,7 @@
         color-scheme: dark;
         --content: #f5f5f7; --canvas: #0b0b0d; --surface: #141418; --surface-subtle: #19191f; --surface-elevated: #222229; --rail: #141418; --panel: #19191f; --border: #27272e; --muted: #a1a1aa; --ink-muted: #8e8e98;
         --user-bubble-bg: #1c1d24; --user-bubble-border: #2d2e38;
-        --primary: #f5f5f7; --on-primary: #0b0b0d; --accent: #f5f5f7; --on-accent: #0b0b0d; --accent-subtle: #202027; --outline: #7c7c87;
+        --primary: #f5f5f7; --on-primary: #0b0b0d; --action: var(--primary); --on-action: var(--on-primary); --accent: #f5f5f7; --on-accent: #0b0b0d; --accent-subtle: #202027; --outline: #7c7c87;
         --switch-on: #2e8b57; --switch-off: #2c2c32; --switch-off-border: #3f3f48;
         --hover: var(--accent-subtle);
         --control-bg: rgba(255, 255, 255, .05); --control-border: rgba(255, 255, 255, .10); --control-hover-bg: rgba(255, 255, 255, .10); --control-hover-border: rgba(255, 255, 255, .18); --control-active-bg: rgba(255, 255, 255, .14);
@@ -280,7 +281,7 @@ dialog form { display: grid; gap: 20px; }
     color-scheme: dark;
     --content: #f5f5f7; --canvas: #0b0b0d; --surface: #141418; --surface-subtle: #19191f; --surface-elevated: #222229; --rail: #141418; --panel: #19191f; --border: #27272e; --muted: #a1a1aa; --ink-muted: #8e8e98;
     --user-bubble-bg: #1c1d24; --user-bubble-border: #2d2e38;
-    --primary: #f5f5f7; --on-primary: #0b0b0d; --accent: #f5f5f7; --on-accent: #0b0b0d; --accent-subtle: #202027; --outline: #7c7c87;
+    --primary: #f5f5f7; --on-primary: #0b0b0d; --action: var(--primary); --on-action: var(--on-primary); --accent: #f5f5f7; --on-accent: #0b0b0d; --accent-subtle: #202027; --outline: #7c7c87;
     --switch-on: #2e8b57; --switch-off: #2c2c32; --switch-off-border: #3f3f48;
     --hover: var(--accent-subtle);
     --control-bg: rgba(255, 255, 255, .05); --control-border: rgba(255, 255, 255, .10); --control-hover-bg: rgba(255, 255, 255, .10); --control-hover-border: rgba(255, 255, 255, .18); --control-active-bg: rgba(255, 255, 255, .14);

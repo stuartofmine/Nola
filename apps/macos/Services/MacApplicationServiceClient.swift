@@ -60,6 +60,7 @@ nonisolated final class MacOwnedChildProcessRegistry: @unchecked Sendable {
 
     private let lock = NSLock()
     private var processes: [Int32: Process] = [:]
+    private var shuttingDown = false
 
     init() {}
 
@@ -67,13 +68,16 @@ nonisolated final class MacOwnedChildProcessRegistry: @unchecked Sendable {
         let processID = process.processIdentifier
         guard processID > 0 else { return }
         lock.lock()
-        processes[processID] = process
+        let stopImmediately = shuttingDown
+        if !stopImmediately { processes[processID] = process }
         lock.unlock()
+        if stopImmediately { Self.stopProcess(process, gracePeriod: 0); process.waitUntilExit() }
+
     }
 
     func unregister(_ process: Process) {
         lock.lock()
-        processes.removeValue(forKey: process.processIdentifier)
+        if processes[process.processIdentifier] === process { processes.removeValue(forKey: process.processIdentifier) }
         lock.unlock()
     }
 
@@ -96,10 +100,13 @@ nonisolated final class MacOwnedChildProcessRegistry: @unchecked Sendable {
 
     func stopAll(gracePeriod: TimeInterval = 1) {
         lock.lock()
+        shuttingDown = true
         let owned = Array(processes.values)
         lock.unlock()
         for process in owned {
-            stop(process, gracePeriod: gracePeriod)
+            Self.stopProcess(process, gracePeriod: gracePeriod)
+            process.waitUntilExit()
+            unregister(process)
         }
     }
 
@@ -282,6 +289,7 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         let isProjectionQuery: Bool
         switch commandType {
         case "projection_cursor_wait", "projection_event_suffix", "projection_snapshot",
+             "conversation_runtime_snapshot", "conversation_control_get",
              "sessions_list", "events_after", "module_list", "memory_search", "get_product_setting",
              "command_receipt", "health", "resolve_model_reasoning", "resolve_remote_model_profile", "query_automation_occurrences", "resolve_chat_model", "canonical_run_terminal", "inspect_run_recovery", "read_permission_configuration", "inspect_unknown_effect_recovery",
              "load_conversation_projection_window_v1", "load_conversation_projection_window_update_v1",
@@ -585,6 +593,35 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
               response["status"] as? String == "committed" else {
             throw MacApplicationServiceError.invalidResponse
         }
+    }
+
+    func conversationRuntimeSnapshot(
+        conversationID: String,
+        queryCancellation: MacApplicationQueryCancellation? = nil
+    ) throws -> AppleConversationRuntimeSnapshot {
+        let payload: [String: Any] = [
+            "type": "conversation_runtime_snapshot",
+            "conversation_id": conversationID,
+        ]
+        let commandData = try JSONSerialization.data(withJSONObject: payload)
+        let data = try execute(commandData: commandData, queryCancellation: queryCancellation)
+        return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: data)
+    }
+
+    func patchConversationControlState(
+        conversationID: String,
+        patch: AppleConversationControlPatch
+    ) throws -> AppleConversationRuntimeSnapshot {
+        struct PatchCommand: Encodable {
+            let type = "conversation_control_patch"
+            let conversation_id: String
+            let patch: AppleConversationControlPatch
+        }
+        let commandData = try JSONEncoder().encode(
+            PatchCommand(conversation_id: conversationID, patch: patch)
+        )
+        let data = try execute(commandData: commandData)
+        return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: data)
     }
 
     func send(

@@ -48,3 +48,19 @@ export function visiblePanelWidths(viewport: number, saved: PanelWidths, chat: b
     const inspectorMax = Math.max(320, Math.min(viewport <= 1000 ? 380 : 480, viewport - sidebar - 420 - 56));
     return {sidebar, inspector: Math.min(panelWidth('inspector', saved.inspector), inspectorMax), sidebarMax, inspectorMax};
 }
+
+/** Widths at or below this render the Inspector as an overlay drawer instead of squeezing the chat column. */
+export const inspectorOverlayMaxWidth = 1080;
+export function inspectorUsesOverlay(viewport: number): boolean {
+    return viewport <= inspectorOverlayMaxWidth;
+}
+/** Next focus target for a Tab key press inside a modal container; null lets the browser proceed. */
+export function trapFocusTarget<T>(focusables: T[], active: T | null, shift: boolean): T | null {
+    if (focusables.length === 0) return null;
+    const first = focusables[0], last = focusables[focusables.length - 1];
+    const index = active === null ? -1 : focusables.indexOf(active);
+    if (index < 0) return shift ? last : first;
+    if (shift && active === first) return last;
+    if (!shift && active === last) return first;
+    return null;
+}

@@ -61,7 +61,8 @@ sealed class SseEvent {
         val taskId: String? = null,
         val expiresAt: Long? = null,
         val protocolVersion: Int? = null,
-        val safeReviewText: String? = null
+        val safeReviewText: String? = null,
+        val supportsIntervention: Boolean = true,
     ) : SseEvent()
     data class DeviceToolRequest(
         val id: String,
@@ -89,6 +90,8 @@ sealed class SseEvent {
         val tool: String,
         val reason: String,
         val arguments: kotlinx.serialization.json.JsonElement? = null,
+        val safeReviewText: String? = null,
+        val supportsIntervention: Boolean = true,
     ) : SseEvent()
     data class V2UserQuestion(
         val requestId: String,
@@ -284,6 +287,8 @@ private fun decodeV2AgentEvent(envelope: kotlinx.serialization.json.JsonObject):
             tool = envelope["tool"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             reason = envelope["reason"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             arguments = envelope["arguments"],
+            safeReviewText = envelope["safe_review_text"]?.jsonPrimitive?.contentOrNull,
+            supportsIntervention = envelope["supports_intervention"]?.jsonPrimitive?.contentOrNull != "false",
         )
         "user_question" -> SseEvent.V2UserQuestion(
             requestId = envelope["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),

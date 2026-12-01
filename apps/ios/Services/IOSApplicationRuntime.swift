@@ -2062,14 +2062,14 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         }
     }
 
-    func loadConversationTitlePage(id: String, offset: Int) throws -> IOSConversationProjectionV1 {
+    func loadConversationTitlePage(id: String, offset: Int, limit: Int = 32) throws -> IOSConversationProjectionV1 {
         struct Page: Encodable {
             let type = "load_conversation_projection_page_v1"
             let conversation_id: String
             let offset: Int
-            let limit = 1
+            let limit: Int
         }
-        return try execute(Page(conversation_id: id, offset: offset))
+        return try execute(Page(conversation_id: id, offset: offset, limit: limit))
     }
 
     func conversationTitleSource(id: String) throws -> String? {
@@ -2338,6 +2338,26 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         try execute(AgentCoreJSONValue.object([
             "type": .string("auxiliary_invocation"), "command": .object(command)
         ]))
+    }
+
+    func conversationRuntimeSnapshot(conversationID: String) throws -> AppleConversationRuntimeSnapshot {
+        struct SnapshotCommand: Encodable {
+            let type = "conversation_runtime_snapshot"
+            let conversation_id: String
+        }
+        return try execute(SnapshotCommand(conversation_id: conversationID))
+    }
+
+    func patchConversationControlState(
+        conversationID: String,
+        patch: AppleConversationControlPatch
+    ) throws -> AppleConversationRuntimeSnapshot {
+        struct PatchCommand: Encodable {
+            let type = "conversation_control_patch"
+            let conversation_id: String
+            let patch: AppleConversationControlPatch
+        }
+        return try execute(PatchCommand(conversation_id: conversationID, patch: patch))
     }
 
     private func execute<Command: Encodable, Result: Decodable>(_ command: Command) throws -> Result {
@@ -3124,6 +3144,8 @@ nonisolated struct IOSCanonicalDataSourceContextSelection: Decodable, Equatable 
     let sourceID: String
     let sourceRevision: Int64
     let enabled: Bool
+    let canSelect: Bool
+    let policyReason: String?
     let usable: Bool
     let shouldRefresh: Bool
     let reason: IOSCanonicalDataSourceSelectionReason
@@ -3132,6 +3154,7 @@ nonisolated struct IOSCanonicalDataSourceContextSelection: Decodable, Equatable 
     let schemaVersion: UInt32?
     enum CodingKeys: String, CodingKey {
         case enabled, usable, reason
+        case canSelect = "can_select", policyReason = "policy_reason"
         case sourceID = "source_id"
         case sourceRevision = "source_revision"
         case shouldRefresh = "should_refresh"
@@ -3142,8 +3165,8 @@ nonisolated struct IOSCanonicalDataSourceContextSelection: Decodable, Equatable 
 }
 
 extension IOSApplicationRuntime {
-    nonisolated func resolveDataSources(conversationID: String, nowMs: Int64) throws -> [IOSCanonicalDataSourceContextSelection] {
-        try execute(DataSourceCommandEnvelope(command: ResolveSources(conversationID: conversationID, nowMs: nowMs)))
+    nonisolated func resolveDataSources(conversationID: String, nowMs: Int64, disclosesToCloud: Bool = true) throws -> [IOSCanonicalDataSourceContextSelection] {
+        try execute(DataSourceCommandEnvelope(command: ResolveSources(conversationID: conversationID, nowMs: nowMs, disclosesToCloud: disclosesToCloud)))
     }
 
     @discardableResult
@@ -3159,10 +3182,11 @@ extension IOSApplicationRuntime {
         let type = "resolve_for_conversation"
         let conversationID: String
         let nowMs: Int64
+        let disclosesToCloud: Bool
         enum CodingKeys: String, CodingKey {
             case type
             case conversationID = "conversation_id"
-            case nowMs = "now_ms"
+            case nowMs = "now_ms", disclosesToCloud = "discloses_to_cloud"
         }
     }
     nonisolated private struct SetSourceOverride: Encodable {

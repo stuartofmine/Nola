@@ -101,7 +101,7 @@ enum class NolaTab(val route: String, val labelRes: Int) {
 }
 
 private const val SETTINGS_EXPERTS_ROUTE = "settings/experts"
-private const val MODELS_ROUTE = "models"
+private const val MODELS_HOST_ROUTE = "models/host"
 private const val WORKSPACE_ROUTE = "workspace"
 
 internal enum class NolaNavigationLayout {
@@ -132,8 +132,11 @@ fun NolaScaffold(
             onWelcomeDestinationOpened()
         }
     }
+    val modelDestination = currentRoute == NolaTab.Models.route || currentRoute == MODELS_HOST_ROUTE
+    val modelsFromChat = modelDestination && chatDetailVisible && navController.previousBackStackEntry?.destination?.route == NolaTab.Chat.route
     val selectedTab = when {
-        currentRoute?.startsWith(MODELS_ROUTE) == true || currentRoute == NolaTab.Intelligence.route || currentRoute == SETTINGS_EXPERTS_ROUTE -> NolaTab.Settings
+        modelsFromChat -> NolaTab.Chat
+        modelDestination || currentRoute == NolaTab.Intelligence.route || currentRoute == SETTINGS_EXPERTS_ROUTE -> NolaTab.Settings
         currentRoute == WORKSPACE_ROUTE -> NolaTab.entries.firstOrNull {
             it.route == navController.previousBackStackEntry?.destination?.route
         } ?: NolaTab.Information
@@ -159,7 +162,7 @@ fun NolaScaffold(
         val usesSideNavigation = navigationLayout != NolaNavigationLayout.Bottom
         val usesExpandedSideNavigation = navigationLayout == NolaNavigationLayout.ExpandedSide
 
-        val showBottomBar = !usesSideNavigation && !(currentRoute == NolaTab.Chat.route && chatDetailVisible)
+        val showBottomBar = !usesSideNavigation && !(currentRoute == NolaTab.Chat.route && chatDetailVisible || modelsFromChat)
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -489,6 +492,7 @@ private fun NolaNavigationHost(
                     },
                     onDetailVisibilityChanged = onChatDetailChanged,
                     onOpenPlans = { workspacePage = 2; navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true } },
+                    onOpenHost = { navController.navigate(MODELS_HOST_ROUTE) { launchSingleTop = true } },
                     onOpenModels = {
                         navController.navigate(NolaTab.Models.route) {
                             launchSingleTop = true
@@ -533,6 +537,9 @@ private fun NolaNavigationHost(
                     section = IntelligenceSection.EXTENSIONS,
                     onBack = if (fromSettings) ({ navController.popBackStack() }) else null,
                 )
+            }
+            composable(MODELS_HOST_ROUTE) {
+                ModelsScreen(openHost = true, onBack = { navController.popBackStack() })
             }
             composable(NolaTab.Models.route) {
                 val hasPrevious = navController.previousBackStackEntry != null

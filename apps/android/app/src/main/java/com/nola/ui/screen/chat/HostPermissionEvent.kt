@@ -31,6 +31,7 @@ internal fun acceptHostPermissionEvent(
         match = event.match, reason = event.reason, permissionInstructions = event.permissionInstructions,
         message = event.message, nonce = event.nonce, hostId = event.hostId,
         safeReviewText = event.safeReviewText,
+        supportsIntervention = event.supportsIntervention,
         clientId = event.clientId, sessionId = event.sessionId,
         taskId = event.taskId,
         expiresAt = event.expiresAt, protocolVersion = event.protocolVersion,

@@ -97,6 +97,28 @@ data class FrozenRemoteSubmission(val identity: RemoteSubmissionIdentity, val re
     fun reconciliationRequest(cancel: Boolean = false) = remoteSubmissionReconciliationRequest(identity, requestDigest, cancel)
 }
 
+/** Bind the exact payload that will be encrypted and sent. The Host issues its digest. */
+internal suspend fun preparePairedSubmission(request: JsonObject, transport: suspend (JsonObject) -> JsonObject): FrozenRemoteSubmission {
+    val payload = prepareBoundAgentStreamPayload(request)
+    val identity = RemoteSubmissionIdentity(
+        payload.submissionText("expected_host_id"), payload.submissionText("client_id"),
+        payload.submissionText("conversationId"), payload.submissionText("submission_id"),
+        payload.submissionText("user_message_id"), payload.submissionText("assistant_message_id"),
+    )
+    identity.validate()
+    val response = transport(buildJsonObject {
+        put("operation", "prepare")
+        put("expected_host_id", identity.sourceHostId)
+        put("identity", identity.wire())
+        put("request", payload)
+    })
+    require(response.submissionText("source_host_id") == identity.sourceHostId)
+    val receipt = response.getValue("result").jsonObject
+    val digest = receipt.submissionText("request_digest")
+    require(decodeRemoteSubmissionReceipt(receipt, identity, digest).phase == RemoteSubmissionPhase.Prepared)
+    return FrozenRemoteSubmission(identity, digest, payload)
+}
+
 /** Receipt reconciliation carries identity only, never rereads the frozen
  * model input. The full request is loaded only for an explicit original send. */
 fun remoteSubmissionReconciliationRequest(identity: RemoteSubmissionIdentity, requestDigest: String,

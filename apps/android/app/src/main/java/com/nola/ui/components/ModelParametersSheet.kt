@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,18 +73,18 @@ fun ModelParametersContent(
     val baseline = remember(draftVersion) { parameters }
     val displayLocale = LocalConfiguration.current.locales[0]
     val defaults = remember { com.nola.domain.model.ModelParameters() }
-    var temperature by remember(draftVersion) { mutableFloatStateOf(parameters.temperature.coerceIn(0f, 2f)) }
-    var topP by remember(draftVersion) { mutableFloatStateOf(parameters.topP.coerceIn(0f, 1f)) }
-    var topK by remember(draftVersion) { mutableIntStateOf((parameters.topK ?: 40).coerceIn(1, 200)) }
-    var maxTokensText by remember(draftVersion) { mutableStateOf(parameters.maxCompletionTokens.toString()) }
-    var maxContextText by remember(draftVersion) { mutableStateOf(parameters.maxContextTokens.toString()) }
+    var temperature by rememberSaveable(draftVersion) { mutableFloatStateOf(parameters.temperature.coerceIn(0f, 2f)) }
+    var topP by rememberSaveable(draftVersion) { mutableFloatStateOf(parameters.topP.coerceIn(0f, 1f)) }
+    var topK by rememberSaveable(draftVersion) { mutableIntStateOf((parameters.topK ?: 40).coerceIn(1, 200)) }
+    var maxTokensText by rememberSaveable(draftVersion) { mutableStateOf(parameters.maxCompletionTokens.toString()) }
+    var maxContextText by rememberSaveable(draftVersion) { mutableStateOf(parameters.maxContextTokens.toString()) }
     val initialReasoningSelection = baseline.reasoningPreference ?: baseline.reasoningTier ?: "automatic"
-    var reasoningPreference by remember(draftVersion) { mutableStateOf(parameters.reasoningPreference ?: parameters.reasoningTier ?: "automatic") }
-    var enableThinking by remember(draftVersion) { mutableStateOf(parameters.enableThinking) }
-    var streamOutput by remember(draftVersion) { mutableStateOf(parameters.streamOutput) }
-    var customPrompt by remember(draftVersion) { mutableStateOf(parameters.customSystemPrompt) }
-    var showDiscardDialog by remember { mutableStateOf(false) }
-    var reloadAfterDiscard by remember { mutableStateOf(false) }
+    var reasoningPreference by rememberSaveable(draftVersion) { mutableStateOf(parameters.reasoningPreference ?: parameters.reasoningTier ?: "automatic") }
+    var enableThinking by rememberSaveable(draftVersion) { mutableStateOf(parameters.enableThinking) }
+    var streamOutput by rememberSaveable(draftVersion) { mutableStateOf(parameters.streamOutput) }
+    var customPrompt by rememberSaveable(draftVersion) { mutableStateOf(parameters.customSystemPrompt) }
+    var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
+    var reloadAfterDiscard by rememberSaveable { mutableStateOf(false) }
     val initialMaxTokens = baseline.maxCompletionTokens.toString()
     val initialMaxContext = baseline.maxContextTokens.toString()
     val dirty = abs(temperature - baseline.temperature) > 0.004f
@@ -355,7 +356,7 @@ fun ModelParametersSheet(
     reasoningEfforts: List<String> = emptyList(),
 ) {
     var dirty by remember(draftVersion) { mutableStateOf(false) }
-    var showDiscardDialog by remember { mutableStateOf(false) }
+    var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
     val requestDismiss = { if (!saving) { if (dirty) showDiscardDialog = true else onDismiss() } }
     val currentSaving by rememberUpdatedState(saving)
     val currentDirty by rememberUpdatedState(dirty)

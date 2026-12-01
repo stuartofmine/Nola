@@ -227,7 +227,9 @@ public final class TextAgentModelClient: AgentModelCancellationClient, AgentInde
                    canStreamNativeTools,
                    hasStreamingChannel {
                     let encoder = JSONEncoder()
-                    let messages = try JSONSerialization.jsonObject(with: encoder.encode(request.messages))
+                    // AgentModelInterop already folded Core system messages into system_prompt.
+                    let conversation = request.messages.filter { $0.role != "system" }
+                    let messages = try JSONSerialization.jsonObject(with: encoder.encode(conversation))
                     let nativeTools = invocation.nativeToolCalls ? request.tools : []
                     let tools = try JSONSerialization.jsonObject(with: encoder.encode(nativeTools))
                     var envelope: [String: Any] = [

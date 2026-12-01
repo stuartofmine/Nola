@@ -13,16 +13,18 @@ pub mod openai_responses;
 pub mod privacy;
 pub mod siwc;
 pub mod sse;
+mod transport;
 
 #[cfg(test)]
 mod tests;
 
 pub use adapter::{
-    adapter_for, audio_format_for_mime, finalize_response, format_tail_reminders,
-    is_supported_audio_mime, normalized_wire_reasoning_effort, BuiltHttpRequest, LlmError,
-    ProtocolMediaLimits, ProviderWireAdapter,
+    adapter_for, audio_format_for_mime, extract_provider_error_message, finalize_response,
+    format_tail_reminders, format_user_friendly_llm_error, is_supported_audio_mime,
+    normalized_wire_reasoning_effort, BuiltHttpRequest, LlmError, ProtocolMediaLimits,
+    ProviderWireAdapter,
 };
-pub use client::{is_loopback_url, CallParams, LlmClient};
+pub use client::{is_loopback_url, CallParams, LlmClient, RetryNotice};
 pub use privacy::{is_local_or_lan_endpoint, should_redact_pii, PrivacyRedactor, RedactionOptions};
 pub use sse::{
     should_stop_repetitive_output, ReasoningProgressGuard, SseEvent, SseReader, MAX_SSE_LINE_BYTES,

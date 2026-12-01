@@ -333,10 +333,10 @@ private fun FocusAndDelegationOverview(
     val runningTaskCount = tasks.count { !it.state.isTerminal }
 
     val focusEyebrow = when {
-        activeSubagent != null -> "当前专注 · SUBAGENT"
-        activeTodo != null -> "当前专注 · 计划步骤"
-        progress?.objective != null -> "当前专注 · 会话目标"
-        else -> "当前专注 · 主会话"
+        activeSubagent != null -> stringResource(R.string.inspector_focus_subagent)
+        activeTodo != null -> stringResource(R.string.inspector_focus_plan_step)
+        progress?.objective != null -> stringResource(R.string.inspector_focus_goal)
+        else -> stringResource(R.string.inspector_focus_main_session)
     }
     val focusTitle = when {
         activeSubagent != null -> activeSubagent.currentStep?.takeIf { it.isNotBlank() } ?: stringResource(R.string.canonical_running)
@@ -400,10 +400,14 @@ private fun FocusAndDelegationOverview(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                NolaSectionTitle(title = "主会话与委派关系", modifier = Modifier.weight(1f))
+                NolaSectionTitle(title = stringResource(R.string.inspector_delegation_title), modifier = Modifier.weight(1f))
                 if (tasks.isNotEmpty()) {
                     NolaBadge(
-                        text = if (runningTaskCount > 0) "$runningTaskCount 运行中 · 共 ${tasks.size}" else "共 ${tasks.size}",
+                        text = if (runningTaskCount > 0) {
+                            stringResource(R.string.inspector_delegation_running_total, runningTaskCount, tasks.size)
+                        } else {
+                            stringResource(R.string.inspector_delegation_total, tasks.size)
+                        },
                         tint = if (runningTaskCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -429,7 +433,7 @@ private fun FocusAndDelegationOverview(
                     Text("n", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimary)
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("主会话 · Nola", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.inspector_main_session_nola), style = MaterialTheme.typography.labelLarge)
                     Text(
                         mainSessionTitle,
                         style = MaterialTheme.typography.bodySmall,
@@ -438,7 +442,11 @@ private fun FocusAndDelegationOverview(
                     )
                 }
                 NolaBadge(
-                    text = if (runningTaskCount > 0) "协调中" else if (isMainRunning) "运行中" else "就绪",
+                    text = when {
+                        runningTaskCount > 0 -> stringResource(R.string.inspector_status_coordinating)
+                        isMainRunning -> stringResource(R.string.canonical_running)
+                        else -> stringResource(R.string.inspector_status_ready)
+                    },
                     tint = if (runningTaskCount > 0 || isMainRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -480,7 +488,7 @@ private fun FocusAndDelegationOverview(
                                         maxLines = 2,
                                     )
                                     Text(
-                                        "委派自 主会话",
+                                        stringResource(R.string.inspector_delegated_from_main),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

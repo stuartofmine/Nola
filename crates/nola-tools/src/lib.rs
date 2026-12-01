@@ -30,8 +30,9 @@ pub mod web_search;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use nola_types::{
@@ -60,6 +61,8 @@ pub type CodeModeDispatcher = Arc<dyn Fn(&str, Value) -> Result<Value, String> +
 pub struct ToolContext {
     pub workspace_root: PathBuf,
     pub session_id: String,
+    /// Whether results may leave this machine for the active model route.
+    route_disclosure: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     pub file_state: Arc<FileAccessState>,
     pub file_locks: Arc<FileLockRegistry>,
     pub shell: Arc<ShellExecutionPipeline>,
@@ -74,6 +77,7 @@ pub struct ToolContext {
     pub sandbox_mode: SandboxMode,
     pub code_mode_dispatcher: Option<CodeModeDispatcher>,
     pub available_tool_names: Vec<String>,
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl ToolContext {
@@ -83,6 +87,7 @@ impl ToolContext {
         Self {
             workspace_root: root,
             session_id: "default".to_string(),
+            route_disclosure: None,
             file_state: Arc::new(FileAccessState::default()),
             file_locks: Arc::new(FileLockRegistry::default()),
             shell: Arc::new(ShellExecutionPipeline::default()),
@@ -97,11 +102,26 @@ impl ToolContext {
             sandbox_mode: SandboxMode::Auto,
             code_mode_dispatcher: None,
             available_tool_names: Vec::new(),
+            cancel: None,
         }
+    }
+
+    pub fn with_route_disclosure(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.route_disclosure = Some(Arc::new(check));
+        self
+    }
+
+    pub fn model_discloses_externally(&self) -> bool {
+        self.route_disclosure.as_ref().is_none_or(|check| check())
     }
 
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
         self.session_id = session_id.into();
+        self
+    }
+
+    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = Some(cancel);
         self
     }
 
@@ -207,6 +227,27 @@ impl ToolRegistry {
     }
 
     pub fn execute(&self, name: &str, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+        self.execute_scoped(name, ctx, args, &BTreeSet::new())
+    }
+
+    pub fn execute_scoped(
+        &self,
+        name: &str,
+        ctx: &ToolContext,
+        args: Value,
+        groups: &BTreeSet<String>,
+    ) -> ToolExecutionResult {
+        if !groups.is_empty()
+            && self.handlers.get(name).is_some_and(|handler| {
+                nola_types::conversation_access::spec_blocked(groups, &handler.spec())
+            })
+        {
+            return ToolExecutionResult::err_structured(
+                "conversation_access_denied",
+                "This tool is disabled for this conversation.",
+                None,
+            );
+        }
         if name == "tool_search" {
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
             let limit = args
@@ -222,6 +263,7 @@ impl ToolRegistry {
             let specs: Vec<ToolSpec> = self
                 .search_specs(query)
                 .into_iter()
+                .filter(|s| !nola_types::conversation_access::spec_blocked(groups,s))
                 .filter(|s| {
                     s.tier != ToolTier::InteractiveOnly || ctx.interactive_user_input
                 })
@@ -265,6 +307,17 @@ impl ToolRegistry {
                     activate_names.len()
                 ),
             );
+        }
+        if name == "code_exec" && !groups.is_empty() {
+            let mut scoped = ctx.clone();
+            scoped.available_tool_names.retain(|n| {
+                self.handlers.get(n).is_some_and(|h| {
+                    !nola_types::conversation_access::spec_blocked(groups, &h.spec())
+                })
+            });
+            if let Some(handler) = self.handlers.get(name) {
+                return handler.execute(&scoped, args);
+            }
         }
         match self.handlers.get(name) {
             Some(handler) => handler.execute(ctx, args),

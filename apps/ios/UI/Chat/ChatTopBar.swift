@@ -39,6 +39,7 @@ struct ChatTopBar: View {
     let selectedExecutionBackendID: String
     let executionBackendSelectionEnabled: Bool
     let onToggleHistory: () -> Void
+    let onShowAccess: () -> Void
     let onShowConversationSettings: () -> Void
     let onShowModelPicker: () -> Void
     let onSelectModel: (ModelInfo) -> Void
@@ -120,6 +121,8 @@ struct ChatTopBar: View {
                 ReasoningEffortMenu(efforts: reasoningEfforts, preference: reasoningPreference,
                     disabled: !reasoningSelectionEnabled, select: onSelectReasoning).layoutPriority(1)
             }
+            headerIconButton(systemImage: "hand.raised", accessibilityLabel: String(localized: "chat.access.title"), action: onShowAccess)
+                .accessibilityIdentifier("chat.access.open")
             if let onSearch {
                 Button(action: onSearch) {
                     Image("nola-search").renderingMode(.template).resizable().scaledToFit()

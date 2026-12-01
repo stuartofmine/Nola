@@ -18,6 +18,15 @@ final class OpenAIResponseFixupURLProtocol: URLProtocol {
     private static var isRegistered = false
     private static let lock = NSLock()
 
+    /// Shared session that does NOT include this protocol (avoids recursion and per-request session leaks).
+    private static let sharedSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = []
+        return URLSession(configuration: config)
+    }()
+
+    private var dataTask: URLSessionDataTask?
+
     // Hosts that should have responses normalized.
     private static var enabledHosts: Set<String> = []
 
@@ -73,9 +82,7 @@ final class OpenAIResponseFixupURLProtocol: URLProtocol {
         let newRequest = mutableRequest as URLRequest
 
         // Use a URLSession that does NOT include this protocol to avoid recursion.
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = []
-        let session = URLSession(configuration: config)
+        let session = Self.sharedSession
 
         let debugEnabled = ProcessInfo.processInfo.environment["NOLA_DEBUG_OPENAI_URLPROTOCOL"] == "1"
         if debugEnabled {
@@ -159,10 +166,12 @@ final class OpenAIResponseFixupURLProtocol: URLProtocol {
             }
         }
 
+        dataTask = task
         task.resume()
     }
 
     override func stopLoading() {
-        // URLSession tasks are short-lived here; nothing to cancel.
+        dataTask?.cancel()
+        dataTask = nil
     }
 }

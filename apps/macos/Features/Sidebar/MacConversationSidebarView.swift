@@ -280,7 +280,7 @@ struct MacConversationSidebar: View {
                     Button("Delete", role: .destructive) {
                         deletionTarget = conversation
                     }
-                    .disabled((model.isRunning && model.selectedConversationID == conversation.id)
+                    .disabled((model.activeConversationID == conversation.id)
                         || model.deletingConversationIDs.contains(conversation.id))
                 }
             }

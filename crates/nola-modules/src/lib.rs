@@ -16,6 +16,7 @@ pub mod a2ui;
 pub mod automations_messaging;
 pub mod code_memory;
 pub mod data_sources;
+pub mod source_access;
 pub mod goal_worker;
 pub mod goals_sops;
 pub mod local_models_plugins;
@@ -56,7 +57,8 @@ pub use rooms_peers::{
     rejoin_room, RoomRuntime,
 };
 pub use scheduler::{
-    automation_stats_summary, cron_matches, spawn_background_scheduler, AutomationScheduler,
+    automation_stats_summary, cron_matches, spawn_background_scheduler, spawn_background_scheduler_dynamic, scheduler_tick,
+    SchedulerRouteResolver, AutomationScheduler,
 };
 pub use skills::{
     extract_manifest_supporting_files, prepare_github_skill_package,

@@ -967,12 +967,16 @@ class DeviceAgentCoordinator internal constructor(
     ): JsonObject {
         val toolName = payload.string("capability_id")
             ?: error("Tool Host request has no capability ID")
+        if (toolName in canonicalApplication.blockedTools()) {
+            return submitHostResponse(runtime, request, androidRejectedToolCallPayload(
+                payload, "conversation_access_denied", "This tool is disabled in this conversation.",
+            ), state)
+        }
         // Application approval is already bound to this effect. Never infer
         // it from the selected conversation or from the tool's arguments.
         AndroidAgentPermissionMode.fromWireValue(payload.string("permission_profile")
             ?: error("Tool Host request has no admitted permission profile"))
-        if (toolName == "delegate_expert" || toolName == "expert_exchange") {
-            if (toolName == "delegate_expert") check(expertDelegationEnabled && delegationAllowed && !embeddedMailbox) { "Only the main Agent may delegate experts" }
+        if (toolName == "expert_exchange") {
             // The legacy alias is not advertised. Core accepts only the exact frozen
             // effect's existing Task/read controls; it cannot admit a new delegation.
             val handler = checkNotNull(expertExchange) { "The source-bound expert Host adapter is unavailable" }
@@ -1058,6 +1062,7 @@ class DeviceAgentCoordinator internal constructor(
             return submitHostResponse(runtime, request, resultPayload, state)
         }
         if (toolName == "spawn_agent" || toolName == "delegate_expert") {
+            check(toolName != "delegate_expert" || expertDelegationEnabled) { "Only the main Agent may delegate experts" }
             check(!embeddedMailbox && delegationAllowed && childToolPlan != null) { "Independent child executor is unavailable" }
             val prepared=canonicalApplication.mobileCommand(buildJsonObject {
                 put("type","prepare_mobile_delegated_task");put("input",buildJsonObject {
@@ -1394,15 +1399,15 @@ class DeviceAgentCoordinator internal constructor(
             ?: toolPlan.identity.hostId?.trim().takeUnless { it.isNullOrEmpty() }
             ?: "android-device"
         val workerDeniedTools = setOf("delegate_expert", "expert_exchange", "spawn_agent", "read_task", "wait_task", "send_agent_message")
-        val exposedTools = if (delegationAllowed) tools else tools.filterNot { tool ->
-            (tool as? JsonObject)?.get("function")?.jsonObject?.get("name")?.jsonPrimitive?.content in workerDeniedTools
+        fun canExpose(name: String?) = when {
+            name == "delegate_expert" -> expertDelegationEnabled && delegationAllowed && !embeddedMailbox &&
+                childToolPlan != null && prepareChildExecutor != null
+            else -> delegationAllowed || name !in workerDeniedTools
         }
+        val exposedTools = tools.filter { canExpose(toolName(it)) }
         val mcp = prepareMcp(hostId,sessionId,toolPlan)
         val uiContract = canonicalApplication.uiCapabilityContract()
         val uiDescriptor = uiContract.getValue("descriptor").jsonObject
-        val peerTool = if (expertDelegationEnabled && delegationAllowed && !embeddedMailbox && expertExchange != null && modelSupportsToolCalls) canonicalApplication.mobileCommand(buildJsonObject { put("type", "read_expert_exchange_capability") }).jsonObject.let {
-            require(it["version"]?.jsonPrimitive?.int == 1); it.getValue("tool").jsonObject
-        } else null
         val capabilities = buildJsonObject {
             put("model.stream", internalCapability("model.stream", "Model", "model", streaming = true))
             put(
@@ -1417,19 +1422,17 @@ class DeviceAgentCoordinator internal constructor(
                 "host.cancel",
                 internalCapability("host.cancel", "Cancellation", "tool", exposure = "hidden"),
             )
-            peerTool?.let { tool -> put("delegate_expert", capabilityDescriptor("delegate_expert", "Delegate expert", "tool", "visible", null,
-                tool.getValue("function").jsonObject.getValue("parameters"), false, false, "serial", "cooperative", "recoverable", "execute", "internal",
-                permissionContract = buildJsonObject { put("risk", "ordinary_read") })) }
             mcp["capabilities"]?.jsonObject?.forEach { (id,descriptor)->put(id,descriptor) }
-            toolPlan.allowedTools.filter { delegationAllowed || it.toolId !in workerDeniedTools }.forEach { allowed ->
+            toolPlan.allowedTools.filter { canExpose(it.toolId) }.forEach { allowed ->
                 put(allowed.toolId, if (allowed.toolId == "render_ui") uiDescriptor else toolCapability(allowed, exposedTools))
             }
         }
         val result = buildJsonObject {
             put("session_id", sessionId)
             put("model", config.model?.trim().takeUnless { it.isNullOrEmpty() } ?: "android-active-model")
+            put("discloses_to_cloud", config.disclosesToCloud)
             put("initial_items", initialItems(history, sessionId))
-            put("tools", JsonArray(if (modelSupportsToolCalls) exposedTools + mcp.getValue("tools").jsonArray + listOfNotNull(peerTool) else emptyList()))
+            put("tools", JsonArray(if (modelSupportsToolCalls) exposedTools + mcp.getValue("tools").jsonArray else emptyList()))
             put("memory_policy", automaticMemoryPolicyConfig())
             val stablePromptDigest = config.stablePromptDigest
                 ?.trim()
@@ -1678,6 +1681,9 @@ class DeviceAgentCoordinator internal constructor(
                                 put("type", "message")
                                 put("id", "$identityPrefix:message")
                                 put("role", normalizeRole(message.role))
+                                message.contextKind?.let { put("context_kind", it) }
+                                message.contextSourceId?.let { put("context_source_id", it) }
+                                message.contextSystemSource?.let { put("context_system_source", it) }
                                 put("content", message.content)
                             },
                         )

@@ -4,6 +4,7 @@
 
 import Combine
 import Foundation
+import Network
 import QuickLook
 import SQLite3
 import SwiftUI
@@ -12,6 +13,99 @@ import XCTest
 @testable import Nola
 
 final class IOSCoreContractsTests: XCTestCase {
+    @MainActor
+    func testBackgroundShardTransferPersistsReceiptForReattachment() async throws {
+        let suite = "nola-background-test-" + UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let transfers = IOSModelBackgroundTransfers(sessionID: suite, defaults: defaults, storageRoot: root)
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        let ready = expectation(description: "fixture listening")
+        listener.stateUpdateHandler = { state in if case .ready = state { ready.fulfill() } }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                let response = Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".utf8)
+                connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: .global())
+        defer {
+            listener.cancel()
+            transfers.session.invalidateAndCancel()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        await fulfillment(of: [ready], timeout: 5)
+        let port = try XCTUnwrap(listener.port)
+        let source = try XCTUnwrap(URL(string: "http://127.0.0.1:" + String(port.rawValue) + "/config.json"))
+        let model = ModelDownloader.ModelType.qwen3_5_0_8b
+        let key = try XCTUnwrap(model.fileURL(fileName: "config.json", source: .huggingface)).absoluteString
+        transfers.setIntent(model, source: .huggingface)
+        let task = transfers.session.downloadTask(with: source)
+        task.taskDescription = key
+        let finished = expectation(description: "system transfer finished")
+        transfers.observe(task) { _, _, error in
+            XCTAssertNil(error)
+            finished.fulfill()
+        }
+        task.resume()
+        await fulfillment(of: [finished], timeout: 35)
+        let reopened = IOSModelBackgroundTransfers(sessionID: suite, defaults: defaults, storageRoot: root)
+        let staged = try XCTUnwrap(reopened.stagedFile(for: key))
+        XCTAssertEqual(try Data(contentsOf: staged), Data("{}".utf8))
+        XCTAssertNil(reopened.stagedFile(for: source.absoluteString))
+        // Different catalog revisions can legitimately have different weight lengths.
+        // Validate the payload recorded in the actual header; reject a truncated response.
+        for bytes in [13, 31] {
+            let header = Data("{\"w\":{\"dtype\":\"U8\",\"shape\":[\(bytes)],\"data_offsets\":[0,\(bytes)]}}".utf8)
+            var length = UInt64(header.count).littleEndian
+            var weight = withUnsafeBytes(of: &length) { Data($0) } + header + Data(repeating: 1, count: bytes)
+            try weight.write(to: staged)
+            XCTAssertTrue(ModelDownloader.weightPayloadIsComplete(at: staged, fileSize: Int64(weight.count)))
+            weight.removeLast()
+            try weight.write(to: staged)
+            XCTAssertFalse(ModelDownloader.weightPayloadIsComplete(at: staged, fileSize: Int64(weight.count)))
+        }
+        reopened.clearIntent()
+        XCTAssertNil(reopened.stagedFile(for: key))
+    }
+
+    func testAttachmentThumbnailDownsamplesLargeImage() async throws {
+        let size = CGSize(width: 800, height: 400)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let png = renderer.pngData { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+        }
+        let thumb = try XCTUnwrap(ChatAttachmentThumbnailCache.downsample(data: png, maxPixelSize: 96))
+        let pixels = max(thumb.size.width * thumb.scale, thumb.size.height * thumb.scale)
+        XCTAssertLessThanOrEqual(pixels, 96)
+        let base64 = png.base64EncodedString()
+        XCTAssertNil(ChatAttachmentThumbnailCache.cachedImage(id: "t-1", base64: base64))
+        let loaded = await ChatAttachmentThumbnailCache.loadImage(id: "t-1", base64: base64)
+        XCTAssertNotNil(loaded)
+        XCTAssertNotNil(ChatAttachmentThumbnailCache.cachedImage(id: "t-1", base64: base64))
+        let bad = await ChatAttachmentThumbnailCache.loadImage(id: "t-2", base64: "not-an-image")
+        XCTAssertNil(bad)
+    }
+
+    func testNotificationHistoryPageFiltersAndPaginates() {
+        let items = (0..<5).map { i in
+            NotificationEntity(
+                id: "n\(i)", requestId: "r\(i)", title: i % 2 == 0 ? "alpha \(i)" : "beta \(i)",
+                createdAt: Date(timeIntervalSince1970: Double(i))
+            )
+        }
+        let q = NotificationManager.historyPage(all: items, limit: 10, offset: 0, unreadOnly: false, query: "alpha")
+        XCTAssertEqual(q.map(\.id), ["n4", "n2", "n0"])
+        let p = NotificationManager.historyPage(all: items, limit: 2, offset: 2, unreadOnly: false, query: nil)
+        XCTAssertEqual(p.map(\.id), ["n2", "n1"])
+        XCTAssertTrue(NotificationManager.historyPage(all: items, limit: 2, offset: 9, unreadOnly: false, query: nil).isEmpty)
+    }
+
     private func makeTempDirectory(_ prefix: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("nola-ios-contracts-\(prefix)-\(UUID().uuidString)", isDirectory: true)
@@ -163,10 +257,11 @@ final class IOSCoreContractsTests: XCTestCase {
 
     // MARK: - 4. Memory and Data Source CRUD across cold reopen
 
-    func testMemoryAndDataSourceCRUDAcrossColdReopen() throws {
+    func testMemoryAndDataSourceCRUDAcrossColdReopen() async throws {
         let root = try makeTempDirectory("memory-sources")
         let database = root.appendingPathComponent("nola-ios.db")
 
+        let sourceID = UUID()
         let savedRevision: Int64
         do {
             let runtime = try IOSApplicationRuntime(databaseURL: database)
@@ -179,58 +274,25 @@ final class IOSCoreContractsTests: XCTestCase {
             )
             XCTAssertEqual(updatedMemory.longTermMemory, "User prefers concise Chinese technical summaries.")
 
-            let contract: [String: AgentCoreDataSourceJSON] = [
-                "sourceId": .string("ios-contract-source"),
-                "connectorId": .string("ios.file"),
-                "connectorVersion": .number(1),
-                "readerDescription": .string("Bounded local file read"),
-                "readRecipe": .object([
-                    "method": .string("localFileRead"),
-                    "operationId": .string("ios.file.read"),
-                    "configurationKeys": .array([.string("bookmarkReference")]),
-                    "outputSchema": .object([
-                        "type": .string("object"),
-                        "properties": .object(["title": .object(["type": .string("string")])])
-                    ])
-                ]),
-                "schemaFields": .array([.string("title")]),
-                "redactedSample": .string("sample"),
-                "recordCount": .number(1),
-                "maximumAgeMinutes": .number(60),
-                "validationState": .string("verified"),
-                "validatedAt": .string("2026-11-27T00:00:00Z"),
-                "observedAt": .string("2026-11-27T00:00:00Z")
-            ]
-            let source = try runtime.saveDataSource(IOSCanonicalDataSourceSubmission(
-                draft: IOSCanonicalDataSourceDraft(
-                    id: "ios-contract-source",
-                    name: "Contract Notes File",
-                    kind: .localFile,
-                    configuration: IOSCanonicalDataSourceConfiguration(
-                        connectorID: "ios.file",
-                        locationKind: .localPath,
-                        location: "file:///Documents/notes.md",
-                        parameters: ["metadataJSON": .string(#"{"bookmarkReference":"ios-contract-source"}"#)],
-                        secretReferences: []
-                    ),
-                    accessPolicy: "conversationOptIn",
-                    authorization: IOSCanonicalDataSourceAuthorization(
-                        state: .authorized,
-                        capability: "filesystem.read",
-                        observedAtMs: 1_000
-                    ),
-                    freshnessPolicy: IOSCanonicalDataSourceFreshnessPolicy(
-                        maximumAgeMinutes: 60,
-                        allowStaleFallback: false
-                    ),
-                    capabilities: ["read", "context"],
-                    privacy: "local-first",
-                    createdAtMs: 1_000,
-                    updatedAtMs: 1_000
-                ),
-                validationContract: contract,
-                enabled: true
-            ))
+            var draft = URLDataSource(id: sourceID, url: root.appendingPathComponent("notes.md").absoluteString,
+                format: .json, kind: .file, name: "Contract Notes File")
+            draft.validationContract = .init(sourceID: sourceID, connectorID: "ios.file", connectorVersion: 1,
+                readerDescription: "Bounded local file read", readRecipe: .init(method: .localFileRead,
+                    operationID: "ios.file.read", configurationKeys: ["bookmarkReference"], outputSchemaJSON: #"{"type":"object"}"#),
+                schemaFields: ["title"], redactedSample: "sample", recordCount: 1, maximumAgeMinutes: 60,
+                validationState: .verified, validatedAt: Date(), observedAt: Date())
+            let record = try runtime.saveDataSource(XCTUnwrap(draft.canonicalSubmission))
+            let now = Int64(Date().timeIntervalSince1970 * 1_000)
+            let pending = try runtime.requestDataSourceRefresh(id: record.id, expectedRevision: record.revision,
+                reason: "source_refresh", requestedAtMs: now)
+            let directory = runtime.dataSourceContentDirectory, version = UUID().uuidString
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let versionURL = directory.appendingPathComponent(version).appendingPathExtension("json")
+            let data = try JSONEncoder().encode([RawEvent(id: "test", source: .url, title: "CONTEXT_CANARY_7521", date: nil, notes: nil)])
+            try data.write(to: versionURL)
+            let source = try runtime.recordDataSourceRead(id: record.id, readToken: XCTUnwrap(pending.readState.readToken),
+                result: .succeeded(contentReference: .init(uri: versionURL.absoluteString, mimeType: "application/json",
+                    byteCount: UInt64(data.count), contentVersion: version), observedAtMs: now, schemaVersion: 1, recordCount: 1), recordedAtMs: now)
             savedRevision = source.revision
             XCTAssertTrue(source.defaultEnabled)
         }
@@ -243,7 +305,30 @@ final class IOSCoreContractsTests: XCTestCase {
         let sources = try reopened.listDataSources()
         XCTAssertEqual(sources.count, 1)
         XCTAssertEqual(sources.first?.name, "Contract Notes File")
-        XCTAssertTrue(try reopened.deleteDataSource(id: "ios-contract-source", expectedRevision: savedRevision, deletedAtMs: 2_000))
+        let conversations = try LocalConversationStore(applicationRuntime: reopened)
+        let owner = try conversations.createConversation(title: "Sources", language: "en").id
+        let context = DefaultContextManager(store: conversations, profileStore: CanonicalChatMemoryProfileStore(applicationRuntime: reopened))
+        context.urlFetcher = URLFetcherService(logger: Logger(), applicationRuntime: reopened)
+        for allowed in [false, true, false] {
+            try conversations.setSourceSelection(owner: owner, source: sourceID.uuidString, allowed: allowed)
+            let outbound = try await context.prepareOutboundPayload(for: owner, maxTokens: 8192, additionalComponents: [], tools: [])
+            XCTAssertEqual(outbound.contextComponents.contains { $0.content.stringScalar?.contains("CONTEXT_CANARY_7521") == true }, allowed)
+            let selected = outbound.preparedContextHistory.filter { $0.content.contains("CONTEXT_CANARY_7521") }
+            XCTAssertEqual(selected.count, allowed ? 1 : 0)
+            if allowed {
+                XCTAssertEqual(selected.first?.contextKind, .platformData)
+                XCTAssertEqual(selected.first?.contextSourceID, sourceID.uuidString)
+            }
+        }
+        let calendar = DataSourceType.calendars.conversationSourceKey
+        XCTAssertTrue(try IOSConversationAccess.systemSources(owner.uuidString, runtime: reopened).selectable.contains(calendar))
+        try conversations.setSourceSelection(owner: owner, source: calendar, allowed: true)
+        XCTAssertTrue(try conversations.allowedSystemSources(for: owner).contains(calendar))
+        _ = try IOSConversationAccess.policy(owner.uuidString, runtime: reopened, change: (.calendar, false))
+        let restricted = try IOSConversationAccess.systemSources(owner.uuidString, runtime: reopened)
+        XCTAssertFalse(restricted.allowed.contains(calendar))
+        XCTAssertFalse(restricted.selectable.contains(DataSourceType.reminders.conversationSourceKey))
+        XCTAssertTrue(try reopened.deleteDataSource(id: sourceID.uuidString, expectedRevision: savedRevision, deletedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)))
         XCTAssertTrue(try reopened.listDataSources().isEmpty)
     }
 
@@ -1169,6 +1254,14 @@ final class IOSCoreContractsTests: XCTestCase {
         let runtime = try IOSApplicationRuntime(databaseURL: database)
         let container = ServiceContainer(applicationRuntime: runtime)
 
+        let terminal = try JSONDecoder().decode(IOSConversationProjectionV1.Message.self, from: JSONSerialization.data(withJSONObject: [
+            "message_id": "failed-turn", "role": "assistant", "state": "failed",
+            "created_at_ms": 0, "revision": 1, "parts": [], "error": "Unsupported sampling parameter."
+        ]))
+        let failure = try XCTUnwrap(IOSConversationProjectionPresenter.message(from: terminal, activeRun: nil))
+        XCTAssertEqual(ChatResponseStatusPolicy.failedSummary(for: failure), "Unsupported sampling parameter.")
+        XCTAssertTrue(failure.content.isEmpty)
+
         let pngURL = root.appendingPathComponent("ios-figure.png")
         let pdfURL = root.appendingPathComponent("ios-report.pdf")
         let txtURL = root.appendingPathComponent("ios-notes.txt")
@@ -1509,6 +1602,25 @@ final class IOSCoreContractsTests: XCTestCase {
                 isForeground: true,
                 applicationRuntime: runtime
             )
+            XCTAssertFalse(turn1Plan.output.enabledTools.contains { $0.toolId == "delegate_expert" })
+            let mainPlan = try AgentCoreToolCatalog.prepareBoundPlan(
+                for: .deviceLocal, expectedIdentity: turn1Plan.expectedIdentity, isForeground: true,
+                applicationRuntime: runtime, includeExpertTasks: true
+            )
+            XCTAssertEqual(mainPlan.output.enabledTools.filter { $0.toolId == "delegate_expert" }.count, 1)
+            let webTools = Set(["web_search", "web_fetch", "device_github_skill_find", "device_github_skill_install"])
+            XCTAssertTrue(webTools.isSubset(of: Set(mainPlan.output.enabledTools.map(\.toolId))))
+            XCTAssertTrue(try IOSConversationAccess.policy(convIDStr, runtime: runtime, change: (.web, false)).blockedTools.contains("web_search"))
+            let restricted = try AgentCoreToolCatalog.prepareBoundPlan(
+                for: .deviceLocal, expectedIdentity: mainPlan.expectedIdentity, isForeground: true, applicationRuntime: runtime
+            )
+            XCTAssertTrue(webTools.isDisjoint(with: Set(restricted.output.enabledTools.map(\.toolId))))
+            let direct = await IOSAgentHostExecutor(applicationRuntime: runtime).executeBridge(
+                callId: "stale", toolName: "web_search", capability: .network, arguments: .object([:]), grant: nil, sessionId: convIDStr)
+            XCTAssertTrue(direct.isError)
+            XCTAssertEqual(direct.output.objectFields?["error"]?.stringScalar, String(localized: "chat.access.denied"))
+            XCTAssertFalse(try IOSConversationAccess.policy(UUID().uuidString, runtime: runtime).blockedTools.contains("web_search"))
+            XCTAssertFalse(try IOSConversationAccess.policy(convIDStr, runtime: runtime, change: (.web, true)).blockedTools.contains("web_search"))
             let coordinator1 = DeviceAgentCoordinator(
                 modelClient: modelClient,
                 hostExecutor: hostExecutor,
@@ -1759,7 +1871,7 @@ final class IOSCoreContractsTests: XCTestCase {
 
         // 3. DuckDuckGo HTML & Bing RSS parsers extract clean titles, unwrapped URLs, and snippets.
         let ddgHTML = """
-        <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fswift.org%2Fblog%2F">Swift &amp; News</a>
+        <a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fswift.org%2Fblog%2F" class="result__a">Swift &amp; News</a>
         <a class="result__snippet">Official Swift updates.</a>
         """
         let ddgHits = IOSMobileWebGuard.parseDuckDuckGoHTML(ddgHTML, limit: 5)
@@ -1834,5 +1946,490 @@ final class IOSCoreContractsTests: XCTestCase {
         let second = ChatMarkdownBlockCache.shared.cachedBlockIDs(for: sample)
         XCTAssertEqual(first, second)
         XCTAssertFalse(first.isEmpty)
+    }
+
+    func testScheduledActionsClockTimeParsing() {
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+
+        var gmtPlus8Calendar = Calendar(identifier: .gregorian)
+        gmtPlus8Calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+
+        // Plain HH:mm and HH:mm:ss must parse left-to-right (never reading seconds as HH:mm).
+        XCTAssertEqual(ScheduledActionsView.clockTime(from: "08:15", calendar: gmtPlus8Calendar)?.0, 8)
+        XCTAssertEqual(ScheduledActionsView.clockTime(from: "08:15", calendar: gmtPlus8Calendar)?.1, 15)
+        XCTAssertEqual(ScheduledActionsView.clockTime(from: "08:15:00", calendar: gmtPlus8Calendar)?.0, 8)
+        XCTAssertEqual(ScheduledActionsView.clockTime(from: "08:15:00", calendar: gmtPlus8Calendar)?.1, 15)
+        XCTAssertEqual(ScheduledActionsView.clockTime(from: "08:15:45", calendar: gmtPlus8Calendar)?.0, 8)
+        XCTAssertEqual(ScheduledActionsView.clockTime(from: "08:15:45", calendar: gmtPlus8Calendar)?.1, 15)
+
+        // ISO-8601 timestamps with timezone offsets must NOT match the "+08:00" offset as 08:00.
+        let isoOffset = ScheduledActionsView.clockTime(from: "2026-01-10T08:15:00+08:00", calendar: gmtPlus8Calendar)
+        XCTAssertEqual(isoOffset?.0, 8)
+        XCTAssertEqual(isoOffset?.1, 15)
+
+        let isoOffsetInUTC = ScheduledActionsView.clockTime(from: "2026-01-10T08:15:00+08:00", calendar: utcCalendar)
+        XCTAssertEqual(isoOffsetInUTC?.0, 0)
+        XCTAssertEqual(isoOffsetInUTC?.1, 15)
+
+        // Fractional seconds ISO-8601.
+        let isoFractional = ScheduledActionsView.clockTime(from: "2026-01-10T21:45:30.250+08:00", calendar: gmtPlus8Calendar)
+        XCTAssertEqual(isoFractional?.0, 21)
+        XCTAssertEqual(isoFractional?.1, 45)
+
+        // Timezone-less ISO-8601 extracts HH:mm after 'T'.
+        let isoNoTZ = ScheduledActionsView.clockTime(from: "2026-01-10T07:05:59", calendar: utcCalendar)
+        XCTAssertEqual(isoNoTZ?.0, 7)
+        XCTAssertEqual(isoNoTZ?.1, 5)
+
+        // Date-only or out-of-range times must return nil.
+        XCTAssertNil(ScheduledActionsView.clockTime(from: "2026-01-10", calendar: utcCalendar))
+        XCTAssertNil(ScheduledActionsView.clockTime(from: "25:10", calendar: utcCalendar))
+        XCTAssertNil(ScheduledActionsView.clockTime(from: "08:60", calendar: utcCalendar))
+    }
+
+    @MainActor
+    func testHostPermissionSessionQueuesConcurrentRequestWhileSubmitting() async throws {
+        let session = IOSHostPermissionSession()
+        let conversationID = UUID()
+        let requestA = HostAgentPermissionRequest(
+            id: "req-a",
+            allowConversation: true,
+            supportsIntervention: false,
+            toolName: "shell",
+            argsPreview: "ls",
+            match: "ls",
+            reason: "Subagent A"
+        )
+        let requestB = HostAgentPermissionRequest(
+            id: "req-b",
+            allowConversation: true,
+            toolName: "read_file",
+            argsPreview: "README.md",
+            match: "README.md",
+            reason: "Subagent B"
+        )
+
+        XCTAssertFalse(requestA.allowsIntervention)
+        XCTAssertTrue(requestB.allowsIntervention)
+        var latestState: IOSHostPermissionSession.State?
+        session.onStateChange = { state in
+            latestState = state
+        }
+
+        var sendACompleted = false
+        var sendACancelled = false
+        var submittedA: HostAgentPermissionDecision?
+        var submittedB: HostAgentPermissionDecision?
+        var releaseSendA: CheckedContinuation<Void, Never>?
+        var sendAEntered = false
+
+        _ = session.start(
+            requestA,
+            conversationID: conversationID,
+            isCurrent: { true },
+            send: { _ in
+                sendAEntered = true
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { continuation in
+                        releaseSendA = continuation
+                    }
+                } onCancel: {
+                    Task { @MainActor in
+                        sendACancelled = true
+                        releaseSendA?.resume()
+                        releaseSendA = nil
+                    }
+                }
+                try Task.checkCancellation()
+                sendACompleted = true
+            },
+            onSubmitted: { decision in submittedA = decision },
+            onSubmissionFailure: { _, error in
+                XCTFail("Unexpected failure for request A: \(error)")
+            }
+        )
+
+        // Yield so request A enters waitForDecision and publishes.
+        await Task.yield()
+        XCTAssertEqual(latestState?.request?.id, "req-a")
+        XCTAssertEqual(latestState?.pendingCount, 1)
+
+        session.resolve(requestID: "req-a", decision: .returnToComposer)
+        session.resolve(requestID: "req-a", decision: .provideInstruction("Wait"))
+        await Task.yield()
+        XCTAssertFalse(sendAEntered)
+        XCTAssertEqual(latestState?.request?.id, "req-a")
+
+        // User approves A; send(A) is now in-flight (isActiveSubmitting == true).
+        session.resolve(requestID: "req-a", decision: .allowOnce)
+        for _ in 0..<20 where !sendAEntered {
+            await Task.yield()
+        }
+        XCTAssertTrue(sendAEntered)
+        XCTAssertEqual(latestState?.isSubmitting, true)
+
+        // While A's HTTP approval is still in-flight, distinct request B arrives.
+        _ = session.start(
+            requestB,
+            conversationID: conversationID,
+            isCurrent: { true },
+            send: { _ in },
+            onSubmitted: { decision in submittedB = decision },
+            onSubmissionFailure: { _, error in
+                XCTFail("Unexpected failure for request B: \(error)")
+            }
+        )
+        await Task.yield()
+
+        // A must NOT be cancelled, and B must be queued behind A.
+        XCTAssertFalse(sendACancelled, "Incoming distinct request B must not cancel in-flight approval A")
+        XCTAssertEqual(latestState?.request?.id, "req-a")
+        XCTAssertEqual(latestState?.isSubmitting, true)
+        XCTAssertEqual(latestState?.pendingCount, 2)
+
+        // Now complete A's HTTP call; B should promote automatically.
+        releaseSendA?.resume()
+        releaseSendA = nil
+        for _ in 0..<40 where latestState?.request?.id != "req-b" {
+            await Task.yield()
+        }
+
+        XCTAssertTrue(sendACompleted)
+        XCTAssertEqual(submittedA, .allowOnce)
+        XCTAssertEqual(latestState?.request?.id, "req-b")
+        XCTAssertEqual(latestState?.isSubmitting, false)
+        XCTAssertEqual(latestState?.pendingCount, 1)
+
+        // Approve B and confirm it settles cleanly.
+        session.resolve(requestID: "req-b", decision: .deny)
+        for _ in 0..<40 where submittedB == nil {
+            await Task.yield()
+        }
+        XCTAssertEqual(submittedB, .deny)
+        XCTAssertNil(latestState?.request)
+        XCTAssertEqual(latestState?.pendingCount, 0)
+    }
+
+    func testDraftMentionReconciliationPreservesMentionsAcrossCJKAndAutocorrect() {
+        let alice = AppleMainExpertSelectionEntry(agentID: "expert-alice", agentRevision: 1)
+        let bob = AppleMainExpertSelectionEntry(agentID: "expert-bob", agentRevision: 2)
+
+        // 1. CJK IME commit after a mention preserves the mention.
+        let initialText = "@Alice "
+        let initialMentions = [AppleDraftMention(location: 0, label: "@Alice", expert: alice)]
+        let afterCJK = IOSDraftMentionReconciler.reconcile(
+            mentions: initialMentions,
+            oldText: initialText,
+            newText: "@Alice 你好世界"
+        )
+        XCTAssertEqual(afterCJK.count, 1)
+        XCTAssertEqual(afterCJK[0].location, 0)
+        XCTAssertEqual(afterCJK[0].expert.agentID, "expert-alice")
+
+        for (old, new) in [("😃 @Alice", "😄 @Alice"), ("𠀀 @Alice", "𡀀 @Alice"), ("é @Alice", "e\u{301} @Alice")] {
+            guard let edit = IOSDraftMentionReconciler.utf16Edit(from: old, to: new) else {
+                return XCTFail("Missing UTF-16 edit")
+            }
+            let applied = (old as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
+            XCTAssertEqual(Array(applied.utf16), Array(new.utf16))
+        }
+
+        // 2. CJK insertion BEFORE a mention re-anchors its UTF-16 offset.
+        let beforeInsertText = "请 @Alice 看看"
+        let beforeInsertMentions = [AppleDraftMention(location: 2, label: "@Alice", expert: alice)]
+        let afterPrefixCJK = IOSDraftMentionReconciler.reconcile(
+            mentions: beforeInsertMentions,
+            oldText: beforeInsertText,
+            newText: "请帮忙 @Alice 看看"
+        )
+        XCTAssertEqual(afterPrefixCJK.count, 1)
+        XCTAssertEqual(afterPrefixCJK[0].location, 4)
+        XCTAssertNotNil(AppleDraftMention.segments(afterPrefixCJK, in: "请帮忙 @Alice 看看"))
+
+        // 3. iOS autocorrect ("teh" -> "the") before and after a mention preserves it.
+        let typoText = "teh @Alice teh"
+        let typoMentions = [AppleDraftMention(location: 4, label: "@Alice", expert: alice)]
+        let afterAutocorrect1 = IOSDraftMentionReconciler.reconcile(
+            mentions: typoMentions,
+            oldText: typoText,
+            newText: "the @Alice teh"
+        )
+        XCTAssertEqual(afterAutocorrect1.count, 1)
+        XCTAssertEqual(afterAutocorrect1[0].location, 4)
+
+        let afterAutocorrect2 = IOSDraftMentionReconciler.reconcile(
+            mentions: afterAutocorrect1,
+            oldText: "the @Alice teh",
+            newText: "the @Alice the"
+        )
+        XCTAssertEqual(afterAutocorrect2.count, 1)
+        XCTAssertEqual(afterAutocorrect2[0].location, 4)
+
+        // 4. Editing inside one mention drops only that mention while re-anchoring another untouched mention.
+        let twoMentionText = "@Alice and @Bob"
+        let twoMentions = [
+            AppleDraftMention(location: 0, label: "@Alice", expert: alice),
+            AppleDraftMention(location: 11, label: "@Bob", expert: bob),
+        ]
+        let editedFirst = IOSDraftMentionReconciler.reconcile(
+            mentions: twoMentions,
+            oldText: twoMentionText,
+            newText: "@Ali and @Bob"
+        )
+        XCTAssertEqual(editedFirst.count, 1)
+        XCTAssertEqual(editedFirst[0].expert.agentID, "expert-bob")
+        XCTAssertEqual(editedFirst[0].location, 9)
+        XCTAssertNotNil(AppleDraftMention.segments(editedFirst, in: "@Ali and @Bob"))
+
+        // 5. Clearing all text clears all mentions.
+        let cleared = IOSDraftMentionReconciler.reconcile(
+            mentions: twoMentions,
+            oldText: twoMentionText,
+            newText: ""
+        )
+        XCTAssertTrue(cleared.isEmpty)
+    }
+
+    func testInlineMathParserRejectsCurrencyAndParsesValidLatex() {
+        // 1. Plain currency prose with two `$` signs must stay plain text.
+        let currencyCases = [
+            "The hotel costs $250 and the flight is $180.",
+            "Price range: $250-$180 per night.",
+            "Compare $50 (was $80) before tax.",
+            "Between $10 and $20, or $30/$40.",
+            "Total $250.50 plus $19.50 shipping equals $270.00.",
+            "Budget is 250$–180$ in local currency.",
+            "Only one $100 sign here.",
+            "Spaces around $ x + y $ are not valid Pandoc inline math.",
+            "Inline code `$x + y$` must not become math.",
+            "Escaped \\$5 and \\$10 must stay plain text."
+        ]
+        for sample in currencyCases {
+            let tokens = ChatMarkdownInlineMathParser.parse(sample)
+            XCTAssertTrue(
+                tokens.allSatisfy(\.isPlainText),
+                "Expected currency/plain prose to remain plain text, got \(tokens) for: \(sample)"
+            )
+            XCTAssertEqual(tokens, [.text(sample)])
+        }
+
+        // 2. Mixed currency + valid inline math parses ONLY the valid math expression.
+        let mixed = "Costs $250, save $180, so $x = 250 - 180$."
+        let mixedTokens = ChatMarkdownInlineMathParser.parse(mixed)
+        let mixedMath = mixedTokens.compactMap { token -> String? in
+            if case .math(let eq) = token { return eq }
+            return nil
+        }
+        XCTAssertEqual(mixedMath, ["x = 250 - 180"])
+        let mixedReconstructed = mixedTokens.map { token -> String in
+            switch token {
+            case .text(let s): return s
+            case .math(let m): return "$\(m)$"
+            }
+        }.joined()
+        XCTAssertEqual(mixedReconstructed, mixed)
+
+        // 3. Valid `$ ... $` and `\( ... \)` math parses cleanly.
+        let validLatex = "When $a < b$, compute \\(a^2 + b^2 = c^2\\) for $n=1$."
+        let validMath = ChatMarkdownInlineMathParser.parse(validLatex).compactMap { token -> String? in
+            if case .math(let eq) = token { return eq }
+            return nil
+        }
+        XCTAssertEqual(validMath, ["a < b", "a^2 + b^2 = c^2", "n=1"])
+    }
+
+    @MainActor
+    func testInlineMathCJKTokenSplittingAndBoundedFlowLayoutWidth() {
+        let sample = "质能方程（经典）：$E = mc^2$，表示质量与能量的等价关系。"
+        let tokens = ChatMarkdownInlineMathParser.parse(sample)
+
+        // Confirm math is extracted cleanly.
+        let mathTokens = tokens.compactMap { token -> String? in
+            if case .math(let eq) = token { return eq }
+            return nil
+        }
+        XCTAssertEqual(mathTokens, ["E = mc^2"])
+
+        // Confirm CJK prose is split into multiple wrap-friendly tokens with punctuation attached.
+        let textTokens = tokens.compactMap { token -> String? in
+            if case .text(let value) = token { return value }
+            return nil
+        }
+        XCTAssertGreaterThan(textTokens.count, 8)
+        XCTAssertTrue(textTokens.contains("（经"), "Opening CJK punctuation should attach to following char: \(textTokens)")
+        XCTAssertTrue(textTokens.contains("典）："), "Closing CJK punctuation should attach to preceding char: \(textTokens)")
+        XCTAssertTrue(textTokens.contains("系。"), "Trailing period should attach to preceding char: \(textTokens)")
+        XCTAssertEqual(
+            tokens.map { token -> String in
+                switch token {
+                case .text(let s): return s
+                case .math(let m): return "$\(m)$"
+                }
+            }.joined(),
+            sample
+        )
+
+        // Confirm ChatInlineFlowLayout wraps long unbroken tokens within maxWidth without horizontal overflow.
+        let maxWidth: CGFloat = 240
+        let longUnbrokenToken = String(repeating: "超长中文文本测试", count: 8)
+        let flowView = ChatInlineFlowLayout(horizontalSpacing: 0, verticalSpacing: 3) {
+            Text(longUnbrokenToken).font(.body)
+            Text("E = mc^2").font(.body)
+            Text("这是一段紧跟在公式后面的很长的中文解释内容，必须在窄屏上自动换行而不能横向裁切。").font(.body)
+        }
+        .frame(width: maxWidth, alignment: .leading)
+
+        let host = UIHostingController(rootView: flowView)
+        let fitted = host.sizeThatFits(in: CGSize(width: maxWidth, height: .greatestFiniteMagnitude))
+        XCTAssertLessThanOrEqual(fitted.width, maxWidth + 0.5)
+        XCTAssertGreaterThan(fitted.height, 60, "Long CJK + math content should wrap onto multiple lines")
+    }
+
+    @MainActor
+    func testChatManagerCachesHostPinnedSHA256WithoutStoreReads() throws {
+        let root = try makeTempDirectory("host-pin-cache")
+        let database = root.appendingPathComponent("pin-cache.db")
+        let runtime = try IOSApplicationRuntime(databaseURL: database)
+        let container = ServiceContainer(applicationRuntime: runtime)
+        let manager = try XCTUnwrap(container.chatManager)
+
+        let testOrigin = "https://host-\(UUID().uuidString.lowercased()).invalid"
+        let webModelA = ModelInfo(
+            id: "\(ModelSelectionManager.webBackendIdPrefix)host-a",
+            name: "Mac Host A",
+            source: "web",
+            isLocal: false,
+            baseURL: testOrigin,
+            apiKey: "tok-a",
+            tlsCertificateSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        )
+        let webModelB = ModelInfo(
+            id: "\(ModelSelectionManager.webBackendIdPrefix)host-b",
+            name: "Mac Host B",
+            source: "web",
+            isLocal: false,
+            baseURL: "https://mac-b.local:8443",
+            apiKey: "tok-b",
+            tlsCertificateSHA256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        )
+        let cloudModel = ModelInfo(
+            id: "cloud-model",
+            name: "Cloud Model",
+            source: "openai",
+            isLocal: false,
+            baseURL: "https://api.example.invalid/v1",
+            apiKey: "sk-test",
+            tlsCertificateSHA256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        )
+
+        let testURL = try XCTUnwrap(URL(string: testOrigin))
+        XCTAssertNil(webModelA.resolvedAPIKey, "A copied profile token cannot substitute for a paired credential")
+        container.apiKey = "previous-provider-test-key"
+        manager.selectModel(webModelA, persistAsDefault: false)
+        XCTAssertTrue(container.apiKey.isEmpty, "Switching from a provider to an unpaired host clears the prior provider key")
+        XCTAssertTrue(ModelSelectionManager.installEphemeralWebHostCredential(
+            token: "paired-test-token", identity: "test-host-identity-001", for: testURL))
+        defer { ModelSelectionManager.forgetWebHostIdentity(for: testURL) }
+        XCTAssertEqual(webModelA.pairedHostConnection?.token, "paired-test-token")
+        XCTAssertNil(webModelB.pairedHostConnection)
+        XCTAssertNil(cloudModel.pairedHostConnection)
+
+        ModelSelectionManager.installKeychainBackingForTesting(.init(
+            save: { _, _, _ in false }, read: { _, _ in nil }, delete: { _, _ in false }))
+        let forgotWithLockedKeychain = ModelSelectionManager.forgetWebHostIdentity(for: testURL)
+        ModelSelectionManager.resetKeychainBackingForTesting()
+        XCTAssertFalse(forgotWithLockedKeychain)
+        XCTAssertNotNil(ModelSelectionManager.pairedWebHostIdentity(for: testURL),
+                        "Keep the paired identity available for a retry after token removal fails")
+
+        // Non-web models never expose a pinned host SHA-256.
+        XCTAssertNil(ChatManager.hostPinnedSHA256(for: cloudModel))
+        XCTAssertEqual(ChatManager.hostPinnedSHA256(for: webModelA), webModelA.tlsCertificateSHA256)
+
+        let convA = UUID()
+        let convB = UUID()
+        let convCloud = UUID()
+
+        manager.updateCachedHostPinnedSHA256(for: convA, model: webModelA)
+        manager.updateCachedHostPinnedSHA256(for: convB, model: webModelB)
+        manager.updateCachedHostPinnedSHA256(for: convCloud, model: cloudModel)
+
+        // Detach the conversationStore to prove cachedHostPinnedSHA256 does zero SQLite/FFI reads.
+        container.conversationStore = nil
+
+        XCTAssertEqual(manager.cachedHostPinnedSHA256(for: convA), webModelA.tlsCertificateSHA256)
+        XCTAssertEqual(manager.cachedHostPinnedSHA256(for: convB), webModelB.tlsCertificateSHA256)
+        XCTAssertNil(manager.cachedHostPinnedSHA256(for: convCloud))
+
+        // Selecting a new model on the active conversation updates the cache immediately.
+        manager.selectModel(webModelB, persistAsDefault: false)
+        XCTAssertEqual(manager.cachedHostPinnedSHA256(for: nil), webModelB.tlsCertificateSHA256)
+    }
+
+    func testTimelineAppendedUserMessagePolicyAndDraftRepositoryRemoveAll() throws {
+        let convA = UUID()
+        let convB = UUID()
+        let u1 = ChatMessage(role: .user, content: "First")
+        let a1 = ChatMessage(role: .assistant, content: "Reply 1")
+        let u2 = ChatMessage(role: .user, content: "Second")
+        let a2 = ChatMessage(role: .assistant, content: "")
+
+        // Sending a new user turn (user + placeholder assistant appended together) returns true.
+        XCTAssertTrue(
+            ChatTimelineMessageMotionPolicy.containsAppendedUserMessage(
+                previousConversationID: convA,
+                conversationID: convA,
+                previous: [u1.id, a1.id],
+                current: [u1, a1, u2, a2]
+            )
+        )
+
+        // Switching conversations does not treat hydrated history as an appended user message.
+        XCTAssertFalse(
+            ChatTimelineMessageMotionPolicy.containsAppendedUserMessage(
+                previousConversationID: convA,
+                conversationID: convB,
+                previous: [u1.id, a1.id],
+                current: [u1, a1, u2, a2]
+            )
+        )
+
+        // Prepending older history pages does not trigger scroll-to-latest.
+        let older = ChatMessage(role: .user, content: "Older")
+        XCTAssertFalse(
+            ChatTimelineMessageMotionPolicy.containsAppendedUserMessage(
+                previousConversationID: convA,
+                conversationID: convA,
+                previous: [u1.id, a1.id],
+                current: [older, u1, a1]
+            )
+        )
+
+        // Appending only an assistant message respects user's scrolled-up reading position.
+        XCTAssertFalse(
+            ChatTimelineMessageMotionPolicy.containsAppendedUserMessage(
+                previousConversationID: convA,
+                conversationID: convA,
+                previous: [u1.id],
+                current: [u1, a1]
+            )
+        )
+
+        // FileConversationDraftRepository.removeAll() clears both conversation and unsent drafts.
+        let root = try makeTempDirectory("drafts-clear-all")
+        let repo = FileConversationDraftRepository(root: root.appendingPathComponent("drafts", isDirectory: true))
+        let ownerConv = ConversationComposerDraftStore.Owner.conversation(convA)
+        let pendingID = try repo.pendingOwner()
+        let ownerUnsent = ConversationComposerDraftStore.Owner.unsent(pendingID)
+        try repo.save(.init(text: "Unsent conversation draft"), owner: ownerConv)
+        try repo.save(.init(text: "Unsent fresh draft"), owner: ownerUnsent)
+        // Wait for async disk saves to flush through serial disk queue before checking.
+        XCTAssertEqual(try repo.textPreview(ownerConv), "Unsent conversation draft")
+        XCTAssertEqual(try repo.textPreview(ownerUnsent), "Unsent fresh draft")
+
+        try repo.removeAll()
+        XCTAssertNil(try repo.textPreview(ownerConv))
+        XCTAssertNil(try repo.textPreview(ownerUnsent))
     }
 }

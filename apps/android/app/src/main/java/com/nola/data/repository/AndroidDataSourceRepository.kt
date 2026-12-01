@@ -7,11 +7,7 @@ import io.ktor.utils.io.readRemaining
 import io.ktor.utils.io.core.readBytes
 
 import com.nola.data.local.datastore.MemoryProfileDataStore
-import com.nola.core.AgentCoreDataSourceResolutionInput
-import com.nola.core.AgentCoreDataSourceResolution
-import com.nola.core.AgentCoreDataSourceResolver
 import com.nola.domain.model.CustomDataSourceConfig
-import com.nola.domain.model.DataSourceAccessPolicy
 import com.nola.domain.model.DataSourceUsageRecord
 import com.nola.domain.model.DataSourceValidationContract
 import com.nola.domain.model.DataSourceValidationState
@@ -34,77 +30,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import java.time.Instant
 
 data class DataSourceReadResult(
     val content: String,
     val contract: DataSourceValidationContract
 )
-
-internal fun selectUsableDataSources(
-    sources: List<CustomDataSourceConfig>,
-    selectedIds: Collection<String>,
-    disclosesToCloud: Boolean,
-    resolve: (CustomDataSourceConfig, Set<String>) -> AgentCoreDataSourceResolution? =
-        { source, selected -> resolveDataSource(source, selected) }
-): List<CustomDataSourceConfig> {
-    val selected = selectedIds.toSet()
-    return sources.filter { source ->
-        source.enabled && source.cachedContent.isNotBlank() && source.lastError == null &&
-            (!disclosesToCloud || source.allowCloudContext) &&
-            resolve(source, selected)?.usable == true
-    }
-}
-
-private fun resolveDataSource(
-    source: CustomDataSourceConfig,
-    selectedIds: Set<String>,
-    now: Long = System.currentTimeMillis()
-) = AgentCoreDataSourceResolver.resolve(
-    AgentCoreDataSourceResolutionInput(
-        sourceId = source.id,
-        policy = source.accessPolicy.name.replaceFirstChar { it.lowercase() },
-        conversationOverride = when (source.accessPolicy) {
-            DataSourceAccessPolicy.DefaultEnabled -> null
-            else -> source.id in selectedIds
-        },
-        contract = source.validationContract?.toCoreContract(),
-        now = Instant.ofEpochMilli(now).toString()
-    )
-)
-
-private fun DataSourceValidationContract.toCoreContract(): JsonObject = buildJsonObject {
-    put("sourceId", sourceId)
-    put("connectorId", connectorId)
-    put("connectorVersion", connectorVersion)
-    put("readerDescription", readerDescription)
-    put("readRecipe", buildJsonObject {
-        val recipe = readRecipe
-        put("method", recipe?.method?.name?.replaceFirstChar { it.lowercase() } ?: "unknown")
-        put("operationId", recipe?.operationId.orEmpty())
-        put("configurationKeys", buildJsonArray {
-            recipe?.configurationKeys.orEmpty().forEach { add(JsonPrimitive(it)) }
-        })
-        put(
-            "outputSchema",
-            recipe?.outputSchemaJson
-                ?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() }
-                ?: buildJsonObject { put("type", "object") }
-        )
-    })
-    put("schemaFields", buildJsonArray { schemaFields.forEach { add(JsonPrimitive(it)) } })
-    put("redactedSample", redactedSample)
-    put("recordCount", recordCount)
-    put("maximumAgeMinutes", maximumAgeMinutes)
-    put("validationState", validationState.name.replaceFirstChar { it.lowercase() })
-    put("validatedAt", Instant.ofEpochMilli(validatedAt).toString())
-    put("observedAt", Instant.ofEpochMilli(observedAt).toString())
-}
 
 internal fun buildDataSourceUsageRecords(
     usedComponentIds: Collection<String>,
@@ -291,6 +222,10 @@ class AndroidDataSourceRepository @Inject constructor(
     val sources: Flow<List<CustomDataSourceConfig>> = store.profile.map { it.customDataSources }
     val usage: Flow<List<DataSourceUsageRecord>> = store.profile.map { it.dataSourceUsageRecords }
 
+    suspend fun sourceMetadata(): List<CustomDataSourceConfig> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        store.dataSources(emptySet())
+    }
+
     suspend fun snapshot(): Pair<List<CustomDataSourceConfig>, List<DataSourceUsageRecord>> {
         val profile = store.getSnapshot()
         return profile.customDataSources to profile.dataSourceUsageRecords
@@ -329,14 +264,12 @@ class AndroidDataSourceRepository @Inject constructor(
 
     suspend fun sourcesForConversation(
         conversationId: String,
-        disclosesToCloud: Boolean
+        disclosesToCloud: Boolean,
     ): List<CustomDataSourceConfig> {
-        val profile = store.getSnapshot()
-        val selections = store.resolveDataSources(conversationId).associateBy { it.sourceId }
-        val allowedBeforeRefresh = profile.customDataSources.filter { source ->
+        val selections = store.resolveDataSources(conversationId, disclosesToCloud).associateBy { it.sourceId }
+        val allowedBeforeRefresh = store.dataSources(emptySet()).filter { source ->
             val selection = selections[source.id]
-            selection?.enabled == true && selection.sourceRevision == source.canonicalRevision &&
-                (!disclosesToCloud || source.allowCloudContext)
+            selection?.enabled == true && selection.sourceRevision == source.canonicalRevision
         }
         allowedBeforeRefresh.forEach { source ->
             val resolution = selections[source.id]
@@ -344,13 +277,12 @@ class AndroidDataSourceRepository @Inject constructor(
                 refreshSource(source, enabledForRead = resolution.enabled)
             }
         }
-        val current = store.getSnapshot().customDataSources
-        val resolved = store.resolveDataSources(conversationId).associateBy { it.sourceId }
+        val resolved = store.resolveDataSources(conversationId, disclosesToCloud).associateBy { it.sourceId }
+        val current = store.dataSources(resolved.filterValues { it.usable }.keys)
         return current.filter { source ->
             val selection = resolved[source.id]
             selection?.enabled == true && selection.usable &&
-                selection.sourceRevision == source.canonicalRevision &&
-                (!disclosesToCloud || source.allowCloudContext) && source.cachedContent.isNotBlank()
+                selection.sourceRevision == source.canonicalRevision && source.cachedContent.isNotBlank()
         }
     }
 

@@ -6,6 +6,7 @@ struct MacModelAcquisitionSheet: View {
     @Binding var source: String
     @AppStorage("nola.local-model.engine") private var engine = MacLocalInferenceEngine.defaultForMac
     @State private var suppressAutomaticSearch = false
+    @State private var showsCancelDownloadConfirmation = false
     @FocusState private var nameFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -127,8 +128,12 @@ struct MacModelAcquisitionSheet: View {
             HStack {
                 if acquisition.busy {
                     Button(String(localized: "Cancel", table: "ModelCenter")) {
-                        suppressAutomaticSearch = true
-                        acquisition.reset()
+                        if acquisition.downloading {
+                            showsCancelDownloadConfirmation = true
+                        } else {
+                            suppressAutomaticSearch = true
+                            acquisition.reset()
+                        }
                     }
                 }
                 Spacer()
@@ -144,6 +149,18 @@ struct MacModelAcquisitionSheet: View {
         }
         .padding(24)
         .frame(minWidth: 580, idealWidth: 640)
+        .alert(
+            String(localized: "Cancel Model Download?", table: "ModelCenter"),
+            isPresented: $showsCancelDownloadConfirmation
+        ) {
+            Button(String(localized: "Keep Downloading", table: "ModelCenter"), role: .cancel) {}
+            Button(String(localized: "Cancel Download", table: "ModelCenter"), role: .destructive) {
+                suppressAutomaticSearch = true
+                acquisition.reset()
+            }
+        } message: {
+            Text(String(localized: "Partial download progress will be discarded.", table: "ModelCenter"))
+        }
         .onAppear { nameFocused = !acquisition.downloading }
         .task {
             acquisition.updateInputs(engine: engine, source: source)

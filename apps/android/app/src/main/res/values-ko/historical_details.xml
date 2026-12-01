@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="historical_details">이전 기록 상세</string>
+    <string name="historical_unavailable">이전 기록 내용을 사용할 수 없거나 변경되었습니다. 상세 보기를 다시 열어 주세요.</string>
+    <string name="historical_limited">이 상세 보기에는 크기 제한이 있어 일부 원본 필드를 불러오지 못했습니다.</string>
+    <string name="historical_field_deferred">원본 필드를 불러오지 않음</string>
+    <string name="historical_reload">다시 불러오기 / 재시도</string>
+</resources>

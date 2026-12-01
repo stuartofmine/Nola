@@ -169,6 +169,7 @@ data class ChatUiState(
     val dataSources: List<UnifiedDataSource> = emptyList(),
     val customDataSources: List<CustomDataSourceConfig> = emptyList(),
     val selectedDataSourceIds: List<String> = emptyList(),
+    val selectableCustomSourceIds: Set<String> = emptySet(),
     val autoCompactTriggerPercent: Int = 80,
     val currentParameters: ModelParameters = ModelParameters(),
     val generationOverride: ConversationGenerationOverride = ConversationGenerationOverride(),
@@ -187,6 +188,8 @@ data class ChatUiState(
     val expertHostConfirmationStatus: String? = null,
     val checkingExpertHostAdmission: Boolean = false,
     val pendingUserQuestion: V2UserQuestionPrompt? = null,
+    val pendingUserQuestions: List<V2UserQuestionPrompt> = emptyList(),
+    val submittingUserQuestionId: String? = null,
     val v2UiSurfaces: List<JsonObject> = emptyList(),
     val v2SessionId: String? = null,
     val v2CompactionSummary: String? = null,
@@ -222,6 +225,17 @@ data class ChatUiState(
         get() = when {
             pendingPermissionRequests.isNotEmpty() -> pendingPermissionRequests
             permissionRequest != null -> listOf(permissionRequest)
+            else -> emptyList()
+        }
+    /** True when the conversation is blocked on a host/local approval or a V2 user question. */
+    val isWaitingForUser: Boolean
+        get() = permissionRequest != null || agentPermissionRequest != null ||
+            pendingUserQuestion != null || pendingPermissionRequests.isNotEmpty() ||
+            pendingUserQuestions.isNotEmpty()
+    val userQuestionQueue: List<V2UserQuestionPrompt>
+        get() = when {
+            pendingUserQuestions.isNotEmpty() -> pendingUserQuestions
+            pendingUserQuestion != null -> listOf(pendingUserQuestion)
             else -> emptyList()
         }
 }
@@ -321,6 +335,8 @@ internal fun ChatUiState.beginAssistantTurn(
     permissionRequest = null,
     pendingPermissionRequests = emptyList(),
     pendingUserQuestion = null,
+    pendingUserQuestions = emptyList(),
+    submittingUserQuestionId = null,
     v2CompactionSummary = null,
     answerSources = emptyList(),
     coreTaskProjection = AgentCoreTaskProjection(),

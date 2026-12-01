@@ -3,6 +3,7 @@
     const api = workspacePageApi(unscopedApi);
     import { onMount } from 'svelte';
     import { api as unscopedApi } from '../lib/api';
+    import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, t } from '../lib/i18n';
     import { pushToast } from '../lib/toast';
     import { hostDiagnostics, hostDiagnosticReport, type HostDiagnostics } from '../lib/hostDiagnostics';
@@ -41,8 +42,10 @@
     async function copy() {
         if (!snapshot || failed || loading) return;
         const captured = snapshot;
-        try { await navigator.clipboard.writeText(hostDiagnosticReport(captured)); if (!disposed && snapshot === captured && !failed && !loading) copyNotice = 'shell.login.copied'; }
-        catch { if (!disposed) copyNotice = 'diagnostics.copyFailed'; }
+        const ok = await copyTextToClipboard(hostDiagnosticReport(captured));
+        if (!disposed && snapshot === captured && !failed && !loading) {
+            copyNotice = ok ? 'shell.login.copied' : 'diagnostics.copyFailed';
+        }
     }
     onMount(() => {
         canOpenLogs = typeof (window as Window & { NolaDesktop?: DesktopLogsBridge }).NolaDesktop?.openLogsFolder === 'function';

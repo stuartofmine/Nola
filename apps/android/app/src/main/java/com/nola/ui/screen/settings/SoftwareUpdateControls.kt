@@ -62,7 +62,7 @@ internal data class SoftwareUpdateSnapshot(
     val release: SoftwareUpdateRelease?,
 )
 
-private fun JsonObject.nonBlankString(key: String): String? =
+internal fun JsonObject.nonBlankString(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() }
 
 internal fun parseSoftwareUpdateSnapshot(value: JsonObject): SoftwareUpdateSnapshot {
@@ -103,7 +103,7 @@ internal fun softwareUpdateTarget(context: Context? = null): String = if (BuildC
     "x86_64" -> "android-x86_64"
     else -> throw IOException(context?.getString(R.string.software_update_error_unsupported_arch) ?: "Unsupported update architecture")
 }
-private suspend fun updateCall(
+internal suspend fun updateCall(
     context: Context,
     operation: String,
     releaseId: String? = null,
@@ -153,11 +153,12 @@ internal fun validateDownloadedAndroidUpdate(context: Context, file: File, versi
 @Composable
 internal fun SoftwareUpdateControls() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    var snapshot by remember { mutableStateOf<SoftwareUpdateSnapshot?>(null) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    var packageFile by remember { mutableStateOf<File?>(null) }
+    val viewModel: SoftwareUpdateViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+    val uiState by viewModel.uiState.collectAsState()
+    val busy = uiState.busy
+    val snapshot = uiState.snapshot
+    val failure = uiState.failure
+    val packageFile = uiState.packageFile
     val statusText = when (snapshot?.status) {
         "disabled", "unconfigured" -> R.string.software_update_status_disabled
         "up_to_date" -> R.string.software_update_status_up_to_date
@@ -169,7 +170,7 @@ internal fun SoftwareUpdateControls() {
     }
     fun open(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            .onFailure { failure = it.localizedMessage }
+            .onFailure { viewModel.reportFailure(it) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -185,15 +186,7 @@ internal fun SoftwareUpdateControls() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(enabled = !busy, onClick = {
-                busy = true; failure = null; packageFile = null
-                scope.launch {
-                    try { snapshot = parseSoftwareUpdateSnapshot(updateCall(context, "check")) }
-                    catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                    catch (error: Exception) { failure = error.localizedMessage; snapshot = null }
-                    finally { busy = false }
-                }
-            }) {
+            TextButton(enabled = !busy, onClick = viewModel::check) {
                 if (busy) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(6.dp))
@@ -210,31 +203,7 @@ internal fun SoftwareUpdateControls() {
                     TextButton(enabled = !busy, onClick = { open(storeUrl) }) { Text(stringResource(R.string.software_update_store)) }
                 }
             } else if (!BuildConfig.STORE_MANAGED_UPDATES) {
-                TextButton(enabled = !busy && packageFile == null, onClick = {
-                    busy = true; failure = null
-                    scope.launch {
-                        try {
-                            val directory = File(context.cacheDir, "software-updates/${UUID.randomUUID()}")
-                            val result = updateCall(
-                                context = context,
-                                operation = "download",
-                                releaseId = release.releaseId,
-                                directory = directory,
-                                url = release.artifact.url,
-                                sha256 = release.artifact.sha256,
-                            )
-                            val path = result.nonBlankString("path")
-                                ?: throw IOException(context.getString(R.string.software_update_error_check_failed))
-                            val file = File(path)
-                            withContext(Dispatchers.IO) {
-                                validateDownloadedAndroidUpdate(context, file, release.version, release.build)
-                            }
-                            packageFile = file
-                        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                        catch (error: Exception) { failure = error.localizedMessage }
-                        finally { busy = false }
-                    }
-                }) { Text(stringResource(R.string.software_update_download)) }
+                TextButton(enabled = !busy && packageFile == null, onClick = { viewModel.download(release) }) { Text(stringResource(R.string.software_update_download)) }
             }
         }
         packageFile?.let { file ->
@@ -248,7 +217,7 @@ internal fun SoftwareUpdateControls() {
                         context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                     }
-                }.onFailure { failure = it.localizedMessage }
+                }.onFailure { viewModel.reportFailure(it) }
             }) { Text(stringResource(R.string.software_update_install)) }
             Text(stringResource(R.string.software_update_install_permission), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

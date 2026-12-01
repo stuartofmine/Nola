@@ -2481,6 +2481,17 @@ nonisolated final class MacApplicationPort:
         return try execute(envelope)
     }
 
+    func conversationRuntimeSnapshot(conversationID: String) throws -> AppleConversationRuntimeSnapshot {
+        try serviceClient.conversationRuntimeSnapshot(conversationID: conversationID)
+    }
+
+    func patchConversationControlState(
+        conversationID: String,
+        patch: AppleConversationControlPatch
+    ) throws -> AppleConversationRuntimeSnapshot {
+        try serviceClient.patchConversationControlState(conversationID: conversationID, patch: patch)
+    }
+
     func preparedGoalNativeRoute(conversationID: String, goalID: String) throws -> Data {
         struct Query: Encodable {
             let type = "prepare_goal_execution"

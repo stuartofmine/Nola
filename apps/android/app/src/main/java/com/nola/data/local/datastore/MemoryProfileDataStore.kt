@@ -57,25 +57,34 @@ class MemoryProfileDataStore @Inject constructor(
         private const val CURRENT_SETTING_SCHEMA_VERSION = 1
     }
 
-    val profile: Flow<ChatMemoryProfile> = revision.map {
-        val memorySnapshot = applicationRuntime.memorySnapshot()
-        val canonicalRecords = memorySnapshot.records
-        val canonicalSources = applicationRuntime.listDataSources()
+    val profile: Flow<ChatMemoryProfile> = revision.map { readProfile() }.flowOn(Dispatchers.IO)
+
+    suspend fun contextProfile(blockedKinds: Set<String>): ChatMemoryProfile = withContext(Dispatchers.IO) {
+        readProfile(blockedKinds, sourceContentIds = emptySet())
+    }
+
+    fun dataSources(contentIds: Set<String>) = applicationRuntime.listDataSources(contentIds)
+
+    private fun readProfile(blockedKinds: Set<String> = emptySet(), sourceContentIds: Set<String>? = null): ChatMemoryProfile {
+        val memorySnapshot = if ("user_preference" in blockedKinds && "personal_intelligence" in blockedKinds) null
+            else applicationRuntime.memorySnapshot()
+        val canonicalRecords = memorySnapshot?.records.orEmpty()
+        val canonicalSources = applicationRuntime.listDataSources(sourceContentIds)
         val canonicalUsage = applicationRuntime.listDataSourceUsage()
         val canonicalSkills = applicationRuntime.listSkills()
         val canonicalMcpServers = applicationRuntime.listMcpServers()
-        ChatMemoryProfile(
-            canonicalMemorySnapshot = memorySnapshot.canonical,
+        return ChatMemoryProfile(
+            canonicalMemorySnapshot = memorySnapshot?.canonical,
             longTermMemory = memoryLines(canonicalRecords, "long_term"),
             memoryRecords = canonicalRecords,
             userPreferences = memoryLines(canonicalRecords, "user_preferences"),
             mcpServers = canonicalMcpServers,
             uploadedSkills = canonicalSkills,
-            uploadedDocuments = productSetting(UPLOADED_DOCUMENTS_SETTING_KEY, emptyList()),
+            uploadedDocuments = if ("document" in blockedKinds) emptyList() else productSetting(UPLOADED_DOCUMENTS_SETTING_KEY, emptyList()),
             customDataSources = canonicalSources,
             dataSourceUsageRecords = canonicalUsage
         )
-    }.flowOn(Dispatchers.IO)
+    }
 
     val agentLlmEndpoint: Flow<String> = revision.map { modelConfiguration.load()?.endpoint.orEmpty() }.flowOn(Dispatchers.IO)
 
@@ -248,10 +257,10 @@ class MemoryProfileDataStore @Inject constructor(
         )
     }
 
-    internal fun resolveDataSources(conversationId: String): List<com.nola.data.local.CanonicalDataSourceSelection> =
+    internal fun resolveDataSources(conversationId: String, disclosesToCloud: Boolean): List<com.nola.data.local.CanonicalDataSourceSelection> =
         com.nola.data.local.CanonicalDataSourceOverrides { command ->
             applicationRuntime.execute(command as kotlinx.serialization.json.JsonObject)
-        }.resolve(conversationId, System.currentTimeMillis())
+        }.resolve(conversationId, System.currentTimeMillis(), disclosesToCloud)
 
     fun recordDataSourceUsage(records: List<DataSourceUsageRecord>) {
         if (records.isEmpty()) return

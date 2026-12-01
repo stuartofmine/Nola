@@ -24,9 +24,10 @@ private struct ChatUserScrollObserver: ViewModifier {
             }
         } else {
             // Older systems cannot report deceleration. A drag pauses follow;
-            // the explicit latest button remains the unambiguous resume action.
+            // releasing the drag re-evaluates whether the viewport is at latest.
             content.simultaneousGesture(DragGesture(minimumDistance: 4)
-                .onChanged { _ in began() })
+                .onChanged { _ in began() }
+                .onEnded { _ in ended() })
         }
     }
 }
@@ -77,6 +78,22 @@ enum ChatTimelineMessageMotionPolicy {
               let previous, current.count > previous.count,
               current.prefix(previous.count).elementsEqual(previous) else { return [] }
         return Set(current.dropFirst(previous.count))
+    }
+
+    static func containsAppendedUserMessage(
+        previousConversationID: UUID?,
+        conversationID: UUID?,
+        previous: [UUID]?,
+        current: [ChatMessage]
+    ) -> Bool {
+        let appended = appendedIDs(
+            previousConversationID: previousConversationID,
+            conversationID: conversationID,
+            previous: previous,
+            current: current.map(\.id)
+        )
+        guard !appended.isEmpty else { return false }
+        return current.contains { appended.contains($0.id) && $0.role == .user }
     }
 }
 
@@ -313,6 +330,7 @@ struct ChatMessageTimeline: View {
     @State private var followGeneration: UInt64 = 0
     @State private var userScrolling = false
     @State private var isAtLatest = true
+    @State private var reengageFollowAtLatestOnDeceleration = false
     @State private var sourceLookupMessage: String?
     @State private var sourceLookupInProgress = false
     @State private var sourceLookupTask: Task<Void, Never>?
@@ -337,6 +355,7 @@ struct ChatMessageTimeline: View {
     var readingPositions: ChatReadingPositions? = nil
     var ownerIsRunning: Bool = false
     var onEditAndResend: ((AppleMessageEditSubmission) async throws -> Void)? = nil
+    var onRetryAssistantMessage: ((ChatMessage) -> Void)? = nil
 
     private var followSignal: ChatTimelineFollowSignal {
         let metrics = messages.last?.timelineFollowMetrics
@@ -366,11 +385,25 @@ struct ChatMessageTimeline: View {
             .scrollDismissesKeyboard(.interactively)
             .coordinateSpace(name: "chat-timeline-viewport")
             .onChange(of: messages.map(\.id), initial: true) { _, ids in
+                let appendedUserMessage = ChatTimelineMessageMotionPolicy.containsAppendedUserMessage(
+                    previousConversationID: knownMessageConversationID,
+                    conversationID: conversationID,
+                    previous: knownMessageIDs,
+                    current: messages
+                )
                 knownMessageIDs = ids
                 knownMessageConversationID = conversationID
+                if appendedUserMessage {
+                    reengageFollowAtLatestOnDeceleration = false
+                    userScrolling = false
+                    followsLatest = true
+                    cancelFollow()
+                    scrollToLatestMessage(with: proxy, duration: 0.24)
+                    scheduleSmoothFollow(with: proxy)
+                }
                 guard !ids.isEmpty, !restoredReadingPosition else { return }
                 restoredReadingPosition = true
-                if let conversationID, let bookmark = readingPositions?.conversations[conversationID] {
+                if !appendedUserMessage, let conversationID, let bookmark = readingPositions?.conversations[conversationID] {
                     followsLatest = bookmark.followsLatest
                     if !bookmark.followsLatest {
                         cancelFollow()
@@ -380,13 +413,19 @@ struct ChatMessageTimeline: View {
             }
             .modifier(ChatTimelineViewportGeometry { atLatest in
                 geometryUpdates.submit(atLatest: atLatest) { latest in
+                    let wasAtLatest = isAtLatest
                     if isAtLatest != latest { isAtLatest = latest }
+                    if !wasAtLatest && latest && !userScrolling && reengageFollowAtLatestOnDeceleration {
+                        reengageFollowAtLatestOnDeceleration = false
+                        followsLatest = true
+                    }
                     if followsLatest && !userScrolling && !latest {
                         scheduleSmoothFollow(with: proxy)
                     }
                 }
             })
             .modifier(ChatUserScrollObserver(began: {
+                    reengageFollowAtLatestOnDeceleration = false
                     userScrolling = true
                     followsLatest = false
                     cancelFollow()
@@ -394,7 +433,12 @@ struct ChatMessageTimeline: View {
                     if userScrolling {
                         userScrolling = false
                         followsLatest = isAtLatest
-                        if followsLatest { scheduleSmoothFollow(with: proxy) }
+                        if followsLatest {
+                            reengageFollowAtLatestOnDeceleration = false
+                            scheduleSmoothFollow(with: proxy)
+                        } else if #unavailable(iOS 18.0) {
+                            reengageFollowAtLatestOnDeceleration = true
+                        }
                     }
                 }))
             .onChange(of: messages.count) { _, _ in
@@ -492,6 +536,7 @@ struct ChatMessageTimeline: View {
                 sourceLookupMessage = nil
                 cancelFollow()
                 userScrolling = false
+                reengageFollowAtLatestOnDeceleration = false
                 readingRestore = nil
                 restoredReadingPosition = false
                 followsLatest = conversationID.flatMap { readingPositions?.conversations[$0]?.followsLatest } ?? true
@@ -540,6 +585,7 @@ struct ChatMessageTimeline: View {
     private func scrollToCompactionSource(_ messageID: UUID, with proxy: ScrollViewProxy) {
         cancelFollow()
         userScrolling = false
+        reengageFollowAtLatestOnDeceleration = false
         followsLatest = false
         withAnimation(reduceMotion ? nil : DesignTokens.responsiveAnimation) {
             proxy.scrollTo(ChatTimelineMessageIdentity(conversationID: conversationID, messageID: messageID), anchor: .center)
@@ -574,12 +620,19 @@ struct ChatMessageTimeline: View {
                 .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.98)))
             }
         } else {
+            let resolvedHostPinnedSHA256 = ChatManager.hostPinnedSHA256(for: selectedModel)
+                ?? container.chatManager.cachedHostPinnedSHA256(for: conversationID)
             LazyVStack(alignment: .leading, spacing: 20) {
                 ForEach(messages) { message in
                     let isLatestAssistant = (messages.last?.id == message.id) && message.role == .assistant
                     let isActiveAssistant = message.role == .assistant
                         && (activeAssistantMessageID == message.id || message.isCanonicalLive)
                     let isRetrieving = isActiveAssistant && retrievalInProgress
+                    let canRetryAssistant = message.role == .assistant
+                        && onRetryAssistantMessage != nil
+                        && messages.prefix(while: { $0.id != message.id }).contains(where: {
+                            $0.role == .user && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        })
                     VStack(alignment: .leading, spacing: 2) {
                         ChatBubble(
                             conversationID: conversationID,
@@ -590,7 +643,9 @@ struct ChatMessageTimeline: View {
                             pendingHostPermissionRequest: isActiveAssistant ? pendingHostPermissionRequest : nil,
                             onHostPermissionDecision: onHostPermissionDecision,
                             ownerIsRunning: ownerIsRunning,
-                            onEditAndResend: onEditAndResend
+                            hostPinnedSHA256: resolvedHostPinnedSHA256,
+                            onEditAndResend: onEditAndResend,
+                            onRetry: canRetryAssistant ? { onRetryAssistantMessage?(message) } : nil
                         )
                         if message.role == .assistant, let cursor = message.canonicalJournalCursor {
                             IOSCanonicalRunFeedbackView(cursor: cursor, store: container.applicationRuntime,

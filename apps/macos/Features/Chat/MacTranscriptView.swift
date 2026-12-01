@@ -533,8 +533,8 @@ struct MacTranscriptScrollObserver: NSViewRepresentable {
             }
             scroll.contentView.postsBoundsChangedNotifications = true
             observe(NSView.boundsDidChangeNotification, object: scroll.contentView) { [weak self] in
-                // Our own scroll changes the origin; feeding it back into
-                // contentChanged produces an extra layout pass for every frame.
+                // Tracks both viewport resizes and non-live-scroll origin updates
+                // (scrollbar thumb dragging, track clicks, PageUp/Home).
                 self?.controller.viewportChanged()
             }
             if let document = scroll.documentView {

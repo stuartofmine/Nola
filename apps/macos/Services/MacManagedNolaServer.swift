@@ -298,7 +298,11 @@ final class MacManagedNolaServer {
         ]
     }
 
-    private(set) var state: MacManagedNolaServerState = .stopped
+    private(set) var state: MacManagedNolaServerState = .stopped {
+        didSet {
+            if case .failed = state { defaults.set(false, forKey: Self.enabledKey) }
+        }
+    }
     private var process: Process?
     private var stdinPipe: Pipe?
     private var stdoutTask: Task<Void, Never>?

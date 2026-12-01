@@ -13,6 +13,8 @@
         type V2BrowserState,
         type V2Message,
     } from '../lib/v2Chat';
+    import { attachmentItemKey } from '../lib/interactionQueue';
+    import { safeExternalHttpUrl } from '../lib/safeUrl';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
 
     let {
@@ -39,6 +41,7 @@
     let previewExpanded = $state(false);
     let disposed = false;
     let controller: AbortController | null = null;
+    let loadToken = 0;
 
     // Extract browser URLs & parsed PDF/document attachments observed in the transcript
     const transcriptBrowserPages = $derived.by(() => {
@@ -48,7 +51,8 @@
             for (const tc of msg.toolCalls ?? []) {
                 if (!/browser|web_fetch|web_search|navigate|page/i.test(tc.name)) continue;
                 const args = tc.arguments && typeof tc.arguments === 'object' ? (tc.arguments as Record<string, unknown>) : null;
-                const url = typeof args?.url === 'string' ? args.url : typeof args?.uri === 'string' ? args.uri : '';
+                const rawUrl = typeof args?.url === 'string' ? args.url : typeof args?.uri === 'string' ? args.uri : '';
+                const url = safeExternalHttpUrl(rawUrl);
                 if (url && !seen.has(url)) {
                     seen.add(url);
                     pages.push({ id: tc.callId, title: tc.name, url });
@@ -61,14 +65,16 @@
     const parsedAttachments = $derived.by(() => {
         const items: Array<{ id: string; name: string; mimeType: string; text?: string; dataUrl?: string }> = [];
         for (const msg of messages) {
-            for (const att of msg.attachments ?? []) {
+            const msgAttachments = msg.attachments ?? [];
+            for (let attIdx = 0; attIdx < msgAttachments.length; attIdx++) {
+                const att = msgAttachments[attIdx];
                 if (
                     att.mimeType === 'application/pdf' ||
                     att.name.toLowerCase().endsWith('.pdf') ||
                     Boolean(att.text)
                 ) {
                     items.push({
-                        id: `${msg.id}:${att.name}`,
+                        id: attachmentItemKey(msg.id, attIdx, att.name),
                         name: att.name,
                         mimeType: att.mimeType,
                         text: att.text,
@@ -80,11 +86,22 @@
         return items;
     });
 
+    const safePreviewUrl = $derived(safeExternalHttpUrl(browserState.previewUrl));
+
     const mergedPages = $derived.by(() => {
-        const list = [...browserState.pages];
-        const seen = new Set(list.map(p => p.url));
+        const list: Array<{ id: string; title: string; url: string }> = [];
+        const seen = new Set<string>();
+        for (const page of browserState.pages) {
+            const safeUrl = safeExternalHttpUrl(page.url);
+            if (!safeUrl || seen.has(safeUrl)) continue;
+            seen.add(safeUrl);
+            list.push({ id: page.id, title: page.title, url: safeUrl });
+        }
         for (const tp of transcriptBrowserPages) {
-            if (!seen.has(tp.url)) list.push(tp);
+            if (!seen.has(tp.url)) {
+                seen.add(tp.url);
+                list.push(tp);
+            }
         }
         return list;
     });
@@ -93,6 +110,7 @@
         controller?.abort();
         controller = new AbortController();
         const signal = controller.signal;
+        const token = ++loadToken;
         loading = true;
         error = '';
         try {
@@ -112,16 +130,16 @@
                     return parseConversationPdfResources({ ...payload, resources: pdfOnly }, id);
                 }),
             ]);
-            if (disposed || signal.aborted || conversationId !== id) return;
+            if (disposed || signal.aborted || conversationId !== id || loadToken !== token) return;
             if (browserRes.status === 'fulfilled') browserState = browserRes.value;
             if (pdfRes.status === 'fulfilled') pdfResources = pdfRes.value;
             else pdfResources = [];
         } catch (cause) {
-            if (!disposed && !signal.aborted && conversationId === id) {
+            if (!disposed && !signal.aborted && conversationId === id && loadToken === token) {
                 error = errorMessage(cause);
             }
         } finally {
-            if (!disposed && !signal.aborted && conversationId === id) {
+            if (!disposed && loadToken === token) {
                 loading = false;
             }
         }
@@ -175,7 +193,7 @@
             </div>
         </div>
 
-        {#if browserState.previewUrl}
+        {#if safePreviewUrl}
             <div class="preview-box">
                 <div class="bp-head">
                     <span class="bp-muted">{t($locale, 'chatBrowser.previewTitle')}</span>
@@ -187,8 +205,8 @@
                     class="browser-iframe"
                     class:expanded={previewExpanded}
                     title={t($locale, 'chatBrowser.previewTitle')}
-                    src={browserState.previewUrl}
-                    sandbox="allow-scripts allow-same-origin"
+                    src={safePreviewUrl}
+                    sandbox="allow-scripts"
                     referrerpolicy="no-referrer"
                 ></iframe>
             </div>

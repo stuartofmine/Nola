@@ -215,6 +215,10 @@ nonisolated public struct AgentCoreMessage: Codable, Sendable, Equatable {
     public var role: String
     public var content: String
     public var name: String?
+    // Admission metadata stays in Core initial_items and is never encoded for providers.
+    var contextKind: AgentCoreContextComponentKind? = nil
+    var contextSourceID: String? = nil
+    var contextSystemSource: String? = nil
     public var toolCallId: String?
     public var toolCalls: [AgentCoreToolCall]
 
@@ -1085,17 +1089,26 @@ nonisolated public struct AgentCoreContextComponent: Codable, Sendable, Equatabl
     public var kind: AgentCoreContextComponentKind
     public var id: String
     public var content: AgentCoreJSONValue
+    public var contextSourceID: String?
+    public var contextSystemSource: String?
+    enum CodingKeys: String, CodingKey {
+        case kind, id, content, source
+        case contextSourceID = "context_source_id", contextSystemSource = "context_system_source"
+    }
     public var source: AgentCoreContextComponentSource?
 
     public init(
         kind: AgentCoreContextComponentKind,
         id: String,
         content: AgentCoreJSONValue,
+        contextSourceID: String? = nil, contextSystemSource: String? = nil,
         source: AgentCoreContextComponentSource? = nil
     ) {
         self.kind = kind
         self.id = id
         self.content = content
+        self.contextSourceID = contextSourceID
+        self.contextSystemSource = contextSystemSource
         self.source = source
     }
 }
@@ -1124,6 +1137,9 @@ nonisolated public struct AgentCoreContextPrepareMessage: Codable, Sendable, Equ
     public var content: String
     public var name: String?
     public var toolCallId: String?
+    var contextKind: AgentCoreContextComponentKind? = nil
+    var contextSourceID: String? = nil
+    var contextSystemSource: String? = nil
     public var toolCalls: [AgentCoreToolCall]
     public var ephemeral: Bool
     public var nolaEphemeral: Bool
@@ -1150,6 +1166,7 @@ nonisolated public struct AgentCoreContextPrepareMessage: Codable, Sendable, Equ
 
     enum CodingKeys: String, CodingKey {
         case id, role, content, name, ephemeral
+        case contextKind = "context_kind", contextSourceID = "context_source_id", contextSystemSource = "context_system_source"
         case toolCallId = "tool_call_id"
         case toolCalls = "tool_calls"
         case nolaEphemeral = "_nola_ephemeral"
@@ -1161,6 +1178,9 @@ nonisolated public struct AgentCoreContextPrepareMessage: Codable, Sendable, Equ
         role = try container.decode(String.self, forKey: .role)
         content = try container.decodeIfPresent(String.self, forKey: .content) ?? ""
         name = try container.decodeIfPresent(String.self, forKey: .name)
+        contextKind = try container.decodeIfPresent(AgentCoreContextComponentKind.self, forKey: .contextKind)
+        contextSourceID = try container.decodeIfPresent(String.self, forKey: .contextSourceID)
+        contextSystemSource = try container.decodeIfPresent(String.self, forKey: .contextSystemSource)
         toolCallId = try container.decodeIfPresent(String.self, forKey: .toolCallId)
         toolCalls = try container.decodeIfPresent([AgentCoreToolCall].self, forKey: .toolCalls) ?? []
         ephemeral = try container.decodeIfPresent(Bool.self, forKey: .ephemeral) ?? false

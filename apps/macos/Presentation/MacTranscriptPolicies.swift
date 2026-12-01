@@ -50,7 +50,10 @@ final class MacTranscriptScrollController {
     @ObservationIgnored private weak var latestAnchor: NSView?
     @ObservationIgnored private var requiresLatestAnchor = false
     @ObservationIgnored private var viewportSize: NSSize = .zero
+    @ObservationIgnored private var lastObservedOrigin: NSPoint = .zero
     @ObservationIgnored private var animatesNextReconcile = false
+    @ObservationIgnored private var isProgrammaticScroll = false
+    @ObservationIgnored private var programmaticAnimationGeneration: UInt64?
 
     var followsLatest: Bool { intent == .latest }
 
@@ -64,6 +67,7 @@ final class MacTranscriptScrollController {
         intent = snapshot?.followsLatest == false ? .reading : .latest
         userInteracting = false
         animatesNextReconcile = false
+        programmaticAnimationGeneration = nil
         readingAnchor = snapshot.flatMap { value in value.messageID.map { Anchor(messageID: $0, offset: value.offset) } }
         invalidateLayout()
         contentChanged()
@@ -86,6 +90,7 @@ final class MacTranscriptScrollController {
         detach()
         self.scrollView = scrollView
         viewportSize = scrollView.contentView.bounds.size
+        lastObservedOrigin = scrollView.contentView.bounds.origin
         contentChanged()
     }
 
@@ -96,6 +101,8 @@ final class MacTranscriptScrollController {
         scrollView = nil
         userInteracting = false
         animatesNextReconcile = false
+        isProgrammaticScroll = false
+        programmaticAnimationGeneration = nil
     }
 
     func userBeganScrolling() {
@@ -103,6 +110,7 @@ final class MacTranscriptScrollController {
         userInteracting = true
         observedUserScroll = false
         animatesNextReconcile = false
+        programmaticAnimationGeneration = nil
         intent = .reading
         invalidateLayout()
     }
@@ -131,6 +139,7 @@ final class MacTranscriptScrollController {
         generation &+= 1
         intent = .latest
         userInteracting = false
+        programmaticAnimationGeneration = nil
         animatesNextReconcile = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         saveViewport()
         invalidateLayout()
@@ -141,6 +150,7 @@ final class MacTranscriptScrollController {
         generation &+= 1
         userInteracting = false
         animatesNextReconcile = false
+        programmaticAnimationGeneration = nil
         intent = .locating
         invalidateLayout()
         return generation
@@ -213,9 +223,47 @@ final class MacTranscriptScrollController {
     }
 
     func viewportChanged() {
-        guard let size = scrollView?.contentView.bounds.size, size != viewportSize else { return }
-        viewportSize = size
-        contentChanged()
+        guard let bounds = scrollView?.contentView.bounds else { return }
+        let sizeChanged = bounds.size != viewportSize
+        let originChanged = bounds.origin != lastObservedOrigin
+        viewportSize = bounds.size
+        lastObservedOrigin = bounds.origin
+        if isProgrammaticScroll || programmaticAnimationGeneration == generation {
+            if sizeChanged { contentChanged() }
+            return
+        }
+        if sizeChanged {
+            contentChanged()
+            return
+        }
+        // Scrollbar thumb drags, track clicks, and PageUp/Home change the clip
+        // origin without firing live-scroll notifications. Respect non-programmatic
+        // origin changes so auto-follow never fights user scrollbar/keyboard navigation.
+        guard originChanged, !userInteracting else { return }
+        let distance = distanceFromLatest()
+        guard distance.isFinite else { return }
+        switch intent {
+        case .latest:
+            if distance > 4 {
+                generation &+= 1
+                animatesNextReconcile = false
+                programmaticAnimationGeneration = nil
+                intent = .reading
+                invalidateLayout()
+                captureReadingAnchor()
+                saveViewport()
+            }
+        case .reading:
+            if distance <= 2 {
+                intent = .latest
+                saveViewport()
+            } else {
+                captureReadingAnchor()
+                saveViewport()
+            }
+        case .locating:
+            break
+        }
     }
 
     /// Called after AppKit layout, also testable with a real NSScrollView.
@@ -259,17 +307,37 @@ final class MacTranscriptScrollController {
         guard abs(clip.bounds.origin.y - targetY) > 0.5 else { return }
         let targetPoint = NSPoint(x: clip.bounds.origin.x, y: targetY)
         if shouldAnimate {
+            let animationGeneration = generation
+            programmaticAnimationGeneration = animationGeneration
+            isProgrammaticScroll = true
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = MacDesignTokens.Motion.selection
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 clip.animator().setBoundsOrigin(targetPoint)
-            } completionHandler: { [weak scrollView, weak clip] in
+            } completionHandler: { [weak self, weak scrollView, weak clip] in
                 Task { @MainActor in
                     guard let scrollView, let clip else { return }
-                    scrollView.reflectScrolledClipView(clip)
+                    if let self {
+                        if self.programmaticAnimationGeneration == animationGeneration {
+                            self.programmaticAnimationGeneration = nil
+                        }
+                        self.isProgrammaticScroll = true
+                        scrollView.reflectScrolledClipView(clip)
+                        self.lastObservedOrigin = clip.bounds.origin
+                        self.isProgrammaticScroll = false
+                    } else {
+                        scrollView.reflectScrolledClipView(clip)
+                    }
                 }
             }
+            lastObservedOrigin = clip.bounds.origin
+            isProgrammaticScroll = false
         } else {
+            isProgrammaticScroll = true
+            defer {
+                lastObservedOrigin = clip.bounds.origin
+                isProgrammaticScroll = false
+            }
             clip.scroll(to: targetPoint)
             scrollView.reflectScrolledClipView(clip)
         }

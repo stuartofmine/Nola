@@ -26,6 +26,7 @@ interface ContextRepository {
         compactedEntries: List<CompactedMemoryEntry>,
         selectedDataSourceIds: List<String> = emptyList(),
         disclosesToCloud: Boolean = false,
+        access: com.nola.data.local.AndroidConversationAccess = com.nola.data.local.AndroidConversationAccess(),
     ): ContextBuildResult
 
     suspend fun searchMemory(
@@ -61,23 +62,24 @@ class ContextRepositoryImpl @Inject constructor(
         compactedEntries: List<CompactedMemoryEntry>,
         selectedDataSourceIds: List<String>,
         disclosesToCloud: Boolean,
+        access: com.nola.data.local.AndroidConversationAccess,
     ): ContextBuildResult {
-        val profile = memoryProfileDataStore.getSnapshot()
+        val profile = memoryProfileDataStore.contextProfile(access.blockedContextKinds)
         val resourcePrincipalId = memoryProfileDataStore.getOrCreateResourcePrincipalId()
         val enabledSkills = profile.uploadedSkills.filter {
             it.enabled && it.content.isNotBlank() &&
                 AndroidManagedResourceAccess.canReadContent(it, resourcePrincipalId)
         }
-        val documents = profile.uploadedDocuments.filter { it.enabled && it.content.isNotBlank() }
+        val documents = if ("document" in access.blockedContextKinds) emptyList() else profile.uploadedDocuments.filter { it.enabled && it.content.isNotBlank() }
         val customSources = dataSourceRepository.sourcesForConversation(
             conversationId = conversationId,
-            disclosesToCloud = disclosesToCloud
+            disclosesToCloud = disclosesToCloud,
         )
         val components = buildList {
-            profile.userPreferences.forEachIndexed { index, preference ->
+            if ("user_preference" !in access.blockedContextKinds) profile.userPreferences.forEachIndexed { index, preference ->
                 add(component("user_preference", "preference-$index", preference))
             }
-            val coreMemoryRecords = profile.memoryRecords.filter { memory ->
+            val coreMemoryRecords = if ("personal_intelligence" in access.blockedContextKinds) emptyList() else profile.memoryRecords.filter { memory ->
                 memory.scope == "global" && memory.owner == kotlinx.serialization.json.buildJsonObject {
                     put("kind", JsonPrimitive("profile")); put("profile_id", JsonPrimitive("local"))
                 }
@@ -236,7 +238,8 @@ class ContextRepositoryImpl @Inject constructor(
                             source.validationContract?.format?.takeIf(String::isNotBlank)?.let { appendLine("Format: $it") }
                             append(source.cachedContent)
                         },
-                        source = source.toCanonicalContextSource()
+                        source = source.toCanonicalContextSource(),
+                        sourceId = source.id,
                     )
                 )
             }
@@ -319,7 +322,8 @@ class ContextRepositoryImpl @Inject constructor(
         id: String,
         content: String,
         source: AgentCoreContextComponentSource? = null,
-    ) = AgentCoreContextComponent(kind, id, JsonPrimitive(content), source)
+        sourceId: String? = null,
+    ) = AgentCoreContextComponent(kind, id, JsonPrimitive(content), source, sourceId)
 }
 
 internal fun com.nola.domain.model.StructuredMemoryRecord.toAgentCoreMemoryRetention(): com.nola.core.AgentCoreMemoryRetention? =

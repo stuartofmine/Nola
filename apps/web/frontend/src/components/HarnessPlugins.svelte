@@ -4,6 +4,7 @@
     import { desktopPluginPath, desktopPluginsChanged } from '../lib/desktopPluginPages';
     import { locale, t } from '../lib/i18n';
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
+    import { safeExternalHttpUrl } from '../lib/safeUrl';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
@@ -193,7 +194,14 @@
                     <li tabindex="-1" data-source={plugin.source} data-profile={profile.profile}>
                         <div class="resource">
                             {#each plugin.pages as page (page.id)}<a class="page-link" href={desktopPluginPath(page.id)}>{page.title}</a>{/each}
-                            {#each plugin.links as link}<a class="site-link" href={link.url} target="_blank" rel="noopener noreferrer">{link.title}<small>{linkHost(link.url)}</small></a>{/each}
+                            {#each plugin.links as link}
+                                {@const safeUrl = safeExternalHttpUrl(link.url)}
+                                {#if safeUrl}
+                                    <a class="site-link" href={safeUrl} target="_blank" rel="noopener noreferrer">{link.title}<small>{linkHost(safeUrl)}</small></a>
+                                {:else}
+                                    <span class="site-link">{link.title}</span>
+                                {/if}
+                            {/each}
                             {#if !plugin.pages.length && !plugin.links.length}<strong>{info.name}</strong>{/if}
                             <small class="metadata">{label(profile)}{#if (plugin.pages.length || plugin.links.length) && ![...plugin.pages,...plugin.links].some(page => page.title === info.name)} · {info.name}{/if}{#if info.version} · {info.version}{/if}{#if !profile.available} · {t($locale,'plugin.runtimeMissing')}{/if}</small>
                         </div>

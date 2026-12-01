@@ -7,10 +7,23 @@ import { createRequire } from 'node:module';
 const placeholders = value => [...value.matchAll(/\{([A-Za-z_][\w]*)\}/g)].map(match => match[1]).sort();
 const known = new Set(messageCatalogs.flatMap(catalog => Object.keys(catalog.en)));
 
+test('supported locales cover all 9 Nola languages', () => {
+    assert.deepEqual(
+        [...supportedLocales],
+        ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru'],
+    );
+});
+
 test('current chat Svelte literal translation calls resolve in the runtime registry', () => {
     const root = new URL('../frontend/src/', import.meta.url);
-    const files = ['pages/Chat.svelte', ...readdirSync(new URL('components/', root))
-        .filter(file => file.startsWith('Chat') && file.endsWith('.svelte')).map(file => `components/${file}`)];
+    const files = [
+        'pages/Chat.svelte',
+        'components/ConversationInspector.svelte',
+        'components/ExpertRoomManager.svelte',
+        ...readdirSync(new URL('components/', root))
+            .filter(file => file.startsWith('Chat') && file.endsWith('.svelte'))
+            .map(file => `components/${file}`),
+    ];
     let checked = 0;
     for (const file of files) {
         const source = readFileSync(new URL(file, root), 'utf8');

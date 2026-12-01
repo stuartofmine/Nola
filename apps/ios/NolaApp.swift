@@ -19,8 +19,20 @@ import Foundation
 import CryptoKit
 import Darwin
 
+@MainActor
+private final class NolaTransferAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        guard identifier == IOSModelBackgroundTransfers.identifier else { completionHandler(); return }
+        let transfers = IOSModelBackgroundTransfers.shared
+        transfers.eventsDelivered = completionHandler
+        _ = transfers.session
+    }
+}
+
 @main
 struct NolaApp: App {
+    @UIApplicationDelegateAdaptor(NolaTransferAppDelegate.self) private var transferDelegate
     private static var isRunningUITests: Bool {
         ProcessInfo.processInfo.arguments.contains("-ui-testing")
     }
@@ -83,6 +95,7 @@ struct NolaApp: App {
         _startupFailure = State(initialValue: failure)
 
         if let serviceContainer {
+            if !Self.isRunningUnitTests && !Self.isRunningUITests { serviceContainer.modelDownloader.restoreDownload() }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-ui-testing-real-chat-host") {
                 Self.installRealChatHost(in: serviceContainer)

@@ -12,6 +12,7 @@ import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.expertChildInstructions
 import com.nola.data.local.conversationSourceOwner
 import com.nola.llm.ModelService
+import com.nola.domain.model.ModelInfo
 import com.nola.domain.model.ModelAttachment
 import com.nola.work.MemoryWorkerScheduler
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -36,6 +37,7 @@ data class AndroidAgentTurnRequest(
     val config: AgentCoreRuntimeConfig? = null,
     val inputOrigin: DeviceAgentInputOrigin = DeviceAgentInputOrigin.INTERACTIVE_USER,
     val turnContextComponents: List<AgentCoreContextComponent> = emptyList(),
+    val preparedReferences: List<AgentCoreMessage> = emptyList(),
     val responseStyle: String? = null,
     val customSystemPrompt: String? = null,
     val enableThinking: Boolean? = null,
@@ -148,15 +150,15 @@ class AndroidAgentTurnService @Inject constructor(
         }
         val session = candidate.getValue("session_id").jsonPrimitive.content
         val policy = androidChildExecutionPolicy(candidate)
-        val refresh = { toolPlan(session, policy.resultEgressAuthorized, policy.permissionMode) }
+        val refresh = { toolPlan(session, policy.resultEgressAuthorized, policy.permissionMode, session) }
         val plan = refresh()
         return AndroidPreparedChildExecutor(plan.tools) { child, _ ->
             val coordinator = DeviceAgentCoordinator(TextAgentModelClient(model.client, parameters.enableThinking),
                 permissionBroker, hostExecutor, child, capability, refreshToolPlan = refresh, embeddedMailbox = true,
                 prepareChildExecutor = { nested -> prepareEmbeddedChild(nested, child.descriptor.conversationId) },
-                childToolPlan = { nestedSession -> toolPlan(nestedSession, policy.resultEgressAuthorized, policy.permissionMode) },
+                childToolPlan = { nestedSession -> toolPlan(nestedSession, policy.resultEgressAuthorized, policy.permissionMode, session) },
                 expertExchange = { request -> executeExpertExchange(child, request) }, delegationAllowed = false)
-            val config = AgentCoreRuntimeConfig(model = model.model.id, contextWindowTokens = parameters.maxContextTokens,
+            val config = AgentCoreRuntimeConfig(model = model.model.id, disclosesToCloud = model.model.source != ModelInfo.ModelSource.Local, contextWindowTokens = parameters.maxContextTokens,
                 reservedOutputTokens = parameters.maxCompletionTokens)
             val execute: suspend (JsonObject, AgentCoreTransitionRuntime, DeviceAgentCoordinator.RunState) -> Unit = { envelope, sink, state ->
                 coordinator.executeEmbeddedRequest(envelope, sink, config, plan, state, parentId)
@@ -248,7 +250,7 @@ class AndroidAgentTurnService @Inject constructor(
             prepareChildExecutor = { candidate -> prepareEmbeddedChild(candidate, session) }, expertExchange = { request -> executeExpertExchange(target, request) }, delegationAllowed = false)
         val prompt = CoreAgentPromptComposer.compose(AndroidSystemPrompt.agentFragments(applicationContext, parameters.responseStyle, ""))
         val configuration = coordinator.buildRuntimeConfig(session, listOf(AgentCoreMessage("system", prompt.rendered)), captured.modelFacingTools(plan.tools), plan,
-            AgentCoreRuntimeConfig(model = model.id, preparedHostInvocation = prepareInvocation(captured, parameters.enableThinking),
+            AgentCoreRuntimeConfig(model = model.id, disclosesToCloud = model.source != ModelInfo.ModelSource.Local, preparedHostInvocation = prepareInvocation(captured, parameters.enableThinking),
                 contextWindowTokens = parameters.maxContextTokens, reservedOutputTokens = parameters.maxCompletionTokens, grantedCapabilities = plan.grantedCapabilities))
         return applicationRuntime.execute(buildJsonObject {
             put("type", "capture_mobile_delegation_configuration"); put("config", configuration)
@@ -261,7 +263,9 @@ class AndroidAgentTurnService @Inject constructor(
         sessionId: String,
         resultEgressAuthorized: Boolean,
         permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.Cautious,
+        accessConversationId: String = sessionId,
     ): AgentCoreAndroidToolPlan = AgentCoreToolCatalog.plan(
+        blockedTools = applicationRuntime.conversationAccess(accessConversationId).blockedTools,
         executionMode = AndroidAgentExecutionMode.DeviceLocal,
         permissionMode = permissionMode,
         permissionBroker = permissionBroker,
@@ -298,7 +302,7 @@ class AndroidAgentTurnService @Inject constructor(
                 model = recoveredModel,
                 sessionId = coreSessionId,
                 resultEgressAuthorized = resultEgressAuthorized,
-                toolPlan = toolPlan(coreSessionId, resultEgressAuthorized, requestedPermissionMode),
+                toolPlan = toolPlan(coreSessionId, resultEgressAuthorized, requestedPermissionMode, originalRequest.canonicalTurn.conversationId),
                 enableThinking = frozen.getValue("host_invocation").jsonObject.getValue("generation")
                     .jsonObject.getValue("thinking_enabled").jsonPrimitive.boolean,
             )
@@ -316,7 +320,7 @@ class AndroidAgentTurnService @Inject constructor(
         // stale system item must never replace the current Core-owned policy.
         val isEditedResend = request.canonicalTurn.editedResendOperationId != null
         require(!isEditedResend || (!request.recoverExistingRun && request.history.isEmpty() &&
-            request.attachments.isEmpty() && request.turnContextComponents.isEmpty() && model.editedResendModel != null)) {
+            request.attachments.isEmpty() && request.turnContextComponents.isEmpty() && request.preparedReferences.isEmpty() && model.editedResendModel != null)) {
             "Edited resend requires a fresh isolated input"
         }
         // Definitions come from this Store's authorized complete manifest, for
@@ -342,7 +346,7 @@ class AndroidAgentTurnService @Inject constructor(
         else request.turnContextComponents + if (expertDefinitions != null) definitionComponents
             else listOfNotNull(AndroidSystemPrompt.customInstructionComponent(request.customSystemPrompt ?: parameters.customSystemPrompt))
         val effectiveHistory = if (isEditedResend) emptyList() else
-            listOf(AgentCoreMessage(role = "system", content = promptComposition.rendered)) +
+            listOf(AgentCoreMessage(role = "system", content = promptComposition.rendered)) + request.preparedReferences +
                 request.history.filter { it.role != "system" }
         val modelCapabilityProfile = model.editedResendModel?.let { frozenAndroidModelCapability(it.modelCapability) }
             ?: androidModelCapabilityProfile(model.model, parameters, model.client.supportsNativeEventStream)
@@ -356,12 +360,12 @@ class AndroidAgentTurnService @Inject constructor(
             hostExecutor = hostExecutor,
             canonicalApplication = application,
             modelCapability = modelCapabilityProfile,
-            childToolPlan = { childSession -> toolPlan(childSession, request.resultEgressAuthorized, resolvedPlan.permissionMode) },
+            childToolPlan = { childSession -> toolPlan(childSession, request.resultEgressAuthorized, resolvedPlan.permissionMode, application.descriptor.conversationId) },
             prepareChildExecutor = { childConfig -> prepareEmbeddedChild(childConfig, application.descriptor.conversationId) },
             expertExchange = { exchangeRequest -> executeExpertExchange(application, exchangeRequest) },
             expertDelegationEnabled = !scheduled && scheduledReview == null && localMainContext(application.descriptor.conversationId),
             captureDelegation = request.delegationEnabled && !request.recoverExistingRun,
-            refreshToolPlan = { toolPlan(request.sessionId, request.resultEgressAuthorized, resolvedPlan.permissionMode) },
+            refreshToolPlan = { toolPlan(request.sessionId, request.resultEgressAuthorized, resolvedPlan.permissionMode, application.descriptor.conversationId) },
             prepareRecovery = { proof, config ->
                 // Core ResumeHostEffect advances only the replay witness. The
                 // admitted invocation and every authority field remain exact.
@@ -371,7 +375,7 @@ class AndroidAgentTurnService @Inject constructor(
                 }
                 // Resolve current local authority again after the delivery wait.
                 val authorized = recoverModel(proof)
-                val livePlan = toolPlan(request.sessionId, request.resultEgressAuthorized, resolvedPlan.permissionMode)
+                val livePlan = toolPlan(request.sessionId, request.resultEgressAuthorized, resolvedPlan.permissionMode, application.descriptor.conversationId)
                 revalidateFrozenAndroidToolPlan(resolvedPlan, livePlan)
                 val preparedRecovery = prepareInvocation(authorized, thinking)
                 val receipt = applicationRuntime.execute(buildJsonObject {
@@ -399,6 +403,7 @@ class AndroidAgentTurnService @Inject constructor(
             grantedCapabilities = resolvedPlan.grantedCapabilities,
         )).copy(
             model = model.model.id,
+            disclosesToCloud = model.model.source != ModelInfo.ModelSource.Local,
             preparedHostInvocation = prepared,
             contextWindowTokens = parameters.maxContextTokens,
             reservedOutputTokens = parameters.maxCompletionTokens,
@@ -410,7 +415,7 @@ class AndroidAgentTurnService @Inject constructor(
             val frozenDigest = frozen.getValue("host_invocation").jsonObject["execution_policy_sha256"]
             val candidates = listOf(AndroidAgentPermissionMode.Cautious)
             for (candidateMode in candidates) {
-                val candidatePlan = toolPlan(request.sessionId, originalRequest.resultEgressAuthorized, candidateMode)
+                val candidatePlan = toolPlan(request.sessionId, originalRequest.resultEgressAuthorized, candidateMode, application.descriptor.conversationId)
                 val candidateCoordinator = createCoordinator(candidatePlan)
                 val candidateTools = model.modelFacingTools(candidatePlan.tools)
                 val candidateConfig = candidateCoordinator.buildRuntimeConfig(
@@ -629,13 +634,13 @@ class AndroidAgentTurnService @Inject constructor(
             put("type", "load_host_execution_state")
             put("conversation_id", owner)
         }).jsonObject.getValue("control").jsonObject.getValue("session_id").jsonPrimitive.content else owner
-        val plan = toolPlan(session, agentMode, permissionMode)
+        val plan = toolPlan(session, agentMode, permissionMode, owner)
         val descriptor = AndroidCanonicalTurnDescriptor(owner, "", "", "", "", null, "")
         val application = AndroidCanonicalAgentRuntime(applicationRuntime, descriptor)
         val coordinator = DeviceAgentCoordinator(
             TextAgentModelClient(captured.client, thinking), permissionBroker, hostExecutor, application,
             androidModelCapabilityProfile(model, parameters, captured.client.supportsNativeEventStream),
-            childToolPlan = { child -> toolPlan(child, agentMode, permissionMode) },
+            childToolPlan = { child -> toolPlan(child, agentMode, permissionMode, owner) },
             prepareChildExecutor = { child -> prepareEmbeddedChild(child, owner) },
             expertExchange = { request -> executeExpertExchange(application, request) },
             expertDelegationEnabled = localMainContext(owner),
@@ -645,7 +650,7 @@ class AndroidAgentTurnService @Inject constructor(
             applicationContext, responseStyle, "",
         ))
         val configuration = coordinator.buildRuntimeConfig(session, emptyList(), captured.modelFacingTools(plan.tools), plan,
-            AgentCoreRuntimeConfig(model = model.id, preparedHostInvocation = invocation,
+            AgentCoreRuntimeConfig(model = model.id, disclosesToCloud = model.source != ModelInfo.ModelSource.Local, preparedHostInvocation = invocation,
                 contextWindowTokens = parameters.maxContextTokens, reservedOutputTokens = parameters.maxCompletionTokens,
                 grantedCapabilities = plan.grantedCapabilities, stablePromptDigest = prompt.stablePrefixSha256,
                 promptFragmentIds = prompt.fragmentIds, stablePromptFragmentDigests = prompt.stableFragmentSha256))

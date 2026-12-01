@@ -14,6 +14,7 @@
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
     <uses-permission android:name="android.permission.health.READ_SLEEP" />
     <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <!-- REQUEST_INSTALL_PACKAGES is merged via src/directUpdate/AndroidManifest.xml for direct builds and omitted in src/storeUpdate/AndroidManifest.xml for store builds. -->
 
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />

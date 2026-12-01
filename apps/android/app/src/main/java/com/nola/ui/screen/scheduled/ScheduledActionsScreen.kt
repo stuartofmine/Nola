@@ -140,10 +140,16 @@ fun ScheduledActionsScreen(
         } else notificationPermissionDenied = true
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var pendingDelete by remember { mutableStateOf<ScheduledActionEntity?>(null) }
-    var editingAction by remember { mutableStateOf<ScheduledActionEntity?>(null) }
-    var creatingAction by remember { mutableStateOf(false) }
-    var selectedResult by remember { mutableStateOf<ExecutionResultEntity?>(null) }
+    var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingActionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var creatingAction by rememberSaveable { mutableStateOf(false) }
+    var selectedResultId by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingDelete = pendingDeleteId?.let { id -> state.actions.firstOrNull { it.id == id } }
+    val editingAction = editingActionId?.let { id -> state.actions.firstOrNull { it.id == id } }
+    val selectedResult = selectedResultId?.let { id ->
+        state.latestResultsByAction.values.firstOrNull { it.id == id }
+            ?: state.recentResults.firstOrNull { it.id == id }
+    }
     var searchText by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf(ScheduledActionFilter.ALL) }
     var showsRecentActivity by rememberSaveable { mutableStateOf(false) }
@@ -176,21 +182,21 @@ fun ScheduledActionsScreen(
 
     pendingDelete?.let { action ->
         AlertDialog(
-            onDismissRequest = { pendingDelete = null },
+            onDismissRequest = { pendingDeleteId = null },
             title = { Text(stringResource(R.string.scheduled_delete_confirm_title)) },
             text = { Text(stringResource(R.string.scheduled_delete_confirm_message, action.name)) },
             confirmButton = {
                 TextButton(
                     onClick = {
                         viewModel.delete(action.id)
-                        pendingDelete = null
+                        pendingDeleteId = null
                     }
                 ) {
                     Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) {
+                TextButton(onClick = { pendingDeleteId = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -202,7 +208,7 @@ fun ScheduledActionsScreen(
             result = latestResultsByAction[result.actionId]?.takeIf { it.id == result.id }
                 ?: state.recentResults.find { it.id == result.id } ?: result,
             onOpenConversation = onOpenConversation,
-            onDismiss = { selectedResult = null }
+            onDismiss = { selectedResultId = null }
         )
     }
 
@@ -213,13 +219,13 @@ fun ScheduledActionsScreen(
                 val enabled = it.enabled
                 viewModel.save(it) {
                     creatingAction = false
-                    editingAction = null
+                    editingActionId = null
                     ensureNotificationPermissionIfNeeded(enabled)
                 }
             },
             onDismiss = {
                 creatingAction = false
-                editingAction = null
+                editingActionId = null
             },
             isSaving = state.savingActionId != null,
             saveErrorMessage = state.saveErrorMessage,
@@ -239,7 +245,7 @@ fun ScheduledActionsScreen(
                     modifier = Modifier.testTag("scheduled.create"),
                     onClick = {
                         viewModel.beginEditing()
-                        editingAction = null
+                        editingActionId = null
                         creatingAction = true
                     }
                 ) {
@@ -435,7 +441,7 @@ fun ScheduledActionsScreen(
                         ) {
                             androidx.compose.material3.Button(onClick = {
                                 viewModel.beginEditing()
-                                editingAction = null
+                                editingActionId = null
                                 creatingAction = true
                             }) { Text(stringResource(R.string.scheduled_action_editor_new)) }
                             TextButton(onClick = onCreateInChat) { Text(stringResource(R.string.scheduled_create_in_chat)) }
@@ -474,9 +480,9 @@ fun ScheduledActionsScreen(
                         onToggle = { enabled ->
                             viewModel.toggle(action.id, enabled) { ensureNotificationPermissionIfNeeded(enabled) }
                         },
-                        onRequestEdit = { viewModel.beginEditing(); creatingAction = false; editingAction = action },
-                        onRequestDelete = { pendingDelete = action },
-                        onResultClick = { latestResult?.let { selectedResult = it } }
+                        onRequestEdit = { viewModel.beginEditing(); creatingAction = false; editingActionId = action.id },
+                        onRequestDelete = { pendingDeleteId = action.id },
+                        onResultClick = { latestResult?.let { selectedResultId = it.id } }
                     )
                 }
             }
@@ -527,7 +533,7 @@ fun ScheduledActionsScreen(
                                 if (index > 0) NolaDivider()
                                 ExecutionResultRow(
                                     result = result,
-                                    onClick = { selectedResult = result }
+                                    onClick = { selectedResultId = result.id }
                                 )
                             }
                         }
@@ -1238,22 +1244,22 @@ fun ScheduledActionEditorSheet(
     val initialUrl = existing?.url ?: ""
     val format = existing?.format ?: "url"
     val initialPrompt = existing?.userPrompt.orEmpty()
-    var userPrompt by remember(existing?.id) { mutableStateOf(initialPrompt) }
+    var userPrompt by rememberSaveable(existing?.id) { mutableStateOf(initialPrompt) }
     val initialFrequency = existing?.scheduleFrequency?.takeUnless { it == "none" } ?: "once"
     val initialWeekday = existing?.scheduledWeekday?.toString() ?: ""
     val initialTime = existing?.scheduledTimeIso ?: ""
     val initialTimezone = existing?.timezone?.takeIf { it.isNotBlank() } ?: TimeZone.getDefault().id
-    val draftId = remember(existing?.id) { existing?.id ?: java.util.UUID.randomUUID().toString() }
+    val draftId = rememberSaveable(existing?.id) { existing?.id ?: java.util.UUID.randomUUID().toString() }
     val focusManager = LocalFocusManager.current
-    var name by remember(existing?.id) { mutableStateOf(initialName) }
-    var url by remember(existing?.id) { mutableStateOf(initialUrl) }
-    var scheduleFrequency by remember(existing?.id) {
+    var name by rememberSaveable(existing?.id) { mutableStateOf(initialName) }
+    var url by rememberSaveable(existing?.id) { mutableStateOf(initialUrl) }
+    var scheduleFrequency by rememberSaveable(existing?.id) {
         mutableStateOf(initialFrequency)
     }
-    var scheduledWeekday by remember(existing?.id) { mutableStateOf(initialWeekday) }
-    var scheduledTimeIso by remember(existing?.id) { mutableStateOf(initialTime) }
-    var timezone by remember(existing?.id) { mutableStateOf(initialTimezone) }
-    var showDiscardConfirmation by remember(existing?.id) { mutableStateOf(false) }
+    var scheduledWeekday by rememberSaveable(existing?.id) { mutableStateOf(initialWeekday) }
+    var scheduledTimeIso by rememberSaveable(existing?.id) { mutableStateOf(initialTime) }
+    var timezone by rememberSaveable(existing?.id) { mutableStateOf(initialTimezone) }
+    var showDiscardConfirmation by rememberSaveable(existing?.id) { mutableStateOf(false) }
     val isDirty = name != initialName
         || userPrompt != initialPrompt
         || url != initialUrl
@@ -1262,6 +1268,7 @@ fun ScheduledActionEditorSheet(
         || scheduledTimeIso != initialTime
         || timezone != initialTimezone
     val timeValidation = validateScheduleTime(scheduleFrequency, scheduledTimeIso, timezone)
+    val isUrlValid = isValidOptionalAutomationUrl(url)
     val isTimeValid = timeValidation is ScheduleTimeValidation.Valid
     val isTimezoneValid = runCatching { java.time.ZoneId.of(timezone) }.isSuccess
     val weekdayLabels = remember {
@@ -1347,6 +1354,8 @@ fun ScheduledActionEditorSheet(
                     value = url,
                     onValueChange = { url = it },
                     enabled = !isSaving,
+                    isError = !isUrlValid,
+                    supportingText = if (!isUrlValid) { { Text(stringResource(R.string.models_endpoint_invalid_url)) } } else null,
                     label = { Text(stringResource(R.string.scheduled_url)) },
                     placeholder = { Text(stringResource(R.string.scheduled_url_placeholder)) },
                     modifier = Modifier.fillMaxWidth(),
@@ -1430,7 +1439,7 @@ fun ScheduledActionEditorSheet(
                 }
                 val canSave = !isSaving && name.isNotBlank()
                     && userPrompt.isNotBlank()
-                    && url.isNotBlank()
+                    && isUrlValid
                     && isTimeValid
                     && isTimezoneValid
                     && (scheduleFrequency != "weekly" || scheduledWeekday.toIntOrNull() in 1..7)
@@ -1448,7 +1457,7 @@ fun ScheduledActionEditorSheet(
                             id = draftId,
                             localUserId = existing?.localUserId ?: "local",
                             name = name,
-                            url = url,
+                            url = url.trim(),
                             format = format,
                             userPrompt = userPrompt.trim().takeIf { it.isNotBlank() },
                             scheduleFrequency = scheduleFrequency,
@@ -1485,3 +1494,11 @@ private fun scheduleFrequencyLabel(value: String): String =
         "weekly" -> stringResource(R.string.scheduled_weekly)
         else -> stringResource(R.string.scheduled_once)
     }
+
+/** URL is optional for prompt-only automations; when provided it must be an http(s) URL with a host. */
+internal fun isValidOptionalAutomationUrl(raw: String): Boolean {
+    val value = raw.trim()
+    if (value.isEmpty()) return true
+    val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return false
+    return (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) && !uri.host.isNullOrBlank()
+}

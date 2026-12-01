@@ -11,7 +11,9 @@ internal class AndroidCanonicalDataSources(
     private val client: CanonicalDataSourceClient,
     private val cacheDirectory: File,
 ) {
-    fun list(): List<CustomDataSourceConfig> = client.list().map(::project)
+    fun list(contentIds: Set<String>? = null): List<CustomDataSourceConfig> = client.list().map {
+        project(it, includeContent = contentIds == null || it.id in contentIds)
+    }
 
     suspend fun refresh(source: CustomDataSourceConfig, read: suspend () -> CustomDataSourceConfig): CustomDataSourceConfig =
         project(CanonicalSourceContentRefresh(client, cacheDirectory).execute(source, read))
@@ -49,7 +51,7 @@ internal class AndroidCanonicalDataSources(
                 UnifiedDataSourceKind.Database -> "database"
                 UnifiedDataSourceKind.Mcp -> "mcp"
                 UnifiedDataSourceKind.Health, UnifiedDataSourceKind.Calendar, UnifiedDataSourceKind.Reminder -> "platform"
-                UnifiedDataSourceKind.Custom -> "custom"
+                UnifiedDataSourceKind.Custom -> existing?.kind ?: "custom"
                 else -> "http"
             },
             configuration = CanonicalDataSourceConfiguration(
@@ -62,6 +64,11 @@ internal class AndroidCanonicalDataSources(
                     DataSourceReadMethod.HttpGet -> "http_url"
                     else -> "opaque_reference"
                 }, location = source.location,
+                parameters = buildJsonObject {
+                    existing?.configuration?.parameters?.forEach { (key, value) -> put(key, value) }
+                    if (source.kind != UnifiedDataSourceKind.Custom || existing == null)
+                        put("source_kind", source.kind.name.replaceFirstChar { it.lowercase() })
+                },
             ),
             accessPolicy = source.accessPolicy.name.replaceFirstChar { it.lowercase() },
             // Successful HTTP reads do not establish native system permissions.
@@ -126,10 +133,10 @@ internal class AndroidCanonicalDataSources(
         client.setEnabled(stored.id, stored.revision, source.enabled, now)
     }
 
-    private fun project(source: CanonicalDataSource): CustomDataSourceConfig {
+    private fun project(source: CanonicalDataSource, includeContent: Boolean = true): CustomDataSourceConfig {
         val contract = source.validation.contract?.let(::decodeContract)
         val reference = source.readState["content_reference"].present()?.jsonObject
-        val content = reference?.let {
+        val content = reference?.takeIf { includeContent }?.let {
             val uri = java.net.URI(it.string("uri"))
             if (uri.scheme != "file") return@let ""
             val file = File(uri).canonicalFile
@@ -140,7 +147,9 @@ internal class AndroidCanonicalDataSources(
         }.orEmpty()
         return CustomDataSourceConfig(
             id = source.id, name = source.name, location = source.configuration.location,
-            kind = when (source.kind) {
+            kind = UnifiedDataSourceKind.entries.firstOrNull {
+                it.name.equals(source.configuration.parameters["source_kind"]?.jsonPrimitive?.contentOrNull, ignoreCase = true)
+            } ?: when (source.kind) {
                 "http", "web" -> UnifiedDataSourceKind.Url
                 "local_file" -> UnifiedDataSourceKind.File
                 "directory" -> UnifiedDataSourceKind.Folder

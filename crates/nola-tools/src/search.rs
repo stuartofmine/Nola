@@ -57,16 +57,23 @@ impl ToolHandler for ListDirTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let raw = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+        let raw = args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(".");
         let dir = resolve_path(&ctx.workspace_root, raw);
         let max_depth = args
             .get("max_depth")
             .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0)
             .unwrap_or(1)
             .clamp(1, 4) as usize;
         let max_entries = args
             .get("max_entries")
             .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0)
             .unwrap_or(200)
             .clamp(1, 500) as usize;
 
@@ -194,11 +201,14 @@ impl ToolHandler for GlobTool {
         let base = args
             .get("path")
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(|p| resolve_path(&ctx.workspace_root, p))
             .unwrap_or_else(|| ctx.workspace_root.clone());
         let max_results = args
             .get("max_results")
             .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0)
             .map(|n| (n as usize).clamp(1, 2000))
             .unwrap_or(200);
 
@@ -336,11 +346,14 @@ impl ToolHandler for GrepTool {
         let base = args
             .get("path")
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(|p| resolve_path(&ctx.workspace_root, p))
             .unwrap_or_else(|| ctx.workspace_root.clone());
         let max_matches = args
             .get("max_matches")
             .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0)
             .map(|n| (n as usize).clamp(1, 1000))
             .unwrap_or(150);
 

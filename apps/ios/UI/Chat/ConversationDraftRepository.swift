@@ -25,6 +25,7 @@ nonisolated protocol ConversationDraftRepository: Sendable {
     func remove(_ owner: ConversationComposerDraftStore.Owner) throws
     func validateForSubmission(_ owner: ConversationComposerDraftStore.Owner) throws
     func retire(_ owner: ConversationComposerDraftStore.Owner) throws
+    func movePendingDraft(_ draft: ConversationComposerDraftStore.Draft, from: ConversationComposerDraftStore.Owner, to: UUID) throws
     func stageSubmission(owner: ConversationComposerDraftStore.Owner, conversationID: UUID, userMessageID: UUID,
                          configurationRevision: Int64?, draft: ConversationComposerDraftStore.Draft) throws -> ConversationDraftSubmissionTicket
     func commitSubmission(_ ticket: ConversationDraftSubmissionTicket) throws
@@ -230,7 +231,15 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
     }
     private func loadFromDisk(_ owner: ConversationComposerDraftStore.Owner) throws -> ConversationComposerDraftStore.Draft? {
         let directory = folder(owner)
-        guard let manifest = try manifest(owner) else { revisions[owner] = 0; return nil }
+        guard let manifest = try manifest(owner) else {
+            revisions[owner] = 0
+            if case .conversation(let id) = owner,
+               let snap = try? IOSApplicationRuntime.shared?.conversationRuntimeSnapshot(conversationID: id.uuidString.lowercased()),
+               !snap.control.draftText.isEmpty {
+                return .init(text: snap.control.draftText, mentions: [], attachments: [], notice: nil, configuration: nil, restored: true)
+            }
+            return nil
+        }
         guard !manifest.deleted else { throw Failure.deleted }
         revisions[owner] = manifest.revision
         // Only app-owned UUID filenames are resolvable. Original URL/URI grants
@@ -289,9 +298,33 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
                   attachments: references, configuration: configuration, mentions: draft.mentions)),
                   to: directory.appendingPathComponent("manifest.json"))
         revisions[owner] = expected + 1
+        if case .conversation(let id) = owner {
+            _ = try? IOSApplicationRuntime.shared?.patchConversationControlState(
+                conversationID: id.uuidString.lowercased(),
+                patch: AppleConversationControlPatch(draftText: draft.text)
+            )
+        }
     }
     func remove(_ owner: ConversationComposerDraftStore.Owner) throws {
         try Self.disk.sync { try locked { try removeFromDisk(owner) } }
+    }
+    func removeAll() throws {
+        try Self.disk.sync {
+            guard FileManager.default.fileExists(atPath: root.path) else {
+                revisions.removeAll()
+                return
+            }
+            try locked {
+                let entries = try FileManager.default.contentsOfDirectory(
+                    at: root,
+                    includingPropertiesForKeys: nil
+                )
+                for entry in entries where entry.lastPathComponent != ".lock" {
+                    try FileManager.default.removeItem(at: entry)
+                }
+                revisions.removeAll()
+            }
+        }
     }
     func validateForSubmission(_ owner: ConversationComposerDraftStore.Owner) throws {
         try Self.disk.sync { try locked { try validateRevision(owner) } }
@@ -301,6 +334,16 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         guard current?.deleted != true else { throw Failure.deleted }
         guard (current?.revision ?? 0) == (revisions[owner] ?? 0) else { throw Failure.conflict }
     }
+    func movePendingDraft(_ draft: ConversationComposerDraftStore.Draft, from owner: ConversationComposerDraftStore.Owner, to id: UUID) throws {
+        try Self.disk.sync { try locked {
+            let target = ConversationComposerDraftStore.Owner.conversation(id)
+            guard case .unsent = owner, try manifest(target) == nil else { throw Failure.conflict }
+            try validateRevision(owner)
+            try saveToDisk(draft, owner: target)
+            try removeFromDisk(owner)
+        } }
+    }
+
     func retire(_ owner: ConversationComposerDraftStore.Owner) throws {
         try Self.disk.sync { try locked {
             try validateRevision(owner)
@@ -317,6 +360,10 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         if case .conversation(let id) = owner {
             do { try FileManager.default.removeItem(at: editURL(id)) }
             catch let error as CocoaError where error.code == .fileNoSuchFile {}
+            _ = try? IOSApplicationRuntime.shared?.patchConversationControlState(
+                conversationID: id.uuidString.lowercased(),
+                patch: AppleConversationControlPatch(draftText: "")
+            )
         }
         if case .unsent(let id) = owner, try pendingOwnerFromDisk() == id {
             _ = try newPendingOwnerFromDisk()

@@ -1,6 +1,20 @@
 # 原型与客户端对比
 
-更新：2026-11-12。以下先列本轮过程与引用同步；较早批次保留日期和各自验证边界。
+## 2026-12-01 · 按实际入口核对
+
+| 平台 | 实现与原型的对应关系 |
+| --- | --- |
+| [macOS](../macos.html) | 对话、能力库、自动化中心、记忆与数据源是侧栏固定项。检查器初始收起，选择任务、产物或上下文后展开；Wiki 使用页签和编辑按钮。输入栏有 Build/Plan，仅在模型声明档位时出现推理菜单。数据中心「使用记录」展示来源读取记录。设置窗口保留选中的分类。 |
+| [iOS](../mobile.html?platform=ios) | 会话标题进入「当前工作」，权限可在首条消息前打开。设置中的提供方区分 API 服务、本地模型与宿主机。资料页和活动页分别承载最近对话和待回应事项。 |
+| [Android](../mobile.html?platform=android) | 模型与宿主连接使用 Android 自己的界面。资料授权从对话内进入，设备系统资料使用 Health Connect。具体字段见 Android 预览。 |
+| [Web / Windows](../web-windows.html) | 共用 Web 工作区。「资源与能力」打开可关闭标签，设置也在标签内打开，专家管理是弹窗。Windows 启动及恢复先经过 Tauri 壳。 |
+| [CLI](../terminal.html) | 使用真实终端的文本布局和命令；未配置模型的启动提示、/help、/status 和 /goal 均来自隔离运行。浏览器场景中的按钮只用于审阅分支。 |
+
+**仍有实现缺口**：Mac 检查器提供逐来源开关；与移动端同形的整组「资料和工具」面板在桌面交互稿标有「设计预览」。Mac 听写按钮的位置来自原生客户端，在浏览器原型只说明入口。Windows 的原生文件选择器、安装与系统授权需要在 Windows 上另验。
+
+来源：[Mac 会话工作区](../../../../apps/macos/UI/MacChatWorkspaceView.swift)、[Mac 输入栏](../../../../apps/macos/Features/Chat/MacComposerView.swift)、[iOS](../../../../apps/ios/UI/MainTabView.swift)、[Android](../../../../apps/android/app/src/main/java/com/nola/MainActivity.kt)、[Web / Windows 复现方法](WEB-WINDOWS.md)、[CLI](../../../../crates/nola-app/src/tui.rs)。
+
+以下为注明日期的历史设计记录。
 
 ## 回复过程与文献引用（2026-11-12）
 

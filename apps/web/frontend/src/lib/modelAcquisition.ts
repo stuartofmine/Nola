@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { resolveLocale, t } from './i18n';
 export type LocalEngine = 'llama.cpp' | 'vllm';
 export type EngineStatus = {engine:LocalEngine; ready:boolean; canInstall:boolean; guideUrl?:string | null; reason:string};
 export function engineGuideUrl(raw?: string | null): string | undefined {
@@ -163,12 +164,12 @@ export function formatUnifiedGb(bytes: number, locale: string): string {
 
 export function friendlyRuntimeLabel(backend: string, architecture: string, locale: string): string {
     const b = backend.trim().toLowerCase();
-    const isZh = locale.toLowerCase().startsWith('zh');
-    if (b === 'vulkan') return isZh ? 'GPU 加速 (Vulkan)' : 'GPU accelerated (Vulkan)';
-    if (b === 'cuda') return isZh ? 'GPU 加速 (CUDA)' : 'GPU accelerated (CUDA)';
-    if (b === 'metal') return isZh ? 'Apple Silicon (Metal)' : 'Apple Silicon (Metal)';
-    if (b === 'rocm' || b === 'hip') return isZh ? 'GPU 加速 (ROCm)' : 'GPU accelerated (ROCm)';
-    if (b === 'cpu') return isZh ? '仅 CPU' : 'CPU only';
+    const lang = resolveLocale(locale, []);
+    if (b === 'vulkan') return t(lang, 'local.runtimeVulkan');
+    if (b === 'cuda') return t(lang, 'local.runtimeCuda');
+    if (b === 'metal') return t(lang, 'local.runtimeMetal');
+    if (b === 'rocm' || b === 'hip') return t(lang, 'local.runtimeRocm');
+    if (b === 'cpu') return t(lang, 'local.runtimeCpu');
     return [backend, architecture].filter(Boolean).join(' · ');
 }
 
@@ -185,17 +186,21 @@ export function modelFitLevel(candidate: ModelCandidate, hardware?: LocalHardwar
 
 export function formatEta(remainingSeconds: number, locale: string): string {
     if (!Number.isFinite(remainingSeconds) || remainingSeconds <= 0) return '';
-    const isZh = locale.toLowerCase().startsWith('zh');
+    const lang = resolveLocale(locale, []);
     if (remainingSeconds < 60) {
-        const s = Math.max(1, Math.round(remainingSeconds));
-        return isZh ? `剩余 ~${s}秒` : `~${s}s left`;
+        const seconds = Math.max(1, Math.round(remainingSeconds));
+        return t(lang, 'local.etaSeconds', { seconds });
     }
     const mins = Math.floor(remainingSeconds / 60);
     const secs = Math.round(remainingSeconds % 60);
     if (mins < 60) {
-        return isZh ? `剩余 ~${mins}分${secs > 0 ? `${secs}秒` : ''}` : `~${mins}m ${secs > 0 ? `${secs}s ` : ''}left`;
+        return secs > 0
+            ? t(lang, 'local.etaMinutesSeconds', { minutes: mins, seconds: secs })
+            : t(lang, 'local.etaMinutes', { minutes: mins });
     }
     const hrs = Math.floor(mins / 60);
     const remMins = mins % 60;
-    return isZh ? `剩余 ~${hrs}小时${remMins > 0 ? `${remMins}分` : ''}` : `~${hrs}h ${remMins}m left`;
+    return remMins > 0
+        ? t(lang, 'local.etaHoursMinutes', { hours: hrs, minutes: remMins })
+        : t(lang, 'local.etaHours', { hours: hrs });
 }

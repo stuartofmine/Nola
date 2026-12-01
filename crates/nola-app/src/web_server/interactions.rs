@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Pending human-in-the-loop approvals, questions, device-tool callbacks, and streaming channel reader.
 
-use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
+use nola_engine::{ApprovalResolution, ConversationRuntime, PendingInteractionView};
 use nola_tools::{ToolContext, ToolHandler};
 use nola_types::{new_id, now_ms, sha256_hex, ToolExecutionResult, ToolSpec};
 use serde_json::{json, Value};
@@ -15,12 +15,16 @@ use crate::web_api::ms_to_rfc3339;
 
 use super::auth::{encode_sse_frame, generate_hex_token_32};
 
+const DEFAULT_SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
+const SSE_KEEPALIVE_FRAME: &[u8] = b": keepalive\n\n";
+
 pub(super) struct ChannelReader {
     pub(super) rx: mpsc::Receiver<Vec<u8>>,
     pub(super) buf: Vec<u8>,
     pub(super) pos: usize,
     pub(super) cancel: Option<Arc<AtomicBool>>,
     pub(super) finished_eof: bool,
+    pub(super) keepalive_interval: Duration,
 }
 
 impl ChannelReader {
@@ -31,13 +35,22 @@ impl ChannelReader {
             pos: 0,
             cancel: None,
             finished_eof: false,
+            keepalive_interval: DEFAULT_SSE_KEEPALIVE_INTERVAL,
         }
     }
 
     /// A paired client can resume a Host-owned turn after reconnecting. Its explicit
     /// stop request still addresses the cancellation flag held by the Host.
-    pub(super) fn for_chat(rx: mpsc::Receiver<Vec<u8>>, cancel: Arc<AtomicBool>, paired_mobile: bool) -> Self {
-        if paired_mobile { Self::new(rx) } else { Self::with_cancel(rx, cancel) }
+    pub(super) fn for_chat(
+        rx: mpsc::Receiver<Vec<u8>>,
+        cancel: Arc<AtomicBool>,
+        paired_mobile: bool,
+    ) -> Self {
+        if paired_mobile {
+            Self::new(rx)
+        } else {
+            Self::with_cancel(rx, cancel)
+        }
     }
 
     pub(super) fn with_cancel(rx: mpsc::Receiver<Vec<u8>>, cancel: Arc<AtomicBool>) -> Self {
@@ -47,7 +60,14 @@ impl ChannelReader {
             pos: 0,
             cancel: Some(cancel),
             finished_eof: false,
+            keepalive_interval: DEFAULT_SSE_KEEPALIVE_INTERVAL,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_keepalive_interval(mut self, interval: Duration) -> Self {
+        self.keepalive_interval = interval;
+        self
     }
 }
 
@@ -67,13 +87,20 @@ impl Read for ChannelReader {
             return Ok(0);
         }
         while self.pos >= self.buf.len() {
-            match self.rx.recv() {
+            match self.rx.recv_timeout(self.keepalive_interval) {
                 Ok(chunk) if chunk.is_empty() => continue,
                 Ok(chunk) => {
                     self.buf = chunk;
                     self.pos = 0;
                 }
-                Err(_) => {
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // Periodic SSE comment keepalive forces socket write probes so
+                    // disconnected clients trigger Drop -> cancel within seconds instead
+                    // of locking the conversation in 409 conversation_busy for minutes.
+                    self.buf = SSE_KEEPALIVE_FRAME.to_vec();
+                    self.pos = 0;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
                     self.finished_eof = true;
                     return Ok(0);
                 }
@@ -87,201 +114,234 @@ impl Read for ChannelReader {
     }
 }
 
-pub(super) struct PendingApprovalEntry {
-    pub(super) conversation_id: String,
-    pub(super) tool_name: String,
-    pub(super) target_key: String,
-    pub(super) reason: String,
-    pub(super) arguments: Value,
-    pub(super) tx: mpsc::Sender<bool>,
-}
-
-pub(super) struct PendingQuestionEntry {
-    pub(super) conversation_id: String,
-    pub(super) question: String,
-    pub(super) options: Vec<String>,
-    pub(super) tx: mpsc::Sender<Option<String>>,
-}
-
-pub(super) struct PendingDeviceToolEntry {
-    pub(super) conversation_id: String,
-    pub(super) tx: mpsc::Sender<Value>,
-}
-
-/// Pending interactive approval, user-question, & hybrid device-tool waiters bridged
-/// between SSE turns and REST, plus narrowly scoped `(conv_id, tool_name, target_key)` session grants.
-#[derive(Default)]
+/// Thin web/host adapter over the single authoritative Rust `ConversationRuntime` & `InteractionHub`.
+/// Eliminates duplicate BTreeMap/HashSet approval/question/device-tool state machines across layers.
 pub(super) struct PendingInteractions {
-    pub(super) approvals: Mutex<BTreeMap<String, PendingApprovalEntry>>,
-    pub(super) questions: Mutex<BTreeMap<String, PendingQuestionEntry>>,
-    pub(super) device_tools: Mutex<BTreeMap<String, PendingDeviceToolEntry>>,
-    pub(super) session_grants: Mutex<HashSet<(String, String, String)>>,
+    pub(super) runtime: Arc<ConversationRuntime>,
+}
+
+impl Default for PendingInteractions {
+    fn default() -> Self {
+        Self {
+            runtime: Arc::new(ConversationRuntime::new()),
+        }
+    }
 }
 
 impl PendingInteractions {
-    pub(super) fn has_session_grant(&self, conv_id: &str, tool_name: &str, target_key: &str) -> bool {
-        self.session_grants
-            .lock()
-            .unwrap()
-            .contains(&(conv_id.to_string(), tool_name.to_string(), target_key.to_string()))
+    pub(super) fn with_runtime(runtime: Arc<ConversationRuntime>) -> Self {
+        Self { runtime }
+    }
+
+    pub(super) fn has_session_grant(
+        &self,
+        conv_id: &str,
+        tool_name: &str,
+        target_key: &str,
+    ) -> bool {
+        self.runtime
+            .interactions()
+            .has_session_grant(conv_id, tool_name, target_key)
+    }
+
+    pub(super) fn register_approval(
+        &self,
+        request_id: String,
+        conversation_id: String,
+        tool_name: String,
+        target_key: String,
+        reason: String,
+        arguments: Value,
+        expires_at_ms: i64,
+    ) -> mpsc::Receiver<bool> {
+        self.runtime.interactions().register_approval(
+            request_id,
+            conversation_id,
+            tool_name,
+            target_key,
+            reason,
+            arguments,
+            expires_at_ms,
+        )
+    }
+
+    pub(super) fn register_question(
+        &self,
+        request_id: String,
+        conversation_id: String,
+        question: String,
+        options: Vec<String>,
+    ) -> mpsc::Receiver<Option<String>> {
+        self.runtime.interactions().register_question(
+            request_id,
+            conversation_id,
+            question,
+            options,
+            None,
+        )
+    }
+
+    pub(super) fn remove_interaction(&self, conversation_id: &str, request_id: &str) {
+        let _ = self
+            .runtime
+            .interactions()
+            .remove_interaction(conversation_id, request_id);
     }
 
     pub(super) fn resolve_approval(
-        &self, conversation_id: &str, request_id: &str, allow: bool, scope: &str,
+        &self,
+        conversation_id: &str,
+        request_id: &str,
+        allow: bool,
+        scope: &str,
     ) -> bool {
-        let mut pending = self.approvals.lock().unwrap();
-        if !pending.get(request_id).is_some_and(|entry| entry.conversation_id == conversation_id) {
-            return false;
-        }
-        let entry = pending.remove(request_id).unwrap();
-        drop(pending);
-        if allow && scope.eq_ignore_ascii_case("session") {
-            let mut grants = self.session_grants.lock().unwrap();
-            if entry.tx.send(true).is_err() {
-                return false;
-            }
-            grants.insert((entry.conversation_id, entry.tool_name, entry.target_key));
-            return true;
-        }
-        entry.tx.send(allow).is_ok()
+        self.runtime.interactions().resolve_approval(
+            conversation_id,
+            request_id,
+            ApprovalResolution::from_allow_and_scope(allow, scope),
+        )
     }
 
-    pub(super) fn resolve_question(&self, request_id: &str, answer: Option<String>) -> bool {
-        if let Some(entry) = self.questions.lock().unwrap().remove(request_id) {
-            let _ = entry.tx.send(answer);
-            true
-        } else {
-            false
-        }
+    pub(super) fn resolve_question(
+        &self,
+        conversation_id: &str,
+        request_id: &str,
+        answer: Option<String>,
+    ) -> bool {
+        self.runtime
+            .interactions()
+            .resolve_question(Some(conversation_id), request_id, answer)
     }
 
     pub(super) fn register_device_tool(
         &self,
         request_id: String,
         conversation_id: String,
+        tool_name: String,
+        capability: String,
+        arguments: Value,
+        client_id: Option<String>,
+        expires_at_ms: Option<i64>,
     ) -> mpsc::Receiver<Value> {
-        let (tx, rx) = mpsc::channel::<Value>();
-        self.device_tools.lock().unwrap().insert(
+        self.runtime.interactions().register_device_tool(
             request_id,
-            PendingDeviceToolEntry {
-                conversation_id,
-                tx,
-            },
-        );
-        rx
+            conversation_id,
+            tool_name,
+            capability,
+            arguments,
+            client_id,
+            expires_at_ms,
+        )
     }
 
-    pub(super) fn resolve_device_tool(&self, request_id: &str, payload: Value) -> bool {
-        if let Some(entry) = self.device_tools.lock().unwrap().remove(request_id) {
-            let _ = entry.tx.send(payload);
-            true
-        } else {
-            false
-        }
+    pub(super) fn resolve_device_tool(
+        &self,
+        conversation_id: &str,
+        request_id: &str,
+        payload: Value,
+    ) -> bool {
+        self.runtime
+            .interactions()
+            .resolve_device_tool(Some(conversation_id), request_id, payload)
     }
 
     pub(super) fn conversation_needs_response(&self, conv_id: &str) -> bool {
-        let has_approval = self
-            .approvals
-            .lock()
-            .unwrap()
-            .values()
-            .any(|e| e.conversation_id == conv_id);
-        if has_approval {
-            return true;
-        }
-        let has_question = self
-            .questions
-            .lock()
-            .unwrap()
-            .values()
-            .any(|e| e.conversation_id == conv_id);
-        if has_question {
-            return true;
-        }
-        self.device_tools
-            .lock()
-            .unwrap()
-            .values()
-            .any(|e| e.conversation_id == conv_id)
+        self.runtime
+            .interactions()
+            .conversation_needs_response(conv_id)
     }
 
     pub(super) fn any_needs_response(&self) -> bool {
-        !self.approvals.lock().unwrap().is_empty()
-            || !self.questions.lock().unwrap().is_empty()
-            || !self.device_tools.lock().unwrap().is_empty()
+        self.runtime.interactions().any_needs_response()
     }
 
     pub(super) fn pending_permission_for(&self, conv_id: &str) -> Value {
-        self.approvals
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(_, e)| e.conversation_id == conv_id)
-            .map(|(req_id, e)| {
-                json!({
-                    "requestId": req_id,
-                    "request_id": req_id,
-                    "tool": e.tool_name,
-                    "reason": e.reason,
-                    "arguments": e.arguments
-                })
+        self.runtime
+            .interactions()
+            .pending_for_conversation(conv_id)
+            .into_iter()
+            .find_map(|item| match item {
+                PendingInteractionView::Approval {
+                    request_id,
+                    tool_name,
+                    reason,
+                    arguments,
+                    ..
+                } => Some(json!({
+                    "requestId": request_id,
+                    "request_id": request_id,
+                    "supports_intervention": false,
+                    "safe_review_text": format!("{tool_name} {arguments}"),
+                    "tool": tool_name,
+                    "reason": reason,
+                    "arguments": arguments
+                })),
+                _ => None,
             })
             .unwrap_or(Value::Null)
     }
 
-    pub(super) fn pending_permissions_list(&self, conv_id: &str) -> Vec<Value> {
-        self.approvals
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, e)| e.conversation_id == conv_id)
-            .take(64)
-            .map(|(req_id, e)| {
-                json!({
-                    "request_id": req_id,
-                    "tool": e.tool_name,
-                    "reason": e.reason,
-                    "arguments": e.arguments
-                })
+    pub(super) fn pending_permissions_list(
+        &self,
+        conv_id: &str,
+        run: &str,
+        host: &str,
+        client: &str,
+    ) -> Vec<Value> {
+        self.runtime
+            .interactions()
+            .pending_for_conversation(conv_id)
+            .into_iter()
+            .filter_map(|item| match item {
+                PendingInteractionView::Approval {
+                    request_id,
+                    tool_name,
+                    target_key,
+                    reason,
+                    arguments,
+                    expires_at_ms,
+                    ..
+                } => Some(json!({
+                    "request_id": request_id, "id": request_id, "nonce": request_id,
+                    "session_id": conv_id, "canonical_run_id": run,
+                    "host_id": host, "client_id": client, "expires_at": expires_at_ms / 1000,
+                    "protocol_version": 1, "permission_instructions": [], "allow_conversation": true,
+                    "supports_intervention": false, "safe_review_text": format!("{tool_name} {arguments}"),
+                    "tool": tool_name, "tool_name": tool_name,
+                    "reason": reason, "match": target_key,
+                    "arguments": arguments, "args": arguments
+                })),
+                _ => None,
             })
+            .take(16)
             .collect()
     }
 
     pub(super) fn pending_question_for(&self, conv_id: &str) -> Value {
-        self.questions
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(_, e)| e.conversation_id == conv_id)
-            .map(|(req_id, e)| {
-                json!({
-                    "requestId": req_id,
-                    "request_id": req_id,
-                    "question": e.question,
-                    "options": e.options
-                })
+        self.runtime
+            .interactions()
+            .pending_for_conversation(conv_id)
+            .into_iter()
+            .find_map(|item| match item {
+                PendingInteractionView::UserQuestion {
+                    request_id,
+                    question,
+                    options,
+                    ..
+                } => Some(json!({
+                    "requestId": request_id,
+                    "request_id": request_id,
+                    "question": question,
+                    "options": options
+                })),
+                _ => None,
             })
             .unwrap_or(Value::Null)
     }
 
+    #[cfg(test)]
     pub(super) fn clear_conversation(&self, conv_id: &str) {
-        self.session_grants
-            .lock()
-            .unwrap()
-            .retain(|(cid, _, _)| cid != conv_id);
-        self.approvals
-            .lock()
-            .unwrap()
-            .retain(|_, entry| entry.conversation_id != conv_id);
-        self.questions
-            .lock()
-            .unwrap()
-            .retain(|_, entry| entry.conversation_id != conv_id);
-        self.device_tools
-            .lock()
-            .unwrap()
-            .retain(|_, entry| entry.conversation_id != conv_id);
+        self.runtime.delete_conversation(conv_id);
     }
 }
 
@@ -365,9 +425,15 @@ impl ToolHandler for DeviceToolProxy {
         let req_id = new_id();
         let nonce = generate_hex_token_32();
         let expires_at_ms = now_ms().saturating_add(120_000);
-        let rx = self
-            .pending
-            .register_device_tool(req_id.clone(), self.conversation_id.clone());
+        let rx = self.pending.register_device_tool(
+            req_id.clone(),
+            self.conversation_id.clone(),
+            self.spec.schema.name.clone(),
+            self.capability.clone(),
+            args.clone(),
+            Some(self.client_id.clone()),
+            Some(expires_at_ms),
+        );
         let frame = build_device_tool_request_frame(
             &req_id,
             &self.conversation_id,
@@ -398,7 +464,8 @@ impl ToolHandler for DeviceToolProxy {
                 Err(mpsc::RecvTimeoutError::Disconnected) => break None,
             }
         };
-        self.pending.device_tools.lock().unwrap().remove(&req_id);
+        self.pending
+            .remove_interaction(&self.conversation_id, &req_id);
         match resolved {
             Some(payload) => {
                 let is_ok = device_tool_callback_is_ok(&payload);
@@ -412,7 +479,9 @@ impl ToolHandler for DeviceToolProxy {
                     let summary = result_val
                         .as_str()
                         .map(|s| s.chars().take(240).collect::<String>())
-                        .unwrap_or_else(|| format!("Device tool '{}' completed", self.spec.schema.name));
+                        .unwrap_or_else(|| {
+                            format!("Device tool '{}' completed", self.spec.schema.name)
+                        });
                     ToolExecutionResult::ok_structured(result_val, summary)
                 } else {
                     let msg = payload
@@ -442,7 +511,14 @@ impl ToolHandler for DeviceToolProxy {
 }
 
 pub(super) fn approval_target_key(args: &Value) -> String {
-    for key in ["path", "file_path", "target_path", "command", "url", "endpoint"] {
+    for key in [
+        "path",
+        "file_path",
+        "target_path",
+        "command",
+        "url",
+        "endpoint",
+    ] {
         if let Some(s) = args.get(key).and_then(|v| v.as_str()) {
             let trimmed = s.trim();
             if !trimmed.is_empty() {
@@ -453,4 +529,3 @@ pub(super) fn approval_target_key(args: &Value) -> String {
     let raw = serde_json::to_string(args).unwrap_or_default();
     format!("args:{}", &sha256_hex(raw.as_bytes())[..16])
 }
-

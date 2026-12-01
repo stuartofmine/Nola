@@ -18,12 +18,13 @@
         <div class="review-options">
             <label>平台<select id="platform"><option value="mac">macOS</option><option value="ios">iOS / iPadOS</option><option value="android">Android</option><option value="web">Web</option><option value="windows">Windows</option><option value="cli">CLI</option></select></label>
             <label>外观<select id="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+            <a id="platform-reference" href="macos.html">查看平台界面</a>
             <button id="catalog-toggle" aria-expanded="true" aria-controls="catalog">场景目录</button>
         </div>
     </header>
     <div class="review-layout">
         <aside id="catalog" aria-label="业务场景目录">
-            <div class="catalog-head"><h1>每条流程，都有来路</h1><p id="coverage-count">正在读取场景清单…</p><label class="search-label">搜索业务或状态<input id="search" type="search" placeholder="如：宿主机、压缩、保存未确认"></label><label class="availability"><input id="applicable" type="checkbox">只看此平台适用设计</label></div>
+            <div class="catalog-head"><h1>业务场景</h1><p id="coverage-count">正在读取场景清单…</p><label class="search-label">搜索业务或状态<input id="search" type="search" placeholder="如：宿主机、压缩、保存未确认"></label><label class="availability"><input id="applicable" type="checkbox">只看此平台适用设计</label></div>
             <nav id="scene-list" aria-label="场景选择"></nav>
             <a class="coverage-link" href="docs/BUSINESS-SCENARIOS.md">查看业务覆盖、源码依据与边界 ↗</a>
         </aside>

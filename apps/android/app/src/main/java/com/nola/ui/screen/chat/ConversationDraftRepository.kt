@@ -10,7 +10,13 @@ import kotlinx.coroutines.withContext
 
 /** Device-local store scope is the app's private canonical-store container.
  * Conversation IDs are local canonical IDs, never unscoped remote Run IDs. */
-internal class ConversationDraftRepository(private val root: File, private val attachmentAuthority: String) {
+internal class ConversationDraftRepository(
+    private val root: File,
+    private val attachmentAuthority: String,
+    private val runtimeBridge: com.nola.data.local.AndroidApplicationRuntime? = null,
+) {
+    private fun conversationIdFor(key: String): String? =
+        key.removePrefix("conversation:").takeIf { key.startsWith("conversation:") && it.isNotBlank() }
     companion object {
         private val disk = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
             Thread(task, "conversation-drafts-disk").apply { isDaemon = true }
@@ -80,7 +86,20 @@ internal class ConversationDraftRepository(private val root: File, private val a
     private fun loadFromDisk(key: String): Snapshot? {
         val manifest = manifest(key)
         revisions[key] = manifest?.revision
-        if (manifest == null || manifest.deleted) return null
+        if (manifest == null) {
+            val convId = conversationIdFor(key)
+            val rt = runtimeBridge
+            if (convId != null && rt != null) {
+                val remoteText = runCatching {
+                    rt.conversationRuntimeSnapshot(convId).control.draftText
+                }.getOrNull().orEmpty()
+                if (remoteText.isNotEmpty()) {
+                    return Snapshot(text = remoteText)
+                }
+            }
+            return null
+        }
+        if (manifest.deleted) return null
         var missing = 0
         val attachments = manifest.attachments.mapNotNull { reference ->
             try {
@@ -129,6 +148,16 @@ internal class ConversationDraftRepository(private val root: File, private val a
             attachments = references, configuration = value.configuration)))
         previous?.let { mentionFile(manifestFile, it.revision).delete() }
         revisions[key] = revision
+        conversationIdFor(key)?.let { convId ->
+            runtimeBridge?.let { rt ->
+                runCatching {
+                    rt.patchConversationControlState(
+                        convId,
+                        com.nola.data.local.ConversationControlPatch(draftText = value.text),
+                    )
+                }
+            }
+        }
         return SubmissionRevision(key, revision)
     }
     suspend fun remove(key: String) = withContext(dispatcher) { locked { removeFromDisk(key) } }
@@ -161,6 +190,16 @@ internal class ConversationDraftRepository(private val root: File, private val a
             atomicWrite(manifestFile, json.encodeToString(Manifest(key, revision, deleted = true)))
             revisions[key]?.let { mentionFile(manifestFile, it).delete() }
             revisions[key] = revision
+            conversationIdFor(key)?.let { convId ->
+                runtimeBridge?.let { rt ->
+                    runCatching {
+                        rt.patchConversationControlState(
+                            convId,
+                            com.nola.data.local.ConversationControlPatch(draftText = ""),
+                        )
+                    }
+                }
+            }
             if (key.startsWith("draft:")) {
                 val index = File(root, "pending-owner.json")
                 val current = if (index.exists()) json.decodeFromString<String>(index.readText()) else null

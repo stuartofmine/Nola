@@ -6,6 +6,7 @@
     import { StreamingMarkdownCache, highlightCode, renderMathExpression } from '../lib/markdown';
     import type { InlineNode, MarkdownBlock } from '../lib/markdown';
     import { locale, t } from '../lib/i18n';
+    import { copyTextToClipboard } from '../lib/clipboard';
     let { source, streaming = false, initialText = '' }: { source: string; streaming?: boolean; initialText?: string } = $props();
     let container: HTMLDivElement;
     let selectionQueued = false;
@@ -54,15 +55,16 @@
         const generation = ++copyGeneration, captured = source;
         clearTimeout(copyTimer); copyNotice = ''; copiedBlock = null;
         const current = () => generation === copyGeneration && captured === source;
-        try {
-            await navigator.clipboard.writeText(text);
-            if (current()) {
-                copiedBlock = block;
-                copyNotice = 'shell.markdown.copied';
-                copyTimer = setTimeout(() => { if (current()) { copyNotice = ''; copiedBlock = null; } }, 1800);
-            }
+        const ok = await copyTextToClipboard(text);
+        if (!current()) return;
+        if (ok) {
+            copiedBlock = block;
+            copyNotice = 'shell.markdown.copied';
+            copyTimer = setTimeout(() => { if (current()) { copyNotice = ''; copiedBlock = null; } }, 1800);
+        } else {
+            copyNotice = 'shell.markdown.copy_failed';
+            copiedBlock = null;
         }
-        catch { if (current()) { copyNotice = 'shell.markdown.copy_failed'; copiedBlock = null; } }
     }
 </script>
 

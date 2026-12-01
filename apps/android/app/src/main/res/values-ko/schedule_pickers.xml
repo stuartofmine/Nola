@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scheduled_saving">저장 중…</string>
+    <string name="scheduled_save_failed">저장할 수 없습니다. 초안이 그대로 유지되니 다시 시도하세요.</string>
+    <string name="scheduled_save_partial">작업은 저장되었지만 일정 예약에 실패했습니다. 초안이 유지되니 다시 시도하여 일정을 적용하세요.</string>
+    <string name="scheduled_pick_date">날짜: %1$s</string>
+    <string name="scheduled_pick_time">시간: %1$s</string>
+    <string name="scheduled_pick_zone">시간대: %1$s</string>
+    <string name="scheduled_not_selected">선택…</string>
+    <string name="scheduled_zone_wall_time">시간대를 변경해도 표시된 날짜와 시각은 유지되며, 실제 실행 시점이 달라집니다.</string>
+    <string name="scheduled_recurring_dst">이 현지 시각에 맞춰 반복됩니다. 서머타임 전환 시 존재하지 않는 시각은 변경 폭만큼 뒤로 밀리며, 중복되는 시각은 첫 번째 시각에 실행됩니다.</string>
+    <string name="scheduled_dst_gap">시계가 앞으로 조정되어 이 현지 시각은 존재하지 않습니다. 다른 시간을 선택하세요.</string>
+    <string name="scheduled_dst_overlap">시계가 뒤로 조정되어 이 시각이 두 번 발생합니다. 실행할 시각을 선택하세요.</string>
+    <string name="scheduled_dst_first">첫 번째 시각 — 시간 변경 전 (%1$s)</string>
+    <string name="scheduled_dst_second">두 번째 시각 — 시간 변경 후 (%1$s)</string>
+    <string name="scheduled_exact_time">실행 시각: %1$s</string>
+    <string name="scheduled_zone_search">도시 또는 시간대 검색</string>
+    <string name="scheduled_zone_device">기기 시간대 사용 (%1$s)</string>
+    <string name="scheduled_zone_selected">선택됨: %1$s</string>
+    <string name="scheduled_zone_no_matches">일치하는 시간대가 없습니다.</string>
+    <string name="scheduled_frequency_unsupported">이 편집기에서는 “%1$s”을(를) 지원하지 않습니다. 기존 일정은 변경되지 않았습니다. 지원하는 주기를 선택하여 대체하세요.</string>
+</resources>

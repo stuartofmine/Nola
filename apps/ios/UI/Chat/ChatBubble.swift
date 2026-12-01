@@ -113,6 +113,7 @@ struct ChatBubble: View {
     var ownerIsRunning: Bool = false
     var surfaceInteractionsEnabled = true
     var readOnlyHistoryOwner: String?
+    var hostPinnedSHA256: String? = nil
     var onEditAndResend: ((AppleMessageEditSubmission) async throws -> Void)? = nil
     var onRetry: (() -> Void)? = nil
     @State private var messageEditorSource: IOSMessageEditorSource?
@@ -237,9 +238,7 @@ struct ChatBubble: View {
     }
 
     private var conversationHostPinnedSHA256: String? {
-        let bound = conversationID.flatMap { container.chatManager.conversation(for: $0)?.selectedModelInfo }
-            ?? container.chatManager.getCurrentModel()
-        return bound?.isWebBackend == true ? bound?.tlsCertificateSHA256 : nil
+        hostPinnedSHA256 ?? container.chatManager.cachedHostPinnedSHA256(for: conversationID)
     }
 
     private var historicalDetailIsValid: Bool {
@@ -1684,7 +1683,7 @@ private struct ChatMarkdownInlineText: View {
         if tokens.allSatisfy(\.isPlainText) {
             AppleStreamingAttributedText(value: ChatMarkdownInlineCache.attributed(for: text))
         } else {
-            ChatInlineFlowLayout(horizontalSpacing: 4, verticalSpacing: 3) {
+            ChatInlineFlowLayout(horizontalSpacing: 0, verticalSpacing: 3) {
                 ForEach(tokens.indices, id: \.self) { index in
                     switch tokens[index] {
                     case .text(let value):
@@ -1699,7 +1698,7 @@ private struct ChatMarkdownInlineText: View {
                             alignment: .center
                         )
                         .frame(minWidth: 18, minHeight: 22)
-                        .padding(.horizontal, 1)
+                        .padding(.horizontal, 3)
                     }
                 }
             }
@@ -1744,7 +1743,7 @@ private struct ChatMarkdownListItemView: View {
     }
 }
 
-private enum ChatMarkdownInlineToken {
+enum ChatMarkdownInlineToken: Equatable {
     case text(String)
     case math(String)
 
@@ -1754,7 +1753,7 @@ private enum ChatMarkdownInlineToken {
     }
 }
 
-private enum ChatMarkdownInlineMathParser {
+enum ChatMarkdownInlineMathParser {
     static func parse(_ text: String) -> [ChatMarkdownInlineToken] {
         guard text.contains("$") || text.contains("\\(") else {
             return [.text(text)]
@@ -1763,6 +1762,7 @@ private enum ChatMarkdownInlineMathParser {
         var tokens: [ChatMarkdownInlineToken] = []
         var scan = text.startIndex
         var textStart = text.startIndex
+        var foundMath = false
 
         func appendText(upTo index: String.Index) {
             guard textStart < index else { return }
@@ -1770,29 +1770,56 @@ private enum ChatMarkdownInlineMathParser {
         }
 
         while scan < text.endIndex {
-            if text[scan] == "$", !isEscaped(scan, in: text), !text[text.index(after: scan)...].starts(with: "$") {
+            // Skip inline code spans (`...`) so literal `$` inside code is never parsed as math.
+            if text[scan] == "`", !isEscaped(scan, in: text) {
+                var ticksEnd = scan
+                while ticksEnd < text.endIndex, text[ticksEnd] == "`" {
+                    ticksEnd = text.index(after: ticksEnd)
+                }
+                let delimiter = String(text[scan..<ticksEnd])
+                if let closingRange = text[ticksEnd...].range(of: delimiter) {
+                    scan = closingRange.upperBound
+                    continue
+                }
+                scan = ticksEnd
+                continue
+            }
+
+            if text[scan] == "$", isValidOpeningSingleDollar(at: scan, in: text) {
                 let start = text.index(after: scan)
                 if let close = closingSingleDollar(in: text, from: start) {
-                    appendText(upTo: scan)
-                    tokens.append(.math(String(text[start..<close]).trimmingCharacters(in: .whitespacesAndNewlines)))
-                    scan = text.index(after: close)
-                    textStart = scan
-                    continue
+                    let body = String(text[start..<close]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !body.isEmpty {
+                        appendText(upTo: scan)
+                        tokens.append(.math(body))
+                        foundMath = true
+                        scan = text.index(after: close)
+                        textStart = scan
+                        continue
+                    }
                 }
             }
 
-            if text[scan...].starts(with: "\\(") {
+            if text[scan...].starts(with: "\\("), !isEscaped(scan, in: text) {
                 let start = text.index(scan, offsetBy: 2)
                 if let close = text[start...].range(of: "\\)")?.lowerBound {
-                    appendText(upTo: scan)
-                    tokens.append(.math(String(text[start..<close]).trimmingCharacters(in: .whitespacesAndNewlines)))
-                    scan = text.index(close, offsetBy: 2)
-                    textStart = scan
-                    continue
+                    let body = String(text[start..<close]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !body.isEmpty {
+                        appendText(upTo: scan)
+                        tokens.append(.math(body))
+                        foundMath = true
+                        scan = text.index(close, offsetBy: 2)
+                        textStart = scan
+                        continue
+                    }
                 }
             }
 
             scan = text.index(after: scan)
+        }
+
+        guard foundMath else {
+            return [.text(text)]
         }
 
         if textStart < text.endIndex {
@@ -1802,35 +1829,154 @@ private enum ChatMarkdownInlineMathParser {
         return tokens.isEmpty ? [.text(text)] : splitPlainTextTokens(tokens)
     }
 
-    private static func splitPlainTextTokens(_ tokens: [ChatMarkdownInlineToken]) -> [ChatMarkdownInlineToken] {
+    static func splitPlainTextTokens(_ tokens: [ChatMarkdownInlineToken]) -> [ChatMarkdownInlineToken] {
         tokens.flatMap { token -> [ChatMarkdownInlineToken] in
             guard case .text(let value) = token else { return [token] }
             var parts: [ChatMarkdownInlineToken] = []
             var current = ""
-            for character in value {
-                current.append(character)
-                if character.isWhitespace {
-                    parts.append(.text(current))
-                    current = ""
-                }
-            }
-            if !current.isEmpty {
+            var index = value.startIndex
+
+            func flushCurrent() {
+                guard !current.isEmpty else { return }
                 parts.append(.text(current))
+                current = ""
             }
+
+            while index < value.endIndex {
+                let character = value[index]
+                let nextIndex = value.index(after: index)
+
+                // Keep short inline code spans (`...`) and bold spans (**...**) intact for markdown rendering.
+                if character == "`", let close = value[nextIndex...].firstIndex(of: "`") {
+                    flushCurrent()
+                    let end = value.index(after: close)
+                    parts.append(.text(String(value[index..<end])))
+                    index = end
+                    continue
+                }
+                if value[index...].starts(with: "**"),
+                   let afterOpen = value.index(index, offsetBy: 2, limitedBy: value.endIndex),
+                   let closeRange = value[afterOpen...].range(of: "**") {
+                    flushCurrent()
+                    parts.append(.text(String(value[index..<closeRange.upperBound])))
+                    index = closeRange.upperBound
+                    continue
+                }
+
+                current.append(character)
+                let nextCharacter = nextIndex < value.endIndex ? value[nextIndex] : nil
+
+                if character.isWhitespace {
+                    flushCurrent()
+                } else if isOpeningPunctuation(character) {
+                    // Keep opening brackets/quotes attached to the following character.
+                } else if isCJKBreakable(character) || isClosingPunctuation(character) {
+                    if let nextCharacter, isClosingPunctuation(nextCharacter) {
+                        // Keep consecutive closing punctuation attached to this character.
+                    } else {
+                        flushCurrent()
+                    }
+                } else if let nextCharacter, isCJKScalar(nextCharacter) || isOpeningPunctuation(nextCharacter) {
+                    flushCurrent()
+                }
+
+                index = nextIndex
+            }
+            flushCurrent()
             return parts
         }
+    }
+
+    private static func isValidOpeningSingleDollar(at index: String.Index, in text: String) -> Bool {
+        guard !isEscaped(index, in: text) else { return false }
+        let after = text.index(after: index)
+        guard after < text.endIndex else { return false }
+        // Reject `$$` (display math / empty dollar pair).
+        if text[after] == "$" { return false }
+        if index > text.startIndex {
+            let before = text[text.index(before: index)]
+            if before == "$" { return false }
+            // Reject postfix currency like `250$–180$`.
+            if isASCIIDigit(before) { return false }
+        }
+        // Pandoc/CommonMark rule: opening `$` must not be followed by whitespace.
+        return !text[after].isWhitespace
     }
 
     private static func closingSingleDollar(in text: String, from start: String.Index) -> String.Index? {
         var index = start
         while index < text.endIndex {
-            if text[index] == "\n" { return nil }
-            if text[index] == "$", !isEscaped(index, in: text) {
+            let ch = text[index]
+            if ch == "\n" { return nil }
+            if ch == "$", !isEscaped(index, in: text) {
+                guard index > start else { return nil }
+                let after = text.index(after: index)
+                if after < text.endIndex, text[after] == "$" {
+                    return nil
+                }
+                // Pandoc/CommonMark rule: closing `$` must not be preceded by whitespace
+                // and must not be followed by an ASCII digit (e.g. `$250 ... $180`).
+                let before = text[text.index(before: index)]
+                if before.isWhitespace {
+                    return nil
+                }
+                if after < text.endIndex, isASCIIDigit(text[after]) {
+                    return nil
+                }
                 return index
             }
             index = text.index(after: index)
         }
         return nil
+    }
+
+    private static func isASCIIDigit(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first, character.unicodeScalars.count == 1 else {
+            return false
+        }
+        return scalar.value >= 0x30 && scalar.value <= 0x39
+    }
+
+    private static func isCJKScalar(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x2E80...0x2EFF, // CJK Radicals Supplement
+                 0x3040...0x309F, // Hiragana
+                 0x30A0...0x30FF, // Katakana
+                 0x31F0...0x31FF, // Katakana Phonetic Extensions
+                 0x3400...0x4DBF, // CJK Unified Ideographs Extension A
+                 0x4E00...0x9FFF, // CJK Unified Ideographs
+                 0xAC00...0xD7AF, // Hangul Syllables
+                 0xF900...0xFAFF, // CJK Compatibility Ideographs
+                 0x20000...0x2FA1F: // CJK Extension B-F & Compatibility Supplement
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    private static func isCJKBreakable(_ character: Character) -> Bool {
+        isCJKScalar(character)
+    }
+
+    private static func isOpeningPunctuation(_ character: Character) -> Bool {
+        switch character {
+        case "（", "【", "《", "「", "『", "“", "‘", "〈", "〔", "｛":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isClosingPunctuation(_ character: Character) -> Bool {
+        switch character {
+        case "，", "。", "、", "；", "：", "？", "！", "）", "】", "》", "」", "』", "”", "’", "〉", "〕", "｝", "…", "—",
+             ",", ".", ";", ":", "?", "!", ")", "]", "}":
+            return true
+        default:
+            return false
+        }
     }
 
     private static func isEscaped(_ index: String.Index, in text: String) -> Bool {
@@ -1850,7 +1996,7 @@ private enum ChatMarkdownInlineMathParser {
     }
 }
 
-private struct ChatInlineFlowLayout: Layout {
+struct ChatInlineFlowLayout: Layout {
     let horizontalSpacing: CGFloat
     let verticalSpacing: CGFloat
 
@@ -1861,7 +2007,7 @@ private struct ChatInlineFlowLayout: Layout {
             partial + row.height
         } + CGFloat(max(0, rows.count - 1)) * verticalSpacing
         let widest = rows.map(\.width).max() ?? 0
-        return CGSize(width: proposal.width ?? widest, height: height)
+        return CGSize(width: proposal.width ?? min(width, widest), height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -1873,7 +2019,7 @@ private struct ChatInlineFlowLayout: Layout {
                 let size = item.size
                 item.subview.place(
                     at: CGPoint(x: x, y: y + (row.height - size.height) / 2),
-                    proposal: ProposedViewSize(size)
+                    proposal: ProposedViewSize(width: min(size.width, max(1, bounds.width)), height: size.height)
                 )
                 x += size.width + horizontalSpacing
             }
@@ -1887,7 +2033,14 @@ private struct ChatInlineFlowLayout: Layout {
         let widthLimit = max(1, maxWidth)
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let natural = subview.sizeThatFits(.unspecified)
+            let size: CGSize
+            if natural.width > widthLimit {
+                let wrapped = subview.sizeThatFits(ProposedViewSize(width: widthLimit, height: nil))
+                size = CGSize(width: min(wrapped.width, widthLimit), height: wrapped.height)
+            } else {
+                size = natural
+            }
             let nextWidth = current.items.isEmpty
                 ? size.width
                 : current.width + horizontalSpacing + size.width
@@ -4273,7 +4426,7 @@ struct HostPermissionDecisionCard: View {
                 .accessibilityIdentifier("chat.permission.allow_conversation")
             }
 
-            if isHost && request.deviceBridge != true {
+            if isHost && request.allowsIntervention {
                 Button {
                     NolaHaptics.warning()
                     onPermissionDecision(request.id, .returnToComposer)
@@ -4342,7 +4495,7 @@ struct HostPermissionDecisionCard: View {
             .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
             .id("details-\(request.id)")
 
-            if request.deviceBridge != true {
+            if request.allowsIntervention {
                 DisclosureGroup(isExpanded: $showGuidance) {
                     permissionGuidanceEditor(request)
                         .padding(.top, 6)
@@ -4426,7 +4579,7 @@ struct HostPermissionDecisionCard: View {
 
     @ViewBuilder
     private func permissionGuidanceEditor(_ request: HostAgentPermissionRequest) -> some View {
-        if request.deviceBridge != true {
+        if request.allowsIntervention {
             VStack(alignment: .leading, spacing: 6) {
                 TextField(NSLocalizedString("chat.permission.instruction.placeholder", value: "Additional guidance", comment: "Permission guidance input"), text: $permissionInstruction, axis: .vertical)
                     .nolaInputFieldSurface()
@@ -4879,6 +5032,9 @@ enum ChatResponseStatusPolicy {
     }
 
     static func failedSummary(for message: ChatMessage) -> String {
+        if let detail = message.metadata["nola.failureMessage"]?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+            return detail
+        }
         if hasProcessSteps(message) {
             return NSLocalizedString(
                 "chat.response.failed",

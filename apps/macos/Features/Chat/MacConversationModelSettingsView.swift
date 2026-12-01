@@ -280,7 +280,7 @@ struct MacConversationModelSettingsView: View {
                         if promptTemplateID != initialPromptTemplateID { model.selectPromptTemplate(promptTemplateID) }
                         dismiss()
                     }
-                }.keyboardShortcut(.defaultAction)
+                }.keyboardShortcut(.return, modifiers: .command)
                     .disabled(!invalidNumericFields.isEmpty || isSaving)
             }
         }.padding(24).frame(minWidth: 440, idealWidth: 520, maxWidth: 680)

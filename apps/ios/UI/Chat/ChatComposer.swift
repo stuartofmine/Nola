@@ -8,6 +8,7 @@
 // - APIs:
 //   - none
 //
+import ImageIO
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
@@ -133,6 +134,60 @@ final class ChatPasteAwareTextView: UITextView {
     }
 }
 
+enum IOSDraftMentionReconciler {
+    /// Computes the minimal UTF-16 replacement `(range, replacement)` that transforms `oldText` into `newText`.
+    static func utf16Edit(from oldText: String, to newText: String) -> (range: NSRange, replacement: String)? {
+        guard !oldText.utf16.elementsEqual(newText.utf16) else { return nil }
+        let oldNS = oldText as NSString
+        let newNS = newText as NSString
+        let oldLen = oldNS.length
+        let newLen = newNS.length
+        let minLen = min(oldLen, newLen)
+
+        var prefix = 0
+        while prefix < minLen, oldNS.character(at: prefix) == newNS.character(at: prefix) {
+            prefix += 1
+        }
+
+        // Keep edits on scalar boundaries when two emoji share a surrogate.
+        if prefix > 0, prefix < newLen, UTF16.isLeadSurrogate(newNS.character(at: prefix - 1)) {
+            prefix -= 1
+        }
+        var suffix = 0
+        let remainingMin = min(oldLen - prefix, newLen - prefix)
+        while suffix < remainingMin,
+              oldNS.character(at: oldLen - 1 - suffix) == newNS.character(at: newLen - 1 - suffix) {
+            suffix += 1
+        }
+
+        if suffix > 0, UTF16.isTrailSurrogate(newNS.character(at: newLen - suffix)) {
+            suffix -= 1
+        }
+        let range = NSRange(location: prefix, length: oldLen - prefix - suffix)
+        let replacement = newNS.substring(with: NSRange(location: prefix, length: newLen - prefix - suffix))
+        return (range, replacement)
+    }
+
+    /// Re-anchors untouched draft mentions across committed edits (such as CJK IME commits
+    /// or iOS autocorrect) and drops only mentions whose span was actually modified.
+    static func reconcile(
+        mentions: [AppleDraftMention],
+        oldText: String,
+        newText: String
+    ) -> [AppleDraftMention] {
+        guard !mentions.isEmpty else { return [] }
+        guard let edit = utf16Edit(from: oldText, to: newText) else { return mentions }
+        let adjusted = AppleDraftMention.replacing(mentions, range: edit.range, with: edit.replacement)
+        let newNS = newText as NSString
+        return adjusted.filter { mention in
+            let range = mention.range
+            return range.location >= 0
+                && NSMaxRange(range) <= newNS.length
+                && newNS.substring(with: range) == mention.label
+        }
+    }
+}
+
 struct ChatPasteAwareEditor: UIViewRepresentable {
     @Binding var text: String
     let isEditable: Bool
@@ -143,6 +198,7 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
     var mentionsVisible = false
     var mentionCommand: (String) -> Bool = { _ in false }
     var mentionEditor = AppleMentionEditor()
+    var onMarkedTextChange: (Bool) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -171,7 +227,7 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
         let tint = UIColor(DesignTokens.actionColor)
         if view.tintColor != tint { view.tintColor = tint }
         if view.markedTextRange == nil {
-            if view.text != text { view.text = text }
+            if !(view.text ?? "").utf16.elementsEqual(text.utf16) { view.text = text }
             if let request = mentionEditor.caretRequest, context.coordinator.lastCaret != request.revision {
                 context.coordinator.lastCaret = request.revision
                 if let previous = request.before {
@@ -255,8 +311,14 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
             }
         }
         func textViewDidChange(_ textView: UITextView) {
+            let isComposing = textView.markedTextRange != nil
+            parent.onMarkedTextChange(isComposing)
+            if isComposing {
+                pendingEdit = nil
+                return
+            }
             if let (old, range, replacement) = pendingEdit,
-               (old as NSString).replacingCharacters(in: range, with: replacement) == textView.text {
+               (old as NSString).replacingCharacters(in: range, with: replacement).utf16.elementsEqual((textView.text ?? "").utf16) {
                 pendingEdit = nil
                 if undoHistory.restore(before: old, after: textView.text, undo: textView.undoManager, editor: parent.mentionEditor) { return }
                 if parent.mentionEditor.applyEdit(old, range, replacement) {
@@ -267,7 +329,21 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
                 }
             }
             pendingEdit = nil
-            if parent.text != textView.text { parent.text = textView.text }
+            let updatedText = textView.text ?? ""
+            if !parent.text.utf16.elementsEqual(updatedText.utf16) {
+                let previousText = parent.text
+                if undoHistory.restore(before: previousText, after: updatedText, undo: textView.undoManager, editor: parent.mentionEditor) {
+                    return
+                }
+                if let edit = IOSDraftMentionReconciler.utf16Edit(from: previousText, to: updatedText),
+                   parent.mentionEditor.applyEdit(previousText, edit.range, edit.replacement) {
+                    let original = parent.mentionEditor.mentions
+                    undoHistory.record(before: previousText, after: updatedText, original: original,
+                        current: AppleDraftMention.replacing(original, range: edit.range, with: edit.replacement))
+                    return
+                }
+                parent.text = updatedText
+            }
         }
         func textViewDidBeginEditing(_ textView: UITextView) {
             if !parent.focus.wrappedValue {
@@ -278,9 +354,10 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
             }
         }
         func textViewDidEndEditing(_ textView: UITextView) {
-            if parent.focus.wrappedValue {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.parent.focus.wrappedValue else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.parent.onMarkedTextChange(false)
+                if self.parent.focus.wrappedValue {
                     self.parent.focus.wrappedValue = false
                 }
             }
@@ -681,6 +758,7 @@ struct ChatComposer<ModelControl: View>: View {
     @State private var showPhotosPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var attachmentCompletion: ((Result<[URL], Error>) -> Void)?
+    @State private var hasMarkedText = false
     private let composerButtonSize: CGFloat = 44
 
     private func tr(_ key: String, _ value: String, comment: String) -> String {
@@ -792,19 +870,11 @@ struct ChatComposer<ModelControl: View>: View {
             maxSelectionCount: 10,
             matching: .images
         )
-        .onChange(of: showPhotosPicker) { _, isPresented in
-            guard !isPresented else { return }
-            DispatchQueue.main.async {
-                if !showPhotosPicker && selectedPhotoItems.isEmpty {
-                    cancelAttachmentPicker()
-                }
-            }
-        }
         .onChange(of: selectedPhotoItems) { _, items in
             guard !items.isEmpty else { return }
             let picked = items
             selectedPhotoItems = []
-            let completion = attachmentCompletion
+            let completion = attachmentCompletion ?? onBeginAttachFiles()
             attachmentCompletion = nil
             Task {
                 var urls: [URL] = []
@@ -817,12 +887,6 @@ struct ChatComposer<ModelControl: View>: View {
                             urls.append(tempURL)
                         }
                     }
-                }
-                guard let completion else {
-                    for url in urls {
-                        try? FileManager.default.removeItem(at: url)
-                    }
-                    return
                 }
                 await MainActor.run {
                     if urls.isEmpty {
@@ -837,7 +901,7 @@ struct ChatComposer<ModelControl: View>: View {
 
     private var messageEditor: some View {
         ZStack(alignment: .topLeading) {
-            if inputText.isEmpty {
+            if inputText.isEmpty && !hasMarkedText {
                 composerPrompt
                     .font(.body)
                     .padding(.top, 10)
@@ -851,7 +915,12 @@ struct ChatComposer<ModelControl: View>: View {
                 onPasteFiles: { onBeginAttachFiles()(.success($0)) },
                 onPasteFailure: { onBeginAttachFiles()(.failure($0)) },
                 mentionsVisible: mentionsVisible,
-                mentionCommand: mentionCommand, mentionEditor: mentionEditor
+                mentionCommand: mentionCommand, mentionEditor: mentionEditor,
+                onMarkedTextChange: { marked in
+                    if hasMarkedText != marked {
+                        hasMarkedText = marked
+                    }
+                }
             )
             .id(draftOwner)
             .accessibilityIdentifier("chat.composer.input")
@@ -932,10 +1001,10 @@ struct ChatComposer<ModelControl: View>: View {
     private var attachmentButton: some View {
         Menu {
             Button {
-                attachmentCompletion = onBeginAttachFiles()
+                guard !showPhotosPicker, !isImportingAttachments else { return }
                 dismissKeyboardForPicker()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                    guard attachmentCompletion != nil else { return }
+                    guard !isImportingAttachments else { return }
                     showPhotosPicker = true
                 }
             } label: {
@@ -1010,18 +1079,8 @@ struct ChatComposer<ModelControl: View>: View {
                             }
                         } label: {
                             HStack(spacing: 7) {
-                                if attachment.isImage,
-                                   let base64 = attachment.imageBase64Data,
-                                   let thumb = ChatAttachmentThumbnailCache.image(id: attachment.id.uuidString, base64: base64) {
-                                    Image(uiImage: thumb)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 26, height: 26)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
-                                        }
+                                if attachment.isImage, let base64 = attachment.imageBase64Data {
+                                    ChatAttachmentThumbnailView(id: attachment.id.uuidString, base64: base64, fallbackIcon: attachment.iconName)
                                 } else {
                                     Image(systemName: attachment.iconName)
                                         .font(.caption.weight(.semibold))
@@ -1086,24 +1145,79 @@ struct ChatComposer<ModelControl: View>: View {
     }
 }
 
-private enum ChatAttachmentThumbnailCache {
-    private static let cache: NSCache<NSString, UIImage> = {
+/// Small thumbnail cache; decoding/downsampling happens off the main actor via ImageIO.
+enum ChatAttachmentThumbnailCache {
+    nonisolated(unsafe) private static let cache: NSCache<NSString, UIImage> = {
         let storage = NSCache<NSString, UIImage>()
         storage.countLimit = 48
         return storage
     }()
 
-    static func image(id: String, base64: String) -> UIImage? {
-        let key = "\(id):\(base64.count)" as NSString
-        if let cached = cache.object(forKey: key) {
-            return cached
+    nonisolated static let maxPixelSize: CGFloat = 96
+
+    nonisolated private static func key(id: String, base64: String) -> NSString {
+        "\(id):\(base64.count)" as NSString
+    }
+
+    /// Cheap synchronous lookup (never decodes).
+    nonisolated static func cachedImage(id: String, base64: String) -> UIImage? {
+        cache.object(forKey: key(id: id, base64: base64))
+    }
+
+    /// Decodes and downsamples off the caller's actor, then caches the small image.
+    nonisolated static func loadImage(id: String, base64: String) async -> UIImage? {
+        if let cached = cachedImage(id: id, base64: base64) { return cached }
+        let thumb: UIImage? = await Task.detached(priority: .utility) {
+            guard let data = Data(base64Encoded: base64) else { return nil }
+            return downsample(data: data, maxPixelSize: maxPixelSize)
+        }.value
+        if let thumb { cache.setObject(thumb, forKey: key(id: id, base64: base64)) }
+        return thumb
+    }
+
+    nonisolated static func downsample(data: Data, maxPixelSize: CGFloat) -> UIImage? {
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else { return nil }
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ] as CFDictionary
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+}
+
+private struct ChatAttachmentThumbnailView: View {
+    let id: String
+    let base64: String
+    let fallbackIcon: String
+    @State private var thumb: UIImage?
+
+    var body: some View {
+        Group {
+            if let thumb = thumb ?? ChatAttachmentThumbnailCache.cachedImage(id: id, base64: base64) {
+                Image(uiImage: thumb)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 26, height: 26)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                    }
+            } else {
+                Image(systemName: fallbackIcon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(DesignTokens.primaryColor)
+                    .frame(width: 24, height: 24)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
         }
-        guard let data = Data(base64Encoded: base64),
-              let decoded = UIImage(data: data) else {
-            return nil
+        .task(id: "\(id):\(base64.count)") {
+            thumb = await ChatAttachmentThumbnailCache.loadImage(id: id, base64: base64)
         }
-        cache.setObject(decoded, forKey: key)
-        return decoded
     }
 }
 

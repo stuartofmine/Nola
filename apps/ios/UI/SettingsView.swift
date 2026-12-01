@@ -528,16 +528,91 @@ struct SettingsView: View {
 
         let storeCleared = await Task.detached(priority: .userInitiated) {
             var ok = true
+            var conversationErrors: [String] = []
             if let store = conversationStore {
                 do {
                     let conversations = try store.getAllConversations()
                     for conversation in conversations {
-                        try store.deleteConversation(conversationId: conversation.id)
+                        do {
+                            try store.deleteConversation(conversationId: conversation.id)
+                        } catch {
+                            ok = false
+                            conversationErrors.append("\(conversation.id.uuidString): \(error.localizedDescription)")
+                        }
+                        _ = try? runtime.deleteProductSetting(key: "apple.chat.expert-admission/" + conversation.id.uuidString)
+                    }
+                    if !conversationErrors.isEmpty {
+                        logger.log(.warn, "SettingsView", "Failed to clear some conversations", metadata: [
+                            "failedCount": String(conversationErrors.count),
+                            "errors": conversationErrors.joined(separator: "; ")
+                        ])
                     }
                 } catch {
                     ok = false
-                    logger.log(.warn, "SettingsView", "Failed to clear conversations", metadata: ["error": error.localizedDescription])
+                    logger.log(.warn, "SettingsView", "Failed to list conversations for clearing", metadata: ["error": error.localizedDescription])
                 }
+            }
+            do {
+                try FileConversationDraftRepository.scoped(to: runtime.databaseURL).removeAll()
+            } catch {
+                ok = false
+                logger.log(.warn, "SettingsView", "Failed to clear persisted conversation drafts", metadata: ["error": error.localizedDescription])
+            }
+            let roomService = IOSAgentRoomService(runtime: runtime)
+            do {
+                // Snapshot IDs before deleting, so removing a page cannot shift the next offset.
+                var roomIDs: [String] = []
+                let pageSize = 100
+                while true {
+                    let page = try roomService.list(limit: pageSize, offset: roomIDs.count)
+                    roomIDs.append(contentsOf: page.map { $0.room.id })
+                    if page.count < pageSize { break }
+                }
+                var roomErrors: [String] = []
+                for roomID in roomIDs {
+                    do {
+                        try roomService.deleteRoom(id: roomID)
+                    } catch {
+                        ok = false
+                        roomErrors.append("\(roomID): \(error.localizedDescription)")
+                    }
+                    do {
+                        _ = try runtime.deleteProductSetting(key: "apple.room.draft/" + roomID)
+                    } catch {
+                        ok = false
+                        roomErrors.append("\(roomID): \(error.localizedDescription)")
+                    }
+                }
+                if !roomErrors.isEmpty {
+                    logger.log(.warn, "SettingsView", "Failed to clear some agent rooms", metadata: [
+                        "failedCount": String(roomErrors.count),
+                        "errors": roomErrors.joined(separator: "; ")
+                    ])
+                }
+            } catch {
+                ok = false
+                logger.log(.warn, "SettingsView", "Failed to list agent rooms for clearing", metadata: ["error": error.localizedDescription])
+            }
+            do {
+                let directory = try roomService.directory()
+                var agentErrors: [String] = []
+                for agent in directory.agents {
+                    do {
+                        try roomService.deleteAgent(id: agent.id)
+                    } catch {
+                        ok = false
+                        agentErrors.append("\(agent.id): \(error.localizedDescription)")
+                    }
+                }
+                if !agentErrors.isEmpty {
+                    logger.log(.warn, "SettingsView", "Failed to clear some local experts", metadata: [
+                        "failedCount": String(agentErrors.count),
+                        "errors": agentErrors.joined(separator: "; ")
+                    ])
+                }
+            } catch {
+                ok = false
+                logger.log(.warn, "SettingsView", "Failed to list local experts for clearing", metadata: ["error": error.localizedDescription])
             }
             if !runtime.clearIntelligence() {
                 ok = false
@@ -565,7 +640,12 @@ struct SettingsView: View {
             do {
                 let userSkills = try runtime.listSkills().filter { $0.source != "built_in" }
                 for skill in userSkills {
-                    _ = try runtime.deleteUserSkill(id: skill.id, deletedAtMs: clearedAtMs)
+                    do {
+                        _ = try runtime.deleteUserSkill(id: skill.id, deletedAtMs: clearedAtMs)
+                    } catch {
+                        ok = false
+                        logger.log(.warn, "SettingsView", "Failed to clear user skill", metadata: ["skillId": skill.id, "error": error.localizedDescription])
+                    }
                 }
             } catch {
                 ok = false
@@ -573,7 +653,12 @@ struct SettingsView: View {
             }
             do {
                 for server in try runtime.listMCPServers() {
-                    _ = try runtime.deleteMCPServer(id: server.id, deletedAtMs: clearedAtMs)
+                    do {
+                        _ = try runtime.deleteMCPServer(id: server.id, deletedAtMs: clearedAtMs)
+                    } catch {
+                        ok = false
+                        logger.log(.warn, "SettingsView", "Failed to clear MCP server", metadata: ["serverId": server.id, "error": error.localizedDescription])
+                    }
                 }
             } catch {
                 ok = false
@@ -583,7 +668,12 @@ struct SettingsView: View {
                 do {
                     let tasks = try storage.getAllUserTasks()
                     for task in tasks {
-                        try storage.deleteUserTask(id: task.id)
+                        do {
+                            try storage.deleteUserTask(id: task.id)
+                        } catch {
+                            ok = false
+                            logger.log(.warn, "SettingsView", "Failed to clear user task", metadata: ["taskId": task.id.uuidString, "error": error.localizedDescription])
+                        }
                     }
                 } catch {
                     ok = false

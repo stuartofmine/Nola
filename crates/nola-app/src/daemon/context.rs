@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Conversation context, permission state, projection building, and remote model profile resolution.
 
-use std::collections::HashSet;
 use nola_engine::load_session_usage;
 use nola_modules::ModulesSuite;
 use nola_store::Store;
 use nola_types::{new_id, now_ms, sha256_hex, PermissionProfile, Session};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 use super::projection::{latest_projection_sequence, projection_event_scope_key};
 use super::{extract_sub_command, lookup_active_run};
@@ -57,8 +57,11 @@ pub(super) fn dispatch_context_command(
                 .or_else(|| input.get("source"))
                 .cloned()
                 .unwrap_or_else(|| json!({"conversation_id": conv_id}));
-            let prep_in = payload.get("input").cloned().unwrap_or_else(|| input.clone());
-            let in_msgs = prep_in
+            let prep_in = payload
+                .get("input")
+                .cloned()
+                .unwrap_or_else(|| input.clone());
+            let mut in_msgs = prep_in
                 .get("messages")
                 .and_then(|v| v.as_array())
                 .cloned()
@@ -68,7 +71,10 @@ pub(super) fn dispatch_context_command(
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_default();
-            let mode = prep_in.get("mode").and_then(|v| v.as_str()).unwrap_or("budget");
+            let mode = prep_in
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("budget");
             let keep_recent = prep_in
                 .pointer("/budget/keep_recent_messages")
                 .and_then(|v| v.as_u64())
@@ -119,6 +125,10 @@ pub(super) fn dispatch_context_command(
                 })
                 .map(|(i, m)| (i, m.clone()))
                 .collect();
+            // Only conversation messages belong to the archive. Insert authorized sources
+            // into the provider payload after selecting the archive candidates.
+            let (component_metrics, _) =
+                crate::ffi::insert_context_components(&mut in_msgs, prep_in.get("components"));
             let msg_tokens: u64 = in_msgs
                 .iter()
                 .map(|m| nola_types::estimate_text_tokens(&m.to_string()) as u64)
@@ -131,7 +141,8 @@ pub(super) fn dispatch_context_command(
             let need_archive = mode == "force_summary" && unarchived.len() > keep_recent;
             let insufficient_budget =
                 ctx_window.saturating_sub(reserved_output) < 4_096 || prompt_limit < 4_096;
-            let (action, reason, changed, archive_request) = if need_archive && insufficient_budget {
+            let (action, reason, changed, archive_request) = if need_archive && insufficient_budget
+            {
                 ("cannot_fit", "insufficient_budget", false, Value::Null)
             } else if need_archive {
                 let archive_count = unarchived.len().saturating_sub(keep_recent);
@@ -153,8 +164,11 @@ pub(super) fn dispatch_context_command(
                         .to_string()
                         .as_bytes(),
                 );
+                let memory_allowed =
+                    !super::conversation_access::blocked(store, conv_id)?.contains("memory");
                 let existing_summary = existing_settings
                     .get("sessionMemory")
+                    .filter(|_| memory_allowed)
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string);
@@ -209,7 +223,7 @@ pub(super) fn dispatch_context_command(
                     "archive_message_count": archive_msg_count,
                     "transaction_count": if archive_msg_count > 0 { 1u64 } else { 0u64 }
                 },
-                "component_metrics": [],
+                "component_metrics": component_metrics,
                 "archive_request": archive_request
             });
             Ok(json!({
@@ -247,7 +261,10 @@ pub(super) fn dispatch_context_command(
                 })
                 .unwrap_or_default();
             if archived_ids.is_empty() {
-                if let Some(orig) = input.get("original_input").or_else(|| payload.get("original_input")) {
+                if let Some(orig) = input
+                    .get("original_input")
+                    .or_else(|| payload.get("original_input"))
+                {
                     let orig_msgs = orig.get("messages").and_then(|v| v.as_array());
                     let keep_recent = orig
                         .pointer("/budget/keep_recent_messages")
@@ -258,7 +275,11 @@ pub(super) fn dispatch_context_command(
                             let count = msgs.len().saturating_sub(keep_recent);
                             archived_ids = msgs[..count]
                                 .iter()
-                                .filter_map(|m| m.get("id").and_then(|v| v.as_str()).map(ToString::to_string))
+                                .filter_map(|m| {
+                                    m.get("id")
+                                        .and_then(|v| v.as_str())
+                                        .map(ToString::to_string)
+                                })
                                 .collect();
                         }
                     }
@@ -284,7 +305,11 @@ pub(super) fn dispatch_context_command(
                 let (actual_msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
                 let actual_ids: HashSet<String> = actual_msgs
                     .iter()
-                    .filter_map(|m| m.get("id").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase()))
+                    .filter_map(|m| {
+                        m.get("id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_ascii_lowercase())
+                    })
                     .collect();
                 for aid in &lineage_ids {
                     if !actual_ids.contains(&aid.to_ascii_lowercase()) {
@@ -364,7 +389,22 @@ pub(super) fn dispatch_context_command(
                 .set_kv(&format!("ctx_maintenance:{conv_id}"), &rec)
                 .map_err(|e| ("storage_error", e.to_string()))?;
 
-            let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
+            let (mut msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
+            let current = input
+                .get("current_input")
+                .or_else(|| payload.get("current_input"));
+            let (component_metrics, _) = crate::ffi::insert_context_components(
+                &mut msgs,
+                current.and_then(|c| c.get("components")),
+            );
+            let tools = current
+                .and_then(|c| c["tools"].as_array())
+                .cloned()
+                .unwrap_or_default();
+            let tool_tokens: u64 = tools
+                .iter()
+                .map(|t| nola_types::estimate_text_tokens(&t.to_string()) as u64)
+                .sum();
             let msg_tokens: u64 = msgs
                 .iter()
                 .map(|m| nola_types::estimate_text_tokens(&m.to_string()) as u64)
@@ -381,14 +421,14 @@ pub(super) fn dispatch_context_command(
                 "schema_version": 1,
                 "action": "ready",
                 "messages": msgs,
-                "tools": [],
+                "tools": tools,
                 "payload_digest": payload_digest,
                 "changed": true,
                 "reason": "maintenance_committed",
                 "metrics": {
                     "message_tokens": msg_tokens,
-                    "tool_schema_tokens": 0u64,
-                    "total_prompt_tokens": msg_tokens,
+                    "tool_schema_tokens": tool_tokens,
+                    "total_prompt_tokens": msg_tokens + tool_tokens,
                     "prompt_token_limit": 112_000u64,
                     "reserved_output_tokens": 4_096u64,
                     "usage_percent": (msg_tokens as f64 / 112_000.0) * 100.0,
@@ -399,7 +439,7 @@ pub(super) fn dispatch_context_command(
                     "archive_message_count": 0u64,
                     "transaction_count": 1u64
                 },
-                "component_metrics": []
+                "component_metrics": component_metrics
             }))
         }
         "replace_summary" => {
@@ -415,7 +455,9 @@ pub(super) fn dispatch_context_command(
                     &json!({"summary": summary, "updated_at_ms": ts}),
                 )
                 .map_err(|e| ("storage_error", e.to_string()))?;
-            Ok(json!({"ok": true, "conversation_id": conv_id, "summary": summary, "updated_at_ms": ts}))
+            Ok(
+                json!({"ok": true, "conversation_id": conv_id, "summary": summary, "updated_at_ms": ts}),
+            )
         }
         "commit_checkpoint" => {
             let cp_id = input
@@ -531,8 +573,7 @@ pub(super) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -
         .max(1);
     let used_tokens = usage.input_tokens;
     let prompt_token_limit = context_window_tokens;
-    let usage_percent =
-        ((used_tokens as f64 / context_window_tokens as f64) * 100.0).min(100.0);
+    let usage_percent = ((used_tokens as f64 / context_window_tokens as f64) * 100.0).min(100.0);
     let estimated = !usage.usage_reported;
     let usage_val = serde_json::to_value(&usage).unwrap_or_else(|_| json!({}));
     let mut val = usage_val.clone();
@@ -540,10 +581,7 @@ pub(super) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -
         obj.insert("conversation_id".into(), json!(conv_id));
         obj.insert("usage".into(), usage_val);
         obj.insert("used_tokens".into(), json!(used_tokens));
-        obj.insert(
-            "context_window_tokens".into(),
-            json!(context_window_tokens),
-        );
+        obj.insert("context_window_tokens".into(), json!(context_window_tokens));
         obj.insert("prompt_token_limit".into(), json!(prompt_token_limit));
         obj.insert("usage_percent".into(), json!(usage_percent));
         obj.insert("usage_is_estimated".into(), json!(estimated));
@@ -577,7 +615,69 @@ pub(super) fn build_conversation_projection_response(
     // older snapshot with a newer cursor. A rewind also advances this cursor.
     let history_cursor = store.latest_event_sequence(&sess.id).unwrap_or(0);
     let (raw_messages, events) = crate::web_api::reconstruct_v2_messages(store, &sess.id);
-    let total_message_count = raw_messages.len() as i64;
+    let mut placeholder = None;
+    let active_run_val = lookup_active_run(store, &sess.id)
+        .map(|mut ar| {
+            let rid = ar.get("run_id").and_then(|v| v.as_str()).unwrap_or("");
+            let committed_run = if !rid.is_empty() {
+                store.get_kv(&format!("committed_run:{rid}")).ok().flatten()
+            } else {
+                None
+            };
+            let turn_st = committed_run.as_ref().and_then(|r| {
+                r.get("turn_status")
+                    .or_else(|| r.get("status"))
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            });
+            let state = match turn_st
+                .as_deref()
+                .or_else(|| ar.get("status").and_then(|v| v.as_str()))
+            {
+                Some("awaiting_permission" | "waiting_for_permission") => "waiting_for_permission",
+                Some("awaiting_input" | "waiting_for_input") => "waiting_for_input",
+                Some("pending") => "pending",
+                Some("completed") => "completed",
+                Some("sealed") => "sealed",
+                Some("cancelled") => "cancelled",
+                Some("failed") => "failed",
+                _ => "running",
+            };
+            if let Some(obj) = ar.as_object_mut() {
+                obj.insert("state".into(), json!(state));
+            }
+            if let Some(amid) = ar
+                .get("assistant_message_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                let already_present = raw_messages.iter().any(|m| {
+                    m.get("message_id").or_else(|| m.get("id")).and_then(Value::as_str) == Some(amid)
+                });
+                if !already_present {
+                    let ord = raw_messages.len() + 1;
+                    let created = committed_run
+                        .as_ref()
+                        .and_then(|r| r.get("created_at_ms").and_then(|v| v.as_i64()))
+                        .unwrap_or(sess.updated_at_ms);
+                    placeholder = Some(json!({
+                        "id": amid,
+                        "message_id": amid,
+                        "role": "assistant",
+                        "state": "running",
+                        "status": "running",
+                        "ordinal": ord,
+                        "revision": 1,
+                        "created_at_ms": created,
+                        "parts": []
+                    }));
+                }
+            }
+            ar
+        })
+        .unwrap_or(Value::Null);
+    let message_count = raw_messages.len() + usize::from(placeholder.is_some());
+    let total_message_count = message_count as i64;
     let raw_event_sequence = events
         .last()
         .and_then(|e| e.get("seq").and_then(|v| v.as_i64()))
@@ -588,29 +688,22 @@ pub(super) fn build_conversation_projection_response(
     ) as i64;
     let event_sequence = raw_event_sequence.max(history_cursor).max(proj_sequence);
 
-    let (sliced, has_more, next_before_ordinal): (Vec<Value>, bool, Option<i64>) =
-        if let Some(before) = before_ordinal {
-            let cap = (before.max(0) as usize).min(raw_messages.len());
-            let lim = limit.unwrap_or(raw_messages.len());
-            let start = cap.saturating_sub(lim);
-            let slice = raw_messages[start..cap].to_vec();
-            let more = start > 0;
-            let next_ord = if more { Some(start as i64) } else { None };
-            (slice, more, next_ord)
-        } else if let Some(lim) = limit {
-            let start = offset.min(raw_messages.len());
-            let end = (start + lim).min(raw_messages.len());
-            let slice = raw_messages[start..end].to_vec();
-            let more = end < raw_messages.len();
-            let next_ord = if more { Some(end as i64) } else { None };
-            (slice, more, next_ord)
-        } else {
-            let start = offset.min(raw_messages.len());
-            (raw_messages[start..].to_vec(), false, None)
-        };
-
-    let mut canonical_messages: Vec<Value> = sliced
+    // The active assistant occupies one position in the transcript, including in offset pages.
+    let (start, end, next_before_ordinal) = if let Some(before) = before_ordinal {
+        let end = (before.max(0) as usize).min(message_count);
+        let start = end.saturating_sub(limit.unwrap_or(message_count));
+        (start, end, (start > 0).then_some(start as i64))
+    } else {
+        let start = offset.min(message_count);
+        let end = start.saturating_add(limit.unwrap_or(message_count)).min(message_count);
+        (start, end, (end < message_count).then_some(end as i64))
+    };
+    let has_more = next_before_ordinal.is_some();
+    let raw_len = raw_messages.len();
+    let mut canonical_messages: Vec<Value> = raw_messages
         .into_iter()
+        .skip(start)
+        .take(end - start)
         .enumerate()
         .map(|(idx, mut m)| {
             let msg_id = m
@@ -618,7 +711,7 @@ pub(super) fn build_conversation_projection_response(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
-                .unwrap_or_else(|| format!("msg-{}", idx + 1));
+                .unwrap_or_else(|| format!("msg-{}", start + idx + 1));
             let role = m
                 .get("role")
                 .and_then(|v| v.as_str())
@@ -646,7 +739,7 @@ pub(super) fn build_conversation_projection_response(
                 .cloned()
                 .unwrap_or_default();
             let part_id = format!("{msg_id}:text");
-            let ordinal = (idx + 1) as i64;
+            let ordinal = (start + idx + 1) as i64;
             let state = match m["status"].as_str() {
                 Some("failed") => "failed",
                 Some("cancelled") => "cancelled",
@@ -763,69 +856,16 @@ pub(super) fn build_conversation_projection_response(
         })
         .collect();
 
-    let active_run_val = lookup_active_run(store, &sess.id)
-        .map(|mut ar| {
-            let rid = ar.get("run_id").and_then(|v| v.as_str()).unwrap_or("");
-            let committed_run = if !rid.is_empty() {
-                store.get_kv(&format!("committed_run:{rid}")).ok().flatten()
-            } else {
-                None
-            };
-            let turn_st = committed_run.as_ref().and_then(|r| {
-                r.get("turn_status")
-                    .or_else(|| r.get("status"))
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string)
-            });
-            let state = match turn_st.as_deref().or_else(|| ar.get("status").and_then(|v| v.as_str())) {
-                Some("awaiting_permission" | "waiting_for_permission") => "waiting_for_permission",
-                Some("awaiting_input" | "waiting_for_input") => "waiting_for_input",
-                Some("pending") => "pending",
-                Some("completed") => "completed",
-                Some("sealed") => "sealed",
-                Some("cancelled") => "cancelled",
-                Some("failed") => "failed",
-                _ => "running",
-            };
-            if let Some(obj) = ar.as_object_mut() {
-                obj.insert("state".into(), json!(state));
-            }
-            if let Some(amid) = ar
-                .get("assistant_message_id")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-            {
-                let already_present = canonical_messages.iter().any(|m| {
-                    m.get("message_id")
-                        .or_else(|| m.get("id"))
-                        .and_then(|v| v.as_str())
-                        == Some(amid)
-                });
-                if !already_present && !has_more {
-                    let ord = (canonical_messages.len() + 1) as i64;
-                    let created = committed_run
-                        .as_ref()
-                        .and_then(|r| r.get("created_at_ms").and_then(|v| v.as_i64()))
-                        .unwrap_or(sess.updated_at_ms);
-                    canonical_messages.push(json!({
-                        "id": amid,
-                        "message_id": amid,
-                        "role": "assistant",
-                        "state": "running",
-                        "status": "running",
-                        "ordinal": ord,
-                        "revision": 1,
-                        "created_at_ms": created,
-                        "parts": []
-                    }));
-                }
-            }
-            ar
-        })
-        .unwrap_or(Value::Null);
+    if (start..end).contains(&raw_len) {
+        canonical_messages.extend(placeholder);
+    }
     let committed_message_ids: Vec<String> = canonical_messages
         .iter()
-        .filter_map(|m| m.get("message_id").and_then(|v| v.as_str()).map(ToString::to_string))
+        .filter_map(|m| {
+            m.get("message_id")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+        })
         .collect();
     let context_usage = build_context_usage_json(store, &sess.id, revision);
     let surface = json!({
@@ -853,7 +893,11 @@ pub(super) fn build_conversation_projection_response(
     let visible_assistants: HashSet<&str> = canonical_messages
         .iter()
         .filter(|message| message["role"] == "assistant")
-        .filter_map(|message| message["message_id"].as_str().or_else(|| message["id"].as_str()))
+        .filter_map(|message| {
+            message["message_id"]
+                .as_str()
+                .or_else(|| message["id"].as_str())
+        })
         .collect();
     let mut assistant_journal_heads = store
         .get_kv(&format!("journal_heads_by_conv:{}", sess.id))
@@ -1120,4 +1164,3 @@ pub(super) fn resolve_remote_model_profile(
         format!("remote model profile '{profile_id}' not found"),
     ))
 }
-

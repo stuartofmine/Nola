@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onDestroy, onMount } from 'svelte';
+    import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, t } from '../lib/i18n';
 
     export interface TextReaderSnapshot {
@@ -35,12 +36,8 @@
     async function copy() {
         if (copyState === 'copying') return;
         copyState = 'copying';
-        try {
-            await navigator.clipboard.writeText(snapshot.text);
-            if (alive && dialog?.open) copyState = 'copied';
-        } catch {
-            if (alive && dialog?.open) copyState = 'failed';
-        }
+        const ok = await copyTextToClipboard(snapshot.text);
+        if (alive && dialog?.open) copyState = ok ? 'copied' : 'failed';
     }
 
     onDestroy(() => {

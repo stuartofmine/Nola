@@ -2188,8 +2188,8 @@ nonisolated struct IOSCanonicalReadableSource {
 }
 
 extension URLFetcherService {
-    func canonicalContextSources(conversationID: String, allowLiveFetch: Bool) async throws -> [IOSCanonicalReadableSource] {
-        let initial = try await canonicalContextSnapshot(conversationID: conversationID)
+    func canonicalContextSources(conversationID: String, allowLiveFetch: Bool, disclosesToCloud: Bool = true) async throws -> [IOSCanonicalReadableSource] {
+        let initial = try await canonicalContextSnapshot(conversationID: conversationID, disclosesToCloud: disclosesToCloud)
         if allowLiveFetch {
             for selection in initial.selections where selection.enabled && selection.shouldRefresh {
                 guard let record = initial.records.first(where: { $0.id == selection.sourceID && $0.revision == selection.sourceRevision }),
@@ -2201,7 +2201,7 @@ extension URLFetcherService {
                 }
             }
         }
-        let current = try await canonicalContextSnapshot(conversationID: conversationID)
+        let current = try await canonicalContextSnapshot(conversationID: conversationID, disclosesToCloud: disclosesToCloud)
         var candidates: [IOSCanonicalReadableSource] = []
         for selection in current.selections where selection.enabled && selection.usable {
             try Task.checkCancellation()
@@ -2217,7 +2217,7 @@ extension URLFetcherService {
         }
         // Source configuration, permissions or conversation switches may change
         // while Host I/O is suspended. A prior selection never authorizes injection.
-        let final = try await canonicalContextSnapshot(conversationID: conversationID)
+        let final = try await canonicalContextSnapshot(conversationID: conversationID, disclosesToCloud: disclosesToCloud)
         return candidates.filter { candidate in
             final.selections.contains {
                 $0 == candidate.selection && $0.enabled && $0.usable
@@ -2225,13 +2225,13 @@ extension URLFetcherService {
         }
     }
 
-    private func canonicalContextSnapshot(conversationID: String) async throws -> (records: [IOSCanonicalDataSource], selections: [IOSCanonicalDataSourceContextSelection]) {
+    private func canonicalContextSnapshot(conversationID: String, disclosesToCloud: Bool) async throws -> (records: [IOSCanonicalDataSource], selections: [IOSCanonicalDataSourceContextSelection]) {
         try await withCheckedThrowingContinuation { continuation in
             persistenceQueue.async { [self] in
                 do {
                     guard let applicationRuntime else { throw IOSApplicationRuntimeError.applicationUnavailable }
                     let records = try applicationRuntime.listDataSources()
-                    let selections = try applicationRuntime.resolveDataSources(conversationID: conversationID, nowMs: Int64(Date().timeIntervalSince1970 * 1_000))
+                    let selections = try applicationRuntime.resolveDataSources(conversationID: conversationID, nowMs: Int64(Date().timeIntervalSince1970 * 1_000), disclosesToCloud: disclosesToCloud)
                     continuation.resume(returning: (records, selections))
                 } catch { continuation.resume(throwing: error) }
             }

@@ -41,6 +41,212 @@ pub enum LlmError {
     Json(#[from] serde_json::Error),
 }
 
+fn truncate_chars_with_ellipsis(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+fn collapse_whitespace(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn extract_html_title(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let start_tag = lower.find("<title")?;
+    let after_open = lower[start_tag..].find('>')? + start_tag + 1;
+    let end_tag = lower[after_open..].find("</title>")? + after_open;
+    let title = collapse_whitespace(&html[after_open..end_tag]);
+    if title.is_empty() {
+        None
+    } else {
+        Some(title)
+    }
+}
+
+fn strip_html_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len().min(512));
+    let mut in_tag = false;
+    let mut in_script_or_style = false;
+    let lower = html.to_ascii_lowercase();
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && out.len() < 1024 {
+        if !in_tag && bytes[i] == b'<' {
+            if lower[i..].starts_with("<script") || lower[i..].starts_with("<style") {
+                in_script_or_style = true;
+            } else if lower[i..].starts_with("</script") || lower[i..].starts_with("</style") {
+                in_script_or_style = false;
+            }
+            in_tag = true;
+            out.push(' ');
+            i += 1;
+            continue;
+        }
+        if in_tag {
+            if bytes[i] == b'>' {
+                in_tag = false;
+            }
+            i += 1;
+            continue;
+        }
+        if !in_script_or_style {
+            if let Some(ch) = html[i..].chars().next() {
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    collapse_whitespace(&out)
+}
+
+/// Extract a concise, human-readable provider error message from raw JSON, HTML, or plain-text bodies.
+pub fn extract_provider_error_message(body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        let root = if let Some(first) = val.as_array().and_then(|arr| arr.first()) {
+            first
+        } else {
+            &val
+        };
+        let msg = root
+            .pointer("/error/message")
+            .and_then(|v| v.as_str())
+            .or_else(|| root.pointer("/error/error/message").and_then(|v| v.as_str()))
+            .or_else(|| root.get("message").and_then(|v| v.as_str()))
+            .or_else(|| root.get("detail").and_then(|v| v.as_str()))
+            .or_else(|| root.get("error").and_then(|v| v.as_str()))
+            .or_else(|| root.pointer("/error/details/0/message").and_then(|v| v.as_str()))
+            .map(collapse_whitespace)
+            .filter(|s| !s.is_empty());
+
+        let code = root
+            .pointer("/error/code")
+            .or_else(|| root.pointer("/error/type"))
+            .or_else(|| root.pointer("/error/status"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if let Some(m) = msg {
+            let formatted = match code {
+                Some(c) if !m.to_ascii_lowercase().contains(&c.to_ascii_lowercase()) => {
+                    format!("{m} [{c}]")
+                }
+                _ => m,
+            };
+            return truncate_chars_with_ellipsis(&formatted, 240);
+        }
+    }
+
+    let head_lower: String = trimmed.chars().take(256).collect::<String>().to_ascii_lowercase();
+    if head_lower.contains("<!doctype html")
+        || head_lower.contains("<html")
+        || head_lower.contains("<head")
+        || head_lower.contains("<body")
+        || head_lower.contains("<title>")
+    {
+        if let Some(title) = extract_html_title(trimmed) {
+            return truncate_chars_with_ellipsis(&title, 180);
+        }
+        let stripped = strip_html_tags(trimmed);
+        if !stripped.is_empty() {
+            return truncate_chars_with_ellipsis(&stripped, 180);
+        }
+        return "gateway returned an HTML error page".to_string();
+    }
+
+    truncate_chars_with_ellipsis(&collapse_whitespace(trimmed), 240)
+}
+
+/// Format an `LlmError` into a clean, actionable user-facing message (no raw JSON/HTML dumps).
+pub fn format_user_friendly_llm_error(err: &LlmError) -> String {
+    match err {
+        LlmError::Status { status, body } => {
+            let detail = extract_provider_error_message(body);
+            let with_detail = |prefix: &str, hint: &str| {
+                if detail.is_empty() {
+                    format!("{prefix} (HTTP {status}). {hint}")
+                } else {
+                    format!("{prefix} (HTTP {status}): {detail}. {hint}")
+                }
+            };
+            match *status {
+                401 => with_detail(
+                    "Authentication failed",
+                    "Check your API key or sign-in credentials (/model or Settings).",
+                ),
+                403 => with_detail(
+                    "Access denied",
+                    "Verify API key permissions, billing, or account/region access.",
+                ),
+                404 => with_detail(
+                    "Model or endpoint not found",
+                    "Check the configured model ID and provider base URL.",
+                ),
+                408 => with_detail(
+                    "Provider request timed out",
+                    "Please retry or check network connectivity.",
+                ),
+                429 => with_detail(
+                    "Rate limit or quota exceeded",
+                    "Wait a moment before retrying, or check your provider quota/plan.",
+                ),
+                500 | 502 | 503 | 504 | 529 => with_detail(
+                    "Provider service temporarily unavailable",
+                    "This is an upstream outage or overload — please retry shortly.",
+                ),
+                _ => {
+                    if detail.is_empty() {
+                        format!("Provider returned HTTP {status}.")
+                    } else {
+                        format!("Provider returned HTTP {status}: {detail}")
+                    }
+                }
+            }
+        }
+        LlmError::Http(msg) => {
+            let clean = truncate_chars_with_ellipsis(&collapse_whitespace(msg), 240);
+            let lower = clean.to_ascii_lowercase();
+            if lower.contains("timed out") || lower.contains("timeout") {
+                format!("Network request timed out: {clean}. Check your connection or provider latency.")
+            } else if lower.contains("dns") || lower.contains("failed to lookup") || lower.contains("connect") {
+                format!("Could not connect to model provider: {clean}. Check network, proxy, and endpoint URL.")
+            } else {
+                format!("Network error: {clean}")
+            }
+        }
+        LlmError::Cancelled => "Request cancelled.".to_string(),
+        LlmError::RepetitiveReasoning => {
+            "Model entered a repetitive reasoning loop and was stopped.".to_string()
+        }
+        LlmError::Wire(m) => {
+            format!("Provider stream error: {}", truncate_chars_with_ellipsis(&collapse_whitespace(m), 240))
+        }
+        LlmError::Media(m) => format!("Media attachment error: {m}"),
+        LlmError::Io(e) => format!("Stream I/O error: {e}"),
+        LlmError::Json(e) => format!("Invalid JSON response from provider: {e}"),
+    }
+}
+
+impl LlmError {
+    pub fn user_friendly_message(&self) -> String {
+        format_user_friendly_llm_error(self)
+    }
+}
+
 /// Normalize a route's `reasoning_effort` for wire transmission.
 ///
 /// Returns `None` for `None`, blank strings, `"auto"`, `"automatic"`, and `"default"`

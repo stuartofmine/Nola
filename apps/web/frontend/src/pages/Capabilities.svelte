@@ -5,6 +5,7 @@
     import { workspaceElements } from '../lib/workspacePageLocation';
     const pageElements = workspaceElements();
     import { workspaceDialog } from '../lib/workspacePageLocation';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
     import { workspaceUnloadScope } from '../lib/workspacePageLocation';
     const acceptsWorkspaceUnload = workspaceUnloadScope();
@@ -275,7 +276,7 @@
     {/if}
 </div>
 {#if !plugins}
-<dialog use:ownDialog bind:this={dialog} oncancel={close} onclick={event => { if (event.target === dialog && !busy) void close(); }} aria-label={t($locale, mode === 'skills' ? 'capability.skillSettings' : 'capability.mcpSettings')}>
+<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, mode === 'skills' ? 'capability.skillSettings' : 'capability.mcpSettings')}>
     {#if original}<form onsubmit={save} aria-busy={busy}>
         <h2>{displayName(original)}</h2>
         {#if error}<p class="error" role="alert">{t($locale, error, { detail: errorDetail })}</p>{/if}
@@ -300,7 +301,7 @@
         </div>
     </form>{/if}
 </dialog>
-<dialog use:ownDialog bind:this={reviewDialog} oncancel={event => { if (busy) event.preventDefault(); }} onclick={event => { if (event.target === reviewDialog && !busy) reviewDialog.close(); }} aria-label={t($locale, 'capability.reviewTitle')}>
+<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) reviewDialog.close(); }} bind:this={reviewDialog} oncancel={event => { if (busy) event.preventDefault(); }} aria-label={t($locale, 'capability.reviewTitle')}>
     {#if skillReview}
         <h2>{t($locale, 'capability.reviewTitle')}</h2>
         {#if skillReview.pending}<p>{t($locale, 'capability.reviewHint')}</p>{/if}

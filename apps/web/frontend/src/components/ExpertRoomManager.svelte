@@ -1,6 +1,8 @@
 <script lang="ts">
     import { onDestroy, onMount } from 'svelte';
     import { errorMessage } from '../lib/api';
+    import type { ConfirmationHandle } from '../lib/confirmation';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { pushToast } from '../lib/toast';
     import {
         expertAccentPalette,
@@ -23,6 +25,7 @@
         type V2ModelChoice,
         type V2RoleTemplate,
     } from '../lib/v2Chat';
+    import ConfirmationDialog from './ConfirmationDialog.svelte';
     import ExpertBubbleColorPicker from './ExpertBubbleColorPicker.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
@@ -210,8 +213,19 @@
         }
     }
 
+    let confirmation = $state<ConfirmationHandle>();
+
     async function removeExpert(exp: V2Expert) {
         if (saving) return;
+        const confirmed = confirmation
+            ? await confirmation.ask({
+                  title: t($locale, 'chatInspector.deleteExpert'),
+                  description: t($locale, 'chatInspector.deleteExpertConfirm', { name: exp.name }),
+                  confirmLabel: t($locale, 'chatInspector.deleteExpert'),
+                  destructive: true,
+              })
+            : false;
+        if (!confirmed || disposed || saving) return;
         saving = true;
         error = '';
         notice = '';
@@ -280,6 +294,15 @@
 
     async function removeRoom(room: V2AgentRoom) {
         if (saving) return;
+        const confirmed = confirmation
+            ? await confirmation.ask({
+                  title: t($locale, 'chatInspector.deleteRoom'),
+                  description: t($locale, 'chatInspector.deleteRoomConfirm', { name: room.name }),
+                  confirmLabel: t($locale, 'chatInspector.deleteRoom'),
+                  destructive: true,
+              })
+            : false;
+        if (!confirmed || disposed || saving) return;
         saving = true;
         error = '';
         notice = '';
@@ -446,7 +469,7 @@
                                 {/if}
                                 <div class="member-chips">
                                     {#if exp.subagentCallable !== false}
-                                        <span class="attached-pill">Subagent</span>
+                                        <span class="attached-pill">{t($locale, 'rooms.subagentBadge')}</span>
                                     {/if}
                                     {#if exp.allowedTools?.length}
                                         {#each exp.allowedTools as toolId (toolId)}
@@ -524,10 +547,10 @@
                 </label>
                 <div class="field">
                     <div class="tool-suite-head">
-                        <span>Tool Suite ({expertTools.length ? expertTools.length : 'All defaults'})</span>
+                        <span>{expertTools.length ? t($locale, 'rooms.toolSuiteCount', { count: expertTools.length }) : t($locale, 'rooms.toolSuiteDefaults')}</span>
                         {#if expertTools.length}
                             <button type="button" class="link-btn" onclick={() => (expertTools = [])} disabled={saving}>
-                                Reset to all
+                                {t($locale, 'rooms.resetToAll')}
                             </button>
                         {/if}
                     </div>
@@ -548,13 +571,13 @@
                 </div>
                 <label class="subagent-toggle">
                     <input type="checkbox" bind:checked={expertSubagentCallable} disabled={saving} />
-                    <span>Callable directly as a Subagent (<code>delegate_expert</code> / <code>spawn_agent</code>)</span>
+                    <span>{t($locale, 'rooms.subagentCallable')} (<code>delegate_expert</code> / <code>spawn_agent</code>)</span>
                 </label>
                 <div class="field">
                     <span>{t($locale, 'expertColor.bubble')}</span>
                     <ExpertBubbleColorPicker
                         value={expertColor}
-                        name={expertName || 'Expert'}
+                        name={expertName || t($locale, 'rooms.expertFallbackName')}
                         onchange={next => (expertColor = next)}
                     />
                 </div>
@@ -590,7 +613,7 @@
                                         </small>
                                     </div>
                                     {#if isAttached}
-                                        <span class="attached-pill">active</span>
+                                        <span class="attached-pill">{t($locale, 'rooms.roomActive')}</span>
                                     {/if}
                                 </div>
                                 {#if room.participantExpertIds.length}
@@ -681,11 +704,14 @@
     {/if}
 {/snippet}
 
+<ConfirmationDialog bind:this={confirmation} />
+
 {#if standalone}
     <div class="mgr-standalone">{@render managerContent()}</div>
 {:else}
     <dialog
         bind:this={dialog}
+        use:dialogBackdropDismiss={() => { if (!saving) onclose?.(); }}
         class="expert-room-dialog"
         aria-label={t($locale, 'rooms.manageExperts')}
         oncancel={e => {

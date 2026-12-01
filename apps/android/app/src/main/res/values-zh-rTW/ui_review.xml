@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_unsaved_changes">您的變更尚未儲存。</string>
+    <string name="ui_delete_model_message">要從此裝置刪除 %1$s 嗎？之後使用時需要重新下載。</string>
+    <string name="ui_delete_entry_message">要刪除這筆已儲存的資訊嗎？此操作無法復原。</string>
+    <string name="ui_entry_changed">這筆資訊已變更。請關閉此對話方塊，檢視後再刪除。</string>
+</resources>

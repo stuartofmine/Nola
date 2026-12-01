@@ -10,7 +10,10 @@ use serde_json::{json, Value};
 use super::context::build_conversation_projection_response;
 use super::{extract_sub_command, get_session_case_insensitive};
 
-pub(crate) fn canonical_agent_directory_payload(store: &Store, suite: &ModulesSuite) -> Result<Value, (&'static str, String)> {
+pub(crate) fn canonical_agent_directory_payload(
+    store: &Store,
+    suite: &ModulesSuite,
+) -> Result<Value, (&'static str, String)> {
     let rooms: Vec<AgentRoom> = suite
         .list_records("agent_room")
         .map_err(|e| ("storage_error", e.to_string()))?;
@@ -26,8 +29,16 @@ pub(crate) fn canonical_agent_directory_payload(store: &Store, suite: &ModulesSu
     let agents: Vec<Value> = experts
         .iter()
         .map(|exp| {
-            let id = exp.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let name = exp.get("name").and_then(|v| v.as_str()).unwrap_or("Expert").to_string();
+            let id = exp
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let name = exp
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Expert")
+                .to_string();
             let revision = exp.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
             let availability = exp
                 .get("availability")
@@ -402,9 +413,17 @@ pub(crate) fn dispatch_agent_room_command(
                     let active = p.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
                     let sess = get_session_case_insensitive(store, cid).ok().flatten();
                     let lookup_id = sess.as_ref().map(|s| s.id.as_str()).unwrap_or(cid);
-                    let msg_count = crate::web_api::reconstruct_v2_messages(store, lookup_id).0.len();
-                    let created = sess.as_ref().map(|s| s.created_at_ms).unwrap_or(rm.created_at_ms);
-                    let updated = sess.as_ref().map(|s| s.updated_at_ms).unwrap_or(rm.updated_at_ms);
+                    let msg_count = crate::web_api::reconstruct_v2_messages(store, lookup_id)
+                        .0
+                        .len();
+                    let created = sess
+                        .as_ref()
+                        .map(|s| s.created_at_ms)
+                        .unwrap_or(rm.created_at_ms);
+                    let updated = sess
+                        .as_ref()
+                        .map(|s| s.updated_at_ms)
+                        .unwrap_or(rm.updated_at_ms);
                     let title = p
                         .get("display_name")
                         .and_then(|v| v.as_str())
@@ -475,7 +494,10 @@ pub(crate) fn dispatch_agent_room_command(
                         || r.id.eq_ignore_ascii_case(parent_conv_id)
                         || mapped_id.as_deref() == Some(r.id.as_str())
                 })
-                .ok_or(("not_found", format!("room for conversation '{parent_conv_id}' not found")))?;
+                .ok_or((
+                    "not_found",
+                    format!("room for conversation '{parent_conv_id}' not found"),
+                ))?;
             let mut all_parts = load_room_participants(store, &rm);
             if let Ok(Some(Value::Array(hist))) =
                 store.get_kv(&format!("room_historical_participants:{}", rm.id))
@@ -490,15 +512,28 @@ pub(crate) fn dispatch_agent_room_command(
             if !owns_child {
                 return Err((
                     "not_found",
-                    format!("child conversation '{child_conv_id}' does not belong to room '{}'", rm.id),
+                    format!(
+                        "child conversation '{child_conv_id}' does not belong to room '{}'",
+                        rm.id
+                    ),
                 ));
             }
             let child_sess = get_session_case_insensitive(store, child_conv_id)
                 .map_err(|e| ("storage_error", e.to_string()))?
-                .ok_or(("not_found", format!("child conversation '{child_conv_id}' not found")))?;
+                .ok_or((
+                    "not_found",
+                    format!("child conversation '{child_conv_id}' not found"),
+                ))?;
             let limit = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
             let before_ord = input.get("before_ordinal").and_then(|v| v.as_i64());
-            let window = build_conversation_projection_response(store, &child_sess, 0, Some(limit), before_ord, true);
+            let window = build_conversation_projection_response(
+                store,
+                &child_sess,
+                0,
+                Some(limit),
+                before_ord,
+                true,
+            );
             Ok(json!({
                 "version": 1,
                 "conversation_id": parent_conv_id,
@@ -545,10 +580,7 @@ pub(crate) fn dispatch_agent_room_command(
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let prev_val = suite
-                .get_record::<Value>("expert_peer", &id)
-                .ok()
-                .flatten();
+            let prev_val = suite.get_record::<Value>("expert_peer", &id).ok().flatten();
             let prev = prev_val
                 .as_ref()
                 .and_then(|v| serde_json::from_value::<ExpertPeer>(v.clone()).ok());
@@ -626,7 +658,12 @@ pub(crate) fn dispatch_agent_room_command(
                 .and_then(|v| v.as_array())
                 .map(|a| {
                     a.iter()
-                        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                        .filter_map(|v| {
+                            v.as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                        })
                         .collect()
                 });
             let resolved_model_override = model_override.or_else(|| {
@@ -656,7 +693,8 @@ pub(crate) fn dispatch_agent_room_command(
                 .unwrap_or_default();
 
             if let Some(d_obj) = defaults.as_object_mut() {
-                if !resolved_system_prompt.trim().is_empty() && !d_obj.contains_key("systemPrompt") {
+                if !resolved_system_prompt.trim().is_empty() && !d_obj.contains_key("systemPrompt")
+                {
                     d_obj.insert("systemPrompt".into(), json!(resolved_system_prompt));
                 }
                 if !resolved_allowed_tools.is_empty() && !d_obj.contains_key("allowedTools") {
@@ -1110,7 +1148,10 @@ pub(crate) fn dispatch_agent_room_command(
                 .or_else(|| input.get("recipient_id"))
                 .or_else(|| input.get("expert_id"))
                 .and_then(|v| v.as_str());
-            let room_opt = suite.get_record::<AgentRoom>("agent_room", room_id).ok().flatten();
+            let room_opt = suite
+                .get_record::<AgentRoom>("agent_room", room_id)
+                .ok()
+                .flatten();
             let room_rev = room_opt
                 .as_ref()
                 .map(|r| room_revision(store, &r.id))
@@ -1123,7 +1164,10 @@ pub(crate) fn dispatch_agent_room_command(
                         && (p.get("id").and_then(|v| v.as_str()) == Some(pid)
                             || p.get("agent_id").and_then(|v| v.as_str()) == Some(pid))
                     {
-                        matched_pid = p.get("id").and_then(|v| v.as_str()).map(ToString::to_string);
+                        matched_pid = p
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string);
                         matched_ctx = p
                             .get("context_conversation_id")
                             .and_then(|v| v.as_str())
@@ -1132,7 +1176,11 @@ pub(crate) fn dispatch_agent_room_command(
                     }
                 }
             }
-            let state = if matched_pid.is_some() { "selected" } else { "accepted" };
+            let state = if matched_pid.is_some() {
+                "selected"
+            } else {
+                "accepted"
+            };
             let rec = json!({
                 "revision": 1i64,
                 "input": {
@@ -1204,9 +1252,7 @@ pub(crate) fn dispatch_agent_room_command(
                 .or_else(|| args.get("room_id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let sub_id = input
-                .get("submission_id")
-                .and_then(|v| v.as_str());
+            let sub_id = input.get("submission_id").and_then(|v| v.as_str());
             let explicit_recipient = input
                 .get("recipient_id")
                 .or_else(|| input.get("expert_id"))
@@ -1373,9 +1419,8 @@ pub(crate) fn dispatch_agent_room_command(
                 .list_records::<Value>("agent_room_submission")
                 .unwrap_or_default()
             {
-                let matches_room = room_id.is_none_or(|rid| {
-                    sub.get("room_id").and_then(|v| v.as_str()) == Some(rid)
-                });
+                let matches_room = room_id
+                    .is_none_or(|rid| sub.get("room_id").and_then(|v| v.as_str()) == Some(rid));
                 let matches_sub = target_sub.is_none_or(|sid| {
                     sub.get("submission_id")
                         .or_else(|| sub.get("id"))
@@ -1529,10 +1574,7 @@ pub(crate) fn dispatch_agent_room_command(
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let prev_val = suite
-                .get_record::<Value>("expert_peer", &id)
-                .ok()
-                .flatten();
+            let prev_val = suite.get_record::<Value>("expert_peer", &id).ok().flatten();
             let prev = prev_val
                 .as_ref()
                 .and_then(|v| serde_json::from_value::<ExpertPeer>(v.clone()).ok());
@@ -1605,13 +1647,19 @@ pub(crate) fn dispatch_agent_room_command(
                 .and_then(|v| v.as_array())
                 .map(|a| {
                     a.iter()
-                        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                        .filter_map(|v| {
+                            v.as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                        })
                         .collect()
                 })
                 .or_else(|| prev.as_ref().map(|e| e.allowed_tools.clone()))
                 .unwrap_or_default();
             if let Some(d_obj) = defaults.as_object_mut() {
-                if !resolved_system_prompt.trim().is_empty() && !d_obj.contains_key("systemPrompt") {
+                if !resolved_system_prompt.trim().is_empty() && !d_obj.contains_key("systemPrompt")
+                {
                     d_obj.insert("systemPrompt".into(), json!(resolved_system_prompt));
                 }
                 if !resolved_allowed_tools.is_empty() && !d_obj.contains_key("allowedTools") {
@@ -1934,7 +1982,11 @@ pub(super) fn dispatch_expert_template_command(
                 .get_kv(&format!("conv_room_assoc:{source_conv}"))
                 .ok()
                 .flatten()
-                .and_then(|v| v.get("room_id").and_then(|r| r.as_str()).map(ToString::to_string))
+                .and_then(|v| {
+                    v.get("room_id")
+                        .and_then(|r| r.as_str())
+                        .map(ToString::to_string)
+                })
                 .unwrap_or_else(|| format!("room-{source_conv}"));
             let prepared_expert = json!({
                 "input": input,
@@ -1945,7 +1997,10 @@ pub(super) fn dispatch_expert_template_command(
             });
             suite
                 .store
-                .set_kv(&format!("prepared_expert_resend:{target_conv}"), &prepared_expert)
+                .set_kv(
+                    &format!("prepared_expert_resend:{target_conv}"),
+                    &prepared_expert,
+                )
                 .map_err(|e| ("storage_error", e.to_string()))?;
             Ok(prepared_expert)
         }
@@ -2068,7 +2123,9 @@ pub(super) fn dispatch_expert_template_command(
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if !exchange_id.is_empty() {
-                let _ = suite.store.set_kv(&format!("peer_task:{exchange_id}"), &Value::Null);
+                let _ = suite
+                    .store
+                    .set_kv(&format!("peer_task:{exchange_id}"), &Value::Null);
             }
             Ok(json!({
                 "ok": true,
@@ -2174,9 +2231,15 @@ pub(super) fn dispatch_expert_template_command(
                     "context_conversation_id": if source_ctx.is_empty() { target_pid } else { source_ctx }
                 })
             });
-            let pid = part.get("id").and_then(|v| v.as_str()).unwrap_or(target_pid);
+            let pid = part
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(target_pid);
             let aid = part.get("agent_id").and_then(|v| v.as_str()).unwrap_or(pid);
-            let arev = part.get("agent_revision").and_then(|v| v.as_i64()).unwrap_or(1);
+            let arev = part
+                .get("agent_revision")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1);
             let ctx_cid = part
                 .get("context_conversation_id")
                 .and_then(|v| v.as_str())
@@ -2277,10 +2340,7 @@ pub(super) fn dispatch_expert_template_command(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(("invalid_argument", "missing 'exchange_id'".into()))?;
-            let text = payload
-                .get("text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let text = payload.get("text").and_then(|v| v.as_str()).unwrap_or("");
             let key = format!("peer_exchange:{exchange_id}");
             let mut rec = suite
                 .store
@@ -2394,7 +2454,6 @@ pub(super) fn dispatch_expert_template_command(
     }
 }
 
-
 pub(super) fn dispatch_reconcile_room_routing(
     suite: &ModulesSuite,
     args: &Value,
@@ -2431,4 +2490,3 @@ pub(super) fn dispatch_reconcile_room_routing(
         .map_err(|e| ("storage_error", e.to_string()))?;
     Ok(sub)
 }
-

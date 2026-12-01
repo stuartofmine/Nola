@@ -493,7 +493,7 @@ struct MacInspectorProgressContent: View, Equatable {
             let headline = Self.taskDisplayTitle(running)
             let step = running.current_step?.trimmingCharacters(in: .whitespacesAndNewlines)
             return (
-                eyebrow: String(localized: "当前专注 · Subagent"),
+                eyebrow: String(localized: "Focus · Subagent"),
                 title: headline,
                 subtitle: (step != nil && step != headline) ? step : nil,
                 state: running.state,
@@ -502,7 +502,7 @@ struct MacInspectorProgressContent: View, Equatable {
         }
         if let todo = activeTodo {
             return (
-                eyebrow: String(localized: "当前专注 · 计划步骤"),
+                eyebrow: String(localized: "Focus · Plan Step"),
                 title: todo.content,
                 subtitle: snapshot?.active?.objective,
                 state: todo.status,
@@ -511,7 +511,7 @@ struct MacInspectorProgressContent: View, Equatable {
         }
         if let goal = snapshot?.active {
             return (
-                eyebrow: String(localized: "当前专注 · 会话目标"),
+                eyebrow: String(localized: "Focus · Goal"),
                 title: goal.objective,
                 subtitle: goal.work.current.last?.content,
                 state: goal.status,
@@ -520,9 +520,9 @@ struct MacInspectorProgressContent: View, Equatable {
         }
         if mainSessionRunning {
             return (
-                eyebrow: String(localized: "当前专注 · 主会话"),
+                eyebrow: String(localized: "Focus · Main Session"),
                 title: mainSessionTitle.isEmpty ? "Nola" : mainSessionTitle,
-                subtitle: String(localized: "主助手正在处理当前请求…"),
+                subtitle: String(localized: "Main assistant is handling the current request…"),
                 state: "running",
                 badge: nil
             )
@@ -694,13 +694,17 @@ struct MacInspectorProgressContent: View, Equatable {
         let runningCount = tasks.filter(\.isActive).count
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(String(localized: "主会话与委派关系"))
+                Text(String(localized: "Session & Delegations"))
                     .font(.system(size: MacDesignTokens.Typography.inspectorDetail, weight: .medium))
                     .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if !tasks.isEmpty {
-                    Text(runningCount > 0 ? "\(runningCount) 运行中 · 共 \(tasks.count)" : "共 \(tasks.count) 个子任务")
+                    Text(
+                        runningCount > 0
+                            ? String(format: String(localized: "%lld running · %lld total"), runningCount, tasks.count)
+                            : String(format: String(localized: "%lld subtasks"), tasks.count)
+                    )
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -716,11 +720,11 @@ struct MacInspectorProgressContent: View, Equatable {
                         .background(MacDesignColor.primaryAction, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Text(String(localized: "主会话"))
+                            Text(String(localized: "Main Session"))
                                 .font(.system(size: 12.5, weight: .semibold))
                             Text(runningCount > 0
-                                 ? String(localized: "协调中")
-                                 : (mainSessionRunning ? String(localized: "执行中") : String(localized: "待命")))
+                                 ? String(localized: "Coordinating")
+                                 : (mainSessionRunning ? String(localized: "Running") : String(localized: "Standby")))
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 6)

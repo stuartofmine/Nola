@@ -139,6 +139,7 @@ internal class InferenceEngineImpl private constructor(
 
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load native library", e)
+                _state.value = InferenceEngine.State.Error(e)
                 throw e
             }
         }
@@ -241,7 +242,7 @@ internal class InferenceEngineImpl private constructor(
             processUserPrompt(message, predictLength).let { result ->
                 if (result != 0) {
                     Log.e(TAG, "Failed to process user prompt: $result")
-                    return@flow
+                    throw IllegalStateException("Failed to process user prompt: $result")
                 }
             }
 
@@ -292,6 +293,9 @@ internal class InferenceEngineImpl private constructor(
         _cancelGeneration = true
         runBlocking(llamaDispatcher) {
             when (val state = _state.value) {
+                is InferenceEngine.State.Uninitialized,
+                is InferenceEngine.State.Initialized -> Unit
+
                 is InferenceEngine.State.ModelReady -> {
                     Log.i(TAG, "Unloading model and free resources...")
                     _readyForSystemPrompt = false
@@ -313,7 +317,13 @@ internal class InferenceEngineImpl private constructor(
                     Unit
                 }
 
-                else -> throw IllegalStateException("Cannot unload model in ${state.javaClass.simpleName}")
+                else -> {
+                    Log.w(TAG, "Recovering model state from ${state.javaClass.simpleName}...")
+                    _readyForSystemPrompt = false
+                    unload()
+                    _state.value = InferenceEngine.State.Initialized
+                    Unit
+                }
             }
         }
     }

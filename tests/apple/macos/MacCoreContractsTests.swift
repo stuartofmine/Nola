@@ -3,6 +3,7 @@
 // - Purpose: High-signal macOS NolaCore FFI & MacApplicationPort contract tests against isolated temp SQLite stores.
 
 import AppKit
+import AVFoundation
 import Foundation
 import Quartz
 import SQLite3
@@ -1159,5 +1160,999 @@ final class MacCoreContractsTests: XCTestCase {
             win.close()
         }
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+    }
+
+    // MARK: - 9. Wave 1 macOS P0 regressions
+
+    private actor MockV2UserInputRuntime: MacLocalAgentRuntime {
+        var receivedAnswers: [(conversationID: String, requestID: String, answer: String?)] = []
+        var nextError: Error?
+
+        func setNextError(_ error: Error?) {
+            nextError = error
+        }
+
+        func run(_ request: MacLocalAgentRunRequest) -> AsyncThrowingStream<MacLocalAgentEvent, Error> {
+            AsyncThrowingStream { $0.finish() }
+        }
+
+        func cancel(conversationID: String) {}
+
+        func resolvePermission(
+            conversationID: String,
+            request: MacRemotePermissionRequest,
+            allow: Bool,
+            scope: MacPermissionGrantScope
+        ) throws {}
+
+        func respondUserInput(
+            conversationID: String,
+            requestID: String,
+            answer: String?
+        ) throws {
+            if let error = nextError {
+                nextError = nil
+                throw error
+            }
+            receivedAnswers.append((conversationID, requestID, answer))
+        }
+
+        func listSessions() async throws -> [MacLocalAgentSessionSummary] { [] }
+        func deleteSession(id: String) async throws {}
+    }
+
+    func testV2MultiQuestionUserInputSerializationAndErrorRecording() async throws {
+        // 9a. Single question preserves clean plain value (option label or freeform text).
+        let singleQuestion = MacRemoteUserInputRequest(
+            id: "req-single",
+            conversationID: "conv-1",
+            runID: "run-1",
+            sessionID: "conv-1",
+            revision: 1,
+            schemaDigest: "",
+            state: "open",
+            questions: [
+                MacRemoteUserInputQuestion(
+                    id: "q1",
+                    prompt: "Choose target environment",
+                    options: [
+                        MacRemoteUserInputOption(id: "opt-0", label: "Staging", detail: ""),
+                        MacRemoteUserInputOption(id: "opt-1", label: "Production", detail: "")
+                    ],
+                    allowsFreeform: true,
+                    required: true,
+                    maxTextCharacters: 500
+                )
+            ]
+        )
+        XCTAssertEqual(
+            MacWorkspaceModel.serializeV2UserInputAnswers(
+                request: singleQuestion,
+                answers: [MacUserInputAnswer(questionID: "q1", optionID: "opt-1", text: nil)],
+                decline: false
+            ),
+            "Production"
+        )
+        XCTAssertEqual(
+            MacWorkspaceModel.serializeV2UserInputAnswers(
+                request: singleQuestion,
+                answers: [MacUserInputAnswer(questionID: "q1", optionID: nil, text: "Custom env")],
+                decline: false
+            ),
+            "Custom env"
+        )
+        XCTAssertNil(
+            MacWorkspaceModel.serializeV2UserInputAnswers(
+                request: singleQuestion,
+                answers: [MacUserInputAnswer(questionID: "q1", optionID: "opt-0", text: nil)],
+                decline: true
+            )
+        )
+
+        // 9b. Multi-question serializes ALL answers 1..N and resolves overlapping option IDs per question.
+        let multiQuestion = MacRemoteUserInputRequest(
+            id: "req-multi",
+            conversationID: "conv-a",
+            runID: "run-a",
+            sessionID: "conv-a",
+            revision: 1,
+            schemaDigest: "",
+            state: "open",
+            questions: [
+                MacRemoteUserInputQuestion(
+                    id: "q1",
+                    prompt: "Deployment target",
+                    options: [MacRemoteUserInputOption(id: "opt-0", label: "Staging", detail: "")],
+                    allowsFreeform: false,
+                    required: true,
+                    maxTextCharacters: 200
+                ),
+                MacRemoteUserInputQuestion(
+                    id: "q2",
+                    prompt: "Rollback strategy",
+                    options: [MacRemoteUserInputOption(id: "opt-0", label: "Automatic", detail: "")],
+                    allowsFreeform: false,
+                    required: true,
+                    maxTextCharacters: 200
+                ),
+                MacRemoteUserInputQuestion(
+                    id: "q3",
+                    prompt: "Release notes",
+                    options: [],
+                    allowsFreeform: true,
+                    required: false,
+                    maxTextCharacters: 500
+                )
+            ]
+        )
+        let serialized = MacWorkspaceModel.serializeV2UserInputAnswers(
+            request: multiQuestion,
+            answers: [
+                MacUserInputAnswer(questionID: "q3", optionID: nil, text: "Hotfix for login"),
+                MacUserInputAnswer(questionID: "q1", optionID: "opt-0", text: nil),
+                MacUserInputAnswer(questionID: "q2", optionID: "opt-0", text: nil)
+            ],
+            decline: false
+        )
+        XCTAssertEqual(
+            serialized,
+            "Deployment target: Staging\nRollback strategy: Automatic\nRelease notes: Hotfix for login"
+        )
+
+        // 9c. Submission failure records into per-conversation userInputWaitErrors even when another conversation is selected,
+        // and subsequent retry sends all serialized answers and clears the error.
+        let root = try makeTempDirectory("v2-user-input")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("nola.db"))
+        let repository = MacCanonicalConversationRepository(store: port)
+        let runtime = MockV2UserInputRuntime()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "nola-mac-test-\(UUID().uuidString)"))
+        let wm = MacWorkspaceModel(
+            canonicalRepository: repository,
+            localAgentRuntime: runtime,
+            remoteHost: E2ENoOpRemoteHost(),
+            modelApplication: port,
+            bookmarkStore: MacSecurityScopedBookmarkStore(defaults: defaults),
+            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")),
+            completionNotifier: { _, _, _ in },
+            readinessIssue: { _ in nil }
+        )
+        wm.newConversation()
+        let convA = try XCTUnwrap(wm.selectedConversationID)
+        wm.newConversation()
+        let convB = try XCTUnwrap(wm.selectedConversationID)
+        XCTAssertNotEqual(convA, convB)
+
+        let requestForA = MacRemoteUserInputRequest(
+            id: "req-multi-a",
+            conversationID: convA,
+            runID: convA,
+            sessionID: convA,
+            revision: 1,
+            schemaDigest: "",
+            state: "open",
+            questions: multiQuestion.questions
+        )
+        wm.registerV2UserInputRequestForTesting(requestForA, usesLocalRuntime: true)
+
+        // Keep convB selected while convA submission fails.
+        await runtime.setNextError(NSError(
+            domain: "NolaTest",
+            code: 42,
+            userInfo: [NSLocalizedDescriptionKey: "Transport disconnected"]
+        ))
+        let multiAnswers = [
+            MacUserInputAnswer(questionID: "q1", optionID: "opt-0", text: nil),
+            MacUserInputAnswer(questionID: "q2", optionID: "opt-0", text: nil),
+            MacUserInputAnswer(questionID: "q3", optionID: nil, text: "Ship it")
+        ]
+        wm.resolveUserInput(request: requestForA, answers: multiAnswers)
+        let deadline = Date().addingTimeInterval(2.0)
+        while wm.userInputWaitErrors[convA] == nil && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(wm.userInputWaitErrors[convA], "Transport disconnected")
+        XCTAssertNil(wm.selectedUserInputSubmissionError, "convB is selected so convA error must stay scoped to convA")
+
+        // Switching to convA surfaces the recorded error and retry succeeds with all 3 answers.
+        wm.selectedConversationID = convA
+        XCTAssertEqual(wm.selectedUserInputSubmissionError, "Transport disconnected")
+        wm.resolveUserInput(request: requestForA, answers: multiAnswers)
+        let retryDeadline = Date().addingTimeInterval(2.0)
+        while (await runtime.receivedAnswers.isEmpty) && Date() < retryDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        let delivered = await runtime.receivedAnswers
+        XCTAssertEqual(delivered.count, 1)
+        XCTAssertEqual(delivered.first?.conversationID, convA)
+        XCTAssertEqual(
+            delivered.first?.answer,
+            "Deployment target: Staging\nRollback strategy: Automatic\nRelease notes: Ship it"
+        )
+        XCTAssertNil(wm.userInputWaitErrors[convA])
+    }
+
+    func testCrossConversationPermissionQueueAndDeletionCleanup() async throws {
+        let root = try makeTempDirectory("permission-queue")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("nola.db"))
+        let repository = MacCanonicalConversationRepository(store: port)
+        let runtime = MockV2UserInputRuntime()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "nola-mac-test-\(UUID().uuidString)"))
+        let wm = MacWorkspaceModel(
+            canonicalRepository: repository,
+            localAgentRuntime: runtime,
+            remoteHost: E2ENoOpRemoteHost(),
+            modelApplication: port,
+            bookmarkStore: MacSecurityScopedBookmarkStore(defaults: defaults),
+            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")),
+            completionNotifier: { _, _, _ in },
+            readinessIssue: { _ in nil }
+        )
+        wm.newConversation()
+        let convA = try XCTUnwrap(wm.selectedConversation)
+        wm.newConversation()
+        let convB = try XCTUnwrap(wm.selectedConversation)
+
+        func makePermission(id: String, conversationID: String) -> MacRemotePermissionRequest {
+            MacRemotePermissionRequest(
+                id: id,
+                allowConversation: true,
+                protocolVersion: 1,
+                nonce: "nonce-\(id)",
+                hostID: "host-1",
+                clientID: "client-1",
+                sessionID: conversationID,
+                toolName: "bash",
+                arguments: #"{"command":"ls"}"#,
+                reason: "Run command",
+                message: "Allow ls?",
+                expiresAt: Int64(Date().timeIntervalSince1970) + 600
+            )
+        }
+
+        // Conversation A receives a permission while A is selected.
+        wm.selectedConversationID = convA.id
+        let permA = makePermission(id: "perm-a", conversationID: convA.id)
+        wm.enqueuePermissionForTesting(permA, conversationID: convA.id, usesLocalRuntime: false)
+        XCTAssertEqual(wm.selectedPendingRemotePermission?.id, "perm-a")
+
+        // Switch to B and enqueue B's permission: B must surface immediately instead of deadlocking behind A.
+        wm.selectedConversationID = convB.id
+        XCTAssertNil(wm.selectedPendingRemotePermission)
+        let permB = makePermission(id: "perm-b", conversationID: convB.id)
+        wm.enqueuePermissionForTesting(permB, conversationID: convB.id, usesLocalRuntime: false)
+        XCTAssertEqual(wm.selectedPendingRemotePermission?.id, "perm-b")
+
+        // Switching back to A resurfaces A's parked permission; switching to B resurfaces B's.
+        wm.selectedConversationID = convA.id
+        XCTAssertEqual(wm.selectedPendingRemotePermission?.id, "perm-a")
+        wm.selectedConversationID = convB.id
+        XCTAssertEqual(wm.selectedPendingRemotePermission?.id, "perm-b")
+
+        // Deleting convA (while A is active) prunes A's pending permission and promotes B's permission cleanly.
+        wm.selectedConversationID = convA.id
+        XCTAssertEqual(wm.selectedPendingRemotePermission?.id, "perm-a")
+        wm.commitConversationDeletionForTesting(convA)
+        XCTAssertEqual(wm.selectedConversationID, convB.id)
+        XCTAssertEqual(wm.selectedPendingRemotePermission?.id, "perm-b")
+        XCTAssertEqual(wm.pendingRemotePermission?.id, "perm-b")
+    }
+
+    func testVoiceInputRejectsUnusableAudioFormatWithoutCrash() {
+        var zeroASBD = AudioStreamBasicDescription(
+            mSampleRate: 0,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat,
+            mBytesPerPacket: 4,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4,
+            mChannelsPerFrame: 0,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        if let zeroFormat = AVAudioFormat(streamDescription: &zeroASBD) {
+            XCTAssertFalse(MacVoiceInputService.isUsableInputFormat(zeroFormat))
+        }
+        let validFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)
+        XCTAssertNotNil(validFormat)
+        if let validFormat {
+            XCTAssertTrue(MacVoiceInputService.isUsableInputFormat(validFormat))
+        }
+        XCTAssertFalse((MacVoiceInputError.microphoneUnavailable.errorDescription ?? "").isEmpty)
+    }
+
+    func testRunCaptureDoesNotBlockAgentHostRuntimeActor() async throws {
+        let root = try makeTempDirectory("nonblocking-capture")
+        let runtime = MacAgentHostRuntime()
+        let slowTask = Task {
+            try await runtime.runCaptureWithExecutableForTesting(
+                executableURL: URL(fileURLWithPath: "/bin/sh"),
+                currentDirectoryURL: root,
+                arguments: ["-c", "sleep 0.35; cat"],
+                input: Data("hello-capture".utf8)
+            )
+        }
+        // Give the slow capture task a brief moment to launch its subprocess.
+        try await Task.sleep(for: .milliseconds(40))
+        let probeStart = ContinuousClock.now
+        let canResume = await runtime.canResume(
+            conversationID: "probe-conv",
+            expectedRunID: "probe-run",
+            assistantMessageID: "probe-msg"
+        )
+        let probeElapsed = probeStart.duration(to: .now)
+        XCTAssertFalse(canResume)
+        // If runCapture blocked the actor with waitUntilExit(), this probe would take >= 250ms.
+        XCTAssertLessThan(probeElapsed, .milliseconds(150))
+
+        let output = try await slowTask.value
+        XCTAssertEqual(String(decoding: output, as: UTF8.self), "hello-capture")
+
+        let registry = MacOwnedChildProcessRegistry()
+        for index in 0..<2 {
+            let child = Process()
+            child.executableURL = URL(fileURLWithPath: "/bin/sh")
+            child.arguments = ["-c", "trap '' TERM; printf R; exec /bin/sleep 30"]
+            let ready = Pipe()
+            child.standardOutput = ready
+            try child.run()
+            XCTAssertEqual(try ready.fileHandleForReading.read(upToCount: 1), Data("R".utf8))
+            registry.register(child)
+            if index == 0 { registry.stopAll(gracePeriod: 0) }
+            XCTAssertFalse(child.isRunning, "Quit must reap existing and late-registering children")
+        }
+
+        let suite = "nola.server-failure-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: MacManagedNolaServer.enabledKey)
+        let server = MacManagedNolaServer(executable: root.appendingPathComponent("missing"), defaults: defaults)
+        await server.start()
+        guard case .failed = server.state else { return XCTFail("Server startup should report failure") }
+        XCTAssertFalse(defaults.bool(forKey: MacManagedNolaServer.enabledKey))
+    }
+
+    func testComposerSlashCommandPopupAndStopButtonPolicy() {
+        // Unknown slash commands must NOT open an empty popup panel.
+        XCTAssertFalse(MacConversationCanvas.shouldShowCommandPanel(
+            focused: true, dismissedCommand: nil, draft: "/nonexistent"
+        ))
+        XCTAssertFalse(MacConversationCanvas.shouldShowCommandPanel(
+            focused: true, dismissedCommand: nil, draft: "// comment"
+        ))
+        XCTAssertTrue(MacConversationCanvas.shouldShowCommandPanel(
+            focused: true, dismissedCommand: nil, draft: "/"
+        ))
+        XCTAssertTrue(MacConversationCanvas.shouldShowCommandPanel(
+            focused: true, dismissedCommand: nil, draft: "/mo"
+        ))
+        XCTAssertFalse(MacConversationCanvas.shouldShowCommandPanel(
+            focused: true, dismissedCommand: "/mo", draft: "/mo"
+        ))
+
+        // While running, `//...` and filesystem paths keep Stop active; real slash commands switch to Send.
+        XCTAssertTrue(MacComposerView.shouldShowStopAction(isVisiblyRunning: true, draft: "// comment"))
+        XCTAssertTrue(MacComposerView.shouldShowStopAction(isVisiblyRunning: true, draft: "/Users/me/file.swift"))
+        XCTAssertFalse(MacComposerView.shouldShowStopAction(isVisiblyRunning: true, draft: "/search foo"))
+        XCTAssertFalse(MacComposerView.shouldShowStopAction(isVisiblyRunning: true, draft: "/stop"))
+        XCTAssertFalse(MacComposerView.isPrimaryButtonDisabled(
+            draft: "/model",
+            isVisiblyRunning: false,
+            isPrimaryActionDisabled: true,
+            isModelConfigured: false
+        ))
+        XCTAssertTrue(MacComposerView.isPrimaryButtonDisabled(
+            draft: "// comment",
+            isVisiblyRunning: false,
+            isPrimaryActionDisabled: false,
+            isModelConfigured: false
+        ))
+    }
+
+    // MARK: - Wave 2 macOS P1 Bug Fix Contract Tests (#8–#20)
+
+    func testScrollControllerRespectsScrollbarThumbDragAndPageUpDuringStreaming() {
+        final class FlippedDocumentView: NSView {
+            override var isFlipped: Bool { true }
+        }
+
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        let document = FlippedDocumentView(frame: NSRect(x: 0, y: 0, width: 400, height: 1000))
+        let messageID = UUID()
+        let messageMarker = NSView(frame: NSRect(x: 0, y: 300, width: 400, height: 100))
+        let latestAnchor = NSView(frame: NSRect(x: 0, y: 980, width: 400, height: 20))
+        document.addSubview(messageMarker)
+        document.addSubview(latestAnchor)
+        scrollView.documentView = document
+
+        let controller = MacTranscriptScrollController()
+        let viewportStore = MacTranscriptViewportStore()
+        controller.reset(conversationID: "conv-scroll", viewportStore: viewportStore)
+        controller.attach(scrollView)
+        controller.register(messageID: messageID, view: messageMarker)
+        controller.registerLatestAnchor(latestAnchor)
+
+        // Programmatic reconcile to latest must NOT flip intent to .reading.
+        controller.reconcileLayout()
+        controller.viewportChanged()
+        XCTAssertEqual(controller.intent, .latest)
+        XCTAssertTrue(controller.followsLatest)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 800, accuracy: 1)
+
+        // Simulate scrollbar thumb drag / track click / PageUp (no live-scroll notification).
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 320))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        controller.viewportChanged()
+        XCTAssertEqual(controller.intent, .reading)
+        XCTAssertFalse(controller.followsLatest)
+
+        // Streaming appends content at the bottom: reconcileLayout must stay anchored near 320,
+        // NOT yank the user back to the bottom (1100).
+        document.frame.size.height = 1300
+        latestAnchor.frame.origin.y = 1280
+        controller.reconcileLayout()
+        XCTAssertEqual(controller.intent, .reading)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 320, accuracy: 1)
+
+        // Dragging scrollbar back down to the bottom resumes auto-follow (.latest).
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 1100))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        controller.viewportChanged()
+        XCTAssertEqual(controller.intent, .latest)
+        XCTAssertTrue(controller.followsLatest)
+    }
+
+    func testReasoningDeltaBatchingThrottlesAfterFirstToken() async throws {
+        let root = try makeTempDirectory("reasoning-throttle")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("nola.db"))
+        let repository = MacCanonicalConversationRepository(store: port)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "nola-mac-test-\(UUID().uuidString)"))
+        let wm = MacWorkspaceModel(
+            canonicalRepository: repository,
+            localAgentRuntime: MockV2UserInputRuntime(),
+            remoteHost: E2ENoOpRemoteHost(),
+            modelApplication: port,
+            bookmarkStore: MacSecurityScopedBookmarkStore(defaults: defaults),
+            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")),
+            completionNotifier: { _, _, _ in },
+            readinessIssue: { _ in nil }
+        )
+        wm.newConversation()
+        let convID = try XCTUnwrap(wm.selectedConversationID)
+        let assistantID = UUID()
+        let generationID = wm.activeGenerationIDForTesting
+        var response = ""
+        var assembler = MacSemanticStreamAssembler(identitySeed: assistantID.uuidString)
+        var succeeded = true
+
+        func sendV2(_ v2: MacV2StreamEvent) async {
+            let event = MacLocalAgentEvent(
+                kind: .status,
+                text: "",
+                title: nil,
+                detail: nil,
+                isError: false,
+                v2Event: v2
+            )
+            await wm.consumeTracedAgentEvent(
+                event,
+                prompt: "think",
+                conversationID: convID,
+                modelID: "test-model",
+                assistantMessageID: assistantID,
+                generationID: generationID,
+                permissionUsesLocalRuntime: true,
+                permissionAttachmentURLs: [],
+                response: &response,
+                assembler: &assembler,
+                succeeded: &succeeded
+            )
+        }
+
+        await sendV2(.sessionStarted(sessionID: convID, model: "test-model"))
+        // First reasoning token flushes immediately for zero first-token latency.
+        await sendV2(.reasoningDelta("Step 1. "))
+        XCTAssertEqual(wm.pendingV2ReasoningDeltaForTesting, "")
+        XCTAssertFalse(wm.hasPendingV2DeltaFlushForTesting)
+
+        // Subsequent rapid reasoning tokens must coalesce behind the 28ms flush timer.
+        await sendV2(.reasoningDelta("Step 2. "))
+        await sendV2(.reasoningDelta("Step 3."))
+        XCTAssertEqual(wm.pendingV2ReasoningDeltaForTesting, "Step 2. Step 3.")
+        XCTAssertTrue(wm.hasPendingV2DeltaFlushForTesting)
+
+        // After the 28ms window elapses, buffered reasoning deltas flush cleanly.
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(wm.pendingV2ReasoningDeltaForTesting, "")
+        XCTAssertFalse(wm.hasPendingV2DeltaFlushForTesting)
+    }
+
+    func testFailedPermissionModeChangeRollsBackOptimisticState() async throws {
+        let root = try makeTempDirectory("perm-rollback")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("nola.db"))
+        let repository = MacCanonicalConversationRepository(store: port)
+        let convID = "conv-perm-\(UUID().uuidString.lowercased())"
+        try repository.restoreBackupSnapshot([
+            MacStoredConversation(
+                conversation: MacConversation(
+                    id: convID, title: "Perm", preview: "", updatedAt: .now,
+                    isPinned: false, isPersisted: true
+                ),
+                messages: [MacChatMessage(role: .user, text: "hi", createdAt: .now)]
+            )
+        ])
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "nola-mac-test-\(UUID().uuidString)"))
+        let wm = MacWorkspaceModel(
+            canonicalRepository: repository,
+            localAgentRuntime: MockV2UserInputRuntime(),
+            remoteHost: E2ENoOpRemoteHost(),
+            modelApplication: port,
+            bookmarkStore: MacSecurityScopedBookmarkStore(defaults: defaults),
+            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")),
+            completionNotifier: { _, _, _ in },
+            readinessIssue: { _ in nil }
+        )
+        for _ in 0..<50 where !wm.conversations.contains(where: { $0.id == convID }) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try XCTSkipUnless(wm.conversations.contains(where: { $0.id == convID }), "persisted conversation did not load")
+        wm.selectedConversationID = convID
+        await wm.loadSelectedConversationIfNeeded()
+        XCTAssertEqual(wm.permissionMode, .cautious)
+
+        // Remove the conversation underneath the model so the permission owner lookup fails.
+        _ = try port.deleteConversation(convID)
+
+        wm.permissionMode = .allowAll
+        // The rejected commit must roll back instead of leaving .allowAll displayed.
+        for _ in 0..<80 where wm.permissionMode != .cautious {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertEqual(wm.permissionMode, .cautious)
+        XCTAssertFalse(wm.selectedPermissionHasUncommittedChanges)
+    }
+
+    func testSwitchingConversationsRestoresWorkspaceConcurrentlyAndUsesCache() async throws {
+        final class DelayedBookmarkIO: MacWorkspaceBookmarkIO, @unchecked Sendable {
+            private nonisolated let lock = NSLock()
+            private nonisolated(unsafe) var map: [Data: URL] = [:]
+
+            func chooseFolder(suggested: URL?) async -> URL? { nil }
+
+            func bookmark(_ url: URL) throws -> Data {
+                let data = Data(url.path.utf8)
+                lock.lock()
+                map[data] = url
+                lock.unlock()
+                return data
+            }
+
+            nonisolated func resolve(_ data: Data) throws -> (url: URL, stale: Bool) {
+                Thread.sleep(forTimeInterval: 0.05)
+                lock.lock()
+                let resolved = map[data] ?? URL(fileURLWithPath: String(decoding: data, as: UTF8.self))
+                lock.unlock()
+                return (resolved, false)
+            }
+
+            func start(_ url: URL) -> Bool { true }
+            func stop(_ url: URL) {}
+        }
+
+        let root = try makeTempDirectory("workspace-restore")
+        let workspaceB = root.appendingPathComponent("project-b", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspaceB, withIntermediateDirectories: true)
+
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("nola.db"))
+        let repository = MacCanonicalConversationRepository(store: port)
+        let suiteName = "nola-mac-ws-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Save bookmark for convB using a fresh store so the active dictionary starts empty
+        // in the workspace model's bookmarkStore (simulating cold bookmark restoration).
+        let io = DelayedBookmarkIO()
+        let seedStore = MacSecurityScopedBookmarkStore(defaults: defaults, io: io)
+        let convA = try repository.createEmptyConversation()
+        let convB = try repository.createEmptyConversation()
+        XCTAssertNotNil(seedStore.selectWorkspace(workspaceB, conversationID: convB.id))
+
+        let liveStore = MacSecurityScopedBookmarkStore(defaults: defaults, io: io)
+        XCTAssertNil(liveStore.cachedWorkspaceURL(conversationID: convB.id))
+
+        let wm = MacWorkspaceModel(
+            canonicalRepository: repository,
+            localAgentRuntime: MockV2UserInputRuntime(),
+            remoteHost: E2ENoOpRemoteHost(),
+            modelApplication: port,
+            bookmarkStore: liveStore,
+            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")),
+            completionNotifier: { _, _, _ in },
+            readinessIssue: { _ in nil }
+        )
+
+        wm.selectedConversationID = convA.id
+        XCTAssertNil(wm.workspaceURL)
+
+        // Switching to convB launches bookmark restoration concurrently.
+        wm.selectedConversationID = convB.id
+        let deadline = Date().addingTimeInterval(2.0)
+        while wm.workspaceURL == nil && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(wm.workspaceURL?.standardizedFileURL, workspaceB.standardizedFileURL)
+
+        // Switching away and back to convB restores synchronously from cache without nil flicker.
+        wm.selectedConversationID = convA.id
+        XCTAssertNil(wm.workspaceURL)
+        wm.selectedConversationID = convB.id
+        XCTAssertEqual(wm.workspaceURL?.standardizedFileURL, workspaceB.standardizedFileURL)
+    }
+
+    func testTypingDraftInUnpersistedConversationDoesNotPersistEmptyConversation() throws {
+        let root = try makeTempDirectory("draft-unpersisted")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("nola.db"))
+        let repository = MacCanonicalConversationRepository(store: port)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "nola-mac-test-\(UUID().uuidString)"))
+        let wm = MacWorkspaceModel(
+            canonicalRepository: repository,
+            localAgentRuntime: MockV2UserInputRuntime(),
+            remoteHost: E2ENoOpRemoteHost(),
+            modelApplication: port,
+            bookmarkStore: MacSecurityScopedBookmarkStore(defaults: defaults),
+            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")),
+            completionNotifier: { _, _, _ in },
+            readinessIssue: { _ in nil }
+        )
+
+        let initialID = try XCTUnwrap(wm.selectedConversationID)
+        XCTAssertEqual(wm.selectedConversation?.isPersisted, false)
+        XCTAssertTrue(try port.listConversations().isEmpty)
+
+        // Typing a draft into an unpersisted conversation must stay in memory
+        // without blocking @MainActor IPC or creating empty DB rows.
+        wm.setDraft("Hello draft", conversationID: initialID)
+        XCTAssertEqual(wm.draft, "Hello draft")
+        XCTAssertEqual(wm.selectedConversation?.isPersisted, false)
+        XCTAssertFalse(wm.selectedDraftPersistenceFailed)
+        XCTAssertTrue(try port.listConversations().isEmpty)
+    }
+
+    func testHostURLEditPreservesUserEnteredTokenAndClearsHostPin() {
+        var hostURL = "https://studio-mac.local:5000"
+        var hostToken = "secret-user-token-123"
+        var hostExpectedID = "host-pin-abc"
+        var importedHostOrigin: URL? = URL(string: "https://studio-mac.local:5000")
+
+        let changed = MacHostURLDraftEdit.apply(
+            newURL: "https://studio-mac.local:5001",
+            hostURL: &hostURL,
+            hostToken: &hostToken,
+            hostExpectedID: &hostExpectedID,
+            importedHostOrigin: &importedHostOrigin
+        )
+        XCTAssertTrue(changed)
+        XCTAssertEqual(hostURL, "https://studio-mac.local:5001")
+        XCTAssertTrue(hostToken.isEmpty, "Imported tokens must remain bound to the imported origin")
+        XCTAssertEqual(hostExpectedID, "")
+        XCTAssertNil(importedHostOrigin)
+
+        hostToken = "manually-entered-test-token"
+        XCTAssertTrue(MacHostURLDraftEdit.apply(
+            newURL: "https://studio-mac.local:5002", hostURL: &hostURL,
+            hostToken: &hostToken, hostExpectedID: &hostExpectedID, importedHostOrigin: &importedHostOrigin
+        ))
+        XCTAssertEqual(hostToken, "manually-entered-test-token")
+        // No-op edit returns false.
+        XCTAssertFalse(MacHostURLDraftEdit.apply(
+            newURL: "https://studio-mac.local:5002",
+            hostURL: &hostURL,
+            hostToken: &hostToken,
+            hostExpectedID: &hostExpectedID,
+            importedHostOrigin: &importedHostOrigin
+        ))
+    }
+
+    func testExtensionsUnifiedLeaveHandlerGuardsExpertsMCPAndSkills() {
+        let rootNav = MacExtensionsNavigationState()
+        let skillsTabNav = MacExtensionsNavigationState()
+        let mcpTabNav = MacExtensionsNavigationState()
+
+        var expertsDirty = false
+        var pendingExpertAction: (() -> Void)?
+        var pendingMCPAction: (() -> Void)?
+        var pendingSkillsAction: (() -> Void)?
+
+        mcpTabNav.leaveHandler = { action in pendingMCPAction = action }
+        skillsTabNav.leaveHandler = { action in pendingSkillsAction = action }
+
+        rootNav.leaveHandler = { action in
+            MacExtensionsNavigationState.routeTabLeave(
+                activeTab: rootNav.centerTab,
+                skillsNavigation: skillsTabNav,
+                mcpNavigation: mcpTabNav,
+                expertsHasUnsavedChanges: expertsDirty,
+                onConfirmExpertsLeave: { pendingExpertAction = $0 },
+                action: action
+            )
+        }
+
+        // 1. Experts tab dirty blocks leaving until confirmed.
+        rootNav.centerTab = .experts
+        expertsDirty = true
+        var leftExperts = false
+        rootNav.requestLeave { leftExperts = true }
+        XCTAssertFalse(leftExperts)
+        XCTAssertNotNil(pendingExpertAction)
+        pendingExpertAction?()
+        XCTAssertTrue(leftExperts)
+
+        // 2. MCP tab delegates leave check to mcpTabNav.
+        rootNav.centerTab = .mcp
+        var leftMCP = false
+        rootNav.requestLeave { leftMCP = true }
+        XCTAssertFalse(leftMCP)
+        XCTAssertNotNil(pendingMCPAction)
+        pendingMCPAction?()
+        XCTAssertTrue(leftMCP)
+
+        // 3. Skills tab delegates leave check to skillsTabNav.
+        rootNav.centerTab = .skills
+        var leftSkills = false
+        rootNav.requestLeave { leftSkills = true }
+        XCTAssertFalse(leftSkills)
+        XCTAssertNotNil(pendingSkillsAction)
+        pendingSkillsAction?()
+        XCTAssertTrue(leftSkills)
+
+        // 4. Plugins tab leaves immediately.
+        rootNav.centerTab = .plugins
+        var leftPlugins = false
+        rootNav.requestLeave { leftPlugins = true }
+        XCTAssertTrue(leftPlugins)
+    }
+
+    func testModelTestCancellationCoordinatorCancelsActiveConversation() async {
+        actor CancelledRecorder {
+            var ids: [String] = []
+            func record(_ id: String) { ids.append(id) }
+        }
+        let recorder = CancelledRecorder()
+        let coordinator = MacModelTestRunCancellationCoordinator { conversationID in
+            await recorder.record(conversationID)
+        }
+
+        coordinator.register(conversationID: "model-test-1")
+        XCTAssertEqual(coordinator.activeConversationID, "model-test-1")
+        let cancelTask = coordinator.cancelActive()
+        XCTAssertNil(coordinator.activeConversationID)
+        await cancelTask?.value
+        let recordedAfterFirstCancel = await recorder.ids
+        XCTAssertEqual(recordedAfterFirstCancel, ["model-test-1"])
+
+        // Second cancel is a no-op.
+        XCTAssertNil(coordinator.cancelActive())
+
+        // Completed run does not cancel on subsequent stop.
+        coordinator.register(conversationID: "model-test-2")
+        coordinator.finish(conversationID: "model-test-2")
+        XCTAssertNil(coordinator.cancelActive())
+        let recordedAfterFinish = await recorder.ids
+        XCTAssertEqual(recordedAfterFinish, ["model-test-1"])
+    }
+
+    func testLocalModelDeletionPolicyStopsRunningOrStartingRuntime() {
+        let readyStatus = MacLocalModelRuntimeStatus(
+            phase: .ready,
+            modelID: "mlx-model-a",
+            displayName: "Model A",
+            errorDescription: nil,
+            startedAt: .now,
+            phaseStartedAt: .now
+        )
+        let startingStatus = MacLocalModelRuntimeStatus(
+            phase: .loadingWeights,
+            modelID: "mlx-model-a",
+            displayName: "Model A",
+            errorDescription: nil,
+            startedAt: .now,
+            phaseStartedAt: .now
+        )
+        XCTAssertTrue(MacLocalModelDeletionPolicy.shouldStopRuntime(
+            deletingModelID: "mlx-model-a",
+            runningModelID: "mlx-model-a",
+            status: .idle
+        ))
+        XCTAssertTrue(MacLocalModelDeletionPolicy.shouldStopRuntime(
+            deletingModelID: "mlx-model-a",
+            runningModelID: nil,
+            status: startingStatus
+        ))
+        XCTAssertTrue(MacLocalModelDeletionPolicy.shouldStopRuntime(
+            deletingModelID: "mlx-model-a",
+            runningModelID: nil,
+            status: readyStatus
+        ))
+        XCTAssertFalse(MacLocalModelDeletionPolicy.shouldStopRuntime(
+            deletingModelID: "mlx-model-b",
+            runningModelID: "mlx-model-a",
+            status: readyStatus
+        ))
+    }
+
+    func testAutomationSaveSubmissionGatePreventsDoubleSubmit() async {
+        let gate = MacAutomationSaveSubmissionGate()
+        var invocations = 0
+        var continuation: CheckedContinuation<Bool, Never>?
+
+        let firstTask = Task { @MainActor in
+            await gate.run {
+                invocations += 1
+                return await withCheckedContinuation { cont in
+                    continuation = cont
+                }
+            }
+        }
+        await Task.yield()
+        XCTAssertTrue(gate.isSaving)
+
+        // Second concurrent submit must be dropped immediately.
+        let secondResult = await gate.run {
+            invocations += 1
+            return true
+        }
+        XCTAssertFalse(secondResult)
+        XCTAssertEqual(invocations, 1)
+
+        // Complete first save with failure -> gate resets so user can retry.
+        continuation?.resume(returning: false)
+        let firstResult = await firstTask.value
+        XCTAssertFalse(firstResult)
+        XCTAssertFalse(gate.isSaving)
+
+        let retryResult = await gate.run {
+            invocations += 1
+            return true
+        }
+        XCTAssertTrue(retryResult)
+        XCTAssertEqual(invocations, 2)
+        XCTAssertFalse(gate.isSaving)
+    }
+
+    func testWorkspaceSnapshotTokenRejectsStaleWorktreeAndCancelledLoads() {
+        let token = MacWorkspaceSnapshotToken(generation: 3, path: "/tmp/repo-main")
+        XCTAssertTrue(token.isCurrent(generation: 3, activePath: "/tmp/repo-main", isCancelled: false))
+        XCTAssertFalse(token.isCurrent(generation: 4, activePath: "/tmp/repo-main", isCancelled: false))
+        XCTAssertFalse(token.isCurrent(generation: 3, activePath: "/tmp/repo-worktree-2", isCancelled: false))
+        XCTAssertFalse(token.isCurrent(generation: 3, activePath: "/tmp/repo-main", isCancelled: true))
+    }
+
+    func testAttachmentPipelineDrainsLargeStderrWithoutDeadlockAndExtractsHTMLAndRTFOffMainActor() async throws {
+        // 1. Subprocess producing 128 KB (> 64 KB macOS pipe buffer) on stderr must NOT deadlock.
+        let procStart = ContinuousClock.now
+        let procResult = try await MacAttachmentPipeline.runSubprocess(
+            "/bin/sh",
+            arguments: ["-c", "head -c 131072 /dev/zero | tr '\\0' 'E' >&2; exit 1"],
+            maxStderrBytes: 4_096
+        )
+        let procElapsed = procStart.duration(to: .now)
+        XCTAssertEqual(procResult.status, 1)
+        XCTAssertEqual(procResult.stderr.utf8.count, 4_096)
+        XCTAssertLessThan(procElapsed, .seconds(5))
+
+        // 2. HTML extraction runs completely off @MainActor and strips script/style while decoding entities.
+        let root = try makeTempDirectory("attachments")
+        let htmlURL = root.appendingPathComponent("sample.html")
+        try """
+        <html><head><style>body{color:red;}</style><script>alert('x')</script></head>
+        <body><h1>Title</h1><p>Hello &amp; &#x4E16;&#30028;</p></body></html>
+        """.write(to: htmlURL, atomically: true, encoding: .utf8)
+
+        let htmlExtraction = try await Task.detached {
+            try await MacAttachmentPipeline.shared.extract(htmlURL)
+        }.value
+        XCTAssertTrue(htmlExtraction.text.contains("Title"))
+        XCTAssertTrue(htmlExtraction.text.contains("Hello & 世界"))
+        XCTAssertFalse(htmlExtraction.text.contains("alert"))
+        XCTAssertFalse(htmlExtraction.text.contains("color:red"))
+
+        // 3. RTF extraction runs out-of-process off @MainActor.
+        let rtfURL = root.appendingPathComponent("sample.rtf")
+        let rtfContent = #"{\rtf1\ansi\deff0 {\fonttbl {\f0 Helvetica;}} Hello RTF attachment!}"#
+        try rtfContent.write(to: rtfURL, atomically: true, encoding: .utf8)
+
+        let rtfExtraction = try await Task.detached {
+            try await MacAttachmentPipeline.shared.extract(rtfURL)
+        }.value
+        XCTAssertTrue(rtfExtraction.text.contains("Hello RTF attachment!"))
+    }
+
+    func testPromptLibraryAndLocalActivitySummariesRenderInlineSearchTextFields() throws {
+        // These views live in a custom split view (no NavigationStack), where `.searchable`
+        // never renders. Assert the contract at source level: an inline search TextField
+        // exists and `.searchable` is gone.
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        for (file, identifier) in [
+            ("apps/macos/UI/MacPromptLibraryView.swift", "Search templates"),
+            ("apps/macos/UI/MacActivityCenterView.swift", "activity.localSummaries.search"),
+        ] {
+            let url = repoRoot.appendingPathComponent(file)
+            let source = try XCTUnwrap(try? String(contentsOf: url, encoding: .utf8), "cannot read \(file)")
+            XCTAssertTrue(source.contains(identifier), "\(file) must keep its inline search field")
+            XCTAssertFalse(source.contains(".searchable("), "\(file) must not rely on .searchable")
+        }
+    }
+
+    // MARK: - Wave 3 macOS P2 fixes (#21–#29)
+
+    private func macSource(_ file: String) throws -> String {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let url = repoRoot.appendingPathComponent("apps/macos").appendingPathComponent(file)
+        return try XCTUnwrap(try? String(contentsOf: url, encoding: .utf8), "cannot read \(file)")
+    }
+
+    func testFindInConversationShortcutAndSidebarDeleteGuard() throws {
+        let app = try macSource("App/NolaMacApp.swift")
+        XCTAssertTrue(app.contains("findInConversation"))
+        XCTAssertTrue(app.contains(".keyboardShortcut(\"f\", modifiers: .command)"))
+        let sidebar = try macSource("Features/Sidebar/MacConversationSidebarView.swift")
+        XCTAssertTrue(sidebar.contains("model.activeConversationID == conversation.id"))
+    }
+
+    func testMCPInspectorOffersShowAll() throws {
+        let source = try macSource("UI/MacExtensionsCenterView.swift")
+        XCTAssertTrue(source.contains("Show all ("))
+        XCTAssertTrue(source.contains("expandedMCPSections"))
+    }
+
+    func testLinkifierIsSyntaxOnlyAndHighlightCacheThrottlesStreaming() throws {
+        // No filesystem probing from the render path; extensionless absolute path is not linkified.
+        let missing = "`/nola-nonexistent-dir/no_extension_file`"
+        XCTAssertEqual(MacMarkdownFileLinkifier.linkify(missing), missing)
+        XCTAssertNotEqual(MacMarkdownFileLinkifier.linkify("`/nola/x/y.swift`"), "`/nola/x/y.swift`")
+        let source = try macSource("UI/MacMarkdownView.swift")
+        XCTAssertFalse(source.contains("fileExists(atPath: reference.url.path)"))
+        XCTAssertFalse(source.contains("try? NSRegularExpression(pattern: pattern)"))
+
+        let cache = MacInlineCodeHighlightCache()
+        let t0 = Date()
+        _ = cache.text(source: "let a", fileExtension: "swift", dark: false, streaming: true, now: t0)
+        _ = cache.text(source: "let ab", fileExtension: "swift", dark: false, streaming: true, now: t0.addingTimeInterval(0.01))
+        XCTAssertEqual(cache.renderCount, 1, "streaming updates inside the interval must not re-highlight")
+        _ = cache.text(source: "let ab", fileExtension: "swift", dark: false, streaming: false, now: t0.addingTimeInterval(0.02))
+        XCTAssertEqual(cache.renderCount, 2, "the final pass must always highlight")
+    }
+
+    func testMermaidFallsBackToCodeWhenMeasuredEmpty() {
+        XCTAssertTrue(MacMermaidBlockView.shouldFallBackToCode(source: "graph", measuredSource: "graph", diagramBounds: .zero))
+        XCTAssertFalse(MacMermaidBlockView.shouldFallBackToCode(source: "graph", measuredSource: nil, diagramBounds: .zero))
+        XCTAssertFalse(MacMermaidBlockView.shouldFallBackToCode(source: "graph2", measuredSource: "graph", diagramBounds: .zero))
+        XCTAssertFalse(MacMermaidBlockView.shouldFallBackToCode(
+            source: "g", measuredSource: "g", diagramBounds: CGRect(x: 0, y: 0, width: 10, height: 10)))
+    }
+
+    func testExpertEditorBubbleColorAndEnabledContracts() throws {
+        let source = try macSource("Features/Chat/MacAgentRoomsView.swift")
+        XCTAssertTrue(source.contains("draftBubbleColor != savedBubbleColor"))
+        XCTAssertTrue(source.contains("A new expert honors the Enabled toggle"))
+    }
+
+    func testErrorScopingAndOffMainWork() throws {
+        let workspace = try macSource("Features/Chat/MacAgentRoomWorkspace.swift")
+        XCTAssertTrue(workspace.contains("func admissionError(for conversationID: String?)"))
+        XCTAssertTrue(workspace.contains("func dismissAdmissionError()"))
+        let chat = try macSource("UI/MacChatWorkspaceView.swift")
+        XCTAssertTrue(chat.contains("roomWorkspace.dismissAdmissionError()"))
+        let model = try macSource("Features/Chat/MacWorkspaceModel.swift")
+        XCTAssertTrue(model.contains("goalControlError = nil\n            v2CompactionSummary = nil"))
+        let app = try macSource("App/NolaMacApp.swift")
+        XCTAssertTrue(app.contains("Task.detached(priority: .userInitiated) { () -> Result<String, Error> in"))
+        XCTAssertFalse(app.contains("preference.reload()"))
+        let connections = try macSource("UI/MacModelConnectionsView.swift")
+        XCTAssertTrue(connections.contains(".disabled(isEditorBusy)"))
+        XCTAssertTrue(connections.contains("if busy { ProgressView()"))
     }
 }

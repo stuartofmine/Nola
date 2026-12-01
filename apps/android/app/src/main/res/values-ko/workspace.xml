@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workspace_title">워크스페이스</string>
+    <string name="workspace_sources">자료</string>
+    <string name="workspace_memory">장기 메모리</string>
+    <string name="workspace_plans">계획</string>
+    <string name="workspace_records">활동</string>
+    <string name="composer_commands">명령</string>
+    <string name="composer_command_invalid">잘못된 명령 또는 인수입니다. 명령을 보려면 /를 입력하세요.</string>
+    <string name="composer_command_no_run">실행 중인 작업이 없습니다.</string>
+    <string name="workspace_knowledge">지식</string>
+    <string name="workspace_knowledge_empty">아직 저장된 대화 지식이 없습니다.</string>
+    <string name="workspace_knowledge_failed">대화 지식을 불러올 수 없습니다. 다시 시도하세요.</string>
+    <string name="workspace_knowledge_open">원래 대화 열기</string>
+    <string name="tab_information_short">정보</string>
+</resources>

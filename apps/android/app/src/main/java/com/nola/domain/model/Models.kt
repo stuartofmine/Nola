@@ -495,6 +495,7 @@ data class HostAgentPermissionRequest(
     val deviceBridge: Boolean = false,
     val permissionInstructions: List<com.nola.core.AgentPermissionInstruction> = emptyList(),
     val safeReviewText: String? = null,
+    val supportsIntervention: Boolean = true,
 )
 
 /** Current Core timestamp contract. Numeric historical payloads are rejected. */

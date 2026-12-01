@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Domain command dispatchers (skills, data sources, memory, MCP, automations, goals, etc.).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::Utc;
 use nola_modules::ModulesSuite;
 use nola_store::Store;
 use nola_types::{new_id, now_ms, McpServerConfig, McpTransport, MemoryItem};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{extract_sub_command, load_product_setting_entry};
 
-fn canonical_skill_editor_envelope(raw: &Value, fallback_id: Option<&str>, fallback_rev: u64) -> Value {
+fn canonical_skill_editor_envelope(
+    raw: &Value,
+    fallback_id: Option<&str>,
+    fallback_rev: u64,
+) -> Value {
     let rec = raw.get("record").unwrap_or(raw);
     let ts = now_ms();
     let id = rec
@@ -23,14 +27,13 @@ fn canonical_skill_editor_envelope(raw: &Value, fallback_id: Option<&str>, fallb
         .unwrap_or("skill")
         .to_string();
     let path_str = rec.get("path").and_then(|v| v.as_str()).unwrap_or("");
-    let raw_source = rec
-        .get("source")
-        .and_then(|v| v.as_str())
-        .unwrap_or(if path_str.starts_with("builtin://") {
+    let raw_source = rec.get("source").and_then(|v| v.as_str()).unwrap_or(
+        if path_str.starts_with("builtin://") {
             "built_in"
         } else {
             "user"
-        });
+        },
+    );
     let source = match raw_source {
         "builtin" | "built_in" => "built_in",
         "user" => "user",
@@ -84,10 +87,7 @@ fn canonical_skill_editor_envelope(raw: &Value, fallback_id: Option<&str>, fallb
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("1.0.0")
         .to_string();
-    let enabled = rec
-        .get("enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let enabled = rec.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
     let updated_at_ms = rec
         .get("updated_at_ms")
         .and_then(|v| v.as_i64())
@@ -96,14 +96,8 @@ fn canonical_skill_editor_envelope(raw: &Value, fallback_id: Option<&str>, fallb
         .get("created_at_ms")
         .and_then(|v| v.as_i64())
         .unwrap_or(updated_at_ms);
-    let default_mode = rec
-        .get("default_mode")
-        .cloned()
-        .unwrap_or(Value::Null);
-    let deleted_at_ms = rec
-        .get("deleted_at_ms")
-        .cloned()
-        .unwrap_or(Value::Null);
+    let default_mode = rec.get("default_mode").cloned().unwrap_or(Value::Null);
+    let deleted_at_ms = rec.get("deleted_at_ms").cloned().unwrap_or(Value::Null);
     let revision = raw
         .get("revision")
         .or_else(|| rec.get("revision"))
@@ -158,7 +152,8 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
             .to_string();
         obj.insert("name".into(), json!(fallback_name));
     }
-    obj.entry("kind".to_string()).or_insert_with(|| json!("http"));
+    obj.entry("kind".to_string())
+        .or_insert_with(|| json!("http"));
     obj.entry("configuration".to_string()).or_insert_with(|| {
         json!({
             "connector_id": "generic",
@@ -168,8 +163,13 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
             "secret_references": []
         })
     });
-    obj.entry("access_policy".to_string())
-        .or_insert_with(|| json!("read_only"));
+    if !obj.contains_key("access_policy") {
+        let policy = obj
+            .get("accessPolicy")
+            .cloned()
+            .unwrap_or_else(|| json!("read_only"));
+        obj.insert("access_policy".into(), policy);
+    }
     obj.entry("authorization".to_string()).or_insert_with(|| {
         json!({
             "state": "not_required",
@@ -177,7 +177,10 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
             "observed_at_ms": ts
         })
     });
-    if !obj.get("validation").is_some_and(|v| v.is_object() && v.get("status").is_some()) {
+    if !obj
+        .get("validation")
+        .is_some_and(|v| v.is_object() && v.get("status").is_some())
+    {
         obj.insert(
             "validation".into(),
             json!({
@@ -190,7 +193,10 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
             }),
         );
     }
-    if !obj.get("read_state").is_some_and(|v| v.is_object() && v.get("status").is_some()) {
+    if !obj
+        .get("read_state")
+        .is_some_and(|v| v.is_object() && v.get("status").is_some())
+    {
         obj.insert(
             "read_state".into(),
             json!({
@@ -219,12 +225,13 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
             rs_obj.entry(field.to_string()).or_insert(Value::Null);
         }
     }
-    obj.entry("freshness_policy".to_string()).or_insert_with(|| {
-        json!({
-            "maximum_age_minutes": 60,
-            "allow_stale_fallback": true
-        })
-    });
+    obj.entry("freshness_policy".to_string())
+        .or_insert_with(|| {
+            json!({
+                "maximum_age_minutes": 60,
+                "allow_stale_fallback": true
+            })
+        });
     let default_en = obj
         .get("default_enabled")
         .or_else(|| obj.get("enabled"))
@@ -249,7 +256,8 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
         .or_insert_with(|| json!(ts));
     obj.entry("updated_at_ms".to_string())
         .or_insert_with(|| json!(ts));
-    obj.entry("deleted_at_ms".to_string()).or_insert(Value::Null);
+    obj.entry("deleted_at_ms".to_string())
+        .or_insert(Value::Null);
     rec
 }
 
@@ -348,8 +356,14 @@ pub(super) fn parse_memory_item(payload: &Value) -> MemoryItem {
             })
         })
         .unwrap_or_else(|| {
-            let scope = rec.get("scope").and_then(|v| v.as_str()).unwrap_or("global");
-            let kind = rec.get("kind").and_then(|v| v.as_str()).unwrap_or("default");
+            let scope = rec
+                .get("scope")
+                .and_then(|v| v.as_str())
+                .unwrap_or("global");
+            let kind = rec
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("default");
             if scope == "global" && kind == "default" {
                 "default".to_string()
             } else {
@@ -415,7 +429,10 @@ fn parse_mcp_server_config(payload: &Value) -> Result<McpServerConfig, (&'static
             merged.insert(k.clone(), v.clone());
         }
     }
-    if let Some(cj) = raw_inner.get("configuration_json").or_else(|| payload.get("configuration_json")) {
+    if let Some(cj) = raw_inner
+        .get("configuration_json")
+        .or_else(|| payload.get("configuration_json"))
+    {
         let parsed_cj = if let Some(s) = cj.as_str() {
             serde_json::from_str::<Value>(s).ok()
         } else {
@@ -430,7 +447,10 @@ fn parse_mcp_server_config(payload: &Value) -> Result<McpServerConfig, (&'static
     let cfg_val = &Value::Object(merged);
     if let Ok(parsed) = serde_json::from_value::<McpServerConfig>(cfg_val.clone()) {
         if parsed.id.trim().is_empty() {
-            return Err(("invalid_argument", "MCP server 'id' must not be empty".into()));
+            return Err((
+                "invalid_argument",
+                "MCP server 'id' must not be empty".into(),
+            ));
         }
         return Ok(parsed);
     }
@@ -642,10 +662,7 @@ pub(crate) fn normalize_catalog_model_entry(raw: &Value, default_protocol: &str)
 }
 
 pub(crate) fn build_connection_snapshot(rec: &Value) -> Value {
-    let id = rec
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let id = rec.get("id").and_then(|v| v.as_str()).unwrap_or("");
     let rev = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
     let catalog = rec.get("catalog").cloned().unwrap_or(Value::Null);
     let assessments = rec
@@ -691,7 +708,9 @@ fn config_connection_to_canonical_record(
     .into_iter()
     .flatten()
     .any(|value| !value.trim().is_empty());
-    let raw_proto = connection.protocol.as_deref()
+    let raw_proto = connection
+        .protocol
+        .as_deref()
         .or(connection.provider.as_deref())
         .unwrap_or("chat_completions");
     let canonical_proto = match raw_proto.trim().to_ascii_lowercase().as_str() {
@@ -701,7 +720,9 @@ fn config_connection_to_canonical_record(
         "siwc" | "siwc_responses" => "siwc_responses",
         _ => "chat_completions",
     };
-    let models_arr: Vec<Value> = connection.models.iter()
+    let models_arr: Vec<Value> = connection
+        .models
+        .iter()
         .filter_map(|model| serde_json::to_value(model).ok())
         .filter_map(|model| normalize_catalog_model_entry(&model, canonical_proto))
         .collect();
@@ -726,7 +747,9 @@ fn config_connection_to_canonical_record(
 }
 
 fn configured_connection_record(cfg: &crate::config::AppliedConfig, id: &str) -> Option<Value> {
-    cfg.llm.connections.iter()
+    cfg.llm
+        .connections
+        .iter()
         .find(|conn| conn.id.trim() == id)
         .map(|conn| config_connection_to_canonical_record(cfg, conn))
 }
@@ -789,7 +812,11 @@ fn normalize_execution_capabilities(raw: Option<&Value>, model_id: &str) -> Valu
     })
 }
 
-fn parse_enabled_model_key(raw_key: &str, conn_id: &str, default_protocol: &str) -> (String, String, String) {
+fn parse_enabled_model_key(
+    raw_key: &str,
+    conn_id: &str,
+    default_protocol: &str,
+) -> (String, String, String) {
     let trimmed = raw_key.trim();
     if let Some((prefix, rest)) = trimmed.split_once(':') {
         if matches!(
@@ -874,8 +901,8 @@ pub(crate) fn sync_connection_model_profiles(
         .cloned()
         .unwrap_or_default();
 
-    let selected_catalog_key = selected_key
-        .map(|k| parse_enabled_model_key(k, conn_id, default_protocol).0);
+    let selected_catalog_key =
+        selected_key.map(|k| parse_enabled_model_key(k, conn_id, default_protocol).0);
 
     let mut desired: Vec<(String, String, String)> = Vec::new();
     let mut desired_keys: HashSet<String> = HashSet::new();
@@ -923,7 +950,11 @@ pub(crate) fn sync_connection_model_profiles(
         if !desired_keys.contains(&ckey) {
             // Soft-delete models that were disabled for this connection.
             if prof.get("deleted_at_ms").is_none_or(|v| v.is_null()) {
-                if let Some(pid) = prof.get("id").and_then(|v| v.as_str()).map(ToString::to_string) {
+                if let Some(pid) = prof
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+                {
                     let mut tomb = prof.clone();
                     let prev_rev = tomb.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
                     if let Some(obj) = tomb.as_object_mut() {
@@ -944,18 +975,21 @@ pub(crate) fn sync_connection_model_profiles(
     }
 
     for (idx, (catalog_key, wire_protocol, model_id)) in desired.iter().enumerate() {
-        let cat_entry = catalog_models.iter().find(|m| {
-            m.get("model_id").and_then(|v| v.as_str()) == Some(model_id.as_str())
-                && m.get("protocol")
-                    .and_then(|v| v.as_str())
-                    .map(normalize_wire_protocol)
-                    .as_deref()
-                    == Some(wire_protocol.as_str())
-        }).or_else(|| {
-            catalog_models
-                .iter()
-                .find(|m| m.get("model_id").and_then(|v| v.as_str()) == Some(model_id.as_str()))
-        });
+        let cat_entry = catalog_models
+            .iter()
+            .find(|m| {
+                m.get("model_id").and_then(|v| v.as_str()) == Some(model_id.as_str())
+                    && m.get("protocol")
+                        .and_then(|v| v.as_str())
+                        .map(normalize_wire_protocol)
+                        .as_deref()
+                        == Some(wire_protocol.as_str())
+            })
+            .or_else(|| {
+                catalog_models
+                    .iter()
+                    .find(|m| m.get("model_id").and_then(|v| v.as_str()) == Some(model_id.as_str()))
+            });
 
         let model_display_name = cat_entry
             .and_then(|m| m.get("display_name").and_then(|v| v.as_str()))
@@ -997,7 +1031,12 @@ pub(crate) fn sync_connection_model_profiles(
             .map(|a| {
                 a.iter()
                     .filter_map(|v| v.as_str().map(ToString::to_string))
-                    .filter(|l| matches!(l.as_str(), "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"))
+                    .filter(|l| {
+                        matches!(
+                            l.as_str(),
+                            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -1072,10 +1111,13 @@ pub(crate) fn sync_connection_model_profiles(
             .map_err(|e| ("storage_error", e.to_string()))?;
 
         let mut params_obj = serde_json::Map::new();
-        if let Some(ctx) = cat_entry.and_then(|m| m.get("context_window").and_then(|v| v.as_u64())) {
+        if let Some(ctx) = cat_entry.and_then(|m| m.get("context_window").and_then(|v| v.as_u64()))
+        {
             params_obj.insert("maxContextLength".into(), json!(ctx));
         }
-        if let Some(out_lim) = cat_entry.and_then(|m| m.get("output_limit").and_then(|v| v.as_u64())) {
+        if let Some(out_lim) =
+            cat_entry.and_then(|m| m.get("output_limit").and_then(|v| v.as_u64()))
+        {
             params_obj.insert("maxTokens".into(), json!(out_lim));
         }
         let parameters_json_str = existing
@@ -1115,7 +1157,11 @@ pub(crate) fn sync_connection_model_profiles(
 }
 
 fn sync_connection_metadata_to_profiles(suite: &ModulesSuite, conn_rec: &Value, ts: i64) {
-    let Some(conn_id) = conn_rec.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+    let Some(conn_id) = conn_rec
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
         return;
     };
     let conn_enabled = conn_rec
@@ -1153,7 +1199,9 @@ fn sync_connection_metadata_to_profiles(suite: &ModulesSuite, conn_rec: &Value, 
         }
         if changed {
             if let (Some(pid), Ok(new_src)) = (
-                prof.get("id").and_then(|v| v.as_str()).map(ToString::to_string),
+                prof.get("id")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string),
                 serde_json::to_string(&src_val),
             ) {
                 let prev_rev = prof.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
@@ -1221,15 +1269,16 @@ fn overlay_connection_catalog_on_profile(
         .and_then(|v| v.as_array())
         .and_then(|arr| {
             arr.iter().find(|m| {
-                let m_id = m.get("model_id").or_else(|| m.get("id")).and_then(|v| v.as_str());
+                let m_id = m
+                    .get("model_id")
+                    .or_else(|| m.get("id"))
+                    .and_then(|v| v.as_str());
                 let m_proto = m
                     .get("protocol")
                     .and_then(|v| v.as_str())
                     .map(normalize_wire_protocol)
                     .unwrap_or_else(|| default_proto.clone());
-                m_id.is_some_and(|mid| {
-                    format!("{m_proto}:{mid}") == catalog_key || mid == model_id
-                })
+                m_id.is_some_and(|mid| format!("{m_proto}:{mid}") == catalog_key || mid == model_id)
             })
         });
     let Some(cat_entry) = cat_entry else {
@@ -1280,7 +1329,8 @@ fn overlay_connection_catalog_on_profile(
         .unwrap_or(0);
     let missing_reasoning = exec_caps.get("reasoning").and_then(|v| v.as_bool()) == Some(true)
         && src_val.get("reasoning").is_none_or(|v| v.is_null());
-    if conn_updated <= profile_updated && catalog_observed <= profile_updated && !missing_reasoning {
+    if conn_updated <= profile_updated && catalog_observed <= profile_updated && !missing_reasoning
+    {
         return;
     }
 
@@ -1433,9 +1483,14 @@ pub(super) fn dispatch_domain_command(
                     .get("source_json")
                     .and_then(|v| v.as_str())
                     .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                    .and_then(|v| v.get("connectionID").and_then(|x| x.as_str()).map(ToString::to_string))
+                    .and_then(|v| {
+                        v.get("connectionID")
+                            .and_then(|x| x.as_str())
+                            .map(ToString::to_string)
+                    })
                 {
-                    if let Ok(Some(conn)) = suite.get_record::<Value>("model_connection", &conn_id) {
+                    if let Ok(Some(conn)) = suite.get_record::<Value>("model_connection", &conn_id)
+                    {
                         let mut map = HashMap::new();
                         map.insert(conn_id, conn);
                         overlay_connection_catalog_on_profile(store, rec, &map);
@@ -1448,7 +1503,10 @@ pub(super) fn dispatch_domain_command(
             let cfg = crate::config::load_active_config(store);
             let mut list: Vec<Value> = Vec::new();
             let mut seen_ids: HashSet<String> = HashSet::new();
-            for rec in suite.list_records::<Value>("model_connection").unwrap_or_default() {
+            for rec in suite
+                .list_records::<Value>("model_connection")
+                .unwrap_or_default()
+            {
                 if let Some(id) = rec.get("id").and_then(|v| v.as_str()) {
                     seen_ids.insert(id.to_string());
                 }
@@ -1464,7 +1522,10 @@ pub(super) fn dispatch_domain_command(
         }
         ("model", "list_accounts") => {
             let mut list: Vec<Value> = Vec::new();
-            for rec in suite.list_records::<Value>("model_account").unwrap_or_default() {
+            for rec in suite
+                .list_records::<Value>("model_account")
+                .unwrap_or_default()
+            {
                 let rev = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
                 list.push(json!({
                     "revision": rev,
@@ -1598,7 +1659,8 @@ pub(super) fn dispatch_domain_command(
                     obj.remove("capability_assessments");
                 } else if let Some(ref prev) = existing_rec {
                     // Preserve existing catalog and capability assessments on partial updates (e.g. disconnect/reconnect/rename).
-                    if !obj.contains_key("catalog") || obj.get("catalog").is_some_and(Value::is_null)
+                    if !obj.contains_key("catalog")
+                        || obj.get("catalog").is_some_and(Value::is_null)
                     {
                         if let Some(prev_cat) = prev.get("catalog").filter(|v| !v.is_null()) {
                             obj.insert("catalog".into(), prev_cat.clone());
@@ -1750,11 +1812,19 @@ pub(super) fn dispatch_domain_command(
                     .get("source_json")
                     .and_then(|v| v.as_str())
                     .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                    .and_then(|v| v.get("connectionID").and_then(|c| c.as_str()).map(ToString::to_string))
+                    .and_then(|v| {
+                        v.get("connectionID")
+                            .and_then(|c| c.as_str())
+                            .map(ToString::to_string)
+                    })
                     .as_deref()
                     == Some(id);
                 if belongs && prof.get("deleted_at_ms").is_none_or(|v| v.is_null()) {
-                    if let Some(pid) = prof.get("id").and_then(|v| v.as_str()).map(ToString::to_string) {
+                    if let Some(pid) = prof
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                    {
                         let mut tomb = prof.clone();
                         let prev_rev = tomb.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
                         if let Some(obj) = tomb.as_object_mut() {
@@ -2020,7 +2090,9 @@ pub(super) fn dispatch_domain_command(
                     if let Some(norm) = normalize_catalog_model_entry(m, &default_proto) {
                         let ckey = format!(
                             "{}:{}",
-                            norm.get("protocol").and_then(|v| v.as_str()).unwrap_or(&default_proto),
+                            norm.get("protocol")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&default_proto),
                             norm.get("model_id").and_then(|v| v.as_str()).unwrap_or("")
                         );
                         if seen_catalog_keys.insert(ckey) {
@@ -2038,7 +2110,9 @@ pub(super) fn dispatch_domain_command(
                         if let Some(norm) = normalize_catalog_model_entry(m, &default_proto) {
                             let ckey = format!(
                                 "{}:{}",
-                                norm.get("protocol").and_then(|v| v.as_str()).unwrap_or(&default_proto),
+                                norm.get("protocol")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(&default_proto),
                                 norm.get("model_id").and_then(|v| v.as_str()).unwrap_or("")
                             );
                             if seen_catalog_keys.insert(ckey) {
@@ -2060,7 +2134,11 @@ pub(super) fn dispatch_domain_command(
 
             let mut model_ids: Vec<String> = normalized_catalog_models
                 .iter()
-                .filter_map(|m| m.get("model_id").and_then(|v| v.as_str()).map(ToString::to_string))
+                .filter_map(|m| {
+                    m.get("model_id")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                })
                 .collect();
 
             let mut cfg = crate::config::load_active_config(store);
@@ -2136,14 +2214,8 @@ pub(super) fn dispatch_domain_command(
                     })
                     .collect();
                 if !enabled_keys.is_empty() {
-                    let _ = sync_connection_model_profiles(
-                        store,
-                        suite,
-                        &rec,
-                        &enabled_keys,
-                        None,
-                        ts,
-                    );
+                    let _ =
+                        sync_connection_model_profiles(store, suite, &rec, &enabled_keys, None, ts);
                 }
                 let mut snap = build_connection_snapshot(&rec);
                 if let Some(obj) = snap.as_object_mut() {
@@ -2196,7 +2268,12 @@ pub(super) fn dispatch_domain_command(
             let is_managed = stored_connection.is_some();
             let mut connection = stored_connection
                 .or_else(|| configured_connection_record(&cfg, conn_id))
-                .ok_or_else(|| ("not_found", format!("model connection '{conn_id}' not found")))?;
+                .ok_or_else(|| {
+                    (
+                        "not_found",
+                        format!("model connection '{conn_id}' not found"),
+                    )
+                })?;
             if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
                 for key in &enabled_ids {
                     let mid = key.split_once(':').map(|(_, m)| m).unwrap_or(key.as_str());
@@ -2221,12 +2298,18 @@ pub(super) fn dispatch_domain_command(
                         });
                     }
                 }
-                crate::config::save_applied_config(store, &cfg).map_err(|e| ("storage_error", e))?;
+                crate::config::save_applied_config(store, &cfg)
+                    .map_err(|e| ("storage_error", e))?;
             }
             // File-declared connections share the model picker, while their endpoint and
             // catalog continue to come from the active config after a reload.
             sync_connection_model_profiles(
-                store, suite, &connection, &enabled_ids, selected_id.as_deref(), ts,
+                store,
+                suite,
+                &connection,
+                &enabled_ids,
+                selected_id.as_deref(),
+                ts,
             )?;
             if is_managed {
                 let prev_rev = connection
@@ -2425,10 +2508,8 @@ pub(super) fn dispatch_domain_command(
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && *s != id)
                 {
-                    cfg.connection_extras
-                        .entry(id.clone())
-                        .or_default()
-                        .name = Some(dname.to_string());
+                    cfg.connection_extras.entry(id.clone()).or_default().name =
+                        Some(dname.to_string());
                 }
                 let _ = crate::config::save_applied_config(store, &cfg);
             }
@@ -2439,7 +2520,10 @@ pub(super) fn dispatch_domain_command(
                     .map(|arr| {
                         arr.iter()
                             .filter_map(|m| {
-                                let proto = m.get("protocol").and_then(|v| v.as_str()).unwrap_or(default_proto);
+                                let proto = m
+                                    .get("protocol")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(default_proto);
                                 let mid = m.get("model_id").and_then(|v| v.as_str())?;
                                 Some(format!("{proto}:{mid}"))
                             })
@@ -2447,7 +2531,8 @@ pub(super) fn dispatch_domain_command(
                     })
                     .unwrap_or_default();
                 if !enable_keys.is_empty() {
-                    let _ = sync_connection_model_profiles(store, suite, &rec, &enable_keys, None, ts);
+                    let _ =
+                        sync_connection_model_profiles(store, suite, &rec, &enable_keys, None, ts);
                 }
             }
             Ok(build_connection_snapshot(&rec))
@@ -2536,7 +2621,10 @@ pub(super) fn dispatch_domain_command(
                     .get("provider")
                     .and_then(|v| v.as_str())
                     .unwrap_or(old_provider);
-                if !old_provider.is_empty() && !new_provider.is_empty() && old_provider != new_provider {
+                if !old_provider.is_empty()
+                    && !new_provider.is_empty()
+                    && old_provider != new_provider
+                {
                     return Err((
                         "invalid_argument",
                         format!(
@@ -2563,10 +2651,14 @@ pub(super) fn dispatch_domain_command(
                 obj.insert("revision".into(), json!(next_rev));
                 obj.insert("created_at_ms".into(), json!(created_at));
                 obj.insert("updated_at_ms".into(), json!(ts));
-                obj.entry("selected".to_string()).or_insert_with(|| json!(false));
-                obj.entry("enabled".to_string()).or_insert_with(|| json!(true));
-                obj.entry("source_json".to_string()).or_insert_with(|| json!("{}"));
-                obj.entry("parameters_json".to_string()).or_insert_with(|| json!("{}"));
+                obj.entry("selected".to_string())
+                    .or_insert_with(|| json!(false));
+                obj.entry("enabled".to_string())
+                    .or_insert_with(|| json!(true));
+                obj.entry("source_json".to_string())
+                    .or_insert_with(|| json!("{}"));
+                obj.entry("parameters_json".to_string())
+                    .or_insert_with(|| json!("{}"));
             }
             if stored.get("selected").and_then(|v| v.as_bool()) == Some(true) {
                 if let Ok(others) = suite.list_records::<Value>("model") {
@@ -2609,7 +2701,9 @@ pub(super) fn dispatch_domain_command(
             let existing = suite
                 .get_record::<Value>("model", id)
                 .map_err(|e| ("storage_error", e.to_string()))?;
-            let Some(mut rec) = existing.filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null())) else {
+            let Some(mut rec) =
+                existing.filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
+            else {
                 return Ok(json!(false));
             };
             let cur_rev = rec.get("revision").and_then(|v| v.as_u64()).unwrap_or(1);
@@ -2671,13 +2765,20 @@ pub(super) fn dispatch_domain_command(
                     let mut base = input.clone();
                     if let Some(obj) = base.as_object_mut() {
                         obj.insert("id".into(), json!(id));
-                        obj.entry("display_name".to_string()).or_insert_with(|| json!(id));
-                        obj.entry("provider".to_string()).or_insert_with(|| json!("local"));
-                        obj.entry("model_name".to_string()).or_insert_with(|| json!(id));
-                        obj.entry("runtime".to_string()).or_insert_with(|| json!("mlx"));
-                        obj.entry("source_json".to_string()).or_insert_with(|| json!("{}"));
-                        obj.entry("selected".to_string()).or_insert_with(|| json!(false));
-                        obj.entry("enabled".to_string()).or_insert_with(|| json!(true));
+                        obj.entry("display_name".to_string())
+                            .or_insert_with(|| json!(id));
+                        obj.entry("provider".to_string())
+                            .or_insert_with(|| json!("local"));
+                        obj.entry("model_name".to_string())
+                            .or_insert_with(|| json!(id));
+                        obj.entry("runtime".to_string())
+                            .or_insert_with(|| json!("mlx"));
+                        obj.entry("source_json".to_string())
+                            .or_insert_with(|| json!("{}"));
+                        obj.entry("selected".to_string())
+                            .or_insert_with(|| json!(false));
+                        obj.entry("enabled".to_string())
+                            .or_insert_with(|| json!(true));
                     }
                     base
                 }
@@ -2777,8 +2878,7 @@ pub(super) fn dispatch_domain_command(
                         .get_record::<Value>("model", id)
                         .map_err(|e| ("storage_error", e.to_string()))?
                         .ok_or(("not_found", format!("model profile '{id}' not found")))?;
-                    let next_rev =
-                        rec.get("revision").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+                    let next_rev = rec.get("revision").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
                     if let Some(obj) = rec.as_object_mut() {
                         obj.insert("parameters".into(), params_val.clone());
                         obj.insert("parameters_json".into(), json!(params_json_str));
@@ -2911,7 +3011,11 @@ pub(super) fn dispatch_domain_command(
             }
             let incoming_ids: HashSet<String> = profiles
                 .iter()
-                .filter_map(|p| p.get("id").and_then(|v| v.as_str()).map(ToString::to_string))
+                .filter_map(|p| {
+                    p.get("id")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                })
                 .collect();
             for oid in &scoped_existing_ids {
                 if !incoming_ids.contains(oid) {
@@ -2958,7 +3062,8 @@ pub(super) fn dispatch_domain_command(
                             obj.insert("created_at_ms".into(), created.clone());
                         }
                     }
-                    obj.entry("updated_at_ms".to_string()).or_insert_with(|| json!(ts));
+                    obj.entry("updated_at_ms".to_string())
+                        .or_insert_with(|| json!(ts));
                 }
                 suite
                     .upsert_record("model", &id, &rec)
@@ -3133,9 +3238,15 @@ pub(super) fn dispatch_domain_command(
                         .and_then(|v| v.as_str())
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .ok_or(("invalid_argument", "built-in skill input missing non-empty id".into()))?;
+                        .ok_or((
+                            "invalid_argument",
+                            "built-in skill input missing non-empty id".into(),
+                        ))?;
                     if !seen_ids.insert(id.to_string()) {
-                        return Err(("invalid_argument", format!("duplicate built-in skill id '{id}'")));
+                        return Err((
+                            "invalid_argument",
+                            format!("duplicate built-in skill id '{id}'"),
+                        ));
                     }
                     let display_name = item
                         .get("display_name")
@@ -3144,7 +3255,10 @@ pub(super) fn dispatch_domain_command(
                         .map(str::trim)
                         .unwrap_or("");
                     if display_name.is_empty() {
-                        return Err(("invalid_argument", format!("built-in skill '{id}' missing display_name")));
+                        return Err((
+                            "invalid_argument",
+                            format!("built-in skill '{id}' missing display_name"),
+                        ));
                     }
                     if let Some(inst) = item
                         .get("instructions_text")
@@ -3152,7 +3266,10 @@ pub(super) fn dispatch_domain_command(
                         .and_then(|v| v.as_str())
                     {
                         if inst.trim().is_empty() {
-                            return Err(("invalid_argument", format!("built-in skill '{id}' has empty instructions")));
+                            return Err((
+                                "invalid_argument",
+                                format!("built-in skill '{id}' has empty instructions"),
+                            ));
                         }
                     }
                 }
@@ -3170,7 +3287,10 @@ pub(super) fn dispatch_domain_command(
                         .and_then(|v| v.get("revision").and_then(|r| r.as_u64()))
                         .unwrap_or(0);
                     let mut merged = item.clone();
-                    if let (Some(prev_obj), Some(obj)) = (prev.as_ref().and_then(|v| v.as_object()), merged.as_object_mut()) {
+                    if let (Some(prev_obj), Some(obj)) = (
+                        prev.as_ref().and_then(|v| v.as_object()),
+                        merged.as_object_mut(),
+                    ) {
                         if let Some(en) = prev_obj.get("enabled") {
                             obj.insert("enabled".into(), en.clone());
                         }
@@ -3178,12 +3298,17 @@ pub(super) fn dispatch_domain_command(
                             obj.insert("created_at_ms".into(), created.clone());
                         }
                     }
-                    let cand_env = canonical_skill_editor_envelope(&merged, Some(&id), prev_rev.max(1));
-                    let cand_rec = cand_env.get("record").cloned().unwrap_or_else(|| merged.clone());
+                    let cand_env =
+                        canonical_skill_editor_envelope(&merged, Some(&id), prev_rev.max(1));
+                    let cand_rec = cand_env
+                        .get("record")
+                        .cloned()
+                        .unwrap_or_else(|| merged.clone());
                     let changed = match &prev {
                         None => true,
                         Some(p) => {
-                            let prev_canon = canonical_skill_editor_envelope(p, Some(&id), prev_rev.max(1));
+                            let prev_canon =
+                                canonical_skill_editor_envelope(p, Some(&id), prev_rev.max(1));
                             let pr = prev_canon.get("record").unwrap_or(p);
                             pr.get("display_name") != cand_rec.get("display_name")
                                 || pr.get("summary") != cand_rec.get("summary")
@@ -3321,7 +3446,11 @@ pub(super) fn dispatch_domain_command(
                         }
                     }
                     let _ = suite.upsert_record("skill", &id, &updated);
-                    editors.push(canonical_skill_editor_envelope(&updated, Some(&id), next_rev));
+                    editors.push(canonical_skill_editor_envelope(
+                        &updated,
+                        Some(&id),
+                        next_rev,
+                    ));
                 }
             }
             Ok(Value::Array(editors))
@@ -3445,17 +3574,21 @@ pub(super) fn dispatch_domain_command(
                 .and_then(|v| v.as_array())
             {
                 // Two-phase validation so any revision conflict or invalid item rolls back the full batch.
-                let mut staged: Vec<(String, Value, Value, bool)> = Vec::with_capacity(commands.len());
+                let mut staged: Vec<(String, Value, Value, bool)> =
+                    Vec::with_capacity(commands.len());
                 for cmd in commands {
                     let id = cmd
                         .get("id")
                         .or_else(|| cmd.get("name"))
                         .and_then(|v| v.as_str())
-                        .ok_or(("invalid_argument", "skill batch command missing 'id'".into()))?;
-                    let enabled = cmd
-                        .get("enabled")
-                        .and_then(|v| v.as_bool())
-                        .ok_or(("invalid_argument", "skill batch command missing 'enabled'".into()))?;
+                        .ok_or((
+                            "invalid_argument",
+                            "skill batch command missing 'id'".into(),
+                        ))?;
+                    let enabled = cmd.get("enabled").and_then(|v| v.as_bool()).ok_or((
+                        "invalid_argument",
+                        "skill batch command missing 'enabled'".into(),
+                    ))?;
                     let base = suite
                         .get_record::<Value>("skill", id)
                         .map_err(|e| ("storage_error", e.to_string()))?
@@ -3478,7 +3611,10 @@ pub(super) fn dispatch_domain_command(
                             ));
                         }
                     }
-                    let already_enabled = base.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let already_enabled = base
+                        .get("enabled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                     if already_enabled == enabled {
                         let env = canonical_skill_editor_envelope(&base, Some(id), cur_rev);
                         staged.push((id.to_string(), base, env, false));
@@ -3582,7 +3718,10 @@ pub(super) fn dispatch_domain_command(
                 .get_record::<Value>("skill", id)
                 .map_err(|e| ("storage_error", e.to_string()))?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
-                .ok_or(("not_found", format!("skill '{id}' not found or was deleted")))?;
+                .ok_or((
+                    "not_found",
+                    format!("skill '{id}' not found or was deleted"),
+                ))?;
             let cur_rev = base.get("revision").and_then(|r| r.as_u64()).unwrap_or(1);
             if let Some(exp) = input
                 .get("expected_revision")
@@ -3647,7 +3786,10 @@ pub(super) fn dispatch_domain_command(
                 .map_err(|e| ("storage_error", e.to_string()))?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .ok_or(("not_found", format!("skill '{id}' not found")))?;
-            let cur_rev = existing.get("revision").and_then(|r| r.as_u64()).unwrap_or(1);
+            let cur_rev = existing
+                .get("revision")
+                .and_then(|r| r.as_u64())
+                .unwrap_or(1);
             if let Some(exp) = input
                 .get("expected_revision")
                 .or_else(|| input.get("expectedRevision"))
@@ -3839,7 +3981,9 @@ pub(super) fn dispatch_domain_command(
                 .upsert_memory(&item)
                 .map_err(|e| ("storage_error", e.to_string()))?;
             save_memory_extra_meta(store, &item.id, input);
-            Ok(Value::Array(vec![canonical_memory_envelope_with_meta(store, &item)]))
+            Ok(Value::Array(vec![canonical_memory_envelope_with_meta(
+                store, &item,
+            )]))
         }
         ("memory", "delete") => {
             let id = payload
@@ -3888,10 +4032,7 @@ pub(super) fn dispatch_domain_command(
                 .map_err(|e| ("storage_error", e.to_string()))?
                 .into_iter()
                 .find(|s| s.id == cfg.id);
-            let prev_meta = store
-                .get_kv(&format!("mcp_meta:{}", cfg.id))
-                .ok()
-                .flatten();
+            let prev_meta = store.get_kv(&format!("mcp_meta:{}", cfg.id)).ok().flatten();
             let is_tombstoned = prev_meta
                 .as_ref()
                 .and_then(|m| m.get("deleted_at_ms"))
@@ -4143,10 +4284,7 @@ pub(super) fn dispatch_domain_command(
                     .map_err(|e| ("storage_error", e.to_string()))?
                 {
                     if ex.get("deleted_at_ms").is_none_or(|v| v.is_null()) {
-                        return Err((
-                            "conflict",
-                            format!("data source '{id}' already exists"),
-                        ));
+                        return Err(("conflict", format!("data source '{id}' already exists")));
                     }
                 }
             }
@@ -4526,7 +4664,10 @@ pub(super) fn dispatch_domain_command(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
-            let disclosed = input.get("disclosed_to_cloud").cloned().unwrap_or(Value::Null);
+            let disclosed = input
+                .get("disclosed_to_cloud")
+                .cloned()
+                .unwrap_or(Value::Null);
             let metadata = input
                 .get("metadata")
                 .cloned()
@@ -4702,12 +4843,21 @@ pub(super) fn dispatch_domain_command(
                     .cloned()
                     .unwrap_or_else(|| json!(ts))
             } else {
-                prev_rs.get("observed_at_ms").cloned().unwrap_or(Value::Null)
+                prev_rs
+                    .get("observed_at_ms")
+                    .cloned()
+                    .unwrap_or(Value::Null)
             };
             let schema_version = if is_success {
-                res_obj.get("schema_version").cloned().unwrap_or(Value::Null)
+                res_obj
+                    .get("schema_version")
+                    .cloned()
+                    .unwrap_or(Value::Null)
             } else {
-                prev_rs.get("schema_version").cloned().unwrap_or(Value::Null)
+                prev_rs
+                    .get("schema_version")
+                    .cloned()
+                    .unwrap_or(Value::Null)
             };
             let record_count = if is_success {
                 res_obj.get("record_count").cloned().unwrap_or(Value::Null)
@@ -4774,15 +4924,21 @@ pub(super) fn dispatch_domain_command(
                 .or_else(|| input.get("now_ms"))
                 .and_then(|v| v.as_i64())
                 .unwrap_or_else(now_ms);
+            let access = super::SourceAccess::load(
+                store,
+                conv_id,
+                input["discloses_to_cloud"].as_bool().unwrap_or(false),
+            )?;
             let all: Vec<Value> = suite
                 .list_records::<Value>("data_source")
                 .map_err(|e| ("storage_error", e.to_string()))?
                 .into_iter()
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
-                .map(|r| canonicalize_data_source_record(r, None))
                 .collect();
             let mut selections = Vec::with_capacity(all.len());
             for rec in all {
+                let disabled_reason = access.disabled_reason(&rec)?;
+                let rec = canonicalize_data_source_record(rec, None);
                 let ds_id = rec
                     .get("id")
                     .and_then(|v| v.as_str())
@@ -4793,40 +4949,11 @@ pub(super) fn dispatch_domain_command(
                     .and_then(|v| v.as_i64())
                     .unwrap_or(1)
                     .max(1);
-                let default_enabled = rec
-                    .get("default_enabled")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let override_mode = conv_id.and_then(|cid| {
-                    store
-                        .get_kv(&format!("ds_override:{cid}:{ds_id}"))
-                        .ok()
-                        .flatten()
-                });
-                let (effective, disabled_reason) = match override_mode {
-                    Some(Value::Bool(true)) => (true, None),
-                    Some(Value::Bool(false)) => (false, Some("disabled_for_conversation")),
-                    Some(Value::String(ref s)) if s.eq_ignore_ascii_case("enabled") => (true, None),
-                    Some(Value::String(ref s)) if s.eq_ignore_ascii_case("disabled") => {
-                        (false, Some("disabled_for_conversation"))
-                    }
-                    _ => {
-                        if default_enabled {
-                            (true, None)
-                        } else {
-                            (false, Some("disabled_by_default"))
-                        }
-                    }
-                };
+                let effective = disabled_reason.is_none();
                 let lifecycle = rec
                     .get("lifecycle")
                     .and_then(|v| v.as_str())
                     .unwrap_or("draft");
-                let auth_state = rec
-                    .get("authorization")
-                    .and_then(|a| a.get("state"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("not_required");
                 let val_status = rec
                     .get("validation")
                     .and_then(|v| v.get("status"))
@@ -4837,10 +4964,7 @@ pub(super) fn dispatch_domain_command(
                     .get("status")
                     .and_then(|v| v.as_str())
                     .unwrap_or("never_read");
-                let content_reference = rs
-                    .get("content_reference")
-                    .cloned()
-                    .unwrap_or(Value::Null);
+                let content_reference = rs.get("content_reference").cloned().unwrap_or(Value::Null);
                 let observed_at_ms = rs.get("observed_at_ms").and_then(|v| v.as_i64());
                 let schema_version = rs
                     .get("schema_version")
@@ -4860,11 +4984,19 @@ pub(super) fn dispatch_domain_command(
                     max_age_min > 0 && now.saturating_sub(obs) > max_age_min.saturating_mul(60_000)
                 });
                 let (usable, should_refresh, reason) = if !effective {
-                    (false, false, disabled_reason.unwrap_or("disabled_by_default"))
+                    (
+                        false,
+                        false,
+                        if disabled_reason == Some("authorization_unavailable") {
+                            "authorization_unavailable"
+                        } else if disabled_reason == Some("disabled_for_conversation") {
+                            "disabled_for_conversation"
+                        } else {
+                            "disabled_by_default"
+                        },
+                    )
                 } else if lifecycle != "ready" {
                     (false, false, "lifecycle_not_ready")
-                } else if matches!(auth_state, "denied" | "restricted" | "unavailable") {
-                    (false, false, "authorization_unavailable")
                 } else if !matches!(val_status, "verified" | "verified_empty") {
                     (false, false, "validation_unavailable")
                 } else {
@@ -4900,6 +5032,8 @@ pub(super) fn dispatch_domain_command(
                     "source_id": ds_id,
                     "source_revision": source_revision,
                     "enabled": effective,
+                    "can_select": !matches!(disabled_reason, Some("blocked" | "conversation_access_denied" | "cloud_disclosure_denied" | "authorization_unavailable")),
+                    "policy_reason": disabled_reason,
                     "usable": usable,
                     "should_refresh": should_refresh,
                     "reason": reason,
@@ -4916,34 +5050,20 @@ pub(super) fn dispatch_domain_command(
                 .get("conversation_id")
                 .or_else(|| args.get("conversation_id"))
                 .and_then(|v| v.as_str());
+            let access = super::SourceAccess::load(
+                store,
+                conv_id,
+                input["discloses_to_cloud"].as_bool().unwrap_or(false),
+            )?;
             let all: Vec<Value> = suite
                 .list_records("data_source")
                 .map_err(|e| ("storage_error", e.to_string()))?;
             let mut resolved = Vec::new();
             for mut rec in all {
-                let ds_id = rec
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let default_enabled = rec
-                    .get("default_enabled")
-                    .or_else(|| rec.get("enabled"))
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                let effective = if let Some(cid) = conv_id {
-                    match store.get_kv(&format!("ds_override:{cid}:{ds_id}")).ok().flatten() {
-                        Some(Value::Bool(b)) => b,
-                        Some(Value::String(ref s)) if s.eq_ignore_ascii_case("enabled") => true,
-                        Some(Value::String(ref s)) if s.eq_ignore_ascii_case("disabled") => false,
-                        Some(ref o) if o.get("enabled").and_then(|v| v.as_bool()).is_some() => {
-                            o.get("enabled").and_then(|v| v.as_bool()).unwrap_or(default_enabled)
-                        }
-                        _ => default_enabled,
-                    }
-                } else {
-                    default_enabled
-                };
+                if rec.get("deleted_at_ms").is_some_and(|v| !v.is_null()) {
+                    continue;
+                }
+                let effective = access.disabled_reason(&rec)?.is_none();
                 if let Some(obj) = rec.as_object_mut() {
                     obj.insert("effective_enabled".into(), json!(effective));
                 }
@@ -5008,12 +5128,15 @@ pub(super) fn dispatch_domain_command(
             let (sub_op, sub_payload) = extract_sub_command(payload);
             dispatch_automation_run(suite, sub_op, sub_payload, args)
         }
-        ("automation", "list" | "get" | "create" | "upsert" | "update" | "update_if_revision" | "reconcile" | "pause" | "resume" | "delete") => {
-            dispatch_automation_definition(suite, op, payload, args)
-        }
-        ("automation", "enqueue" | "claim" | "heartbeat" | "complete" | "fail" | "retry" | "load") => {
-            dispatch_automation_run(suite, op, payload, args)
-        }
+        (
+            "automation",
+            "list" | "get" | "create" | "upsert" | "update" | "update_if_revision" | "reconcile"
+            | "pause" | "resume" | "delete",
+        ) => dispatch_automation_definition(suite, op, payload, args),
+        (
+            "automation",
+            "enqueue" | "claim" | "heartbeat" | "complete" | "fail" | "retry" | "load",
+        ) => dispatch_automation_run(suite, op, payload, args),
 
         _ => Err((
             "unsupported_command",
@@ -5098,10 +5221,7 @@ fn dispatch_automation_definition(
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let existing = suite
-                .get_record::<Value>("automation", &id)
-                .ok()
-                .flatten();
+            let existing = suite.get_record::<Value>("automation", &id).ok().flatten();
             let prev_rev = existing
                 .as_ref()
                 .and_then(|v| v.get("revision").and_then(|r| r.as_u64()))
@@ -5222,8 +5342,10 @@ fn dispatch_automation_definition(
                 if let Some(obj) = stored.as_object_mut() {
                     obj.insert("id".into(), json!(id));
                     obj.insert("revision".into(), json!(next_rev));
-                    obj.entry("created_at_ms".to_string()).or_insert_with(|| json!(ts));
-                    obj.entry("updated_at_ms".to_string()).or_insert_with(|| json!(ts));
+                    obj.entry("created_at_ms".to_string())
+                        .or_insert_with(|| json!(ts));
+                    obj.entry("updated_at_ms".to_string())
+                        .or_insert_with(|| json!(ts));
                 }
                 suite
                     .upsert_record("automation", &id, &stored)
@@ -5260,7 +5382,9 @@ fn dispatch_automation_definition(
                 if cur_rev != exp {
                     return Err((
                         "revision_conflict",
-                        format!("automation '{id}' revision conflict: expected {exp}, actual {cur_rev}"),
+                        format!(
+                            "automation '{id}' revision conflict: expected {exp}, actual {cur_rev}"
+                        ),
                     ));
                 }
             }
@@ -5281,7 +5405,10 @@ fn dispatch_automation_definition(
                 };
                 dst.insert("revision".into(), json!(next_rev));
                 if !dst.contains_key("created_at_ms") {
-                    dst.insert("created_at_ms".into(), json!(prev_created.unwrap_or_else(now_ms)));
+                    dst.insert(
+                        "created_at_ms".into(),
+                        json!(prev_created.unwrap_or_else(now_ms)),
+                    );
                 }
                 if !src.contains_key("updated_at_ms") {
                     dst.insert("updated_at_ms".into(), json!(now_ms()));
@@ -5389,10 +5516,13 @@ fn dispatch_automation_run(
             if let Some(obj) = rec.as_object_mut() {
                 obj.insert("id".into(), json!(id));
                 obj.insert("definition_revision".into(), json!(def_rev));
-                obj.entry("status".to_string()).or_insert_with(|| json!("queued"));
+                obj.entry("status".to_string())
+                    .or_insert_with(|| json!("queued"));
                 obj.entry("attempt".to_string()).or_insert_with(|| json!(0));
-                obj.entry("created_at_ms".to_string()).or_insert_with(|| json!(ts));
-                obj.entry("updated_at_ms".to_string()).or_insert_with(|| json!(ts));
+                obj.entry("created_at_ms".to_string())
+                    .or_insert_with(|| json!(ts));
+                obj.entry("updated_at_ms".to_string())
+                    .or_insert_with(|| json!(ts));
             }
             suite
                 .upsert_record("automation_run", &id, &rec)
@@ -5426,14 +5556,17 @@ fn dispatch_automation_run(
                 .list_records("automation_run")
                 .map_err(|e| ("storage_error", e.to_string()))?;
             let candidate = runs.into_iter().find(|r| {
-                let id_ok = target_id
-                    .is_none_or(|tid| r.get("id").and_then(|v| v.as_str()) == Some(tid));
+                let id_ok =
+                    target_id.is_none_or(|tid| r.get("id").and_then(|v| v.as_str()) == Some(tid));
                 if !id_ok {
                     return false;
                 }
                 let st = r.get("status").and_then(|v| v.as_str()).unwrap_or("");
                 if matches!(st, "queued" | "pending") {
-                    let next_retry = r.get("next_retry_at_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let next_retry = r
+                        .get("next_retry_at_ms")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
                     return now >= next_retry;
                 }
                 if st == "running" {
@@ -5457,7 +5590,8 @@ fn dispatch_automation_run(
                 obj.insert("worker_id".into(), json!(worker_id));
                 obj.insert("lease_token".into(), json!(lease_token));
                 obj.insert("lease_until_ms".into(), json!(lease_until));
-                obj.entry("started_at_ms".to_string()).or_insert_with(|| json!(now));
+                obj.entry("started_at_ms".to_string())
+                    .or_insert_with(|| json!(now));
                 obj.insert("updated_at_ms".into(), json!(now));
             }
             suite
@@ -5492,7 +5626,10 @@ fn dispatch_automation_run(
                 .get("now_ms")
                 .and_then(|v| v.as_i64())
                 .unwrap_or_else(now_ms);
-            let existing_until = rec.get("lease_until_ms").and_then(|v| v.as_i64()).unwrap_or(i64::MAX);
+            let existing_until = rec
+                .get("lease_until_ms")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(i64::MAX);
             if now > existing_until {
                 return Ok(json!(false));
             }
@@ -5546,7 +5683,11 @@ fn dispatch_automation_run(
             if let Some(obj) = rec.as_object_mut() {
                 obj.insert(
                     "status".into(),
-                    json!(if op == "complete" { "succeeded" } else { "failed" }),
+                    json!(if op == "complete" {
+                        "succeeded"
+                    } else {
+                        "failed"
+                    }),
                 );
                 obj.insert("finished_at_ms".into(), json!(finished_at));
                 obj.insert("lease_token".into(), Value::Null);
@@ -5673,4 +5814,3 @@ fn dispatch_automation_run(
         )),
     }
 }
-

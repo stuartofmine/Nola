@@ -7,6 +7,7 @@
     import { activityErrorKey } from '../lib/activityErrors';
     import { activityPath, activitySourcePath, type ActivityCursor, type ActivityEntry, type ActivityPage, type ActivityDetail, type ActivityOwner } from '../lib/activity';
     import { workspaceDialog } from '../lib/workspacePageLocation';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import Markdown from './Markdown.svelte';
     const ownDialog = workspaceDialog();
     let {onopen, full = false, requestedOwner}: {onopen: (path: string) => void; full?: boolean; requestedOwner?: ActivityOwner} = $props();
@@ -119,7 +120,7 @@
     {#if cursor && !error}<button type="button" disabled={loading} onclick={() => load(true)}>{t($locale, 'activity.loadMore')}</button>{/if}
     {#if !full}<button type="button" onclick={() => onopen('/activity')}>{t($locale, 'chatInspector.list.activity')}</button>{/if}
 </div>
-{#if full}<dialog bind:this={dialog} use:ownDialog oncancel={event => {event.preventDefault(); close();}} onclick={event => { if (event.target === dialog) close(); }} onclose={() => { detailController?.abort(); selected = null; }} aria-label={t($locale, 'activity.detail')}>
+{#if full}<dialog bind:this={dialog} use:ownDialog use:dialogBackdropDismiss={() => close()} oncancel={event => {event.preventDefault(); close();}} onclose={() => { detailController?.abort(); selected = null; }} aria-label={t($locale, 'activity.detail')}>
     <div class="detail">
         <div class="detail-heading"><h2>{detail?.entry.title || t($locale, 'activity.detail')}</h2><button type="button" onclick={close}>{t($locale, 'activity.close')}</button></div>
         {#if detailLoading}<p role="status">{t($locale, 'activity.loading_detail')}</p>{/if}

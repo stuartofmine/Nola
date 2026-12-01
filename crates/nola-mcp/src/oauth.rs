@@ -113,11 +113,21 @@ fn validate_oauth_url(
     raw_url: &str,
     allow_loopback: bool,
 ) -> Result<(Url, String, Vec<SocketAddr>), McpError> {
+    if raw_url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(McpError::OAuth(
+            "oauth url must not contain control characters or whitespace".into(),
+        ));
+    }
     let parsed = Url::parse(raw_url)
         .map_err(|e| McpError::OAuth(format!("invalid oauth url '{raw_url}': {e}")))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(McpError::OAuth(
             "oauth url must not embed credentials".into(),
+        ));
+    }
+    if parsed.fragment().is_some() {
+        return Err(McpError::OAuth(
+            "oauth url must not include a fragment".into(),
         ));
     }
     let target_is_loopback = is_loopback_url(raw_url);
@@ -174,6 +184,50 @@ fn validate_oauth_url(
         }
     }
     Ok((parsed, host, addrs))
+}
+
+/// Strictly validate a URL before passing it to an interactive browser launcher or UI prompt.
+/// Enforces `https://` (or `http://` ONLY for loopback `127.0.0.1` / `::1` / `localhost`),
+/// forbids embedded credentials, fragments, control characters, whitespace, and shell-injection
+/// characters (`"`, `'`, `` ` ``, `$`, `|`, `;`, `<`, `>`, `\`, `^`, `!`), defending against
+/// browser-launcher command injection (e.g. Windows/WSL shell-expanded OAuth URLs).
+pub fn validate_browser_launch_url(raw_url: &str) -> Result<Url, McpError> {
+    if raw_url.is_empty()
+        || raw_url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '$' | '|' | ';' | '<' | '>' | '\\' | '^' | '!'))
+    {
+        return Err(McpError::OAuth(
+            "browser launch url contains forbidden whitespace, control, or shell-meta characters"
+                .into(),
+        ));
+    }
+    let parsed = Url::parse(raw_url)
+        .map_err(|e| McpError::OAuth(format!("invalid browser launch url: {e}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(McpError::OAuth(
+            "browser launch url must not embed credentials".into(),
+        ));
+    }
+    if parsed.fragment().is_some() {
+        return Err(McpError::OAuth(
+            "browser launch url must not include a fragment".into(),
+        ));
+    }
+    let loopback = is_loopback_url(raw_url);
+    match parsed.scheme() {
+        "https" => {}
+        "http" if loopback => {}
+        other => {
+            return Err(McpError::OAuth(format!(
+                "browser launch url scheme '{other}' is forbidden (only https or loopback http allowed)"
+            )));
+        }
+    }
+    if parsed.host_str().is_none() {
+        return Err(McpError::OAuth("browser launch url missing host".into()));
+    }
+    Ok(parsed)
 }
 
 fn build_pinned_oauth_client(
@@ -567,7 +621,8 @@ where
         }
     }
 
-    on_auth_url(auth_url.as_str());
+    let validated_auth_url = validate_browser_launch_url(auth_url.as_str())?;
+    on_auth_url(validated_auth_url.as_str());
 
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + timeout;
@@ -1259,5 +1314,40 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("timed out"));
         srv3.join().unwrap();
+    }
+
+    #[test]
+    fn browser_launch_url_blocks_shell_injection_and_non_https_schemes() {
+        // Legitimate HTTPS & loopback HTTP OAuth URLs with standard query params are allowed
+        assert!(validate_browser_launch_url(
+            "https://auth.example.com/authorize?response_type=code&client_id=abc&state=xyz"
+        )
+        .is_ok());
+        assert!(validate_browser_launch_url(
+            "http://127.0.0.1:8080/authorize?response_type=code&state=123"
+        )
+        .is_ok());
+
+        // Malicious / unsafe schemes, credentials, fragments, whitespace, and shell metacharacters MUST fail
+        for bad in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "powershell://evil",
+            "http://auth.example.com/authorize",
+            "https://user:pass@auth.example.com/authorize",
+            "https://auth.example.com/authorize#frag",
+            "https://auth.example.com/authorize?a=1\r\nEvil",
+            "https://auth.example.com/authorize?a=1;calc.exe",
+            "https://auth.example.com/authorize?a=$(whoami)",
+            "https://auth.example.com/authorize?a=`id`",
+            "https://auth.example.com/authorize?a=\"&powershell -c calc\"",
+            "https://auth.example.com/authorize?a=1|sh",
+            "https://auth.example.com/authorize?a=1^&calc",
+        ] {
+            assert!(
+                validate_browser_launch_url(bad).is_err(),
+                "expected browser launch URL validation to reject '{bad}'"
+            );
+        }
     }
 }

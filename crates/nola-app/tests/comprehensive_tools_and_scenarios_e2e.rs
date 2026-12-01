@@ -76,21 +76,21 @@ impl ModelCaller for ScriptedCaller {
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
         self.seen_requests.lock().unwrap().push(req.clone());
-        let resp = self
-            .turns
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| NormalizedModelResponse {
-                response_id: Some("fallback".into()),
-                response_model: Some("scripted".into()),
-                content: "Done.".into(),
-                reasoning: None,
-                tool_calls: vec![],
-                stop_reason: ModelStopReason::Stop,
-                usage: TokenUsage::default(),
-                continuation: None,
-            });
+        let resp =
+            self.turns
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| NormalizedModelResponse {
+                    response_id: Some("fallback".into()),
+                    response_model: Some("scripted".into()),
+                    content: "Done.".into(),
+                    reasoning: None,
+                    tool_calls: vec![],
+                    stop_reason: ModelStopReason::Stop,
+                    usage: TokenUsage::default(),
+                    continuation: None,
+                });
         if stream {
             if let Some(ref r) = resp.reasoning {
                 on_delta(ModelStreamDelta::Reasoning(r.clone()));
@@ -290,10 +290,8 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
     init_git_repo(&ws);
 
     let store = Store::open_in_memory().unwrap();
-    let caller: Arc<dyn ModelCaller> = Arc::new(ScriptedCaller::new(vec![step_final(
-        None,
-        "subagent ok",
-    )]));
+    let caller: Arc<dyn ModelCaller> =
+        Arc::new(ScriptedCaller::new(vec![step_final(None, "subagent ok")]));
     let (reg, _suite, planning, _subagents) = build_full_registry(&store, &ws, caller);
     planning.set_user_input_callback(Some(Arc::new(|_q, opts| {
         opts.first().cloned().or_else(|| Some("confirmed".into()))
@@ -366,9 +364,18 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
     invoke_ok("repo_map", json!({"max_files": 20}));
     invoke_ok("file_outline", json!({"path": "src/math.rs"}));
     invoke_ok("read_file", json!({"path": "src/math.rs"}));
-    invoke_ok("read_many_files", json!({"paths": ["src/math.rs", "notes.md"]}));
-    invoke_ok("write_file", json!({"path": "scratch.txt", "content": "hello\nworld\n"}));
-    invoke_ok("edit_file", json!({"path": "scratch.txt", "old_text": "world", "new_text": "nola"}));
+    invoke_ok(
+        "read_many_files",
+        json!({"paths": ["src/math.rs", "notes.md"]}),
+    );
+    invoke_ok(
+        "write_file",
+        json!({"path": "scratch.txt", "content": "hello\nworld\n"}),
+    );
+    invoke_ok(
+        "edit_file",
+        json!({"path": "scratch.txt", "old_text": "world", "new_text": "nola"}),
+    );
     invoke_ok(
         "multi_edit_file",
         json!({
@@ -379,7 +386,10 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
             ]
         }),
     );
-    invoke_ok("append_file", json!({"path": "notes.md", "content": "Appended line\n"}));
+    invoke_ok(
+        "append_file",
+        json!({"path": "notes.md", "content": "Appended line\n"}),
+    );
     invoke_ok("read_file", json!({"path": "notes.md"}));
     invoke_ok(
         "apply_patch",
@@ -387,18 +397,30 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
             "patch": "--- a/notes.md\n+++ b/notes.md\n@@ -1,3 +1,3 @@\n # Notes\n Initial line\n-Appended line\n+Patched line\n"
         }),
     );
-    invoke_ok("move_file", json!({"source": "scratch.txt", "destination": "moved.txt"}));
+    invoke_ok(
+        "move_file",
+        json!({"source": "scratch.txt", "destination": "moved.txt"}),
+    );
     invoke_ok("delete_file", json!({"path": "moved.txt"}));
     invoke_ok("notebook", json!({"action": "read", "path": "demo.ipynb"}));
-    invoke_ok("workspace_checkpoint", json!({"action": "create", "label": "matrix-cp"}));
+    invoke_ok(
+        "workspace_checkpoint",
+        json!({"action": "create", "label": "matrix-cp"}),
+    );
     invoke_ok("git", json!({"action": "status"}));
     invoke_ok("bash", json!({"command": "echo MATRIX_BASH_OK"}));
-    let bg_job = invoke_ok("bash", json!({"command": "sleep 0.2 && echo MATRIX_BG_OK", "background": true}));
+    let bg_job = invoke_ok(
+        "bash",
+        json!({"command": "sleep 0.2 && echo MATRIX_BG_OK", "background": true}),
+    );
     let bg_job_id = bg_job.payload.to_model_value()["job_id"]
         .as_str()
         .unwrap_or("missing")
         .to_string();
-    invoke_ok("bash_control", json!({"action": "status", "job_id": bg_job_id}));
+    invoke_ok(
+        "bash_control",
+        json!({"action": "status", "job_id": bg_job_id}),
+    );
     invoke_ok("pty_exec", json!({"command": "printf PTY_OK"}));
     invoke_ok("code_exec", json!({"code": "return 6 * 7;"}));
     invoke_ok(
@@ -409,9 +431,15 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
 
     // Tools that require external host/network/GUI are exercised for structured policy/guardrail contracts:
     for (name, args) in [
-        ("lsp", json!({"action": "diagnostics", "path": "src/math.rs"})),
+        (
+            "lsp",
+            json!({"action": "diagnostics", "path": "src/math.rs"}),
+        ),
         ("web_fetch", json!({"url": "http://127.0.0.1:1/blocked"})),
-        ("web_search", json!({"query": "nola", "undeclared_bad": true})),
+        (
+            "web_search",
+            json!({"query": "nola", "undeclared_bad": true}),
+        ),
         ("browser", json!({"action": "status"})),
         ("computer", json!({"action": "status"})),
     ] {
@@ -432,15 +460,24 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
         json!({"title": "Codename", "content": "Project Helios uses Rust 2021.", "namespace": "project", "tags": ["arch"]}),
     );
     invoke_ok("memory_search", json!({"query": "Helios"}));
-    invoke_ok("conversation_recall", json!({"action": "search", "query": "Helios"}));
+    invoke_ok(
+        "conversation_recall",
+        json!({"action": "search", "query": "Helios"}),
+    );
     invoke_ok("code_memory_snapshot", json!({}));
 
     invoke_ok("skill_load", json!({"name": "debugging"}));
-    invoke_ok("skill_skip", json!({"name": "debugging", "reason": "matrix check"}));
+    invoke_ok(
+        "skill_skip",
+        json!({"name": "debugging", "reason": "matrix check"}),
+    );
     // github_skill tested via offline/validation error path so no external network flake
     invoke_any("github_skill", json!({"action": "list"}));
 
-    let goal_res = invoke_ok("goal_manage", json!({"action": "create", "title": "Ship QA", "description": "Full tool coverage"}));
+    let goal_res = invoke_ok(
+        "goal_manage",
+        json!({"action": "create", "title": "Ship QA", "description": "Full tool coverage"}),
+    );
     let goal_val = goal_res.payload.to_model_value();
     let goal_id = goal_val
         .get("id")
@@ -449,7 +486,10 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
         .and_then(|v| v.as_str())
         .unwrap_or("g1")
         .to_string();
-    let sop_res = invoke_ok("sop_manage", json!({"action": "create", "title": "Release SOP", "steps": ["Test", "Publish"]}));
+    let sop_res = invoke_ok(
+        "sop_manage",
+        json!({"action": "create", "title": "Release SOP", "steps": ["Test", "Publish"]}),
+    );
     let sop_val = sop_res.payload.to_model_value();
     let sop_id = sop_val
         .get("id")
@@ -458,8 +498,14 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
         .and_then(|v| v.as_str())
         .unwrap_or("s1")
         .to_string();
-    invoke_any("sop_run_update", json!({"sop_id": sop_id, "step_index": 0, "status": "done"}));
-    invoke_ok("goal_complete", json!({"id": goal_id, "summary": "Completed in matrix"}));
+    invoke_any(
+        "sop_run_update",
+        json!({"sop_id": sop_id, "step_index": 0, "status": "done"}),
+    );
+    invoke_ok(
+        "goal_complete",
+        json!({"id": goal_id, "summary": "Completed in matrix"}),
+    );
 
     invoke_ok("data_source_manage", json!({"action": "list"}));
     invoke_ok("document_search", json!({"query": "Initial"}));
@@ -485,7 +531,10 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
         "update_agent_todos",
         json!({"todos": [{"id": "t1", "title": "Verify 60 tools", "status": "completed"}]}),
     );
-    invoke_ok("propose_agent_plan", json!({"title": "QA Plan", "content": "1. Test all tools\n2. Verify E2E"}));
+    invoke_ok(
+        "propose_agent_plan",
+        json!({"title": "QA Plan", "content": "1. Test all tools\n2. Verify E2E"}),
+    );
     invoke_ok(
         "request_user_input",
         json!({"question": "Proceed?", "options": ["Yes", "No"]}),
@@ -499,8 +548,14 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
         .as_str()
         .unwrap_or("missing")
         .to_string();
-    invoke_ok("task_control", json!({"action": "read", "task_id": task_id}));
-    invoke_any("delegate_expert", json!({"expert_id": "nonexistent", "prompt": "Audit"}));
+    invoke_ok(
+        "task_control",
+        json!({"action": "read", "task_id": task_id}),
+    );
+    invoke_any(
+        "delegate_expert",
+        json!({"expert_id": "nonexistent", "prompt": "Audit"}),
+    );
 
     // STRICT COMPLETENESS GATE: fail immediately if ANY registered tool was missed!
     let tested_set = tested.into_inner();
@@ -598,8 +653,7 @@ fn real_scenario_full_coding_refactor_notebook_git_pty_background_shell_and_code
         ),
     ]));
 
-    let (reg, _suite, _planning, _subagents) =
-        build_full_registry(&store, &ws, caller.clone());
+    let (reg, _suite, _planning, _subagents) = build_full_registry(&store, &ws, caller.clone());
     let engine = AgentEngine::new(store, Arc::new(reg), caller);
     let ctx = ToolContext::new(&ws).with_session_id("sess-coding-e2e");
 
@@ -610,20 +664,33 @@ fn real_scenario_full_coding_refactor_notebook_git_pty_background_shell_and_code
             "Fix compute_total bug, update notebook, verify tests and git diff.",
             run_cfg("sess-coding-e2e", false, PermissionProfile::AllowAll, false),
             |ev| {
-                if let AgentEvent::ToolFinished { is_error, name, summary, .. } = ev {
-                    assert!(!is_error, "tool '{name}' failed in coding workflow: {summary}");
+                if let AgentEvent::ToolFinished {
+                    is_error,
+                    name,
+                    summary,
+                    ..
+                } = ev
+                {
+                    assert!(
+                        !is_error,
+                        "tool '{name}' failed in coding workflow: {summary}"
+                    );
                     tool_ok_count += 1;
                 }
             },
         )
         .unwrap();
 
-    assert_eq!(tool_ok_count, 12, "all 12 coding/git/notebook/pty/code_exec calls must succeed");
+    assert_eq!(
+        tool_ok_count, 12,
+        "all 12 coding/git/notebook/pty/code_exec calls must succeed"
+    );
     assert!(res.final_text.contains("compute_total"));
     assert!(res.usage.reasoning_tokens > 0);
     let fixed_py = fs::read_to_string(ws.join("pkg/calc.py")).unwrap();
     assert!(!fixed_py.contains("- 1"));
-    let nb: Value = serde_json::from_str(&fs::read_to_string(ws.join("analysis.ipynb")).unwrap()).unwrap();
+    let nb: Value =
+        serde_json::from_str(&fs::read_to_string(ws.join("analysis.ipynb")).unwrap()).unwrap();
     assert_eq!(nb["cells"].as_array().unwrap().len(), 2);
 }
 
@@ -646,14 +713,19 @@ fn real_scenario_12_round_interleaved_reasoning_tools_vision_o1_journal_and_atta
     }
 
     let store = Store::open_in_memory().unwrap();
-    let long_thought = "Analyzing sibling-conditioned delta-rule state transfer and layout geometry. ".repeat(30); // ~2.2 KB per round
+    let long_thought =
+        "Analyzing sibling-conditioned delta-rule state transfer and layout geometry. ".repeat(30); // ~2.2 KB per round
 
     let mut turns = Vec::new();
     // 8 distinct interleaved reasoning + tool steps (simulating heavy multi-step research & plotting)
     for round in 0..8 {
         turns.push(step_tools(
             Some(&format!("Round {round}: {long_thought}")),
-            if round == 0 { "开始分析论文并准备作图…" } else { "" },
+            if round == 0 {
+                "开始分析论文并准备作图…"
+            } else {
+                ""
+            },
             vec![(
                 Box::leak(format!("tc_r{round}").into_boxed_str()),
                 "read_file",
@@ -684,8 +756,7 @@ fn real_scenario_12_round_interleaved_reasoning_tools_vision_o1_journal_and_atta
     ));
 
     let caller = Arc::new(ScriptedCaller::new(turns));
-    let (reg, _suite, _planning, _subagents) =
-        build_full_registry(&store, &ws, caller.clone());
+    let (reg, _suite, _planning, _subagents) = build_full_registry(&store, &ws, caller.clone());
     let engine = AgentEngine::new(store.clone(), Arc::new(reg), caller.clone());
     let ctx = ToolContext::new(&ws).with_session_id("sess-heavy-12");
 
@@ -709,7 +780,10 @@ fn real_scenario_12_round_interleaved_reasoning_tools_vision_o1_journal_and_atta
 
     assert_eq!(tool_finishes, 10);
     assert!(reasoning_chunks >= 10, "expected >=10 reasoning rounds");
-    assert!(res.usage.reasoning_tokens > 500, "expected substantial estimated reasoning_tokens");
+    assert!(
+        res.usage.reasoning_tokens > 500,
+        "expected substantial estimated reasoning_tokens"
+    );
     assert!(res.final_text.contains("一小坨残差"));
 
     // Verify the final LLM request received real image content (NOT media_omitted)
@@ -745,26 +819,50 @@ fn real_scenario_planning_todos_interactive_user_input_a2ui_and_subagent_task_co
         step_tools(
             Some("Creating plan, todos, asking user preference, and rendering A2UI card."),
             "",
-            vec![
-                ("p0", "tool_search", json!({"query": "plan todos user_input ui_surface spawn_agent task_control"})),
-            ],
+            vec![(
+                "p0",
+                "tool_search",
+                json!({"query": "plan todos user_input ui_surface spawn_agent task_control"}),
+            )],
         ),
         step_tools(
-            Some("Executing planning, interactive question, A2UI surface, and background subagent."),
+            Some(
+                "Executing planning, interactive question, A2UI surface, and background subagent.",
+            ),
             "",
             vec![
-                ("p1", "propose_agent_plan", json!({"title": "Audit Plan", "content": "Phase 1: Audit\nPhase 2: Report"})),
-                ("p2", "update_agent_todos", json!({"todos": [
-                    {"id": "1", "title": "Run subagent audit", "status": "in_progress"},
-                    {"id": "2", "title": "Render summary card", "status": "pending"}
-                ]})),
-                ("p3", "request_user_input", json!({"question": "Choose output format", "options": ["Markdown", "JSON"]})),
-                ("p4", "render_ui_surface", json!({
-                    "surface_id": "audit-summary",
-                    "title": "Audit Status",
-                    "components": [{"id": "root", "component": {"Text": {"text": {"literalString": "Audit running"}}}}]
-                })),
-                ("p5", "spawn_agent", json!({"role": "Security Auditor", "prompt": "Audit workspace", "background": true})),
+                (
+                    "p1",
+                    "propose_agent_plan",
+                    json!({"title": "Audit Plan", "content": "Phase 1: Audit\nPhase 2: Report"}),
+                ),
+                (
+                    "p2",
+                    "update_agent_todos",
+                    json!({"todos": [
+                        {"id": "1", "title": "Run subagent audit", "status": "in_progress"},
+                        {"id": "2", "title": "Render summary card", "status": "pending"}
+                    ]}),
+                ),
+                (
+                    "p3",
+                    "request_user_input",
+                    json!({"question": "Choose output format", "options": ["Markdown", "JSON"]}),
+                ),
+                (
+                    "p4",
+                    "render_ui_surface",
+                    json!({
+                        "surface_id": "audit-summary",
+                        "title": "Audit Status",
+                        "components": [{"id": "root", "component": {"Text": {"text": {"literalString": "Audit running"}}}}]
+                    }),
+                ),
+                (
+                    "p5",
+                    "spawn_agent",
+                    json!({"role": "Security Auditor", "prompt": "Audit workspace", "background": true}),
+                ),
             ],
         ),
         step_tools(
@@ -772,18 +870,28 @@ fn real_scenario_planning_todos_interactive_user_input_a2ui_and_subagent_task_co
             "",
             vec![
                 ("p6", "task_control", json!({"action": "list"})),
-                ("p7", "update_agent_todos", json!({"todos": [
-                    {"id": "1", "title": "Run subagent audit", "status": "completed"},
-                    {"id": "2", "title": "Render summary card", "status": "completed"}
-                ]})),
-                ("p8", "delete_ui_surface", json!({"surface_id": "audit-summary"})),
+                (
+                    "p7",
+                    "update_agent_todos",
+                    json!({"todos": [
+                        {"id": "1", "title": "Run subagent audit", "status": "completed"},
+                        {"id": "2", "title": "Render summary card", "status": "completed"}
+                    ]}),
+                ),
+                (
+                    "p8",
+                    "delete_ui_surface",
+                    json!({"surface_id": "audit-summary"}),
+                ),
             ],
         ),
-        step_final(None, "Plan executed with user format choice Markdown and subagent completed."),
+        step_final(
+            None,
+            "Plan executed with user format choice Markdown and subagent completed.",
+        ),
     ]));
 
-    let (reg, _suite, planning, _subagents) =
-        build_full_registry(&store, &ws, subagent_caller);
+    let (reg, _suite, planning, _subagents) = build_full_registry(&store, &ws, subagent_caller);
     let asked = Arc::new(AtomicBool::new(false));
     let asked_flag = Arc::clone(&asked);
     planning.set_user_input_callback(Some(Arc::new(move |question, options| {
@@ -810,7 +918,10 @@ fn real_scenario_planning_todos_interactive_user_input_a2ui_and_subagent_task_co
         )
         .unwrap();
 
-    assert!(asked.load(Ordering::SeqCst), "request_user_input callback must have fired");
+    assert!(
+        asked.load(Ordering::SeqCst),
+        "request_user_input callback must have fired"
+    );
     assert!(res.final_text.contains("Markdown"));
     let todos = load_session_todos(&store, "sess-plan-ui");
     assert_eq!(todos["todos"].as_array().unwrap().len(), 2);
@@ -846,35 +957,58 @@ fn real_scenario_cross_session_memory_codebase_skills_goals_and_data_sources() {
         step_tools(
             None,
             "",
-            vec![("s1_0", "tool_search", json!({"query": "memory codebase data_source document_search skill goal"}))],
+            vec![(
+                "s1_0",
+                "tool_search",
+                json!({"query": "memory codebase data_source document_search skill goal"}),
+            )],
         ),
         step_tools(
             None,
             "",
             vec![
-                ("s1_1", "memory_save", json!({
-                    "title": "Secret Project Codename",
-                    "content": "Codename is HYPERION-7741 with primary reviewer Alice.",
-                    "namespace": "project",
-                    "tags": ["codename"]
-                })),
+                (
+                    "s1_1",
+                    "memory_save",
+                    json!({
+                        "title": "Secret Project Codename",
+                        "content": "Codename is HYPERION-7741 with primary reviewer Alice.",
+                        "namespace": "project",
+                        "tags": ["codename"]
+                    }),
+                ),
                 ("s1_2", "codebase_index", json!({})),
                 ("s1_3", "skill_load", json!({"name": "code-review"})),
-                ("s1_4", "goal_manage", json!({"action": "create", "title": "Audit ZetaKV", "description": "Verify FTS5 recall"})),
-                ("s1_5", "data_source_manage", json!({
-                    "action": "add",
-                    "name": "Local Docs",
-                    "kind": "directory",
-                    "path": docs.to_string_lossy()
-                })),
+                (
+                    "s1_4",
+                    "goal_manage",
+                    json!({"action": "create", "title": "Audit ZetaKV", "description": "Verify FTS5 recall"}),
+                ),
+                (
+                    "s1_5",
+                    "data_source_manage",
+                    json!({
+                        "action": "add",
+                        "name": "Local Docs",
+                        "kind": "directory",
+                        "path": docs.to_string_lossy()
+                    }),
+                ),
             ],
         ),
-        step_final(None, "Session 1 saved codename HYPERION-7741, indexed codebase, and added Local Docs."),
+        step_final(
+            None,
+            "Session 1 saved codename HYPERION-7741, indexed codebase, and added Local Docs.",
+        ),
         // Session 2 (brand new session!): recall memory, search codebase, search documents
         step_tools(
             None,
             "",
-            vec![("s2_0", "tool_search", json!({"query": "memory_search codebase_search document_search"}))],
+            vec![(
+                "s2_0",
+                "tool_search",
+                json!({"query": "memory_search codebase_search document_search"}),
+            )],
         ),
         step_tools(
             None,
@@ -885,11 +1019,13 @@ fn real_scenario_cross_session_memory_codebase_skills_goals_and_data_sources() {
                 ("s2_3", "document_search", json!({"query": "ZetaKV"})),
             ],
         ),
-        step_final(None, "Recalled HYPERION-7741, zeta_recall, and ZetaKV from durable storage."),
+        step_final(
+            None,
+            "Recalled HYPERION-7741, zeta_recall, and ZetaKV from durable storage.",
+        ),
     ]));
 
-    let (reg, _suite, _planning, _subagents) =
-        build_full_registry(&store, &ws, caller.clone());
+    let (reg, _suite, _planning, _subagents) = build_full_registry(&store, &ws, caller.clone());
     let engine = AgentEngine::new(store, Arc::new(reg), caller);
 
     // Run Session 1
@@ -914,7 +1050,13 @@ fn real_scenario_cross_session_memory_codebase_skills_goals_and_data_sources() {
             "What was our project codename and where is zeta_recall?",
             run_cfg("sess-mem-2", false, PermissionProfile::AllowAll, false),
             |ev| {
-                if let AgentEvent::ToolFinished { name, summary, is_error, .. } = ev {
+                if let AgentEvent::ToolFinished {
+                    name,
+                    summary,
+                    is_error,
+                    ..
+                } = ev
+                {
                     assert!(!is_error, "session 2 tool '{name}' failed: {summary}");
                     if name == "memory_search" {
                         mem_hit = true;
@@ -926,7 +1068,10 @@ fn real_scenario_cross_session_memory_codebase_skills_goals_and_data_sources() {
             },
         )
         .unwrap();
-    assert!(mem_hit && code_hit, "session 2 must query memory_search and codebase_search");
+    assert!(
+        mem_hit && code_hit,
+        "session 2 must query memory_search and codebase_search"
+    );
     assert!(r2.final_text.contains("HYPERION-7741"));
 }
 
@@ -976,8 +1121,7 @@ fn real_scenario_unknown_tool_malformed_args_permission_denial_and_routing_guard
         ),
     ]));
 
-    let (reg, _suite, _planning, _subagents) =
-        build_full_registry(&store, &ws, caller.clone());
+    let (reg, _suite, _planning, _subagents) = build_full_registry(&store, &ws, caller.clone());
     let engine = AgentEngine::new(store, Arc::new(reg), caller);
     let ctx = ToolContext::new(&ws).with_session_id("sess-rec-1");
 
@@ -1011,11 +1155,17 @@ fn real_scenario_unknown_tool_malformed_args_permission_denial_and_routing_guard
         })
         .unwrap();
 
-    assert!(saw_unknown_err, "unknown tool must return recoverable error");
+    assert!(
+        saw_unknown_err,
+        "unknown tool must return recoverable error"
+    );
     assert!(saw_undeclared_err, "undeclared parameter must be rejected");
     assert!(saw_denied_err, "denied bash must return permission error");
     assert_eq!(denied_count.load(Ordering::SeqCst), 1);
-    assert!(!ws.join("forbidden.txt").exists(), "denied bash must never create forbidden.txt");
+    assert!(
+        !ws.join("forbidden.txt").exists(),
+        "denied bash must never create forbidden.txt"
+    );
     assert!(saw_read_ok, "model must recover and succeed with read_file");
     assert!(res.final_text.contains("SAFE_READ_VALUE"));
 
@@ -1034,7 +1184,10 @@ fn real_scenario_unknown_tool_malformed_args_permission_denial_and_routing_guard
             },
         )
         .unwrap();
-    assert_eq!(forced_tools, 0, "architecture prompt mentioning capability names must not force tools");
+    assert_eq!(
+        forced_tools, 0,
+        "architecture prompt mentioning capability names must not force tools"
+    );
     assert!(r_guard.final_text.contains("orthogonal"));
 }
 
@@ -1053,7 +1206,8 @@ fn real_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_d
 
     let handle = thread::spawn(move || {
         while !stop_bg.load(Ordering::SeqCst) {
-            let Ok(Some(mut req)) = server.recv_timeout(std::time::Duration::from_millis(50)) else {
+            let Ok(Some(mut req)) = server.recv_timeout(std::time::Duration::from_millis(50))
+            else {
                 continue;
             };
             let mut body = String::new();
@@ -1092,8 +1246,14 @@ fn real_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_d
                 }),
                 "tools/call" => {
                     tool_hits_bg.fetch_add(1, Ordering::SeqCst);
-                    let a = msg.pointer("/params/arguments/a").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let b = msg.pointer("/params/arguments/b").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let a = msg
+                        .pointer("/params/arguments/a")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let b = msg
+                        .pointer("/params/arguments/b")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
                     json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -1122,8 +1282,10 @@ fn real_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_d
                 }),
                 _ => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
             };
-            let hdr = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap();
-            let _ = req.respond(tiny_http::Response::from_string(reply.to_string()).with_header(hdr));
+            let hdr = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
+                .unwrap();
+            let _ =
+                req.respond(tiny_http::Response::from_string(reply.to_string()).with_header(hdr));
         }
     });
 
@@ -1147,8 +1309,14 @@ fn real_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_d
         oauth_scopes: vec![],
     };
 
-    let discovered = mcp_mgr.discover_tools(&mcp_cfg).expect("MCP discovery must succeed");
-    assert_eq!(discovered.len(), 3, "expected calc_sum + resources + prompts tools");
+    let discovered = mcp_mgr
+        .discover_tools(&mcp_cfg)
+        .expect("MCP discovery must succeed");
+    assert_eq!(
+        discovered.len(),
+        3,
+        "expected calc_sum + resources + prompts tools"
+    );
 
     let mut reg = ToolRegistry::with_builtin_tools();
     for h in discovered {
@@ -1158,27 +1326,53 @@ fn real_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_d
 
     // 1. Under Cautious + Deny callback: MCP mutating tool MUST NOT reach the HTTP server!
     let caller_deny = Arc::new(ScriptedCaller::new(vec![
-        step_tools(None, "", vec![("m0", "tool_search", json!({"query": "mcp_lab"}))]),
-        step_tools(None, "", vec![("m1", "mcp_lab_calc_sum", json!({"a": 19, "b": 23}))]),
+        step_tools(
+            None,
+            "",
+            vec![("m0", "tool_search", json!({"query": "mcp_lab"}))],
+        ),
+        step_tools(
+            None,
+            "",
+            vec![("m1", "mcp_lab_calc_sum", json!({"a": 19, "b": 23}))],
+        ),
         step_final(None, "MCP call was denied by user."),
     ]));
     let engine_deny = AgentEngine::new(store.clone(), Arc::clone(&reg), caller_deny);
     let mut cfg_deny = run_cfg("sess-mcp-deny", false, PermissionProfile::Cautious, false);
     cfg_deny.approval = Some(Arc::new(|_spec, _args, _summary| false));
     let ctx = ToolContext::new(&ws).with_session_id("sess-mcp-deny");
-    let _ = engine_deny.run(&ctx, "Call mcp sum", cfg_deny, |_| {}).unwrap();
-    assert_eq!(tool_hits.load(Ordering::SeqCst), 0, "denied MCP call must NEVER hit server");
+    let _ = engine_deny
+        .run(&ctx, "Call mcp sum", cfg_deny, |_| {})
+        .unwrap();
+    assert_eq!(
+        tool_hits.load(Ordering::SeqCst),
+        0,
+        "denied MCP call must NEVER hit server"
+    );
 
     // 2. Under AllowAll: calc_sum + resources read + prompts get ALL succeed end-to-end!
     let caller_allow = Arc::new(ScriptedCaller::new(vec![
-        step_tools(None, "", vec![("m0", "tool_search", json!({"query": "mcp_lab"}))]),
+        step_tools(
+            None,
+            "",
+            vec![("m0", "tool_search", json!({"query": "mcp_lab"}))],
+        ),
         step_tools(
             None,
             "",
             vec![
                 ("m1", "mcp_lab_calc_sum", json!({"a": 19, "b": 23})),
-                ("m2", "mcp_lab_resources", json!({"action": "read", "uri": "mcp://qa/spec"})),
-                ("m3", "mcp_lab_prompts", json!({"action": "get", "name": "audit_prompt"})),
+                (
+                    "m2",
+                    "mcp_lab_resources",
+                    json!({"action": "read", "uri": "mcp://qa/spec"}),
+                ),
+                (
+                    "m3",
+                    "mcp_lab_prompts",
+                    json!({"action": "get", "name": "audit_prompt"}),
+                ),
             ],
         ),
         step_final(None, "MCP sum=42, resource and prompt read."),
@@ -1207,7 +1401,10 @@ fn real_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_d
     // 3. Explicit disconnect must fail closed (no silent auto-reconnect!)
     mcp_mgr.disconnect("lab");
     let after_disc = reg.execute("mcp_lab_calc_sum", &ctx, json!({"a": 1, "b": 2}));
-    assert!(after_disc.is_error, "disconnected MCP server must reject tool calls");
+    assert!(
+        after_disc.is_error,
+        "disconnected MCP server must reject tool calls"
+    );
 
     stop.store(true, Ordering::SeqCst);
     let _ = handle.join();

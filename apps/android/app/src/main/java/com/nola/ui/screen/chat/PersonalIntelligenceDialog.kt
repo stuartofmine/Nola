@@ -48,7 +48,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,13 +83,25 @@ import kotlinx.serialization.json.jsonPrimitive
 fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
     val reduceMotion = rememberReduceMotionEnabled()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     val intelligence = remember(context) { PersonalIntelligenceCore.from(context) }
-    var snapshot by remember(intelligence) { mutableStateOf(intelligence.snapshot()) }
-    var selectedFilter by remember { mutableStateOf(IntelligenceFilter.All) }
+    var snapshot by remember(intelligence) { mutableStateOf<JsonObject?>(null) }
+    var isLoading by remember(intelligence) { mutableStateOf(true) }
+    var isClearing by remember(intelligence) { mutableStateOf(false) }
+    var selectedFilter by rememberSaveable { mutableStateOf(IntelligenceFilter.All) }
     var memoryLimit by remember(selectedFilter) { mutableStateOf(24) }
     var strategyLimit by remember { mutableStateOf(10) }
-    var showClearConfirmation by remember { mutableStateOf(false) }
+    var showClearConfirmation by rememberSaveable { mutableStateOf(false) }
     var clearFailed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(intelligence) {
+        isLoading = true
+        try {
+            snapshot = withContext(Dispatchers.IO) { intelligence.snapshot() }
+        } finally {
+            isLoading = false
+        }
+    }
     val events = snapshot.array("events")
     val eventObjects = events.mapNotNull { runCatching { it.jsonObject }.getOrNull() }
     val memories = snapshot.array("memories").mapNotNull { runCatching { it.jsonObject }.getOrNull() }
@@ -124,9 +141,25 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
                     title = stringResource(R.string.personal_intelligence_title),
                     refreshLabel = stringResource(R.string.personal_intelligence_refresh),
                     closeLabel = stringResource(R.string.personal_intelligence_close),
-                    onRefresh = { snapshot = intelligence.snapshot() },
+                    refreshEnabled = !isLoading && !isClearing,
+                    onRefresh = {
+                        if (!isLoading && !isClearing) {
+                            scope.launch {
+                                isLoading = true
+                                try {
+                                    snapshot = withContext(Dispatchers.IO) { intelligence.snapshot() }
+                                } finally {
+                                    isLoading = false
+                                }
+                            }
+                        }
+                    },
                     onDismiss = onDismiss
                 )
+
+                if (isLoading || isClearing) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
 
                 Column(
                     modifier = Modifier
@@ -197,7 +230,7 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
                     HowItWorksCard()
 
                     TextButton(
-                        enabled = snapshot != null,
+                        enabled = snapshot != null && !isLoading && !isClearing,
                         onClick = { clearFailed = false; showClearConfirmation = true },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
@@ -213,26 +246,44 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
 
     if (showClearConfirmation) {
         AlertDialog(
-            onDismissRequest = { showClearConfirmation = false },
+            onDismissRequest = { if (!isClearing) showClearConfirmation = false },
             title = { Text(stringResource(R.string.personal_intelligence_clear_title)) },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.personal_intelligence_clear_detail))
+                    if (isClearing) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     if (clearFailed) Text(stringResource(R.string.personal_intelligence_clear_failed), color = MaterialTheme.colorScheme.error)
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (intelligence.clear()) {
-                        snapshot = intelligence.snapshot()
-                        showClearConfirmation = false
-                    } else {
-                        clearFailed = true
-                    }
-                }) { Text(stringResource(R.string.personal_intelligence_clear_confirm), color = MaterialTheme.colorScheme.error) }
+                TextButton(
+                    enabled = !isClearing,
+                    onClick = {
+                        if (!isClearing) {
+                            scope.launch {
+                                isClearing = true
+                                clearFailed = false
+                                try {
+                                    val cleared = withContext(Dispatchers.IO) { intelligence.clear() }
+                                    if (cleared) {
+                                        snapshot = withContext(Dispatchers.IO) { intelligence.snapshot() }
+                                        showClearConfirmation = false
+                                    } else {
+                                        clearFailed = true
+                                    }
+                                } finally {
+                                    isClearing = false
+                                }
+                            }
+                        }
+                    },
+                ) { Text(stringResource(R.string.personal_intelligence_clear_confirm), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { showClearConfirmation = false }) { Text(stringResource(R.string.personal_intelligence_cancel)) }
+                TextButton(
+                    enabled = !isClearing,
+                    onClick = { showClearConfirmation = false },
+                ) { Text(stringResource(R.string.personal_intelligence_cancel)) }
             }
         )
     }
@@ -243,6 +294,7 @@ private fun IntelligenceTopBar(
     title: String,
     refreshLabel: String,
     closeLabel: String,
+    refreshEnabled: Boolean = true,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -260,7 +312,7 @@ private fun IntelligenceTopBar(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        IconButton(onClick = onRefresh) {
+        IconButton(onClick = onRefresh, enabled = refreshEnabled) {
             Icon(Icons.Filled.Refresh, contentDescription = refreshLabel)
         }
         IconButton(onClick = onDismiss) {

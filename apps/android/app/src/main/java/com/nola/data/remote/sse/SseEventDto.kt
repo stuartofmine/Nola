@@ -35,6 +35,7 @@ data class SseEventDto(
     val code: String? = null,
     @SerialName("reason_code") val reasonCode: String? = null,
     @SerialName("safe_review_text") val safeReviewText: String? = null,
+    @SerialName("supports_intervention") val supportsIntervention: Boolean = true,
     val nonce: String? = null,
     @SerialName("host_id") val hostId: String? = null,
     @SerialName("client_id") val clientId: String? = null,
@@ -93,6 +94,7 @@ data class SseEventDto(
                 reason = reason ?: "",
                 permissionInstructions = permissionInstructions,
                 message = message ?: "",
+                supportsIntervention = supportsIntervention,
                 safeReviewText = safeReviewText?.also {
                     require(it.toByteArray(Charsets.UTF_8).size <= 32 * 1024) { "Host permission review exceeds limit" }
                 },
