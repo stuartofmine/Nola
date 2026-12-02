@@ -1502,7 +1502,7 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &store,
         &suite,
         "begin_assistant_turn",
-        &json!({"input": {"conversation_id": conv_id, "user_message_id": "u-j", "assistant_message_id": "a-j", "user_text": "hello", "core_config": {"session_id": "s-j", "model": "m1", "permission_rules": {"rules": [{"capability_id": "fixture_read", "decision": "ask"}]}}, "submission": {"type": "user_input", "submission_id": "run-j"}}}),
+        &json!({"input": {"conversation_id": conv_id, "user_message_id": "u-j", "assistant_message_id": "a-j", "user_text": "hello", "core_config": {"session_id": "s-j", "model": "m1", "turn_identity": {"host_dependencies":[]}, "permission_rules": {"rules": [{"capability_id": "fixture_read", "decision": "ask"}]}}, "submission": {"type": "user_input", "submission_id": "run-j"}}}),
     )
     .unwrap();
     let adm_head = dispatch_command(
@@ -1641,6 +1641,15 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &json!({"conversation_id": conv_id, "expected_run_id": "run-j", "assistant_message_id": "a-j"}),
     )
     .unwrap();
+    assert!(exact_j.get("recovery_context").is_none());
+    let recovery = dispatch_command(&store, &suite, "load_exact_run_invocation", &json!({
+        "conversation_id": conv_id, "expected_run_id": "run-j",
+        "assistant_message_id": "a-j", "include_recovery_context": true
+    })).unwrap();
+    assert_eq!(recovery["recovery_context"], json!({"input_origin":"interactive_user","host_dependencies":[]}));
+    let mut stale = j_preqs["requests"][0].clone();
+    stale["payload"]["capability_id"] = json!("different");
+    assert!(dispatch_command(&store, &suite, "inspect_mobile_permission_request", &json!({"request":stale})).is_err());
     let auth_receipt = dispatch_command(
         &store,
         &suite,
@@ -2919,6 +2928,7 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
     let reloaded = crate::config::load_active_config(&store);
     assert!(reloaded.llm.connections.iter().any(|c| c.id == "imp-conn"));
 
+    suite.upsert_record("data_source", "ds-1", &json!({"id":"ds-1"})).unwrap();
     // Draft conversation data_source override succeeds without persisted session
     let ds_ov = dispatch_command(
         &store,
@@ -2981,6 +2991,13 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
             invoke(json!({"type":"resolve_sources","conversation_id":"unsaved-draft-1"}));
         assert_eq!(alternate["sources"][0]["effective_enabled"], enabled);
     }
+    // A targeted edit replaces this source's older explicit deny without touching peers.
+    let key = "conv_data_sources:unsaved-draft-1";
+    store.set_kv(key, &json!({"disabled":["peer", {"sourceId":"ds-1"}], "enabledIds":["unrelated"]})).unwrap();
+    dispatch_command(&store, &suite, "data_source", &json!({"command":{
+        "type":"set_conversation_override","conversation_id":"unsaved-draft-1","source_id":"ds-1","value":"enabled"
+    }})).unwrap();
+    assert_eq!(store.get_kv(key).unwrap(), Some(json!({"disabled":["peer"], "enabledIds":["unrelated"]})));
     // Both a direct conversation and its expert must inherit the parent's data restrictions.
     let parent = "source-parent";
     let child = "source-child";
@@ -2990,6 +3007,8 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
         ("http", json!({"location_kind":"http_url","location":"https://example.invalid/list"}), "web"),
         ("http", json!({"location_kind":"http_url","parameters":{"metadataJSON":r#"{"source":{"kind":"calendarFeed"}}"#}}), "calendar"),
         ("platform", json!({"parameters":{"source_kind":"calendar"}}), "calendar"),
+        ("platform", json!({"location":"platform:calendar"}), "calendar"),
+        ("platform", json!({"location":"platform:reminders"}), "calendar"),
     ] {
         let record = json!({"id":"ds-1","kind":kind,"configuration":config,"access_policy":"defaultEnabled","privacy":"local-only","lifecycle":"ready",
             "validation":{"status":"verified"},"read_state":{"status":"ready","content_reference":{"id":"synthetic"}}});
@@ -4004,6 +4023,22 @@ fn conversation_access_applies_at_model_and_device_delivery() {
     assert_eq!(call("get_conversation_system_sources", json!({"conversation_id":"draft"}))["allowed"],
         json!(["system:contacts","health:android"]));
     assert_eq!(call("get_conversation_system_sources", json!({"conversation_id":"expert"}))["allowed"], json!([]));
+    // Draft choices survive create, unrelated settings, retries, and legacy readers.
+    let toggle = |owner: &str, source: &str, allowed| {
+        call("set_conversation_system_source", json!({"conversation_id":owner,"source":source,"allowed":allowed}))
+    };
+    let saved = toggle("draft-health", "health:android", true);
+    assert_eq!(saved["configuration_revision"], 2);
+    assert_eq!(toggle("draft-health", "health:android", true), saved);
+    let created = call("create_conversation", json!({"id":"draft-health","settings_json":{"titleHint":"keep","dataSourceIds":["other"]}}));
+    assert_eq!(created["initial_configuration_revision"], saved["configuration_revision"]);
+    assert_eq!(call("get_conversation_system_sources", json!({"conversation_id":"draft-health"})), saved);
+    assert_eq!(toggle("draft-health", "health:android", false)["allowed"], json!([]));
+    let stored: Value = serde_json::from_str(store.get_kv("conv_settings:draft-health").unwrap().unwrap().as_str().unwrap()).unwrap();
+    assert_eq!(stored, json!({"titleHint":"keep","dataSourceIds":["other"]}));
+    let denied = dispatch_command(&store, &suite, "set_conversation_system_source",
+        &json!({"conversation_id":"expert","source":"system:health","allowed":true}));
+    assert_eq!(denied.unwrap_err().0, "permission_denied");
     let prepare = |components: Value| {
         call(
             "context",
@@ -4030,6 +4065,19 @@ fn conversation_access_applies_at_model_and_device_delivery() {
             .len(),
         1
     );
+    // Re-evaluate the same Health component at each delivery, including revocation.
+    for allowed in [false, true, false] {
+        let projection = toggle("draft", "system:health", allowed);
+        assert_eq!(projection["allowed"].as_array().unwrap().contains(&json!("system:health")), allowed);
+        let mut request = json!({"payload":{"type":"model_stream","messages":[
+            {"type":"message","role":"system","context_system_source":"system:health","content":"synthetic steps"},
+            {"type":"message","role":"user","content":"follow up"}
+        ]}});
+        super::conversation_access::prepare_delivery(&mut request, &Default::default(), &store, "draft", true).unwrap();
+        let messages = request["payload"]["messages"].as_array().unwrap();
+        assert_eq!(messages.iter().any(|m| m["content"] == "synthetic steps"), allowed);
+        assert_eq!(messages.last().unwrap()["content"], "follow up");
+    }
     let conversation = "expert";
     let run = "access-run";
     call(
@@ -5068,6 +5116,41 @@ fn p0_7_daemon_startup_reconciles_orphaned_runs_durable_tasks_and_emits_projecti
     // Second sweep is idempotent (0 further changes)
     let (runs2, tasks2) = reconcile_orphaned_runs_on_startup(&store);
     assert_eq!((runs2, tasks2), (0, 0));
+    #[cfg(unix)]
+    {
+        // Restarting a daemon cannot retire an independent Mac worker. Once the
+        // worker dies, preserve its journal in the conversation exactly once.
+        let mut process = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let mut owner = json!({"conversation_id":"mac-host-test","run_id":"worker",
+            "assistant_message_id":"assistant","host_worker_pid":process.id(),"status":"running"});
+        if let Some(start) = host_worker_birth(process.id()) {
+            owner["host_worker_birth"] = json!(start + 1);
+            assert_eq!(host_worker_alive(&owner), Some(false));
+            owner["host_worker_birth"] = json!(start);
+            assert_eq!(host_worker_alive(&owner), Some(true));
+        }
+        store.set_kv("current_run:mac-host-test", &owner).unwrap();
+        store.set_kv("exact_run_invocation:mac-host-test:worker", &owner).unwrap();
+        publish_journal_part(&store, &mut owner, "part1", 0, "text", json!({"is_final":false}),
+            &[("markdown", "retained Mac reply".to_owned())]);
+        publish_journal_part(&store, &mut owner, "tool:one", 1, "tool",
+            json!({"tool_call_id":"one","capability_id":"read_file","state":"completed"}),
+            &[("tool_output", json!({"value":{"summary":"ok"}}).to_string())]);
+        assert_eq!(reconcile_orphaned_runs_on_startup(&store), (0, 0));
+        assert_eq!(store.get_kv("exact_run_invocation:mac-host-test:worker").unwrap().unwrap()["status"], "running");
+        process.kill().unwrap();
+        process.wait().unwrap();
+        assert_eq!(reconcile_orphaned_runs_on_startup(&store), (1, 0));
+        assert_eq!(reconcile_orphaned_runs_on_startup(&store), (0, 0));
+        let nola_store::EventPage::Events(events) = store.events_after("mac-host-test", 0, 10).unwrap() else {
+            panic!("missing interrupted transcript")
+        };
+        assert_eq!(events.iter().filter(|e| e.kind == "chat_assistant").count(), 1);
+        let reply = events.iter().find(|e| e.payload["content"] == "retained Mac reply").unwrap();
+        assert_eq!(reply.payload["toolCalls"][0]["summary"], "ok");
+        assert_eq!(reply.payload["toolCalls"][0]["is_error"], false);
+    }
+
 }
 
 #[test]
@@ -5277,6 +5360,11 @@ fn rc6_rc8_orphan_reconcile_interrupt_clear_and_case_insensitive_edited_resend()
                 "conversation_id": conv_int,
                 "session_id": conv_int,
                 "turn_id": "run-int-2",
+                "assistant_message_id": "assistant-int-2",
+                "assistant_text": "partial reply",
+                "journal_reasoning_text": "partial reasoning",
+                "completed_tools": [{"id":"finished-tool"}],
+                "invocation_config_digest": "original",
                 "status": "running",
                 "turn_status": "running",
                 "sequence": 1,
@@ -5293,6 +5381,8 @@ fn rc6_rc8_orphan_reconcile_interrupt_clear_and_case_insensitive_edited_resend()
             "input": {
                 "conversation_id": conv_int,
                 "run_id": "run-int-2",
+                "expected_current_run_id": "run-int-2",
+                "invocation_config_digest": "original",
                 "submission": {"type": "interrupt", "cancellation_id": "c-2"}
             }
         }),
@@ -5305,6 +5395,14 @@ fn rc6_rc8_orphan_reconcile_interrupt_clear_and_case_insensitive_edited_resend()
         "cancelled"
     );
     assert!(lookup_active_run(&store, conv_int).is_none());
+    let nola_store::EventPage::Events(events) = store.events_after(conv_int, 0, 10).unwrap() else {
+        panic!("Missing cancellation history");
+    };
+    let message = &events.iter().find(|e| e.kind == "assistant_message").unwrap().payload;
+    assert_eq!(message["status"], "cancelled");
+    assert_eq!(message["content"], "partial reply");
+    assert_eq!(message["reasoning"], "partial reasoning");
+    assert_eq!(message["toolCalls"][0]["id"], "finished-tool");
 
     // RC-8: prepare_edited_resend resolves session case-insensitively and falls back to Message boundary
     let sess = nola_types::Session {

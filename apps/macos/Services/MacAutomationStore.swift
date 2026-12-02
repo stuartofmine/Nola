@@ -1464,7 +1464,7 @@ final class MacAutomationStore {
                 artifacts.append(artifact)
             case "web_source":
                 guard let source = webSourceStore.sources.first(where: { $0.id.uuidString.lowercased() == reference.id }),
-                      source.isEnabled, dataSourceRegistry.isEnabled(sourceID: source.dataSourceID, conversationID: nil, fallback: .defaultEnabled),
+                      source.isEnabled, dataSourceRegistry.isEnabled(sourceID: source.dataSourceID, conversationID: nil),
                       dataSourceRegistry.contract(for: source.dataSourceID)?.isUsable == true,
                       source.lastError == nil, !source.cachedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw NSError(domain: "MacAutomationDependency", code: 4,

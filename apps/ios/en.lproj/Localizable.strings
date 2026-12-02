@@ -241,8 +241,8 @@
 "permission.health.description" = "Authorize to use steps, sleep, heart rate and workouts for daily summaries and health alerts.";
 "permission.health.benefit.1" = "Understand sleep and activity trends";
 "permission.health.benefit.2" = "Receive actionable suggestions based on health";
-"permission.health.benefit.3" = "Privacy-first: data processed only on device";
-"permission.health.capability_note" = "⚠️ If access fails, check Signing & Capabilities in Xcode to ensure HealthKit is added.";
+"permission.health.benefit.3" = "Health summaries go to the selected model when Health is enabled in a conversation.";
+"permission.health.capability_note" = "If a summary is empty, check which categories Nola can read in the Health app.";
 "permission.health.authorization_popup_message" = "The system authorization dialog was shown. Final status can be checked in Settings or after next launch.";
 
 "permission.insufficient.title" = "Insufficient Permissions";
@@ -2964,7 +2964,8 @@
 "workspace.plans" = "Plans";
 "workspace.records" = "Records";
 
-"chat.run.unresolved" = "The previous task has not finished or its stop has not been confirmed. Resume or reconcile that task before sending again. Your draft has been kept.";
+"chat.run.unresolved.title" = "Previous task still active";
+"chat.run.unresolved" = "Stop the previous task to send your draft in this conversation.";
 
 "a2ui.history.version" = "View content";
 

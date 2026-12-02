@@ -317,8 +317,8 @@
 "permission.health.authorization_popup_message" = "Показан диалог системной авторизации. Финальный статус можно проверить в Настройках или после следующего запуска.";
 "permission.health.benefit.1" = "Понимать тенденции сна и активности";
 "permission.health.benefit.2" = "Получать действенные предложения на основе здоровья";
-"permission.health.benefit.3" = "Приоритет приватности: данные обрабатываются только на устройстве";
-"permission.health.capability_note" = "⚠️ Если доступ не удался, проверьте Signing & Capabilities в Xcode, чтобы убедиться, что HealthKit добавлен.";
+"permission.health.benefit.3" = "Если включить данные здоровья в чате, сводки будут отправлены выбранной модели.";
+"permission.health.capability_note" = "Если сводка пуста, проверьте в приложении «Здоровье», какие категории доступны Nola для чтения.";
 "permission.health.description" = "Авторизуйте использование шагов, сна, пульса и тренировок для ежедневных резюме и оповещений о здоровье.";
 "permission.health.title" = "Данные о здоровье (опционально)";
 "permission.insufficient.title" = "Недостаточные разрешения";
@@ -3037,7 +3037,8 @@
 "appearance.system" = "Как в системе";
 "chat.message.checkOriginalRequest" = "Проверить исходный запрос";
 "chat.permission_state.next_message" = "Сохранено; применяется к следующему сообщению";
-"chat.run.unresolved" = "Предыдущая задача не завершена или её остановка не подтверждена. Возобновите задачу или уточните её состояние перед повторной отправкой. Черновик сохранён.";
+"chat.run.unresolved.title" = "Предыдущая задача ещё выполняется";
+"chat.run.unresolved" = "Остановите предыдущую задачу, чтобы отправить черновик в этом чате.";
 "experts.manageTemplates" = "Управление шаблонами";
 "information.activity.empty" = "Запусков пока нет.";
 "information.knowledge.detail" = "Выводы из разговоров с сохранением источников";

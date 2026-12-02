@@ -1647,10 +1647,14 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
             _req: &StructuredModelRequest,
             call_params: &nola_llm::CallParams,
             _stream: bool,
-            _on_delta: &mut dyn FnMut(ModelStreamDelta),
+            on_delta: &mut dyn FnMut(ModelStreamDelta),
         ) -> Result<NormalizedModelResponse, LlmError> {
             *self.seen_cancel_flag.lock().unwrap() =
                 call_params.cancel.is_some() && call_params.on_stream_reset.is_some();
+            on_delta(ModelStreamDelta::Text("discard retry fragment".into()));
+            call_params.on_stream_reset.as_ref().unwrap()();
+            on_delta(ModelStreamDelta::Reasoning("partial reasoning".into()));
+            on_delta(ModelStreamDelta::Text("surviving fragment".into()));
             self.store
                 .set_kv(
                     "cancel_requested:sess_cancel",
@@ -1713,6 +1717,12 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
         .unwrap();
     assert!(cancel_res.cancelled);
     assert!(*cancel_caller.seen_cancel_flag.lock().unwrap());
+
+    assert_eq!(cancel_res.final_text, "surviving fragment");
+    let saved = store.get_kv("session_state:sess_cancel").unwrap().unwrap();
+    let last = saved["history"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["content"], "surviving fragment");
+    assert_eq!(last["reasoning"], "partial reasoning");
 
     // A loopback relay is external unless the Host attests every reachable model route.
     let primary = mock_route(ModelProtocol::OpenAiChat);
@@ -4985,6 +4995,7 @@ fn p1_11_concurrent_session_state_write_returns_conflict_instead_of_clobbering()
     struct InterleavedWriterCaller {
         store: Store,
         state_key: String,
+        committed: Arc<Mutex<Option<serde_json::Value>>>,
     }
     impl crate::ModelCaller for InterleavedWriterCaller {
         fn call(
@@ -4999,9 +5010,10 @@ fn p1_11_concurrent_session_state_write_returns_conflict_instead_of_clobbering()
             let rev = cur["revision"].as_u64().unwrap_or(0);
             cur["revision"] = serde_json::json!(rev + 5);
             cur["history"].as_array_mut().unwrap().push(serde_json::json!({
-                "User": { "content": "newer turn from another client", "media": [] }
+                "role": "user", "content": "newer turn from another client", "media": []
             }));
             self.store.set_kv(&self.state_key, &cur).unwrap();
+            *self.committed.lock().unwrap() = Some(cur);
 
             Ok(NormalizedModelResponse {
                 response_id: None,
@@ -5021,7 +5033,7 @@ fn p1_11_concurrent_session_state_write_returns_conflict_instead_of_clobbering()
     let sid = "sess-concurrent-cas";
     let state_key = format!("session_state:{sid}");
 
-    // Seed initial revision 1 via a normal turn.
+    // Seed an existing conversation with a normal turn.
     let engine1 = AgentEngine::new(
         store.clone(),
         Arc::new(ToolRegistry::with_builtin_tools()),
@@ -5063,12 +5075,14 @@ fn p1_11_concurrent_session_state_write_returns_conflict_instead_of_clobbering()
         .unwrap();
 
     // Now run a second engine whose LLM call has another writer advance the revision mid-flight.
+    let committed = Arc::new(Mutex::new(None));
     let engine2 = AgentEngine::new(
         store.clone(),
         Arc::new(ToolRegistry::with_builtin_tools()),
         Arc::new(InterleavedWriterCaller {
             store: store.clone(),
             state_key: state_key.clone(),
+            committed: committed.clone(),
         }),
     );
     let err = engine2
@@ -5100,9 +5114,9 @@ fn p1_11_concurrent_session_state_write_returns_conflict_instead_of_clobbering()
         matches!(err, crate::AgentError::ConcurrentSessionConflict { ref session_id, .. } if session_id == sid),
         "expected ConcurrentSessionConflict, got {err:?}"
     );
-    // The newer client's state (revision 6) must remain intact!
+    // Compare the entire competing write, including its revision and history.
     let saved = store.get_kv(&state_key).unwrap().unwrap();
-    assert_eq!(saved["revision"], 6);
+    assert_eq!(Some(&saved), committed.lock().unwrap().as_ref());
     assert!(saved.to_string().contains("newer turn from another client"));
     assert!(!saved.to_string().contains("stale writer reply"));
 }

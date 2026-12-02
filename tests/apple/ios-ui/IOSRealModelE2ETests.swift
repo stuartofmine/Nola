@@ -24,12 +24,13 @@ final class IOSRealModelE2ETests: XCTestCase {
 
         let envKey = env["NOLA_REAL_LLM_API_KEY"] ?? env["NOLA_PRIMARY_API_KEY"]
         let apiKey = (envKey?.isEmpty == false ? envKey : nil) ?? fixture?["apiKey"] ?? ""
-        guard !apiKey.isEmpty else {
-            throw XCTSkip("Requires NOLA_REAL_LLM_API_KEY, NOLA_PRIMARY_API_KEY, or /tmp/nola-real-llm-e2e.json")
-        }
         let endpoint = (env["NOLA_REAL_LLM_ENDPOINT"].flatMap { $0.isEmpty ? nil : $0 })
             ?? fixture?["endpoint"]
             ?? "http://192.168.31.18:8081/v1"
+        let loopback = URL(string: endpoint)?.host == "127.0.0.1"
+        guard !apiKey.isEmpty || loopback else {
+            throw XCTSkip("Configure a real model credential or an authenticated loopback relay")
+        }
         let model = (env["NOLA_REAL_LLM_MODEL"].flatMap { $0.isEmpty ? nil : $0 })
             ?? fixture?["model"]
             ?? "qwen3.8-flash-next-iq3_s"
@@ -128,12 +129,20 @@ final class IOSRealModelE2ETests: XCTestCase {
 
         let input = app.textViews["chat.composer.input"]
         XCTAssertTrue(input.waitForExistence(timeout: 10), "Full ChatView composer input must mount cleanly without crashing")
+        let timeline = app.scrollViews["chat.timeline.viewport"].firstMatch
+        func assertComposerAdjoinsTimeline(file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(timeline.exists, file: file, line: line)
+            XCTAssertLessThan(input.frame.minY - timeline.frame.maxY, 48,
+                              "An empty status panel must not reserve space above the composer", file: file, line: line)
+        }
+        assertComposerAdjoinsTimeline()
         input.tap()
         input.typeText("Hello Nola UI check 123")
 
         let sendButton = app.buttons["chat.composer.send"]
         XCTAssertTrue(sendButton.waitForExistence(timeout: 5), "Chat composer Send button must exist")
         XCTAssertTrue(sendButton.isEnabled, "Send button must activate after typing into composer")
+        assertComposerAdjoinsTimeline()
         saveEvidenceScreenshot("ios-xcuitest-chat.png")
         app.buttons["chat.conversation.details"].tap()
         for destination in ["progress", "goals", "resources", "context", "experts", "execution"] {
@@ -177,6 +186,38 @@ final class IOSRealModelE2ETests: XCTestCase {
         let off = NSPredicate(format: "value == %@", "0")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: off, object: web)], timeout: 4), .completed)
         saveEvidenceScreenshot("ios-xcuitest-access-zh.png")
+        let health = app.switches["chat.access.source.system:health"]
+        for _ in 0..<4 where !health.isHittable { app.swipeUp() }
+        XCTAssertTrue(health.isHittable)
+        XCTAssertEqual(health.value as? String, "0")
+        health.tap()
+        let healthAuth = app.buttons["UIA.Health.Allow.Button"].firstMatch
+        if healthAuth.waitForExistence(timeout: 5) {
+            let steps = app.switches.matching(NSPredicate(format: "label IN %@", ["Steps", "步数", "步數"])).firstMatch
+            if steps.exists, steps.value as? String == "0" { steps.tap() }
+            saveEvidenceScreenshot("ios-conversation-health-system-permission.png")
+            for _ in 0..<4 where !healthAuth.isHittable { app.swipeUp() }
+            XCTAssertTrue(healthAuth.isHittable)
+            healthAuth.tap()
+            let recent = app.staticTexts["过去30天及后续数据"].firstMatch
+            if !recent.waitForExistence(timeout: 2), healthAuth.exists, healthAuth.isHittable {
+                healthAuth.tap()
+            }
+            if recent.waitForExistence(timeout: 3) {
+                recent.tap()
+                saveEvidenceScreenshot("ios-health-permission-confirmation.png")
+                app.buttons["允许"].firstMatch.tap()
+            }
+        }
+        let settings = app.buttons["chat.access.open_system_settings"]
+        if health.value as? String != "1", !settings.exists { app.swipeUp() }
+        let resolved = NSPredicate { _, _ in health.value as? String == "1" || settings.exists }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: resolved, object: app)], timeout: 8), .completed, app.debugDescription)
+        saveEvidenceScreenshot("ios-conversation-health-selection.png")
+        if health.value as? String == "1" {
+            health.tap()
+            XCTAssertEqual(health.value as? String, "0")
+        }
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue((input.value as? String)?.contains("Hello Nola UI check 123") == true)
 
@@ -436,7 +477,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         endpointField.typeText(config.endpoint)
 
         let keyField = app.secureTextFields["model.setup.key"]
-        if keyField.waitForExistence(timeout: 3) {
+        if !config.apiKey.isEmpty && keyField.waitForExistence(timeout: 3) {
             pasteSecret(config.apiKey, into: keyField, in: app)
         }
 
@@ -460,10 +501,13 @@ final class IOSRealModelE2ETests: XCTestCase {
         for _ in 0..<5 where !saveButton.isHittable { app.swipeUp() }
         XCTAssertTrue(saveButton.isEnabled, "Model setup Save button must be enabled")
         saveButton.tap()
-        XCTAssertTrue(
-            app.staticTexts["Saved and set as default · not tested"].waitForExistence(timeout: 12),
-            "Configured real model must confirm save"
-        )
+        let saved = app.staticTexts["Saved and set as default · not tested"]
+        if !saved.waitForExistence(timeout: 12) {
+            saveEvidenceScreenshot("ios-model-save-failure.png")
+            let error = app.staticTexts["model.setup.error"]
+            XCTFail(error.exists ? error.label : "Configured real model did not confirm save")
+            return
+        }
         saveEvidenceScreenshot("ios-01-models.png")
 
         if app.navigationBars.buttons.element(boundBy: 0).exists {
@@ -553,21 +597,12 @@ final class IOSRealModelE2ETests: XCTestCase {
             return
         }
 
-        let picker = app.buttons["chat.topbar.modelPicker"]
-        if picker.waitForExistence(timeout: 5) {
-            picker.tap()
-            let choice = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", config.model)).firstMatch
-            if choice.waitForExistence(timeout: 5) {
-                choice.tap()
-            } else if app.buttons["Close"].exists {
-                app.buttons["Close"].tap()
-            }
-        }
+        let conversationTitle = app.buttons["chat.conversation.details"]
 
         let input = app.textViews["chat.composer.input"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         input.tap()
-        input.typeText("请用一句话回答 1+1 等于几，并在结尾输出 OK_IOS_REAL_MODEL。不要调用工具。")
+        input.typeText("回答 1+1，然后逐行列出 1 到 24 的平方，每项单独一段。最后另起一段写 OK_IOS_REAL_MODEL。不要调用工具。")
 
         let sendButton = app.buttons["chat.composer.send"]
         XCTAssertTrue(sendButton.waitForExistence(timeout: 5))
@@ -586,9 +621,18 @@ final class IOSRealModelE2ETests: XCTestCase {
         }
         XCTAssertTrue(assistantText(containing: "OK_IOS_REAL_MODEL").waitForExistence(timeout: 90))
         waitForIdle()
+        let timeline = app.scrollViews["chat.timeline.viewport"].firstMatch
+        XCTAssertLessThan(input.frame.minY - timeline.frame.maxY, 48)
+        let latest = app.buttons["chat.scroll.latest"]
+        timeline.swipeDown()
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        XCTAssertLessThan(abs(input.frame.minY - latest.frame.maxY), 60)
+        saveEvidenceScreenshot("ios-chat-reading-history.png")
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
         saveEvidenceScreenshot("ios-02-chat-real-reply.png")
         let editButtons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.message.edit."))
-        let originalHeader = picker.label
+        let originalHeader = conversationTitle.label
         XCTAssertTrue(originalHeader.contains("1+1"), "A new conversation must be named from the first message")
         let originalEditID = editButtons.firstMatch.identifier
         XCTAssertFalse(originalEditID.isEmpty)
@@ -602,7 +646,26 @@ final class IOSRealModelE2ETests: XCTestCase {
         let stop = app.buttons.matching(identifier: "chat.composer.send")
             .matching(NSPredicate(format: "label == %@", "Stop generation")).firstMatch
         XCTAssertTrue(stop.waitForExistence(timeout: 15))
-        stop.tap()
+        XCTAssertTrue(assistantText(containing: "IOS_STOP_TEST").waitForExistence(timeout: 60))
+        app.terminate()
+        app.launch()
+        if !back.exists {
+            tapRootTab("chat", in: app)
+            conversationRows.firstMatch.tap()
+        }
+        XCTAssertEqual(conversationTitle.label, originalHeader)
+        if stop.exists {
+            stop.tap()
+        } else {
+            input.tap()
+            input.typeText("Reply only OK_IOS_AFTER_STOP.")
+            sendButton.tap()
+            let alert = app.alerts["Previous task still active"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 10))
+            saveEvidenceScreenshot("ios-recovery-draft.png")
+            alert.buttons["Stop generation"].tap()
+            XCTAssertEqual(input.value as? String, "Reply only OK_IOS_AFTER_STOP.")
+        }
         back.tap()
         let originalRow = conversationRows.firstMatch
         XCTAssertTrue(originalRow.waitForExistence(timeout: 10))
@@ -614,16 +677,26 @@ final class IOSRealModelE2ETests: XCTestCase {
         waitForIdle()
         saveEvidenceScreenshot("ios-stop-reopen.png")
         input.tap()
-        input.typeText("Reply only OK_IOS_AFTER_STOP.")
+        if input.value as? String != "Reply only OK_IOS_AFTER_STOP." { input.typeText("Reply only OK_IOS_AFTER_STOP.") }
         sendButton.tap()
         XCTAssertTrue(assistantText(containing: "OK_IOS_AFTER_STOP").waitForExistence(timeout: 60))
         waitForIdle()
+        XCTAssertTrue(assistantText(containing: "IOS_STOP_TEST").exists, "Stopping a recovered turn must preserve its streamed reply")
         saveEvidenceScreenshot("ios-chat-after-stop.png")
 
         // Editing the first user message must remove both later turns and preserve the conversation.
         let originalEdit = app.buttons[originalEditID]
-        for _ in 0..<6 where !originalEdit.isHittable { app.swipeDown() }
+        for _ in 0..<6 {
+            let visibleTop = max(back.frame.maxY, timeline.frame.minY) + 12
+            if originalEdit.exists && originalEdit.isHittable &&
+                originalEdit.frame.minY > visibleTop && originalEdit.frame.maxY < input.frame.minY { break }
+            let from = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            let to = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+            from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
         XCTAssertTrue(originalEdit.isHittable)
+        XCTAssertTrue(originalEdit.isEnabled)
+        saveEvidenceScreenshot("ios-edit-target.png")
         originalEdit.tap()
         let editor = app.textViews["chat.message.editor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
@@ -661,7 +734,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertFalse(assistantText(containing: "OK_IOS_REAL_MODEL").exists)
         XCTAssertFalse(assistantText(containing: "OK_IOS_AFTER_STOP").exists)
         XCTAssertEqual(editButtons.count, 1)
-        XCTAssertEqual(picker.label, originalHeader, "Editing the first turn must preserve the existing conversation title")
+        XCTAssertEqual(conversationTitle.label, originalHeader, "Editing the first turn must preserve the existing conversation title")
         saveEvidenceScreenshot("ios-edited-root-relaunched.png")
 
         // Return to conversation list before traversing tabs

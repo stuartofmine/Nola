@@ -971,7 +971,9 @@ fn tui_hardening_inbox_persistence_approval_isolation_resume_policy_and_turn_jum
         )
         .unwrap();
     nola_engine::planning::set_plan_mode(&store, "sess-saved-plan", true).unwrap();
+    app.save_composer_draft(&saved_sess.id, "下一条未发送");
     app.resume_session(&saved_sess, false, false);
+    assert_eq!(app.composer.buffer, "下一条未发送");
     assert_eq!(app.permission_profile, PermissionProfile::AllowAll);
     assert_eq!(app.base_policy.profile, PermissionProfile::AllowAll);
     assert!(
@@ -987,6 +989,7 @@ fn tui_hardening_inbox_persistence_approval_isolation_resume_policy_and_turn_jum
     fs::write(&file, "signed @Ann").unwrap();
     app.pending_attachments.push(load_file_attachment(dir.path(), "notes.txt").unwrap());
     app.resume_session(&other, true, false);
+    assert!(app.composer.buffer.is_empty());
     assert_eq!(app.ctx.workspace_root, secondary.path().canonicalize().unwrap());
     fs::write(secondary.path().join("notes.txt"), "secondary-only").unwrap();
     let observed = app.registry.execute("read_file", &app.ctx, json!({"path": "notes.txt"}));
@@ -1122,6 +1125,17 @@ fn p0_4_5_9_and_model_key_leak_fixes_work_in_tui() {
             ..Default::default()
         },
     };
+    let mut local_route = cloud_route.clone();
+    local_route.connection_id = "verified-local-fixture".into();
+    let caller_for = |fallbacks| TuiModelCaller {
+        inner: HttpModelCaller::new(1).unwrap()
+            .with_local_runtime_verifier(|route| route.connection_id == "verified-local-fixture")
+            .with_fallbacks(fallbacks),
+        last_step_usage: Arc::new(Mutex::new(None)),
+    };
+    assert!(!caller_for(vec![local_route.clone()]).discloses_externally(&local_route));
+    assert!(caller_for(vec![cloud_route.clone()]).discloses_externally(&local_route));
+    assert!(caller_for(vec![]).discloses_externally(&cloud_route));
     let mut cfg = AppliedConfig::default();
     cfg.llm.connections.push(crate::config::ConnectionConfig {
         id: "cloud".into(),

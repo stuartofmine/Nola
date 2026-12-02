@@ -1234,11 +1234,11 @@ public final class ChatManager: ObservableObject {
         guard isConversationExecution else { return container.contextManager }
         if executionContextManager == nil, let store = container.conversationStore {
             let context = DefaultContextManager(store: store, profileStore: container.chatMemoryProfileStore)
-            context.urlFetcher = container.contextManager?.urlFetcher
-            context.dataSources = container.contextManager?.dataSources
             context.localJSONStorage = container.contextManager?.localJSONStorage
             executionContextManager = context
         }
+        executionContextManager?.urlFetcher = container.urlFetcher
+        executionContextManager?.dataSources = container.dataSources
         executionContextManager?.llmClient = effectiveLLMClient
         return executionContextManager
     }
@@ -4055,9 +4055,51 @@ public final class ChatManager: ObservableObject {
     }
 
     static func validateLocalRunAdmission(runtime: IOSApplicationRuntime, conversationID: String) throws {
-        let active = try runtime.loadConversationProjectionWindowV1(id: conversationID,
-            beforeOrdinal: nil, limit: 1, contentByteLimit: 1_024).projection.activeRun
-        if active != nil { throw IOSLocalRunAdmissionError.activeRun }
+        let active = try runtime.executeAgentCommand(.object([
+            "type": .string("active_run"), "conversation_id": .string(conversationID)
+        ]))
+        guard active != .null else { return }
+        guard let conversation = UUID(uuidString: conversationID), let run = active.objectFields?["run_id"]?.stringScalar else {
+            throw IOSApplicationRuntimeError.invalidResponse
+        }
+        throw IOSLocalRunAdmissionError.blocked(conversation: conversation, run: run)
+    }
+
+    func handleBlockedLocalRun(conversationID: UUID, runID: String) async throws {
+        guard currentConversationId == conversationID else { return }
+        if !isConversationExecution {
+            guard let execution = selectedExecution else { throw DeviceAgentCoordinatorError.invalidTransition }
+            try await execution.handleBlockedLocalRun(conversationID: conversationID, runID: runID)
+            return
+        }
+        let store = container.applicationRuntime
+        let active = try store.executeAgentCommand(.object([
+            "type": .string("active_run"), "conversation_id": .string(conversationID.uuidString)
+        ]))
+        guard let fields = active.objectFields, fields["run_id"]?.stringScalar == runID else { return }
+        if deviceAgentCoordinator != nil {
+            guard processingState.blocksInput, let owner = committedAssistantOwner,
+                  owner.assistantMessageID == fields["assistant_message_id"]?.stringScalar,
+                  owner.conversationID == conversationID.uuidString else {
+                throw DeviceAgentCoordinatorError.invalidTransition
+            }
+            cancelCurrentGeneration()
+            return
+        }
+        try requireLocalRecoveryOwner(conversationID)
+        guard try store.pendingUnknownEffectRecovery(conversationID: conversationID.uuidString) == nil,
+              fields["kind"]?.stringScalar == "conversation",
+              let assistant = fields["assistant_message_id"]?.stringScalar,
+              let digest = fields["invocation_config_digest"]?.stringScalar else {
+            throw DeviceAgentCoordinatorError.invalidTransition
+        }
+        let operation = IOSCanonicalCancellationOperation(conversationID: conversationID.uuidString,
+            runID: runID, assistantMessageID: assistant, invocationConfigDigest: digest,
+            cancellationID: UUID().uuidString, transitionID: UUID().uuidString,
+            committedAtMs: Int64(Date().timeIntervalSince1970 * 1000), reason: "cancelled_by_user")
+        _ = try store.executeAgentCommand(operation.commandRequiringForegroundOwner)
+        try Self.validateLocalRunAdmission(runtime: store, conversationID: conversationID.uuidString)
+        processingState = .idle
     }
 
     public func processMessage(

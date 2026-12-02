@@ -4598,7 +4598,7 @@ pub(super) fn dispatch_domain_command(
                 .get_kv(&format!("ds_override:{conv_id}:{ds_id}"))
                 .map_err(|e| ("storage_error", e.to_string()))?
                 .unwrap_or_else(|| json!("inherit"));
-            Ok(val)
+            Ok(json!(nola_modules::source_access::canonical_override(&val).unwrap_or("disabled")))
         }
         ("data_source", "set_conversation_override") => {
             let input = payload.get("input").unwrap_or(payload);
@@ -4622,10 +4622,7 @@ pub(super) fn dispatch_domain_command(
                 .or_else(|| input.get("enabled"))
                 .cloned()
                 .unwrap_or_else(|| json!("inherit"));
-            let key = format!("ds_override:{conv_id}:{ds_id}");
-            store
-                .set_kv(&key, &override_val)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+            nola_modules::source_access::set_conversation_override(store, conv_id, ds_id, &override_val)?;
             Ok(json!(true))
         }
         ("data_source", "record_usage") => {

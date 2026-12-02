@@ -1162,29 +1162,31 @@ public final class DefaultContextManager {
         for type in DataSourceType.systemSources {
             let overrideKey = type.conversationSourceKey
             guard allowed.contains(overrideKey) else { continue }
-            guard permissionManager.getPermissionStatus(for: type) == .authorized else { continue }
-
-            let source: DataSource?
-            switch type {
-            case .contacts:
-                source = ContactsDataSource()
-            case .calendars:
-                source = CalendarsDataSource()
-            case .reminders:
-                source = RemindersDataSource()
-            case .health:
-                source = dataSources?.first(where: { $0 is HealthDataSource })
-            case .url:
-                source = nil
-            }
-            guard let source else { continue }
+            if type != .health, permissionManager.getPermissionStatus(for: type) != .authorized { continue }
 
             let range = type == .health
                 ? DateInterval(start: recent, end: now)
                 : DateInterval(start: now, end: future)
-            guard let events = try? await source.fetchEvents(in: range), !events.isEmpty else { continue }
+            let events: [RawEvent]?
+            switch type {
+            case .contacts:
+                events = try? await ContactsDataSource().fetchEvents(in: range)
+            case .calendars:
+                events = try? await CalendarsDataSource().fetchEvents(in: range)
+            case .reminders:
+                events = try? await RemindersDataSource().fetchEvents(in: range)
+            case .health:
+                // HealthKit only returns samples that are currently readable. A new
+                // turn must not reuse dashboard data cached before a permission change.
+                guard let health = dataSources?.first(where: { $0 is HealthDataSource }) as? HealthDataSource else { continue }
+                events = try? await health.loadEvents(in: range)
+            case .url:
+                continue
+            }
+            guard let events, type == .health || !events.isEmpty else { continue }
 
             var lines = ["[DataSource: \(type.displayName)]"]
+            if events.isEmpty { lines.append(String(localized: "health.dashboard.no_readable_data")) }
             for (index, event) in events.prefix(24).enumerated() {
                 var line = "\(index + 1). \(normalizedDataSourceText(event.title, maxLength: 180) ?? event.title)"
                 if let date = event.date {

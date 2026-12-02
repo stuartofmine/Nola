@@ -3726,6 +3726,237 @@ pub(super) fn decode_attachment_media(att: &Value) -> Option<MediaAttachment> {
     })
 }
 
+pub(super) fn conversation_source_projection(
+    store: &Store, suite: &ModulesSuite, conversation: &str,
+) -> Result<Value, (&'static str, String)> {
+    let session = store.get_session(conversation).map_err(|e| ("storage_error", e.to_string()))?;
+    let mut cfg = load_active_config(store);
+    apply_conversation_model_selection(store, &mut cfg, session.as_ref(), &Value::Null);
+    let cloud = resolve_model_route(&cfg).ok().is_none_or(|route| {
+        !LocalModelProcessManager::verifies_local_route(&route)
+            || !crate::config::resolve_fallback_routes(&cfg).iter().all(LocalModelProcessManager::verifies_local_route)
+    });
+    let selections = crate::daemon::dispatch_command(store, suite, "data_source", &json!({
+        "command": {"type":"resolve_for_conversation","conversation_id":conversation,"discloses_to_cloud":cloud}
+    }))?;
+    let records: BTreeMap<_, _> = suite.list_records::<Value>("data_source")
+        .map_err(|e| ("storage_error", e.to_string()))?
+        .into_iter()
+        .filter_map(|record| Some((record["id"].as_str()?.to_owned(), record)))
+        .collect();
+    let selections = selections.as_array().ok_or(("internal_error", "Missing source selection projection".into()))?;
+    let items: Vec<_> = selections.iter().filter_map(|selection| {
+        let id = selection["source_id"].as_str()?;
+        let record = crate::web_api::normalize_data_source_record(records.get(id)?);
+        Some(json!({"id":id,"name":record["name"],"kind":record["kind"],
+            "location":record["location"],"enabled":selection["enabled"],"blocked":selection["can_select"] != true}))
+    }).collect();
+    // Historical Web clients read these lists when preparing a full replacement.
+    // Project them from the same decisions as the inspector so a newer client's
+    // selection survives an edit to a different source by an older client.
+    let selected = |enabled| items.iter().filter(|item| item["enabled"] == Value::Bool(enabled))
+        .map(|item| &item["id"]).collect::<Vec<_>>();
+    let enabled_ids = selected(true);
+    let bindings = json!({"enabledIds":enabled_ids,"disabledIds":selected(false),"sources":enabled_ids});
+    Ok(json!({"sources":bindings,"items":items}))
+}
+
+pub(super) fn apply_conversation_model_selection(
+    store: &Store,
+    cfg: &mut crate::config::AppliedConfig,
+    sess: Option<&nola_types::Session>,
+    body: &Value,
+) {
+    // Respect per-conversation or per-request model override (including `model_intent`,
+    // running `selectedModelSource == "local"`, AND user-created remote model UUIDs in KV `web_model_profiles`!)
+    let model_intent_val = body.get("model_intent").or_else(|| body.get("modelIntent"));
+    let intent_source = model_intent_val.and_then(|mi| {
+        mi.get("source")
+            .or_else(|| mi.get("connection_id"))
+            .or_else(|| mi.get("model_source"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    });
+    let intent_model = model_intent_val.and_then(|mi| {
+        mi.as_str()
+            .or_else(|| {
+                mi.get("profile_id")
+                    .or_else(|| mi.get("model_id"))
+                    .or_else(|| mi.get("modelId"))
+                    .and_then(|v| v.as_str())
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "automatic" && *s != "inherit")
+            .map(ToString::to_string)
+    });
+    let explicit_source_field = body
+        .get("selectedModelSource")
+        .or_else(|| body.get("modelSource"))
+        .or_else(|| body.get("model_source"))
+        .and_then(|v| v.as_str());
+    let override_source = match explicit_source_field {
+        // Explicit `""` clears any previous session `local` binding when switching back to cloud.
+        Some(raw) if raw.trim().is_empty() => None,
+        Some(raw) => Some(raw.trim().to_string()),
+        None => intent_source.or_else(|| sess.and_then(|s| s.model_connection.clone())),
+    };
+    let override_model = body
+        .get("modelId")
+        .or_else(|| body.get("selectedModelId"))
+        .or_else(|| body.get("model_id"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or(intent_model)
+        .or_else(|| sess.and_then(|s| s.model_id.clone()));
+    if override_source.as_deref() == Some("local")
+        || override_source
+            .as_deref()
+            .is_some_and(|s| s.starts_with("local:"))
+    {
+        let running = LocalModelProcessManager::global().list_running_models();
+        let wanted_id = override_source
+            .as_deref()
+            .and_then(|s| s.strip_prefix("local:"))
+            .or(override_model.as_deref());
+        let active_local = wanted_id
+            .and_then(|wid| {
+                running
+                    .iter()
+                    .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(wid))
+            })
+            .or_else(|| running.first());
+        if let Some(rt) = active_local {
+            if let Some(ep) = rt.get("endpoint").and_then(|v| v.as_str()) {
+                let local_id = rt
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("local-model")
+                    .to_string();
+                let conn_id = format!("local:{local_id}");
+                let model_name = override_model.clone().unwrap_or_else(|| local_id.clone());
+                let v1_ep = format!("{}/v1", ep.trim_end_matches('/'));
+                if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
+                    existing.endpoint = v1_ep;
+                    if !existing.models.iter().any(|m| m.id == model_name) {
+                        existing.models.push(ModelEntry {
+                            id: model_name.clone(),
+                            context_window: None,
+                            max_output_tokens: None,
+                            temperature: None,
+                            top_p: None,
+                            reasoning_effort: None,
+                            capabilities: None,
+                        });
+                    }
+                } else {
+                    cfg.llm.connections.push(ConnectionConfig {
+                        id: conn_id.clone(),
+                        endpoint: v1_ep,
+                        protocol: Some("chat_completions".into()),
+                        provider: Some("local".into()),
+                        api_key: None,
+                        api_key_env: None,
+                        models: vec![ModelEntry {
+                            id: model_name.clone(),
+                            context_window: None,
+                            max_output_tokens: None,
+                            temperature: None,
+                            top_p: None,
+                            reasoning_effort: None,
+                            capabilities: None,
+                        }],
+                    });
+                }
+                cfg.llm.default_model = Some(DefaultModelSelection {
+                    connection: conn_id,
+                    model: model_name,
+                });
+            }
+        }
+    } else if let Some(ref mid) = override_model {
+        if let Some((conn_id, model_name)) = resolve_requested_model_selection(store, cfg, mid) {
+            if let Some(local_id) = conn_id.strip_prefix("local:") {
+                if !cfg.llm.connections.iter().any(|c| c.id == conn_id) {
+                    let running = LocalModelProcessManager::global().list_running_models();
+                    if let Some(ep) = running
+                        .iter()
+                        .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(local_id))
+                        .and_then(|r| r.get("endpoint").and_then(|v| v.as_str()))
+                    {
+                        cfg.llm.connections.push(ConnectionConfig {
+                            id: conn_id.clone(),
+                            endpoint: format!("{}/v1", ep.trim_end_matches('/')),
+                            protocol: Some("chat_completions".into()),
+                            provider: Some("local".into()),
+                            api_key: None,
+                            api_key_env: None,
+                            models: vec![ModelEntry {
+                                id: model_name.clone(),
+                                context_window: None,
+                                max_output_tokens: None,
+                                temperature: None,
+                                top_p: None,
+                                reasoning_effort: None,
+                                capabilities: None,
+                            }],
+                        });
+                    }
+                }
+            }
+            cfg.llm.default_model = Some(DefaultModelSelection {
+                connection: conn_id,
+                model: model_name,
+            });
+        } else if let Some(ref src) = override_source {
+            if cfg.llm.connections.iter().any(|c| c.id == *src) {
+                cfg.llm.default_model = Some(DefaultModelSelection {
+                    connection: src.clone(),
+                    model: mid.clone(),
+                });
+            }
+        } else {
+            // Fall back to matching a running local model by ID
+            let running = LocalModelProcessManager::global().list_running_models();
+            if let Some(rt) = running
+                .iter()
+                .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(mid.as_str()))
+            {
+                if let Some(ep) = rt.get("endpoint").and_then(|v| v.as_str()) {
+                    let conn_id = format!("local:{mid}");
+                    let v1_ep = format!("{}/v1", ep.trim_end_matches('/'));
+                    if !cfg.llm.connections.iter().any(|c| c.id == conn_id) {
+                        cfg.llm.connections.push(ConnectionConfig {
+                            id: conn_id.clone(),
+                            endpoint: v1_ep,
+                            protocol: Some("chat_completions".into()),
+                            provider: Some("local".into()),
+                            api_key: None,
+                            api_key_env: None,
+                            models: vec![ModelEntry {
+                                id: mid.clone(),
+                                context_window: None,
+                                max_output_tokens: None,
+                                temperature: None,
+                                top_p: None,
+                                reasoning_effort: None,
+                                capabilities: None,
+                            }],
+                        });
+                    }
+                    cfg.llm.default_model = Some(DefaultModelSelection {
+                        connection: conn_id,
+                        model: mid.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+}
+
 pub(super) fn collect_conversation_context_blocks(
     store: &Store,
     suite: &ModulesSuite,
@@ -3820,35 +4051,9 @@ pub(super) fn collect_conversation_context_blocks(
         });
     }
 
-    // Include only sources permitted for this conversation and model destination.
-    let access = crate::daemon::SourceAccess::load(store, Some(conversation_id), discloses_to_cloud).ok();
-    let all_sources: Vec<Value> = suite.list_records("data_source").unwrap_or_default();
-    for src in &all_sources {
-        let sid = src["id"].as_str().unwrap_or("");
-        if !access.as_ref().is_some_and(|a| matches!(a.disabled_reason(src), Ok(None))) || !crate::daemon::source_validation_ready(src) {
-            continue;
-        }
-        let title = src
-            .get("title")
-            .or_else(|| src.get("name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or(sid);
-        let kind = src
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        let loc = src.pointer("/configuration/location").or_else(|| src.get("location")).and_then(Value::as_str).unwrap_or("");
-        let sample = src
-            .pointer("/validation/contract/redactedSample").or_else(|| src.pointer("/validationContract/redactedSample"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let mut line = format!("- {title} (id={sid}, kind={kind}, location={loc})");
-        if !sample.is_empty() {
-            let preview: String = sample.chars().take(240).collect();
-            line.push_str(&format!("\n  Sample: {preview}"));
-        }
-        extra.push(FrozenSystemBlock::from_conversation_source(sid, format!("[Enabled Data Source]\n{line}")));
-    }
+    extra.extend(nola_modules::source_access::conversation_source_blocks(
+        store, conversation_id, discloses_to_cloud,
+    ));
 
     // 5. Active subagent-callable Experts (`expert_peer` records)
     let all_experts: Vec<Value> = suite.list_records("expert_peer").unwrap_or_default();
@@ -4143,194 +4348,7 @@ pub(super) fn handle_sse_chat_turn(
         }
     };
 
-    // Respect per-conversation or per-request model override (including `model_intent`,
-    // running `selectedModelSource == "local"`, AND user-created remote model UUIDs in KV `web_model_profiles`!)
-    let model_intent_val = body.get("model_intent").or_else(|| body.get("modelIntent"));
-    let intent_source = model_intent_val.and_then(|mi| {
-        mi.get("source")
-            .or_else(|| mi.get("connection_id"))
-            .or_else(|| mi.get("model_source"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-    });
-    let intent_model = model_intent_val.and_then(|mi| {
-        mi.as_str()
-            .or_else(|| {
-                mi.get("profile_id")
-                    .or_else(|| mi.get("model_id"))
-                    .or_else(|| mi.get("modelId"))
-                    .and_then(|v| v.as_str())
-            })
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "automatic" && *s != "inherit")
-            .map(ToString::to_string)
-    });
-    let explicit_source_field = body
-        .get("selectedModelSource")
-        .or_else(|| body.get("modelSource"))
-        .or_else(|| body.get("model_source"))
-        .and_then(|v| v.as_str());
-    let override_source = match explicit_source_field {
-        // Explicit `""` clears any previous session `local` binding when switching back to cloud.
-        Some(raw) if raw.trim().is_empty() => None,
-        Some(raw) => Some(raw.trim().to_string()),
-        None => intent_source.or_else(|| sess.as_ref().and_then(|s| s.model_connection.clone())),
-    };
-    let override_model = body
-        .get("modelId")
-        .or_else(|| body.get("selectedModelId"))
-        .or_else(|| body.get("model_id"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or(intent_model)
-        .or_else(|| sess.as_ref().and_then(|s| s.model_id.clone()));
-    if override_source.as_deref() == Some("local")
-        || override_source
-            .as_deref()
-            .is_some_and(|s| s.starts_with("local:"))
-    {
-        let running = LocalModelProcessManager::global().list_running_models();
-        let wanted_id = override_source
-            .as_deref()
-            .and_then(|s| s.strip_prefix("local:"))
-            .or(override_model.as_deref());
-        let active_local = wanted_id
-            .and_then(|wid| {
-                running
-                    .iter()
-                    .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(wid))
-            })
-            .or_else(|| running.first());
-        if let Some(rt) = active_local {
-            if let Some(ep) = rt.get("endpoint").and_then(|v| v.as_str()) {
-                let local_id = rt
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("local-model")
-                    .to_string();
-                let conn_id = format!("local:{local_id}");
-                let model_name = override_model.clone().unwrap_or_else(|| local_id.clone());
-                let v1_ep = format!("{}/v1", ep.trim_end_matches('/'));
-                if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
-                    existing.endpoint = v1_ep;
-                    if !existing.models.iter().any(|m| m.id == model_name) {
-                        existing.models.push(ModelEntry {
-                            id: model_name.clone(),
-                            context_window: None,
-                            max_output_tokens: None,
-                            temperature: None,
-                            top_p: None,
-                            reasoning_effort: None,
-                            capabilities: None,
-                        });
-                    }
-                } else {
-                    cfg.llm.connections.push(ConnectionConfig {
-                        id: conn_id.clone(),
-                        endpoint: v1_ep,
-                        protocol: Some("chat_completions".into()),
-                        provider: Some("local".into()),
-                        api_key: None,
-                        api_key_env: None,
-                        models: vec![ModelEntry {
-                            id: model_name.clone(),
-                            context_window: None,
-                            max_output_tokens: None,
-                            temperature: None,
-                            top_p: None,
-                            reasoning_effort: None,
-                            capabilities: None,
-                        }],
-                    });
-                }
-                cfg.llm.default_model = Some(DefaultModelSelection {
-                    connection: conn_id,
-                    model: model_name,
-                });
-            }
-        }
-    } else if let Some(ref mid) = override_model {
-        if let Some((conn_id, model_name)) = resolve_requested_model_selection(&store, &cfg, mid) {
-            if let Some(local_id) = conn_id.strip_prefix("local:") {
-                if !cfg.llm.connections.iter().any(|c| c.id == conn_id) {
-                    let running = LocalModelProcessManager::global().list_running_models();
-                    if let Some(ep) = running
-                        .iter()
-                        .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(local_id))
-                        .and_then(|r| r.get("endpoint").and_then(|v| v.as_str()))
-                    {
-                        cfg.llm.connections.push(ConnectionConfig {
-                            id: conn_id.clone(),
-                            endpoint: format!("{}/v1", ep.trim_end_matches('/')),
-                            protocol: Some("chat_completions".into()),
-                            provider: Some("local".into()),
-                            api_key: None,
-                            api_key_env: None,
-                            models: vec![ModelEntry {
-                                id: model_name.clone(),
-                                context_window: None,
-                                max_output_tokens: None,
-                                temperature: None,
-                                top_p: None,
-                                reasoning_effort: None,
-                                capabilities: None,
-                            }],
-                        });
-                    }
-                }
-            }
-            cfg.llm.default_model = Some(DefaultModelSelection {
-                connection: conn_id,
-                model: model_name,
-            });
-        } else if let Some(ref src) = override_source {
-            if cfg.llm.connections.iter().any(|c| c.id == *src) {
-                cfg.llm.default_model = Some(DefaultModelSelection {
-                    connection: src.clone(),
-                    model: mid.clone(),
-                });
-            }
-        } else {
-            // Fall back to matching a running local model by ID
-            let running = LocalModelProcessManager::global().list_running_models();
-            if let Some(rt) = running
-                .iter()
-                .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(mid.as_str()))
-            {
-                if let Some(ep) = rt.get("endpoint").and_then(|v| v.as_str()) {
-                    let conn_id = format!("local:{mid}");
-                    let v1_ep = format!("{}/v1", ep.trim_end_matches('/'));
-                    if !cfg.llm.connections.iter().any(|c| c.id == conn_id) {
-                        cfg.llm.connections.push(ConnectionConfig {
-                            id: conn_id.clone(),
-                            endpoint: v1_ep,
-                            protocol: Some("chat_completions".into()),
-                            provider: Some("local".into()),
-                            api_key: None,
-                            api_key_env: None,
-                            models: vec![ModelEntry {
-                                id: mid.clone(),
-                                context_window: None,
-                                max_output_tokens: None,
-                                temperature: None,
-                                top_p: None,
-                                reasoning_effort: None,
-                                capabilities: None,
-                            }],
-                        });
-                    }
-                    cfg.llm.default_model = Some(DefaultModelSelection {
-                        connection: conn_id,
-                        model: mid.clone(),
-                    });
-                }
-            }
-        }
-    }
-
+    apply_conversation_model_selection(&store, &mut cfg, sess.as_ref(), &body);
     let mut route = match resolve_model_route(&cfg) {
         Ok(r) => r,
         Err(e) => {
@@ -4930,11 +4948,6 @@ pub(super) fn handle_sse_chat_turn(
                 crypto_tok: crypto_tok.clone(),
             }));
         }
-        let source_delivery_check: nola_engine::SourceDeliveryCheck =
-            |store, conversation, source, cloud| {
-                crate::daemon::conversation_source_allowed(store, conversation, source, cloud)
-                    .map_err(|(_, message)| nola_store::StoreError::Other(message))
-            };
         // Reuse server-lived `SubagentManager` so background subagents survive across turns and
         // can be inspected/stopped from subsequent turns or HTTP endpoints.
         let subagents = {
@@ -4964,7 +4977,7 @@ pub(super) fn handle_sse_chat_turn(
                 )),
             },
         );
-        subagents.set_source_delivery_check(Some(source_delivery_check));
+        subagents.set_source_delivery_check(Some(crate::check_source_delivery));
         register_subagent_tools(&subagents, &mut registry);
         drop(subagents);
         let planning = Arc::new(PlanningState::default());
@@ -4974,7 +4987,7 @@ pub(super) fn handle_sse_chat_turn(
 
         let discloses_externally = caller.discloses_externally(&route);
         let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller)
-            .with_source_delivery_check(source_delivery_check);
+            .with_source_delivery_check(crate::check_source_delivery);
         let mut ctx = ToolContext::new(&effective_workspace_root);
         // Reuse server-lived `ShellExecutionPipeline` and `PtyManager` so background shell jobs
         // and interactive PTYs (e.g. `claude`/`codex`/`opencode`) survive after the parent turn ends.

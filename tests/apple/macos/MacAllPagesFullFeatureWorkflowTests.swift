@@ -772,6 +772,26 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertNil(registry.conversationOverride(sourceID: "platform:calendar", conversationID: persistedConvID))
         XCTAssertEqual(try port.dataSourceOverride(conversationID: persistedConvID, sourceID: "platform:calendar"), .inherit)
 
+        // Reuse an open client while a second Core client changes this conversation.
+        registry.recordValidation(sourceID: feedSource.dataSourceID, connectorID: "mac.web.http",
+            readerDescription: "RSS", schemaFields: ["title"], redactedSample: "synthetic release",
+            recordCount: 1, maximumAgeMinutes: 15, observedAt: .now)
+        for enabled in [true, false, true] {
+            let id = feedSource.dataSourceID
+            _ = try port.setDataSourceOverride(conversationID: persistedConvID, sourceID: id,
+                value: enabled ? .enabled : .disabled, updatedAtMs: Int64(Date.now.timeIntervalSince1970 * 1000))
+            let selection = reopenedWebStore.captureContextSelection(conversationID: persistedConvID)
+            let items = await reopenedWebStore.contextComponents(selection: selection)
+            XCTAssertEqual(items.map(\.contextSourceID), enabled ? [id] : [])
+            if enabled {
+                XCTAssertEqual(try MacRemoteContextPayload.encode(items).first?["context_source_id"] as? String, id)
+                _ = try port.setDataSourceOverride(conversationID: persistedConvID, sourceID: id,
+                    value: .disabled, updatedAtMs: Int64(Date.now.timeIntervalSince1970 * 1000))
+                let revoked = await reopenedWebStore.contextComponents(selection: selection)
+                XCTAssertTrue(revoked.isEmpty)
+            }
+        }
+
         // 3e. Conversation Knowledge (key points & wiki read & save) via real MacWorkspaceModel
         let wm = try makeIsolatedWorkspaceModel(root: root, port: port)
         wm.selectedConversationID = persistedConvID

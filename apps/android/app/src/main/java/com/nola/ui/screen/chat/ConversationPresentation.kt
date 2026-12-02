@@ -59,6 +59,7 @@ internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidA
     knowledgePoints = "",
     conversationWiki = "",
     selectedDataSourceIds = emptyList(),
+    selectableSourceIds = emptySet(),
     agentCoreSnapshot = null,
     agentPermissionRequest = null,
     agentPermissionAction = null,

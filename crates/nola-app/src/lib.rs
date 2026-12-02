@@ -12,6 +12,21 @@ pub mod web_server;
 
 pub(crate) use nola_modules::source_access::source_policy_gate;
 
+pub(crate) fn set_conversation_source(
+    store: &nola_store::Store, suite: &nola_modules::ModulesSuite, conversation: &str, source: &str, enabled: bool,
+) -> Result<(), (&'static str, String)> {
+    crate::daemon::dispatch_command(store, suite, "data_source", &serde_json::json!({
+        "command":{"type":"set_conversation_override","conversation_id":conversation,"source_id":source,"enabled":enabled}
+    })).map(|_| ())
+}
+
+pub(crate) fn check_source_delivery(
+    store: &nola_store::Store, conversation: &str, source: &str, cloud: bool,
+) -> Result<bool, nola_store::StoreError> {
+    nola_modules::source_access::conversation_source_allowed(store, conversation, source, cloud)
+        .map_err(|(_, message)| nola_store::StoreError::Other(message))
+}
+
 /// Process-wide authoritative Rust conversation, tool & interaction state machine shared
 /// across Daemon UDS, WebHost HTTP/SSE, FFI/JNI, and CLI/TUI.
 pub fn shared_conversation_runtime() -> std::sync::Arc<nola_engine::ConversationRuntime> {

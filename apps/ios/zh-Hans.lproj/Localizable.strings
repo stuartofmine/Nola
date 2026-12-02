@@ -264,8 +264,8 @@
 "permission.health.description" = "授权后可将步数、睡眠、心率与锻炼等聚合指标用于每日摘要与健康提醒。";
 "permission.health.benefit.1" = "了解睡眠与活动趋势";
 "permission.health.benefit.2" = "接收基于健康的可执行建议";
-"permission.health.benefit.3" = "隐私优先：数据仅在设备本地处理";
-"permission.health.capability_note" = "⚠️ 如果提示无法访问，请检查 Xcode 项目的 Signing & Capabilities 中是否已添加 HealthKit capability";
+"permission.health.benefit.3" = "对话启用健康数据源后，健康摘要会发送给所选模型。";
+"permission.health.capability_note" = "如果摘要为空，请在“健康”App 中检查允许 Nola 读取的类别。";
 "permission.health.authorization_popup_message" = "已弹出系统授权窗口，仅能通过设置或下次启动查看最终状态。";
 
 "permission.insufficient.title" = "权限不足";
@@ -2956,7 +2956,8 @@
 "workspace.plans" = "计划";
 "workspace.records" = "记录";
 
-"chat.run.unresolved" = "上一项任务尚未结束，或停止结果尚未确认。请先恢复或处理该任务，再发送新消息。你的草稿已保留。";
+"chat.run.unresolved.title" = "上一项任务尚未结束";
+"chat.run.unresolved" = "停止上一项任务后，即可在此对话中发送草稿。";
 
 "a2ui.history.version" = "查看内容";
 

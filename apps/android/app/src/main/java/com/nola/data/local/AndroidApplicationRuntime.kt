@@ -194,12 +194,17 @@ class AndroidApplicationRuntime(
         return ConversationRuntimeSnapshotDecoder.decode(conversationId, reply)
     }
 
-    fun allowedSystemSources(conversationId: String): Set<String> {
-        val reply = executeQuery(buildJsonObject {
-            put("type", "get_conversation_system_sources"); put("conversation_id", conversationId)
+    data class SystemSources(val allowed: Set<String>, val selectable: Set<String>, val configurationRevision: Long?)
+
+    fun systemSources(conversationId: String, change: Pair<String, Boolean>? = null): SystemSources {
+        val reply = execute(buildJsonObject {
+            put("type", if (change == null) "get_conversation_system_sources" else "set_conversation_system_source")
+            put("conversation_id", conversationId)
+            change?.let { (source, allowed) -> put("source", source); put("allowed", allowed) }
         }).jsonObject
         require(reply.getValue("conversation_id").jsonPrimitive.content == conversationId)
-        return reply.getValue("allowed").jsonArray.mapTo(mutableSetOf()) { it.jsonPrimitive.content }
+        fun ids(key: String) = reply.getValue(key).jsonArray.mapTo(mutableSetOf()) { it.jsonPrimitive.content }
+        return SystemSources(ids("allowed"), ids("selectable"), reply["configuration_revision"]?.jsonPrimitive?.contentOrNull?.toLong())
     }
 
     /** Lean v2 Application queries & mutations routed directly to Rust v2 `daemon::dispatch_command`. */

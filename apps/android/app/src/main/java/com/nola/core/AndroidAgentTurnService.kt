@@ -463,6 +463,50 @@ class AndroidAgentTurnService @Inject constructor(
     fun recoveryDescriptor(conversationId: String, conversationTitle: String, runId: String): AndroidCanonicalTurnDescriptor =
         loadAndroidRecoveryDescriptor(conversationId, conversationTitle, runId, applicationRuntime::executeQuery)
 
+    /** A new process cannot reconnect an existing provider response stream. */
+    fun hasDetachedModelDelivery(runId: String): Boolean {
+        val result = applicationRuntime.executeQuery(buildJsonObject {
+            put("type", "load_committed_host_requests")
+            put("run_id", runId)
+        }).jsonObject
+        require(result["run_id"] == JsonPrimitive(runId))
+        return result.getValue("requests").jsonArray.any { entry ->
+            val request = entry.jsonObject
+            request["payload"]?.jsonObject?.get("type") == JsonPrimitive("model_stream") &&
+                (request["delivery"] is JsonObject || request["attempt_started"] == JsonPrimitive(true))
+        }
+    }
+
+    fun stopRecoveredRun(conversationId: String, runId: String) {
+        fun foreground() = applicationRuntime.executeQuery(buildJsonObject {
+            put("type", "active_run")
+            put("conversation_id", conversationId)
+        }) as? JsonObject
+        val owner = foreground() ?: return
+        require(owner["run_id"] == JsonPrimitive(runId) && owner["kind"] == JsonPrimitive("conversation"))
+        val assistant = owner.getValue("assistant_message_id").jsonPrimitive.content
+        check(applicationRuntime.pendingConversationCommand(conversationId) == null &&
+            applicationRuntime.pendingUnknownEffectDecision(conversationId) == null &&
+            applicationRuntime.inspectUnknownEffectRecovery(conversationId, runId, assistant)?.targets.isNullOrEmpty())
+        applicationRuntime.execute(buildJsonObject {
+            put("type", "reduce_and_commit_active_submission")
+            put("input", buildJsonObject {
+                put("conversation_id", conversationId)
+                put("expected_current_run_id", runId)
+                put("run_id", runId)
+                put("transition_id", java.util.UUID.randomUUID().toString())
+                put("invocation_config_digest", owner.getValue("invocation_config_digest"))
+                put("committed_at_ms", System.currentTimeMillis())
+                put("submission", buildJsonObject {
+                    put("type", "interrupt")
+                    put("cancellation_id", java.util.UUID.randomUUID().toString())
+                    put("reason", "user_requested")
+                })
+            })
+        })
+        check(foreground()?.get("run_id") != JsonPrimitive(runId))
+    }
+
     fun inspectUnknownRecovery(descriptor: AndroidCanonicalTurnDescriptor): com.nola.data.local.UnknownEffectRecoveryInspection? {
         val observed = applicationRuntime.executeQuery(buildJsonObject {
             put("type", "inspect_run_recovery")

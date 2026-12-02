@@ -218,7 +218,7 @@ private struct ChatV2SurfacesBannerView: View {
     let onSubmit: (String, [String: Any]) async throws -> [String: Any]
 
     var body: some View {
-        let cardsStack = VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(surfaces, id: \.key) { item in
                 IOSV2UISurfaceCard(
                     snapshotValue: item.surface,
@@ -230,14 +230,6 @@ private struct ChatV2SurfacesBannerView: View {
         .padding(.horizontal, DesignTokens.spacing_lg)
         .padding(.vertical, 4)
 
-        ViewThatFits(in: .vertical) {
-            cardsStack
-            ScrollView {
-                cardsStack
-            }
-            .frame(maxHeight: 360)
-        }
-        .frame(maxHeight: 360)
     }
 }
 
@@ -326,14 +318,19 @@ private struct ChatStatusBannersView: View {
         pendingV2UserQuestion != nil || !v2Surfaces.isEmpty
     }
 
+    @State private var contentHeight: CGFloat = 0
+
     var body: some View {
-        ViewThatFits(in: .vertical) {
+        ScrollView(.vertical) {
             bannersContent
-            ScrollView(.vertical, showsIndicators: true) {
-                bannersContent
-            }
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    ceil(geometry.size.height)
+                } action: { height in
+                    contentHeight = height
+                }
         }
-        .frame(maxHeight: hasInteractiveCard ? 420 : 240)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: min(contentHeight, hasInteractiveCard ? 420 : 240))
     }
 
     @ViewBuilder
@@ -612,12 +609,14 @@ struct ChatView: View {
         case expertRejoin(IOSExpertMentionRejoinRequest)
         case rename(id: UUID, baseline: String)
         case noModelWarning
+        case blockedRun(UUID, String)
 
         var id: String {
             switch self {
             case .expertSourceNotice: return "expertSourceNotice"
             case .expertRejoin(let request): return "expertRejoin:\(request.agent.id):\(request.owner.uuidString)"
             case .rename(let id, _): return "rename:\(id.uuidString)"
+            case .blockedRun(let owner, let run): return "blocked-\(owner)-\(run)"
             case .noModelWarning: return "noModelWarning"
             }
         }
@@ -630,6 +629,7 @@ struct ChatView: View {
                 return String(localized: "experts.mention.rejoin_title")
             case .rename:
                 return String(localized: "chat.conversations.rename", defaultValue: "Rename Conversation")
+            case .blockedRun: return String(localized: "chat.run.unresolved.title")
             case .noModelWarning:
                 return L10n.modelNoAvailableTitle
             }
@@ -1558,19 +1558,6 @@ struct ChatView: View {
                 }
     }
 
-    private var headerStatusDotColor: Color {
-        guard let selectedModel else { return DesignTokens.warningColor }
-        if selectedModel.isWebBackend {
-            switch hostConnectionPhase {
-            case .connected: return DesignTokens.successColor
-            case .checking, .unconfigured: return DesignTokens.warningColor
-            case .unavailable: return DesignTokens.dangerColor
-            case .notApplicable: return currentModelTint
-            }
-        }
-        return DesignTokens.successColor
-    }
-
     private var compactConversationHeader: some View {
         HStack(spacing: 8) {
             Button { dismiss() } label: {
@@ -1578,51 +1565,29 @@ struct ChatView: View {
                     .frame(width: 18, height: 18)
                     .foregroundStyle(DesignTokens.contentColor)
                     .frame(width: 44, height: 44)
-                    .glassSurface(in: Circle())
                     .contentShape(Circle())
             }
             .accessibilityLabel(Text(L10n.chatTitle))
             .accessibilityIdentifier("chat.navigation.back")
 
-            Spacer(minLength: 0)
-
             Button(action: openWorkTools) {
-                HStack(spacing: 7) {
-                    if selectedModel != nil {
-                        Circle()
-                            .fill(headerStatusDotColor)
-                            .frame(width: 7, height: 7)
-                            .accessibilityHidden(true)
-                    }
-                    VStack(alignment: .center, spacing: 1) {
-                        HStack(spacing: 4) {
-                            Text(verbatim: currentConversationSubtitle)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(DesignTokens.contentColor)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
-                                .frame(width: 8, height: 8)
-                                .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.8))
-                                .accessibilityHidden(true)
-                        }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: currentConversationSubtitle)
+                        .font(.headline)
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if selectedModel == nil || (selectedModel?.isWebBackend == true && hostConnectionPhase != .connected) {
                         Text(verbatim: currentModelConnectionLabel)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(selectedModel == nil ? DesignTokens.warningColor : DesignTokens.secondaryContentColor)
+                            .font(.caption)
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
                             .lineLimit(1)
-                            .truncationMode(.middle)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 5)
-                .frame(minHeight: 38)
-                .glassSurface(in: Capsule(style: .continuous))
-                .frame(minHeight: 44)
-                .contentShape(Capsule(style: .continuous))
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .accessibilityIdentifier("chat.conversation.details")
-
-            Spacer(minLength: 0)
 
             HStack(spacing: 0) {
                 Button(action: openConversationAccess) {
@@ -1646,12 +1611,11 @@ struct ChatView: View {
             }
             .padding(.horizontal, 2)
             .frame(height: 44)
-            .glassSurface(in: Capsule(style: .continuous))
         }
         .buttonStyle(.nolaTactileControl)
         .padding(.horizontal, 16)
         .padding(.top, 6)
-        .padding(.bottom, 12)
+        .padding(.bottom, 4)
         .background(
             LinearGradient(
                 stops: [
@@ -1857,6 +1821,9 @@ struct ChatView: View {
                     Button(L10n.done) {
                         confirmRenameConversation((id: id, baseline: baseline), draft: renameDraft)
                     }
+                case .blockedRun(let owner, let run):
+                    Button("chat.composer.stop_generation", role: .destructive) { handleBlockedRun(owner, run) }
+                    Button(L10n.cancel, role: .cancel) {}
                 case .noModelWarning:
                     Button(NSLocalizedString("model.setup.title", value: "Configure model", comment: "Configure model")) {
                         openModelTab()
@@ -1871,6 +1838,8 @@ struct ChatView: View {
                     Text("experts.mention.rejoin_message")
                 case .rename:
                     EmptyView()
+                case .blockedRun:
+                    Text("chat.run.unresolved")
                 case .noModelWarning:
                     Text(NSLocalizedString("model.setup.missing", value: "Configure a service, a local model, or a host to start chatting.", comment: "No configured model"))
                 }
@@ -2395,12 +2364,11 @@ struct ChatView: View {
 
     private var chatInputDock: some View {
         VStack(spacing: 0) {
-            Group {
             chatComposer
                 .frame(maxWidth: 780)
-            if ["saving", "pending", "failed"].contains(permissionApplicationStatus) {
+            if permissionApplicationStatus == "saving" || permissionApplicationStatus == "failed"
+                || (permissionApplicationStatus == "pending" && processingState.blocksInput) {
                 chatInputControlBar.frame(maxWidth: 760)
-            }
             }
         }
         .frame(maxWidth: .infinity)
@@ -3116,13 +3084,26 @@ struct ChatView: View {
         }
     }
 
+    private func handleBlockedRun(_ owner: UUID, _ run: String) {
+        Task {
+            do { try await container.chatManager.handleBlockedLocalRun(conversationID: owner, runID: run) }
+            catch {
+                guard container.chatManager.currentConversationId == owner else { return }
+                errorPresentation.observe(.error(error.localizedDescription), conversationID: owner)
+            }
+        }
+    }
+
     private func sendMessage(skipSlashCommands: Bool = false) {
         if !skipSlashCommands, executeComposerCommand() { return }
         guard !processingState.blocksInput else { return }
         errorPresentation.clear()
         container.chatManager.clearHostPermissionSubmissionError()
         do { try container.chatManager.validateNewMessageAdmission() }
-        catch {
+        catch IOSLocalRunAdmissionError.blocked(let owner, let run) {
+            activeAlert = .blockedRun(owner, run)
+            return
+        } catch {
             errorPresentation.observe(.error(error.localizedDescription), conversationID: container.chatManager.currentConversationId)
             Task { await container.chatManager.discoverUnknownEffectRecovery() }
             return
@@ -3284,6 +3265,17 @@ struct ChatView: View {
                 loadConversationState(for: container.chatManager.currentConversationId)
             } catch {
                 if error is CancellationError {
+                    return
+                }
+                if case IOSLocalRunAdmissionError.blocked(let owner, let run) = error {
+                    do {
+                        _ = try composerDrafts.restoreRejectedSubmission(prepared.draft, conversationID: conversationId)
+                    } catch { attachmentImportMessage = error.localizedDescription }
+                    submittedTurns.removeValue(forKey: conversationId)
+                    if container.chatManager.currentConversationId == owner {
+                        messages.removeAll { $0.id == userMessageId || $0.id == assistantMessageId }
+                        activeAlert = .blockedRun(owner, run)
+                    }
                     return
                 }
                 if let rejection = ChatManager.mainExpertRejection(error), rejection.permitsDraftRestore {
@@ -4421,6 +4413,11 @@ private struct IOSConversationAccessSheet: View {
     let disclosesToCloud: Bool
     let remote: Bool
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var container: ServiceContainer
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var requestingSource: DataSourceType?
+    @State private var systemPermission: [DataSourceType: AuthorizationStatus] = [:]
+    @State private var permissionFailureSource: DataSourceType?
     @State private var blocked: Set<String>?
     @State private var systemSources: IOSConversationAccess.SystemSources?
     @State private var selections: [String: IOSCanonicalDataSourceContextSelection] = [:]
@@ -4451,8 +4448,21 @@ private struct IOSConversationAccessSheet: View {
                     Section(String(localized: "chat.access.sources")) {
                         ForEach(DataSourceType.systemSources, id: \.self) { type in
                             let key = type.conversationSourceKey
-                            sourceToggle(type.displayName, key: key, allowed: systemSources?.allowed.contains(key) == true)
+                            sourceToggle(type.displayName, key: key, allowed: systemSources?.allowed.contains(key) == true, systemType: type)
                                 .disabled(systemSources?.selectable.contains(key) != true && systemSources?.allowed.contains(key) != true)
+                            if permissionFailureSource == type, let failure {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(failure).foregroundStyle(.secondary)
+                                    Button(L10n.string("permission.go_to_settings")) { container.openAppSettings() }
+                                        .accessibilityIdentifier("chat.access.open_system_settings")
+                                }
+                            }
+                            if systemSources?.allowed.contains(key) == true,
+                               let status = systemPermission[type], status != .authorized || (type == .health && !container.healthDataSourceEnabled) {
+                                Button(String(format: NSLocalizedString("data_source_detail.permission_alert.message_format", comment: ""), type.displayName)) {
+                                    requestSource(type, key: key)
+                                }.disabled(requestingSource != nil)
+                            }
                         }
                         ForEach(sources) { source in
                             let key = source.id.uuidString
@@ -4461,12 +4471,15 @@ private struct IOSConversationAccessSheet: View {
                         }
                     }.disabled(blocked == nil)
                 }
-                if let failure { Text(failure).foregroundStyle(.red) }
+                if permissionFailureSource == nil, let failure { Text(failure).foregroundStyle(.red) }
             }
             .toggleStyle(IOSAccessRowToggleStyle())
             .navigationTitle(Text("chat.access.title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.close) { dismiss() } } }
+            .task(id: scenePhase) {
+                if scenePhase == .active, !remote { await refreshSystemPermissions() }
+            }
             .task(id: owner) {
                 guard !remote else { return }
                 do {
@@ -4484,15 +4497,64 @@ private struct IOSConversationAccessSheet: View {
         selections = Dictionary(uniqueKeysWithValues: resolved.map { ($0.sourceID, $0) })
     }
 
-    private func sourceToggle(_ name: String, key: String, allowed: Bool) -> some View {
-        Toggle(name, isOn: Binding(get: { allowed }, set: { value in
+    private func refreshSystemPermissions() async {
+        var statuses = DataSourcePermissionManager.shared.checkAllPermissions()
+        if let health = container.healthDataSource, await health.currentReadAuthorizationState() == .authorized {
+            statuses[.health] = .authorized
+        }
+        systemPermission = statuses
+    }
+
+    private func requestSource(_ type: DataSourceType, key: String) {
+        guard requestingSource == nil else { return }
+        requestingSource = type
+        Task { @MainActor in
+            defer { requestingSource = nil }
             do {
-                guard let store = store as? LocalConversationStore else { throw IOSApplicationRuntimeError.invalidResponse }
-                try store.setSourceSelection(owner: owner, source: key, allowed: value)
-                try reloadSources()
-                failure = nil
-            } catch { failure = error.localizedDescription }
-        })).accessibilityIdentifier("chat.access.source." + key)
+                let permissions = DataSourcePermissionManager.shared
+                let ready: Bool
+                switch type {
+                case .health: ready = await container.requestHealthAuthorization()
+                case .contacts: ready = try await permissions.requestContactsPermission()
+                case .calendars: ready = try await permissions.requestCalendarPermission()
+                case .reminders: ready = try await permissions.requestRemindersPermission()
+                case .url: return
+                }
+                await refreshSystemPermissions()
+                guard ready else {
+                    failure = String(format: NSLocalizedString("data_source_detail.permission_alert.message_format", comment: ""), type.displayName)
+                    permissionFailureSource = type
+                    return
+                }
+                saveSelection(key, allowed: true)
+            } catch {
+                failure = error.localizedDescription
+                permissionFailureSource = type
+            }
+        }
+    }
+
+    private func saveSelection(_ key: String, allowed: Bool) {
+        do {
+            guard let store = store as? LocalConversationStore else { throw IOSApplicationRuntimeError.invalidResponse }
+            try store.setSourceSelection(owner: owner, source: key, allowed: allowed)
+            try reloadSources()
+            failure = nil
+            permissionFailureSource = nil
+        } catch { failure = error.localizedDescription }
+    }
+
+    private func sourceToggle(_ name: String, key: String, allowed: Bool, systemType: DataSourceType? = nil) -> some View {
+        Toggle(name, isOn: Binding(get: { allowed }, set: { value in
+            if value, let type = systemType,
+               systemPermission[type] != .authorized || (type == .health && !container.healthDataSourceEnabled) {
+                requestSource(type, key: key)
+            } else {
+                saveSelection(key, allowed: value)
+            }
+        }))
+        .disabled(systemType != nil && requestingSource != nil)
+        .accessibilityIdentifier("chat.access.source." + key)
     }
 }
 

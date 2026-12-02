@@ -4,6 +4,16 @@
 
 import Foundation
 
+nonisolated struct MacConversationSourceSelection: Decodable, Sendable {
+    let sourceID: String
+    let enabled: Bool
+    let canSelect: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case sourceID = "source_id", enabled, canSelect = "can_select"
+    }
+}
+
 /// Canonical Data Source use cases consumed by the macOS registry.
 /// Revisions, validation tokens, timestamps, and query limits stay explicit at
 /// this boundary so callers cannot silently weaken Application CAS semantics.
@@ -41,6 +51,7 @@ nonisolated protocol MacDataSourceApplicationClient: Sendable {
         updatedAtMs: Int64
     ) throws -> MacCanonicalDataSource
     func dataSource(id: String) throws -> MacCanonicalDataSource?
+    func resolveDataSources(conversationID: String?, disclosesToCloud: Bool) throws -> [MacConversationSourceSelection]
     func listDataSources() throws -> [MacCanonicalDataSource]
     func deleteDataSource(
         _ id: String,

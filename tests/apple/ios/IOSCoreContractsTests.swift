@@ -320,6 +320,18 @@ final class IOSCoreContractsTests: XCTestCase {
                 XCTAssertEqual(selected.first?.contextSourceID, sourceID.uuidString)
             }
         }
+        #if targetEnvironment(simulator)
+        let health = DataSourceType.health.conversationSourceKey
+        for allowed in [false, true, false] {
+            // Mount the real adapter only after this conversation has prepared an earlier message.
+            if allowed { context.dataSources = [HealthDataSource()] }
+            try conversations.setSourceSelection(owner: owner, source: health, allowed: allowed)
+            let outbound = try await context.prepareOutboundPayload(for: owner, maxTokens: 8192, additionalComponents: [], tools: [])
+            let healthMessages = outbound.preparedContextHistory.filter { $0.contextSystemSource == health }
+            XCTAssertEqual(healthMessages.count, allowed ? 1 : 0)
+            if allowed { XCTAssertFalse(try XCTUnwrap(healthMessages.first).content.isEmpty) }
+        }
+        #endif
         let calendar = DataSourceType.calendars.conversationSourceKey
         XCTAssertTrue(try IOSConversationAccess.systemSources(owner.uuidString, runtime: reopened).selectable.contains(calendar))
         try conversations.setSourceSelection(owner: owner, source: calendar, allowed: true)
@@ -1499,8 +1511,27 @@ final class IOSCoreContractsTests: XCTestCase {
         IOSMockLLMURLProtocol.reset()
         defer { IOSMockLLMURLProtocol.reset() }
 
-        IOSMockLLMURLProtocol.handler = { _, index in
+        IOSMockLLMURLProtocol.handler = { request, index in
             if index == 1 {
+                // No grant permits returning clipboard data in this conversation.
+                let call = #"data: {"id":"ios-permission","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"clipboard-1","type":"function","function":{"name":"device_clipboard_read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
+                return (200, ["Content-Type": "text/event-stream"], Data((call + "\n\ndata: [DONE]\n\n").utf8))
+            } else if index == 2 {
+                var body = request.httpBody ?? Data()
+                if body.isEmpty, let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var buffer = [UInt8](repeating: 0, count: 4096)
+                    while true {
+                        let count = stream.read(&buffer, maxLength: buffer.count)
+                        guard count > 0 else { break }
+                        body.append(contentsOf: buffer.prefix(count))
+                    }
+                }
+                let messages = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["messages"] as? [[String: Any]]
+                let result = messages?.first { $0["role"] as? String == "tool" }
+                XCTAssertTrue((result?["content"] as? String)?.contains("permission_denied") == true,
+                              "Expected a denied tool result, got \(String(describing: result)) (body size \(body.count))")
                 let args = #"{"query":"concise","limit":4}"#.replacingOccurrences(of: "\"", with: "\\\"")
                 let sse = [
                     #"data: {"id":"ios-1","object":"chat.completion.chunk","created":1700000101,"model":"ios-mock-model","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"先调用 memory_search 检索本地用户偏好记忆。"},"finish_reason":null}]}"#,
@@ -1509,7 +1540,7 @@ final class IOSCoreContractsTests: XCTestCase {
                     "data: [DONE]",
                 ].joined(separator: "\n\n") + "\n\n"
                 return (200, ["Content-Type": "text/event-stream"], Data(sse.utf8))
-            } else if index == 2 {
+            } else if index == 3 {
                 let sse = [
                     #"data: {"id":"ios-2","object":"chat.completion.chunk","created":1700000102,"model":"ios-mock-model","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"已拿到记忆检索结果，生成最终回答。"},"finish_reason":null}]}"#,
                     #"data: {"id":"ios-2","object":"chat.completion.chunk","created":1700000102,"model":"ios-mock-model","choices":[{"index":0,"delta":{"content":"已完成本地记忆检索：IOS_MOCK_TURN1_OK"},"finish_reason":null}]}"#,

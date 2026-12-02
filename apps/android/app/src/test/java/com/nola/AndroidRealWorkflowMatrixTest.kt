@@ -1061,6 +1061,24 @@ class AndroidRealWorkflowMatrixTest {
 
         try {
             openJvmAndroidApplicationRuntime(dbFile).use { runtime ->
+                val health = com.nola.domain.model.ANDROID_HEALTH_DATA_SOURCE_ID
+                runtime.execute(buildJsonObject {
+                    put("type", "data_source")
+                    put("command", buildJsonObject {
+                        put("type", "create_draft")
+                        put("input", buildJsonObject {
+                            put("id", sourceId)
+                            put("name", "Calendar")
+                            put("kind", "platform")
+                        })
+                    })
+                })
+                val initialSources = runtime.systemSources(draftConversationId)
+                assertTrue(health in initialSources.selectable)
+                assertFalse(health in initialSources.allowed)
+                assertTrue(health in runtime.systemSources(draftConversationId, health to true).allowed)
+                assertFalse(health in runtime.systemSources("different-owner").allowed)
+
                 // Verify default override on unsaved draft conversation is "inherit"
                 val initial = runtime.execute(buildJsonObject {
                     put("type", "data_source")
@@ -1126,6 +1144,11 @@ class AndroidRealWorkflowMatrixTest {
 
             // Cold reopen preserves draft override and usage audit row
             openJvmAndroidApplicationRuntime(dbFile).use { reopened ->
+                val health = com.nola.domain.model.ANDROID_HEALTH_DATA_SOURCE_ID
+                assertTrue(health in reopened.systemSources(draftConversationId).allowed)
+                reopened.createConversation(draftConversationId, "Saved draft", now, now, """{"titleSource":"automatic"}""")
+                assertTrue(health in reopened.systemSources(draftConversationId).allowed)
+                assertFalse(health in reopened.systemSources(draftConversationId, health to false).allowed)
                 val persisted = reopened.execute(buildJsonObject {
                     put("type", "data_source")
                     put("command", buildJsonObject {

@@ -342,7 +342,6 @@ export interface V2DataSourceItem {
     name: string;
     kind: string;
     location: string;
-    accessPolicy: string;
     enabled: boolean;
     blocked: boolean;
 }
@@ -903,113 +902,21 @@ export async function listV2ConversationDataSources(
     conversationId: string,
     signal?: AbortSignal,
 ): Promise<V2DataSourceItem[]> {
-    const [globalRes, convRes] = await Promise.all([
-        api<Record<string, unknown>>('/api/data-sources', { signal }),
-        api<Record<string, unknown>>(`${conversationUrl(conversationId)}/data-sources`, { signal }).catch(() => ({
-            sources: [],
-        })),
-    ]);
-
-    const enabledSet = new Set<string>();
-    const disabledSet = new Set<string>();
-    const convRecord = convRes as Record<string, unknown>;
-    const topDisabled = convRecord.disabledIds ?? convRecord.disabled_ids;
-    if (Array.isArray(topDisabled)) {
-        for (const entry of topDisabled) {
-            if (typeof entry === 'string' && entry) disabledSet.add(entry);
-        }
-    }
-    const rawBound = convRecord.sources ?? convRecord.enabledIds ?? [];
-    if (Array.isArray(rawBound)) {
-        for (const entry of rawBound) {
-            if (typeof entry === 'string') {
-                enabledSet.add(entry);
-            } else if (entry && typeof entry === 'object') {
-                const o = entry as Record<string, unknown>;
-                const id = String(o.id ?? o.sourceId ?? o.source_id ?? '');
-                if (!id) continue;
-                if (o.enabled === false) disabledSet.add(id);
-                else enabledSet.add(id);
-            }
-        }
-    } else if (rawBound && typeof rawBound === 'object') {
-        const o = rawBound as Record<string, unknown>;
-        const nestedDisabled = o.disabledIds ?? o.disabled_ids;
-        if (Array.isArray(nestedDisabled)) {
-            for (const entry of nestedDisabled) {
-                if (typeof entry === 'string' && entry) disabledSet.add(entry);
-            }
-        }
-        const arr = Array.isArray(o.enabledIds)
-            ? o.enabledIds
-            : Array.isArray(o.sources)
-              ? o.sources
-              : Array.isArray(o.ids)
-                ? o.ids
-                : null;
-        if (arr) {
-            for (const entry of arr) {
-                if (typeof entry === 'string') enabledSet.add(entry);
-                else if (entry && typeof entry === 'object') {
-                    const item = entry as Record<string, unknown>;
-                    const id = String(item.id ?? item.sourceId ?? item.source_id ?? '');
-                    if (!id) continue;
-                    if (item.enabled === false) disabledSet.add(id);
-                    else enabledSet.add(id);
-                }
-            }
-        } else {
-            for (const [k, v] of Object.entries(o)) {
-                if (v === true) enabledSet.add(k);
-                else if (v === false) disabledSet.add(k);
-            }
-        }
-    }
-
-    const rawList = Array.isArray(globalRes.data_sources)
-        ? globalRes.data_sources
-        : Array.isArray(globalRes.items)
-          ? globalRes.items
-          : Array.isArray(globalRes.sources)
-            ? globalRes.sources
-            : [];
-
-    return rawList
-        .map((entry, idx) => {
-            const wrapped = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
-            const src = (wrapped.source && typeof wrapped.source === 'object'
-                ? wrapped.source
-                : wrapped) as Record<string, unknown>;
-            const id = String(src.id ?? `ds-${idx}`);
-            const accessPolicy = String(src.accessPolicy ?? src.access_policy ?? 'conversationOptIn');
-            const blocked = accessPolicy === 'blocked';
-            const enabled = blocked
-                ? false
-                : accessPolicy === 'defaultEnabled'
-                  ? !disabledSet.has(id)
-                  : enabledSet.has(id);
-            return {
-                id,
-                name: String(src.name ?? src.title ?? id),
-                kind: String(src.kind ?? 'localFile'),
-                location: String(src.location ?? src.url ?? ''),
-                accessPolicy,
-                enabled,
-                blocked,
-            };
-        })
-        .filter(item => item.id);
+    const { items } = await api<{ items: V2DataSourceItem[] }>(
+        `${conversationUrl(conversationId)}/data-sources`, { signal });
+    if (!Array.isArray(items)) throw new Error('chatDataSources.loadFailed');
+    return items;
 }
 
-export async function saveV2ConversationDataSources(
+export async function setV2ConversationDataSource(
     conversationId: string,
-    enabledIds: string[],
-    disabledIds: string[] = [],
+    sourceId: string,
+    enabled: boolean,
     signal?: AbortSignal,
 ): Promise<void> {
-    const url = `${conversationUrl(conversationId)}/data-sources`;
-    const body = JSON.stringify({ enabledIds, disabledIds, sources: enabledIds });
-    await api(url, { method: 'POST', body, signal });
+    await api(`${conversationUrl(conversationId)}/data-sources`, {
+        method: 'PATCH', body: JSON.stringify({ sourceId, enabled }), signal,
+    });
 }
 
 export async function parseV2Attachment(
@@ -2836,12 +2743,15 @@ export async function patchV2ConversationRuntimeState(
     conversationId: string,
     patch: V2ConversationControlPatch,
     signal?: AbortSignal,
+    keepalive = false,
 ): Promise<V2ConversationRuntimeSnapshot> {
+    const body = JSON.stringify(patch);
     const raw = await api<Record<string, unknown>>(
         `${conversationUrl(conversationId)}/runtime-state`,
         {
             method: 'PATCH',
-            body: JSON.stringify(patch),
+            body,
+            keepalive: keepalive && new Blob([body]).size <= 64 * 1024,
             signal,
         },
     );
