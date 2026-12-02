@@ -119,6 +119,19 @@ impl PtyManager {
             .collect()
     }
 
+    pub fn close_for_conversation(&self, _owner: &str) {
+        #[cfg(unix)]
+        {
+            let removed: Vec<_> = self.sessions.lock().unwrap()
+                .extract_if(.., |_, session| session.owner_session_id.as_deref() == Some(_owner))
+                .map(|(_, session)| session)
+                .collect();
+            for session in removed {
+                session.close();
+            }
+        }
+    }
+
     pub fn close_all(&self) {
         #[cfg(unix)]
         {
@@ -739,9 +752,21 @@ impl ToolHandler for PtyExecTool {
                 .get("max_bytes")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(DEFAULT_READ_MAX_BYTES as u64) as usize;
+            // The engine supplies the owner through ToolContext, never through model arguments.
+            let owner = (!ctx.session_id.trim().is_empty()).then_some(ctx.session_id.as_str());
+            if !matches!(action, "exec" | "list") {
+                if let Some(id) = args.get("session_id").and_then(Value::as_str) {
+                    let sessions = ctx.pty.sessions.lock().unwrap();
+                    if !sessions.get(id).is_some_and(|s| s.owner_session_id.as_deref() == owner) {
+                        return ToolExecutionResult::err_structured("not_found", format!("unknown PTY '{id}'"), None);
+                    }
+                }
+            }
             match action {
                 "list" => {
-                    let list = ctx.pty.list_sessions();
+                    let list: Vec<_> = ctx.pty.list_session_infos().into_iter()
+                        .filter(|session| session.owner_session_id.as_deref() == owner)
+                        .collect();
                     let count = list.len();
                     ToolExecutionResult::ok_structured(
                         json!({"count": count, "sessions": list}),
@@ -820,11 +845,7 @@ impl ToolHandler for PtyExecTool {
                         .unwrap_or(DEFAULT_ROWS as u64)
                         .clamp(5, 120) as u16;
                     let yield_ms = args.get("yield_ms").and_then(|v| v.as_u64()).unwrap_or(500);
-                    let owner_session_id = if ctx.session_id.trim().is_empty() {
-                        None
-                    } else {
-                        Some(ctx.session_id.clone())
-                    };
+                    let owner_session_id = owner.map(str::to_owned);
                     match unix_pty::PtySession::spawn(command, cwd, cols, rows, owner_session_id) {
                         Ok(session) => {
                             let session = Arc::new(session);
@@ -1114,6 +1135,14 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["command"], json!("sleep 2"));
         assert!(listed[0]["started_at_ms"].as_i64().unwrap_or(0) > 0);
+        let mut other = ToolContext::new(dir.path()).with_session_id("other");
+        other.pty = Arc::clone(&ctx.pty);
+        let foreign = PtyExecTool.execute(&other, json!({"action":"list"}));
+        assert_eq!(foreign.payload.to_model_value()["count"], 0);
+        let forbidden = PtyExecTool.execute(&other, json!({"action":"close","session_id":infos[0].session_id}));
+        assert!(forbidden.is_error);
+        ctx.pty.close_for_conversation("other");
+        assert_eq!(ctx.pty.list_sessions().len(), 1);
         ctx.pty.close_all();
     }
 
@@ -1210,7 +1239,7 @@ mod tests {
             let expected = format!("HARNESS_{i}");
             loop {
                 let read_res = tool.execute(
-                    &base_ctx,
+                    &base_ctx.clone().with_session_id(format!("conv_harness_{i}")),
                     json!({
                         "action": "read",
                         "session_id": sid,
@@ -1236,9 +1265,10 @@ mod tests {
         }
 
         // Close 1 specific PTY session (HARNESS_1) and verify isolated termination.
-        let (_, victim_sid, victim_session) = &raw_sessions[0];
+        let (victim_index, victim_sid, victim_session) = &raw_sessions[0];
+        assert!(tool.execute(&base_ctx, json!({"action":"close", "session_id":victim_sid})).is_error);
         let close_res = tool.execute(
-            &base_ctx,
+            &base_ctx.clone().with_session_id(format!("conv_harness_{victim_index}")),
             json!({
                 "action": "close",
                 "session_id": victim_sid
@@ -1267,7 +1297,7 @@ mod tests {
         }
         for (i, sid, _) in &spawned[1..] {
             let read_res = tool.execute(
-                &base_ctx,
+                &base_ctx.clone().with_session_id(format!("conv_harness_{i}")),
                 json!({
                     "action": "read",
                     "session_id": sid,

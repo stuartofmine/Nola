@@ -26,10 +26,25 @@ private func macMemoryKindTitle(_ kind: String) -> String {
     }
 }
 
+func macMemoryWorkspaceScope(for directory: URL) -> String {
+    "workspace:" + directory.standardizedFileURL.resolvingSymlinksInPath().path
+}
+
+func macMemoryScopeTitle(_ scope: String) -> String {
+    if scope == "global" { return macMemoryText("mac.memory.scope.global", "Global") }
+    if scope.hasPrefix("workspace:") { return macMemoryText("mac.memory.scope.workspace", "Workspace") }
+    if scope.hasPrefix("conversation:") { return macMemoryText("mac.memory.scope.conversation", "Conversation") }
+    if scope.hasPrefix("turn:") { return macMemoryText("mac.memory.scope.turn", "Turn") }
+    if scope.hasPrefix("custom:") { return String(scope.dropFirst("custom:".count)) }
+    return scope
+}
+
 struct MacMemoryCenterPage: View {
+    var databaseURL: URL? = nil
+
     var body: some View {
         ScrollView {
-            MacMemoryCenterView()
+            MacMemoryCenterView(databaseURL: databaseURL)
                 .padding(.horizontal, MacDesignTokens.Spacing.xxl)
                 .padding(.vertical, MacDesignTokens.Spacing.xl)
                 .frame(maxWidth: MacDesignTokens.Layout.contentWidth)
@@ -40,6 +55,8 @@ struct MacMemoryCenterPage: View {
 }
 
 struct MacMemoryCenterView: View {
+    var databaseURL: URL? = nil
+
     @State private var records: [MacAgentHostMemoryRecord] = []
     @State private var query = ""
     @State private var isLoading = false
@@ -201,7 +218,7 @@ struct MacMemoryCenterView: View {
     private func memoryCard(_ record: MacAgentHostMemoryRecord, isSuperseded: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                Label(scopeTitle(record.scope), systemImage: scopeSymbol(record.scope))
+                Label(macMemoryScopeTitle(record.scope), systemImage: scopeSymbol(record.scope))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(MacDesignColor.brand)
                 Text(kindTitle(record.kind))
@@ -265,7 +282,7 @@ struct MacMemoryCenterView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            records = try await MacAgentHostRuntime.shared.listMemoryRecords()
+            records = try await MacAgentHostRuntime.shared.listMemoryRecords(databaseURL: databaseURL)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -276,10 +293,10 @@ struct MacMemoryCenterView: View {
         defer { isSaving = false }
         do {
             if let record {
-                _ = try await MacAgentHostRuntime.shared.reviseMemory(id: record.id, draft: draft)
+                _ = try await MacAgentHostRuntime.shared.reviseMemory(id: record.id, draft: draft, databaseURL: databaseURL)
                 notice = macMemoryText("mac.memory.revised", "Memory revised")
             } else {
-                _ = try await MacAgentHostRuntime.shared.createMemory(draft)
+                _ = try await MacAgentHostRuntime.shared.createMemory(draft, databaseURL: databaseURL)
                 notice = macMemoryText("mac.memory.saved", "Memory saved")
             }
             isPresentingEditor = false
@@ -293,7 +310,7 @@ struct MacMemoryCenterView: View {
         defer { isDeleting = false }
         pendingDeletion = nil
         do {
-            try await MacAgentHostRuntime.shared.deleteMemory(id: record.id)
+            try await MacAgentHostRuntime.shared.deleteMemory(id: record.id, databaseURL: databaseURL)
             notice = macMemoryText("mac.memory.deleted", "Memory deleted")
             await reload()
         } catch {
@@ -312,19 +329,6 @@ struct MacMemoryCenterView: View {
             ?? (try? Date(value, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: false)))
         guard let date else { return value }
         return date.formatted(date: .abbreviated, time: .shortened)
-    }
-
-    private func scopeTitle(_ scope: String) -> String {
-        if scope == "workspace" || scope.hasPrefix("workspace:") {
-            return macMemoryText("mac.memory.scope.workspace", "Workspace")
-        }
-        if scope == "conversation" || scope.hasPrefix("conversation:") {
-            return macMemoryText("mac.memory.scope.conversation", "Conversation")
-        }
-        if scope == "turn" || scope.hasPrefix("turn:") {
-            return macMemoryText("mac.memory.scope.turn", "Turn")
-        }
-        return macMemoryText("mac.memory.scope.global", "Global")
     }
 
     private func scopeSymbol(_ scope: String) -> String {
@@ -349,6 +353,7 @@ private struct MacMemoryEditor: View {
 
     @State private var content: String
     @State private var summary: String
+    @State private var selectedWorkspace: URL?
     @State private var scope: String
     @State private var kind: String
     @State private var tags: String
@@ -435,12 +440,13 @@ private struct MacMemoryEditor: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(isSaving)
                 Button(macMemoryText("mac.memory.save", "Save")) {
+                    guard let resolvedScope else { return }
                     let parsedTags = tags.split(separator: ",")
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { !$0.isEmpty }
                     let trimmedSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
                     onSave(MacAgentHostMemoryDraft(
-                        scope: scope,
+                        scope: resolvedScope,
                         kind: kind,
                         content: content.trimmingCharacters(in: .whitespacesAndNewlines),
                         summary: trimmedSummary.isEmpty ? nil : trimmedSummary,
@@ -453,7 +459,7 @@ private struct MacMemoryEditor: View {
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .buttonStyle(.nolaProminent)
-                .disabled(isSaving || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(isSaving || resolvedScope == nil || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(22)
@@ -476,6 +482,11 @@ private struct MacMemoryEditor: View {
         }
     }
 
+    private var resolvedScope: String? {
+        guard record == nil, scope == "workspace" else { return scope }
+        return selectedWorkspace.map(macMemoryWorkspaceScope(for:))
+    }
+
     @ViewBuilder
     private var scopePicker: some View {
         if record == nil {
@@ -484,23 +495,24 @@ private struct MacMemoryEditor: View {
                 Text(macMemoryText("mac.memory.scope.workspace", "Workspace")).tag("workspace")
             }
             .frame(maxWidth: .infinity)
+            if scope == "workspace" {
+                Button {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = false
+                    panel.allowsMultipleSelection = false
+                    panel.directoryURL = selectedWorkspace
+                    if panel.runModal() == .OK { selectedWorkspace = panel.url }
+                } label: {
+                    Label(selectedWorkspace?.lastPathComponent ?? String(localized: "Choose Workspace"),
+                          systemImage: "folder")
+                }
+                .help(selectedWorkspace?.path ?? String(localized: "Choose Workspace"))
+            }
         } else {
-            LabeledContent(macMemoryText("mac.memory.scope", "Scope"), value: editorScopeTitle(scope))
+            LabeledContent(macMemoryText("mac.memory.scope", "Scope"), value: macMemoryScopeTitle(scope))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private func editorScopeTitle(_ value: String) -> String {
-        if value == "workspace" || value.hasPrefix("workspace:") {
-            return macMemoryText("mac.memory.scope.workspace", "Workspace")
-        }
-        if value == "conversation" || value.hasPrefix("conversation:") {
-            return macMemoryText("mac.memory.scope.conversation", "Conversation")
-        }
-        if value == "turn" || value.hasPrefix("turn:") {
-            return macMemoryText("mac.memory.scope.turn", "Turn")
-        }
-        return macMemoryText("mac.memory.scope.global", "Global")
     }
 
     private var kindPicker: some View {

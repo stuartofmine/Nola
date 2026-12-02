@@ -5,7 +5,6 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
-import android.os.Build
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.compose.setContent
@@ -31,6 +30,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -47,6 +47,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTextInput
@@ -79,13 +80,20 @@ import com.nola.ui.screen.chat.HistoricalPartRuntimeEntryPoint
 import com.nola.ui.screen.chat.attachmentMessageMeta
 import com.nola.ui.screen.chat.requireIsolatedProductTestUser
 import com.nola.ui.screen.models.MODEL_ROW_TEST_TAG_PREFIX
+import com.nola.domain.model.HostAgentToolEvent
+import com.nola.ui.screen.chat.HostToolTimeline
 import com.nola.ui.theme.NolaTheme
 import dagger.hilt.android.EntryPointAccessors
 import java.io.File
 import java.util.UUID
+import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -100,12 +108,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Lean, real-device / AVD instrumented E2E suite:
- * 1. `testRealModelChatAndAllScreens`: drives the real `MainActivity` Compose UI across Models,
- *    Chat (with a live LAN LLM reply), Activity, Information, Settings, and Capabilities while
- *    capturing compositor PNG screenshots under `files/e2e-screenshots/`.
- * 2. `testCoreStoreAndUnsupportedDbRejection`: verifies the real native Rust JNI store rejects
- *    legacy v1 and corrupt SQLite databases untouched and persists v2 conversations/models/memory.
+ * Product navigation and real-model conversational flows run separately so one failure cannot
+ * hide navigation regressions. The controlled permission retry and rendering fixtures exercise
+ * components and are reported separately from the live paired-Host flow.
  */
 @RunWith(AndroidJUnit4::class)
 class RealModelE2EAndroidTest {
@@ -132,7 +137,7 @@ class RealModelE2EAndroidTest {
             fixture != null,
         )
         val activeFixture = requireNotNull(fixture)
-        requireIsolatedAvdOrTestUser()
+        requireIsolatedProductTestUser(context)
 
         composeRule.activityRule.scenario.onActivity { activity ->
             activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -192,7 +197,7 @@ class RealModelE2EAndroidTest {
         }
         captureScreenshot("android-01-models.png")
 
-        // 2. Chat tab: new conversation + real LAN model reply containing OK_ANDROID_REAL_MODEL -> android-02-chat-real-reply.png
+        // Verify a fresh calculation, a context-dependent follow-up, and a rewind to the original user turn.
         selectTab(R.string.tab_chat)
         composeRule.waitUntil(15_000) {
             composeRule.onAllNodesWithTag("chat.conversations.new").fetchSemanticsNodes().isNotEmpty()
@@ -286,8 +291,10 @@ class RealModelE2EAndroidTest {
             assertTrue("web" in runtime.conversationAccess(id).blockedGroups)
             return
         }
-        val expectedMarker = "OK_ANDROID_REAL_MODEL"
-        val prompt = "请用一句简短的中文回复，并在结尾准确附上 $expectedMarker，不要调用任何工具。"
+        val left = Random.nextInt(120, 250)
+        val right = Random.nextInt(30, 90)
+        val expectedMarker = (left * right).toString()
+        val prompt = "计算 $left 乘以 $right，只回复整数，不要调用工具。"
         composeRule.onNodeWithTag("chat.composer.input").performProductInput(prompt)
         val sendMatcher = hasContentDescription(context.getString(R.string.chat_send))
         composeRule.waitUntil(15_000) {
@@ -311,8 +318,8 @@ class RealModelE2EAndroidTest {
 
         val owner = runtime.listConversations().single { it.id !in priorSessions }.id
         val originalUser = requireNotNull(runtime.loadConversation(owner)).messages.single { it.role == "user" }
-        val laterMarker = "ANDROID_LATER_TURN_429"
-        composeRule.onNodeWithTag("chat.composer.input").performProductInput("Reply exactly with $laterMarker.")
+        val laterMarker = (left * right + 37).toString()
+        composeRule.onNodeWithTag("chat.composer.input").performProductInput("Add 37 to your previous answer. Reply with the integer only.")
         composeRule.waitUntil(15_000) {
             composeRule.onAllNodes(sendMatcher and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
@@ -329,8 +336,8 @@ class RealModelE2EAndroidTest {
         }
         captureScreenshot("android-earlier-turn.png")
         composeRule.onNode(editOriginal).performProductClick()
-        val editedMarker = "ANDROID_EDIT_RETURN_681"
-        val editedPrompt = "Reply exactly with $editedMarker."
+        val editedMarker = (left + right).toString()
+        val editedPrompt = "只回复 $left 加 $right 的整数结果。"
         val editor = hasTestTag("chat.message.editor.input") and isEnabled()
         composeRule.waitUntil(15_000) { composeRule.onAllNodes(editor).fetchSemanticsNodes().size == 1 }
         composeRule.onNode(editor).performTextReplacement(editedPrompt)
@@ -344,16 +351,26 @@ class RealModelE2EAndroidTest {
         assertEquals(setOf(owner), runtime.listConversations().map { it.id }.toSet() - priorSessions)
         captureScreenshot("android-edited-reply.png")
 
-        // Leave conversation detail if phone layout hides bottom navigation inside chat.
-        if (composeRule.onAllNodes(primaryNavigation).fetchSemanticsNodes().isEmpty()) {
-            composeRule.onNodeWithTag("chat.conversation.back").performProductClick()
-            composeRule.waitUntil(15_000) {
-                composeRule.onAllNodes(primaryNavigation).fetchSemanticsNodes().isNotEmpty()
-            }
-        }
+    }
 
+    @Test
+    fun workspaceNavigationAndCapabilityEdits() = verifyWorkspaceCapabilities(null)
+
+    @Test
+    fun workspaceMcpExecutesRemoteTool() {
+        val endpoint = InstrumentationRegistry.getArguments().getString("testMcpUrl")
+        assumeTrue("Provide a QA MCP endpoint with the reverse_text tool", !endpoint.isNullOrBlank())
+        verifyWorkspaceCapabilities(requireNotNull(endpoint))
+    }
+
+    private fun verifyWorkspaceCapabilities(mcpEndpoint: String?) {
+        requireIsolatedProductTestUser(context)
+        waitForWorkspaceReady()
         // 3. Activity tab -> android-03-activity.png
         selectTab(R.string.tab_activity)
+        val agentFilter = composeRule.onNodeWithText(context.getString(R.string.activity_agent))
+        agentFilter.performProductClick().assertIsSelected()
+        composeRule.onNodeWithText(context.getString(R.string.activity_all)).performProductClick().assertIsSelected()
         captureScreenshot("android-03-activity.png")
 
         // 4. Information / Library tab (Sources, Memory) -> android-04-information.png
@@ -363,6 +380,12 @@ class RealModelE2EAndroidTest {
                 .fetchSemanticsNodes().isNotEmpty()
         }
         captureScreenshot("android-04-information.png")
+        if (composeRule.onAllNodesWithTag("information.overview").fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onNodeWithTag("information.category.4").performProductClick()
+            composeRule.onNodeWithTag("information.knowledge").assertIsDisplayed()
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            composeRule.onNodeWithTag("information.overview").assertIsDisplayed()
+        }
 
         // 5. Settings root & Capabilities (Skills / MCP / Experts) -> android-05-settings.png, android-06-capabilities.png
         selectTab(R.string.tab_settings)
@@ -380,21 +403,149 @@ class RealModelE2EAndroidTest {
         }
         captureScreenshot("android-05-settings.png")
 
+        if (mcpEndpoint == null) {
+            composeRule.onNodeWithText(context.getString(R.string.chat_experts)).performProductScrollTo().performProductClick()
+            val create = hasTestTag("expert.create") and isEnabled()
+            composeRule.waitUntil(10_000) { composeRule.onAllNodes(create).fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNode(create).performProductClick()
+            val expertName = "QA editor " + UUID.randomUUID().toString().take(8)
+            composeRule.onNodeWithTag("expert.editor.name").performTextReplacement(expertName)
+            val save = composeRule.onNodeWithTag("expert.editor.save").performProductScrollTo()
+            val navigation = composeRule.onAllNodesWithTag("navigation.bottom").fetchSemanticsNodes().singleOrNull()
+            if (navigation != null) assertTrue(save.fetchSemanticsNode().boundsInRoot.bottom <= navigation.boundsInRoot.top)
+            composeRule.onNodeWithText(context.getString(R.string.common_cancel)).performTouchInput { click() }
+            composeRule.onNodeWithText(context.getString(R.string.scheduled_keep_editing)).performProductClick()
+            save.performTouchInput { click() }
+            composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("expert.directory.list").fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithText(expertName).assertExists()
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        }
         composeRule.onNodeWithText(capabilitiesLabel, useUnmergedTree = true).performProductScrollTo().performProductClick()
         composeRule.waitUntil(15_000) {
             composeRule.onAllNodesWithTag("intelligence.capabilities.skills").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("intelligence.capabilities.skills").assertIsDisplayed().assertIsSelected()
         captureScreenshot("android-06-capabilities.png")
+        val mcp = composeRule.onNodeWithTag("intelligence.capabilities.mcp")
+        mcp.performProductClick().assertIsSelected()
+        composeRule.onNodeWithText(context.getString(R.string.chat_add_mcp_endpoint)).performProductScrollTo().performProductClick()
+        val name = composeRule.onNodeWithTag("mcp.editor.name")
+        val url = composeRule.onNodeWithTag("mcp.editor.endpoint")
+        val cancel = composeRule.onNodeWithText(context.getString(R.string.common_cancel))
+        name.performTextReplacement("QA temporary endpoint")
+        url.performTextReplacement("file:///invalid")
+        composeRule.onNodeWithText(context.getString(R.string.chat_mcp_endpoint_invalid)).assertExists()
+        composeRule.onNodeWithText(context.getString(R.string.common_save)).assertIsNotEnabled()
+        cancel.performProductScrollTo().performProductClick()
+        composeRule.onNodeWithText(context.getString(R.string.models_keep_editing)).performProductClick()
+        url.assert(hasText("file:///invalid"))
+        composeRule.activityRule.scenario.recreate()
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("mcp.editor.endpoint").fetchSemanticsNodes().isNotEmpty() }
+        name.assert(hasText("QA temporary endpoint"))
+        url.assert(hasText("file:///invalid"))
+        cancel.performProductScrollTo().performProductClick()
+        composeRule.onNodeWithText(context.getString(R.string.models_discard_changes_action)).performProductClick()
+        mcp.assertIsSelected()
+        composeRule.onNodeWithText(context.getString(R.string.chat_add_mcp_endpoint)).performProductScrollTo().performProductClick()
+        name.assert(hasText(""))
+        url.assert(hasText(""))
+        val server = "QA MCP " + UUID.randomUUID().toString().take(8)
+        val savedUrl = mcpEndpoint ?: "http://127.0.0.1:1/mcp"
+        name.performTextReplacement(server)
+        url.performTextReplacement(savedUrl)
+        composeRule.onNodeWithText(context.getString(R.string.common_save)).performProductScrollTo().performProductClick()
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("mcp.editor.endpoint").fetchSemanticsNodes().isEmpty() }
+        val toggle = composeRule.onNodeWithContentDescription(server)
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodes(hasContentDescription(server)).fetchSemanticsNodes().isNotEmpty()
+        }
+        toggle.assertIsOn()
+        if (mcpEndpoint != null) {
+            val app = EntryPointAccessors.fromApplication(context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+            val serverId = app.listMcpServers().single { it.name == server }.serverId
+            val allowed = JsonArray(listOf(JsonPrimitive(serverId)))
+            val catalog = app.mobileMcpHost(buildJsonObject {
+                put("type", "prepare")
+                put("allowed_server_ids", allowed)
+            })
+            val tool = catalog.getValue("tools").jsonArray.map { it.jsonObject }
+                .single { it["tool_name"]?.jsonPrimitive?.content == "reverse_text" }
+            val capability = tool.getValue("function").jsonObject.getValue("name").jsonPrimitive.content
+            val challenge = UUID.randomUUID().toString()
+            val callId = UUID.randomUUID().toString()
+            fun invoke(id: String, input: JsonObject) = app.mobileMcpHost(buildJsonObject {
+                put("type", "execute")
+                put("allowed_server_ids", allowed)
+                put("request", buildJsonObject {
+                    put("payload", buildJsonObject {
+                        put("call_id", id)
+                        put("capability_id", capability)
+                        put("input", input)
+                    })
+                })
+            })
+            val result = invoke(callId, buildJsonObject { put("text", challenge) })
+            assertEquals(callId, result.getValue("call_id").jsonPrimitive.content)
+            assertEquals("succeeded", result.getValue("outcome").jsonPrimitive.content)
+            val content = result.getValue("output").jsonObject.getValue("result").jsonObject.getValue("content").jsonArray
+            assertEquals(challenge.reversed(), content.single().jsonObject.getValue("text").jsonPrimitive.content)
+            val rejected = invoke(UUID.randomUUID().toString(), buildJsonObject {})
+            assertEquals("failed", rejected.getValue("outcome").jsonPrimitive.content)
+            assertEquals("true", rejected.getValue("output").jsonObject.getValue("result").jsonObject
+                .getValue("isError").jsonPrimitive.content)
+            captureScreenshot("android-mcp-connected.png")
+        }
+        toggle.performProductClick()
+        composeRule.waitUntil(10_000) {
+            toggle.fetchSemanticsNode().config.getOrNull(SemanticsProperties.ToggleableState) ==
+                androidx.compose.ui.state.ToggleableState.Off
+        }
+        composeRule.onNodeWithTag("intelligence.capabilities.skills").performProductClick()
+        mcp.performProductClick().assertIsSelected()
+        toggle.assertIsOff()
+        val tile = composeRule.onNodeWithText(server)
+        tile.performProductScrollTo().performProductClick()
+        name.assert(hasText(server))
+        url.assert(hasText(savedUrl))
+        // Change the same endpoint through Core while its editor holds an unsaved draft.
+        val runtime = EntryPointAccessors.fromApplication(context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val original = runtime.mcpEditorSnapshots().single { it.server.name == server }
+        val externalUrl = "https://example.org/changed"
+        val staleDraft = "https://example.org/unsaved"
+        url.performTextReplacement(staleDraft)
+        runtime.configureMcpServer(original, original.server.copy(url = externalUrl))
+        composeRule.onNodeWithText(context.getString(R.string.common_save)).performProductScrollTo().performProductClick()
+        composeRule.waitUntil(15_000) { composeRule.onAllNodesWithText(context.getString(R.string.ui_edit_review_version)).fetchSemanticsNodes().isNotEmpty() }
+        url.assert(hasText(staleDraft))
+        composeRule.onNodeWithText(context.getString(R.string.common_save)).assertIsNotEnabled()
+        captureScreenshot("android-mcp-concurrent-edit.png")
+        cancel.performProductScrollTo().performProductClick()
+        composeRule.onNodeWithText(context.getString(R.string.models_discard_changes_action)).performProductClick()
+        tile.performProductScrollTo().performProductClick()
+        url.assert(hasText(externalUrl))
+        cancel.performProductScrollTo().performProductClick()
+        val menu = hasContentDescription(context.getString(R.string.intelligence_more)) and hasAnyAncestor(hasText(server))
+        composeRule.onNode(menu).performProductClick()
+        val delete = hasText(context.getString(R.string.common_delete)) and hasClickAction()
+        composeRule.onNode(delete).performProductClick()
+        composeRule.onNode(delete).performProductClick()
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText(server).fetchSemanticsNodes().isEmpty() }
+        composeRule.onNodeWithTag("intelligence.capabilities.plugins").performProductClick().assertIsSelected()
+        composeRule.onNodeWithTag("intelligence.harness.plugins").assertIsDisplayed()
+        captureScreenshot("android-07-plugins.png")
     }
 
     @Test
     fun conversationAccessAndHostRecovery() {
         val args = InstrumentationRegistry.getArguments()
-        args.getString("testHostUrl")?.let { origin ->
-            requireIsolatedAvdOrTestUser()
-            verifyChatHostRoundTrip(origin, requireNotNull(args.getString("testHostToken")))
-        }
+        val origin = args.getString("testHostUrl")
+        assumeTrue("A paired Host fixture is required for the Host round trip", !origin.isNullOrBlank())
+        requireIsolatedProductTestUser(context)
+        verifyChatHostRoundTrip(requireNotNull(origin), requireNotNull(args.getString("testHostToken")))
+    }
+
+    @Test
+    fun conversationAccessRetriesFailedReadAndWrite() {
         var reads = 0
         var writes = 0
         composeRule.activityRule.scenario.onActivity { activity ->
@@ -443,6 +594,7 @@ class RealModelE2EAndroidTest {
         val verify = composeRule.onNodeWithText(context.getString(R.string.models_save_and_verify))
         verify.performProductClick()
         composeRule.waitUntil(35_000) { composeRule.onAllNodesWithTag("models.host.feedback").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("models.host.feedback").assert(hasText(context.getString(R.string.models_error_host_unauthorized)))
         captureScreenshot("android-host-rejected.png")
         composeRule.onNodeWithTag("models.host.url").assert(hasText(origin))
         tokenField.performTextReplacement(token)
@@ -478,6 +630,34 @@ class RealModelE2EAndroidTest {
             awaitRealReply(expected)
             captureScreenshot("android-host-model-reply.png")
         }
+    }
+
+    @Test
+    fun testHostToolRetryDisclosure() {
+        requireIsolatedProductTestUser(context)
+        val attempt = HostAgentToolEvent(id = "attempt", toolName = "read_file", status = "error")
+        val events = mutableStateOf(listOf(attempt))
+        composeRule.activityRule.scenario.onActivity { activity ->
+            activity.setContent { NolaTheme { HostToolTimeline(events.value) } }
+        }
+        val toggle = composeRule.onNodeWithText(context.getString(R.string.chat_tool_activity))
+        val failed = composeRule.onNodeWithText(context.getString(R.string.chat_host_tool_status_failed))
+        composeRule.onNodeWithText(context.getString(R.string.chat_tool_activity_failed_format, 1)).assertIsDisplayed()
+        failed.assertDoesNotExist()
+        toggle.performProductClick()
+        failed.assertIsDisplayed()
+        toggle.performProductClick()
+        composeRule.waitForIdle()
+        failed.assertDoesNotExist()
+
+        composeRule.runOnIdle { events.value += attempt.copy(id = "retry", status = "done") }
+        composeRule.onNodeWithText(context.getString(R.string.chat_steps_count, 2)).assertIsDisplayed()
+        failed.assertDoesNotExist()
+        captureScreenshot("android-tools-recovered-collapsed.png")
+        toggle.performProductClick()
+        failed.assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.chat_host_tool_status_succeeded)).assertIsDisplayed()
+        captureScreenshot("android-tools-recovered-expanded.png")
     }
 
     @Test
@@ -777,20 +957,6 @@ class RealModelE2EAndroidTest {
     // Helpers
     // -------------------------------------------------------------------------
 
-    private fun requireIsolatedAvdOrTestUser() {
-        val args = InstrumentationRegistry.getArguments()
-        if (args.containsKey("isolatedUserId") || args.containsKey("isolatedAvdRunId")) {
-            requireIsolatedProductTestUser(context)
-            return
-        }
-        val isEmulator = Build.HARDWARE in setOf("ranchu", "goldfish") ||
-            Build.FINGERPRINT.contains("generic", ignoreCase = true) ||
-            Build.FINGERPRINT.contains("emulator", ignoreCase = true)
-        check(isEmulator) {
-            "Refusing destructive E2E setup on a non-emulator device without isolatedUserId/isolatedAvdRunId"
-        }
-    }
-
     private fun loadRealModelFixture(): RealModelFixture? {
         val args = InstrumentationRegistry.getArguments()
         val argEndpoint = args.getString("realLlmEndpoint")?.trim().orEmpty()
@@ -988,6 +1154,11 @@ class RealModelE2EAndroidTest {
         // Drive Compose frames explicitly during streaming so active progress animations cannot deadlock waitForIdle.
         var renderedReply = ""
         var composerIdle = false
+        val matches: (String) -> Boolean = if (expectedMarker.all(Char::isDigit)) {
+            { text -> text.trim() == expectedMarker }
+        } else {
+            { text -> expectedMarker in text }
+        }
         val previousAutoAdvance = composeRule.mainClock.autoAdvance
         composeRule.mainClock.autoAdvance = false
         try {
@@ -1001,12 +1172,12 @@ class RealModelE2EAndroidTest {
                     it.config.getOrNull(ChatStreamingMarkdownSourceKey)
                         ?: it.config.getOrNull(StreamingMarkdownPresentedTextKey)
                 }
-                renderedReply = sources.firstOrNull { expectedMarker in it } ?: sources.lastOrNull().orEmpty()
+                renderedReply = sources.firstOrNull(matches) ?: sources.lastOrNull().orEmpty()
                 composerIdle = composeRule
                     .onAllNodesWithTag("chat.composer", useUnmergedTree = true)
                     .fetchSemanticsNodes()
                     .any { it.boundsInRoot.width > 0f && it.config.getOrNull(ChatComposerGenerationActiveKey) == false }
-                if (renderedReply.contains(expectedMarker) && composerIdle) break
+                if (matches(renderedReply) && composerIdle) break
                 SystemClock.sleep(100)
             }
             composeRule.mainClock.advanceTimeBy(256)
@@ -1015,7 +1186,7 @@ class RealModelE2EAndroidTest {
         }
         assertTrue(
             "Expected real LAN model reply containing $expectedMarker (idle=$composerIdle), got: $renderedReply",
-            renderedReply.contains(expectedMarker) && composerIdle,
+            matches(renderedReply) && composerIdle,
         )
     }
 

@@ -1255,6 +1255,6 @@ pub fn classify_approval_metadata(
     ApprovalMetadata {
         risk_level,
         allow_session_grant: !is_sensitive,
-        target_preview,
+        target_preview: target_preview.map(|text| nola_llm::PrivacyRedactor::redact_text(&text)),
     }
 }

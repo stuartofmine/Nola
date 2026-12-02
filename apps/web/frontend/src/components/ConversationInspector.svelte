@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onDestroy } from 'svelte';
+    import { onDestroy, tick } from 'svelte';
     import { locale, t, type Locale } from '../lib/i18n';
     import { errorMessage } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
@@ -127,10 +127,12 @@
         previewCopied = false;
     }
 
-    function closeInlinePreview() {
+    async function closeInlinePreview() {
         localPreview = null;
         previewCopied = false;
         onclearpreview?.();
+        await tick();
+        drawerEl?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
     }
 
     async function copyPreviewContent(item: InspectorPreviewItem) {
@@ -375,41 +377,30 @@
         dataSourcesSaveController = null;
     });
 
-    const fallbackToolTasks = $derived.by(() => {
-        const items: V2SubagentTask[] = [];
+    const fallbackTodos = $derived.by(() => {
+        let items: V2SubagentTask[] = [];
         for (const msg of messages) {
             for (const tc of msg.toolCalls ?? []) {
-                const args = tc.arguments && typeof tc.arguments === 'object' ? (tc.arguments as Record<string, unknown>) : null;
-                const rawTodos = args && Array.isArray(args.todos) ? args.todos : args && Array.isArray(args.tasks) ? args.tasks : null;
-                if (rawTodos && rawTodos.length > 0) {
-                    for (let i = 0; i < rawTodos.length; i++) {
-                        const row = rawTodos[i] as Record<string, unknown>;
-                        const title = String(row.content ?? row.title ?? row.subject ?? row.task ?? '').trim();
-                        if (!title) continue;
-                        const st = String(row.status ?? '').toLowerCase();
-                        const mappedStatus: V2SubagentTask['status'] =
-                            st === 'completed' || st === 'done'
-                                ? 'completed'
-                                : st === 'failed' || st === 'error'
-                                  ? 'failed'
-                                  : 'running';
-                        items.push({ id: `${tc.callId}-todo-${i}`, title, status: mappedStatus, kind: 'todo' });
-                    }
-                } else {
-                    items.push({
-                        id: tc.callId,
-                        title: tc.name,
-                        status: tc.status,
-                        detail: tc.summary,
-                        kind: 'tool',
-                    });
-                }
+                if (tc.name !== 'update_agent_todos' || tc.status !== 'completed') continue;
+                const args = tc.arguments && typeof tc.arguments === 'object' ? tc.arguments as Record<string, unknown> : null;
+                const todos = args?.todos ?? args?.tasks;
+                if (!Array.isArray(todos)) continue;
+                items = todos.flatMap((row, index) => {
+                    if (!row || typeof row !== 'object') return [];
+                    const title = String(row.title ?? row.content ?? '').trim();
+                    if (!title) return [];
+                    const status: V2SubagentTask['status'] =
+                        row.status === 'completed' || row.status === 'done' ? 'completed'
+                        : row.status === 'failed' ? 'failed'
+                        : row.status === 'in_progress' ? 'running' : 'queued';
+                    return [{ id: `${tc.callId}-todo-${index}`, title, status, kind: 'todo' }];
+                });
             }
         }
-        return items.slice(-20).reverse();
+        return items;
     });
 
-    const displayedTasks = $derived(subagentTasks.length > 0 ? subagentTasks : fallbackToolTasks);
+    const displayedTasks = $derived(subagentTasks.length > 0 ? subagentTasks : fallbackTodos);
 
     const rootTasks = $derived.by(() => {
         const ids = new Set(displayedTasks.map(item => item.id));
@@ -1984,42 +1975,6 @@
         overflow-wrap: anywhere;
         font-size: 11px;
         color: var(--muted);
-    }
-    .plan-toggle-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        min-height: 28px;
-        min-width: 0;
-        padding: 3px 10px;
-        border-radius: 999px;
-        border: 1px solid var(--control-border);
-        background: var(--surface);
-        color: var(--muted);
-        font-size: 11.5px;
-        font-weight: 550;
-        cursor: pointer;
-        transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
-    }
-    .plan-toggle-pill:hover:not(:disabled) {
-        color: var(--content);
-        border-color: var(--control-hover-border);
-        background: var(--control-hover-bg);
-    }
-    .plan-toggle-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 999px;
-        background: var(--outline);
-        flex: none;
-    }
-    .plan-toggle-pill.active {
-        border-color: color-mix(in srgb, var(--success) 45%, var(--border));
-        background: color-mix(in srgb, var(--success) 12%, var(--surface));
-        color: var(--success);
-    }
-    .plan-toggle-pill.active .plan-toggle-dot {
-        background: var(--success);
     }
     .status-pill {
         padding: 1px 7px;

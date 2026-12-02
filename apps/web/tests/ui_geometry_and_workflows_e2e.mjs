@@ -485,7 +485,8 @@ async function startDeterministicMockLlm({ workspaceDir, modelId = 'mock-geo-mod
                 });
                 res.flushHeaders?.();
 
-                if (toolMessagesAfterUser.length === 0) {
+                if (toolMessagesAfterUser.length < 2) {
+                    const readFirst = toolMessagesAfterUser.length === 0;
                     const writeArgs = JSON.stringify({
                         path: targetPath,
                         content: 'PERMISSION_WRITE_VERIFIED\n',
@@ -503,9 +504,11 @@ async function startDeterministicMockLlm({ workspaceDir, modelId = 'mock-geo-mod
                             tool_calls: [
                                 {
                                     index: 0,
-                                    id: `call_geo_write_${Date.now()}`,
+                                    id: `call_geo_file_${Date.now()}`,
                                     type: 'function',
-                                    function: { name: 'write_file', arguments: writeArgs },
+                                    function: readFirst
+                                        ? { name: 'read_file', arguments: JSON.stringify({ path: targetPath }) }
+                                        : { name: 'write_file', arguments: writeArgs },
                                 },
                             ],
                         }),
@@ -829,12 +832,16 @@ async function run() {
 
     let browser;
     let context;
+    const pendingRequests = new Set();
     const pageErrors = [];
     const consoleErrors = [];
     const extraPages = [];
     const screenshots = [];
     const results = {};
     let allowExpectedUpstreamError = false;
+    let expectUnavailableExpert = false;
+    let injectedCancelUrl;
+    let injectedConfigurationUrl;
 
     const snap = async (page, filename) => {
         const dest = path.join(SCREENSHOT_DIR, filename);
@@ -861,6 +868,9 @@ async function run() {
 
         const page = await context.newPage();
         page.setDefaultTimeout(15_000);
+        page.on('request', req => pendingRequests.add(req));
+        page.on('requestfinished', req => pendingRequests.delete(req));
+        page.on('requestfailed', req => pendingRequests.delete(req));
 
         context.on('page', newPage => {
             extraPages.push(newPage.url());
@@ -871,6 +881,8 @@ async function run() {
         page.on('console', msg => {
             if (msg.type() === 'error') {
                 const text = msg.text();
+                if ([injectedCancelUrl, injectedConfigurationUrl].includes(msg.location().url) && /503/.test(text)) return;
+                if (expectUnavailableExpert && /409/.test(text)) return;
                 if (allowExpectedUpstreamError && /400|Bad Request|Failed to load resource/i.test(text)) {
                     return;
                 }
@@ -900,10 +912,60 @@ async function run() {
         await saveCatalogBtn.click();
         await saveCatalogBtn.waitFor({ state: 'hidden' });
 
+        // A Web edit must preserve settings supplied by another client.
+        const directoryUrl = `${baseUrl}/api/agent-rooms`;
+        for (const availability of ['active', 'disabled']) {
+            const response = await context.request.post(directoryUrl, {
+                headers: { Origin: baseUrl },
+                data: { command: { type: 'configure_agent', input: {
+                    id: `qa-${availability}`, name: `Audit ${availability}`, availability,
+                    defaults: { expertReasoningEffort: 'high', selectedPromptTemplateID: 'architect' },
+                } } },
+            });
+            assert.ok(response.ok());
+        }
+        await page.goto(`${baseUrl}/experts`);
+        await page.locator('.entity-card:visible').filter({ hasText: '@Audit active' }).getByRole('button').first().click();
+        const expertForm = page.locator('form.mgr-form-col:visible');
+        await expertForm.getByRole('textbox').nth(1).fill('Updated from Web');
+        await expertForm.locator('button[type=submit]').click();
+        await page.locator('.entity-desc:visible').filter({ hasText: 'Updated from Web' }).waitFor();
+        const directory = await (await context.request.get(directoryUrl)).json();
+        const edited = directory.experts.find(item => item.id === 'qa-active');
+        assert.equal(edited.defaults.expertReasoningEffort, 'high');
+        assert.equal(edited.defaults.selectedPromptTemplateID, 'architect');
+        await snap(page, 'web-expert-settings.png');
+
         // Navigate to /chat at desktop 1280x800
         await page.goto(`${baseUrl}/chat`, { waitUntil: 'networkidle' });
         await page.locator('#chat-composer').waitFor({ state: 'visible' });
         await page.locator('.composer-toolbar select.toolbar-select').first().waitFor({ state: 'visible' });
+
+        await page.locator('#chat-composer').fill('@Audit');
+        const options = page.locator('.expert-option:visible');
+        await options.first().waitFor();
+        assert.equal(await options.count(), 1);
+        assert.match(await options.innerText(), /@Audit active/);
+        await snap(page, 'web-callable-mentions.png');
+        await options.first().click();
+        const disabled = await context.request.post(directoryUrl, {
+            headers: { Origin: baseUrl },
+            data: { command: { type: 'configure_agent', input: { id: 'qa-active', availability: 'disabled' } } },
+        });
+        assert.ok(disabled.ok());
+        expectUnavailableExpert = true;
+        const draft = 'A question for the expert';
+        await page.locator('#chat-composer').fill(draft);
+        const [rejection] = await Promise.all([
+            page.waitForResponse(res => res.url().endsWith('/messages') && res.request().method() === 'POST'),
+            page.locator('.composer-send-btn:visible').click(),
+        ]);
+        assert.equal((await rejection.json()).code, 'expert_unavailable');
+        await page.getByText('所选专家已不可用。请移除对应的 @ 提及或重新选择专家，再发送。', {exact: true}).first().waitFor();
+        await page.waitForFunction(draft => document.querySelector('#chat-composer')?.value === draft, draft);
+        expectUnavailableExpert = false;
+        await snap(page, 'web-stale-mention-draft.png');
+        await page.goto(`${baseUrl}/chat`, { waitUntil: 'networkidle' });
 
         // Create an active conversation so permission/reasoning PATCH requests actually fire too
         await page.locator('.conversation-manager button.new-conversation').click();
@@ -1036,14 +1098,27 @@ async function run() {
         await waitForStreamComplete(page);
 
         const lastAssistantMsg = page.locator('article.message.assistant').last();
+        const toolHistory = lastAssistantMsg.locator('details.tool-history');
+        assert.equal(await toolHistory.getAttribute('open'), null, 'Tool history must start collapsed');
+        await toolHistory.locator('> summary').click();
         const toolCards = lastAssistantMsg.locator('details.tool-card');
+        const toolTrace = cards => cards.evaluateAll(els => els.map(el => ({
+            id: el.dataset.callId, status: el.dataset.status, name: el.dataset.toolName,
+            args: el.querySelector('.interactive-args')?.textContent,
+            summary: el.querySelector('.tool-summary')?.textContent,
+        })));
+        const liveTrace = await toolTrace(toolCards);
+        assert.match(liveTrace.find(row => row.name === 'read_file')?.args ?? '', /notes\.txt/);
+        assert.match(liveTrace.find(row => row.name === 'bash')?.args ?? '', /exit 128/);
+        assert.equal(new Set(liveTrace.map(row => row.id)).size, liveTrace.length);
         const toolCardCount = await toolCards.count();
         assert.ok(toolCardCount >= 2, `Expected >= 2 tool cards (read_file + bash), got ${toolCardCount}`);
 
-        const readFileCard = lastAssistantMsg.locator('details.tool-card', { hasText: 'read_file' }).first();
-        const bashCard = lastAssistantMsg.locator('details.tool-card', { hasText: 'bash' }).first();
+        const readFileCard = lastAssistantMsg.locator('details.tool-card[data-tool-name="read_file"]').first();
+        const bashCard = lastAssistantMsg.locator('details.tool-card[data-tool-name="bash"]').first();
         await readFileCard.waitFor({ state: 'visible' });
         await bashCard.waitFor({ state: 'visible' });
+        assert.equal(await readFileCard.locator('.tool-name').innerText(), '读取文件');
 
         assert.equal(await readFileCard.getAttribute('data-status'), 'completed', 'read_file card must be completed');
         assert.equal(
@@ -1059,7 +1134,7 @@ async function run() {
 
         const toolVisualCheck = await lastAssistantMsg.evaluate(el => {
             const cards = Array.from(el.querySelectorAll('details.tool-card'));
-            const findCard = name => cards.find(c => c.querySelector('.tool-name')?.textContent?.trim() === name);
+            const findCard = name => cards.find(c => c.dataset.toolName === name);
             const okCard = findCard('read_file');
             const failCard = findCard('bash');
             const okBadge = okCard?.querySelector('.tool-status');
@@ -1327,10 +1402,12 @@ async function run() {
 
         // 5a. Allow write_file in cautious mode
         const allowedPath = path.join(tempWorkspace, 'approved_write.txt');
+        await fs.writeFile(allowedPath, 'ORIGINAL');
         await sendChatMessage(page, `[GEO_PERMISSION_WRITE] TARGET_PATH=${allowedPath} MODE=ALLOW`);
         const permCard = page.locator('.permission-card');
         await permCard.waitFor({ state: 'visible', timeout: 10_000 });
-        assert.match(await permCard.locator('.permission-tool-badge').innerText(), /write_file/);
+        assert.equal(await permCard.locator('.permission-tool-badge').getAttribute('title'), 'write_file');
+        assert.equal(await permCard.locator('.permission-tool-badge').innerText(), '写入文件');
         const permReasonText = await permCard.locator('.permission-reason').innerText();
         assert.ok(
             !/cautious profile requires approval/i.test(permReasonText),
@@ -1354,11 +1431,12 @@ async function run() {
 
         // 5b. Deny write_file in cautious mode
         const deniedPath = path.join(tempWorkspace, 'denied_write.txt');
+        await fs.writeFile(deniedPath, 'ORIGINAL');
         await sendChatMessage(page, `[GEO_PERMISSION_WRITE] TARGET_PATH=${deniedPath} MODE=DENY`);
         await permCard.waitFor({ state: 'visible', timeout: 10_000 });
-        await permCard.locator('.interactive-actions button.danger').click();
+        await permCard.getByRole('button', { name: /拒绝|Deny/i }).click();
         await waitForStreamComplete(page);
-        await assert.rejects(fs.access(deniedPath), { code: 'ENOENT' });
+        assert.equal(await fs.readFile(deniedPath, 'utf8'), 'ORIGINAL');
         assert.match(await page.locator('.message.assistant .message-body').last().innerText(), /PERMISSION_WRITE_DENIED_OK/);
 
         // 5c. Upstream HTTP 400 error recovery (visible error banner, no stuck spinner/stop button, composer enabled)
@@ -1380,17 +1458,48 @@ async function run() {
         await errorBanner.locator('.notice-dismiss').click();
         await errorBanner.waitFor({ state: 'hidden' });
 
+        // Stop while the tool is waiting for permission. Both live and reopened
+        // history must keep the cancellation, and the pending write must not run.
+        await sendChatMessage(page, `[GEO_PERMISSION_WRITE] TARGET_PATH=${deniedPath} MODE=CANCEL`);
+        await permCard.waitFor({ state: 'visible' });
+        const cancelRoute = '**/api/chat/conversations/*/cancel';
+        await page.route(cancelRoute, route => {
+            injectedCancelUrl = route.request().url();
+            return route.fulfill({ status: 503, body: 'Temporarily unavailable' });
+        });
+        await page.locator('.composer-stop-btn').click();
+        await page.locator('.composer-stop-btn:enabled').waitFor();
+        assert.ok(await permCard.isVisible(), 'Rejected cancellation must keep the pending approval accessible');
+        assert.ok(injectedCancelUrl);
+        await page.unroute(cancelRoute);
+        await page.locator('.composer-stop-btn').click();
+        await waitForStreamComplete(page);
+        const cancelled = page.locator('article.message.assistant').last().locator('.turn-outcome[data-status="cancelled"]');
+        await cancelled.waitFor({ state: 'visible', timeout: 8000 });
+        assert.equal(await fs.readFile(deniedPath, 'utf8'), 'ORIGINAL');
+
         // 5d. Full page.reload() persistence from SQLite
         await page.reload({ waitUntil: 'networkidle' });
         await page.locator('.conversation-list .conversation-row').first().waitFor({ state: 'visible' });
         await page.locator('.message.assistant .message-body', { hasText: 'RICH_TOOLS_MD_OK' }).waitFor({ state: 'visible' });
 
+        await cancelled.waitFor({ state: 'visible' });
+        const restoredFailure = page.locator('article.message.assistant .turn-outcome[data-status="failed"]').last();
+        assert.match(await restoredFailure.innerText(), /400/);
+        await snap(page, 'web-cancelled-turn-restored.png');
+        const restoredTurn = page.locator('article.message.assistant', { hasText: 'RICH_TOOLS_MD_OK' });
+        const restoredHistory = restoredTurn.locator('details.tool-history');
+        assert.equal(await restoredHistory.getAttribute('open'), null);
+        await restoredHistory.locator('> summary').click();
+        assert.deepEqual(await toolTrace(restoredTurn.locator('details.tool-card')), liveTrace);
+        await restoredHistory.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+        await snap(page, 'web-restored-tool-trace.png');
         const persistedState = await page.evaluate(() => {
             const assistantTexts = Array.from(document.querySelectorAll('.message.assistant .message-body')).map(
                 el => el.textContent || '',
             );
             const toolCards = Array.from(document.querySelectorAll('details.tool-card')).map(el => ({
-                name: el.querySelector('.tool-name')?.textContent?.trim() || '',
+                name: el.dataset.toolName,
                 status: el.getAttribute('data-status') || '',
             }));
             const attImgs = Array.from(document.querySelectorAll('.message.user .attachment-thumb')).map(img => ({
@@ -1428,6 +1537,7 @@ async function run() {
 
         results.suite5PermissionErrorAndReload = {
             ok: true,
+            cancelledAfterReload: true,
             allowedWritten: true,
             deniedBlocked: true,
             upstream400Banner: errorText.slice(0, 120),
@@ -1533,6 +1643,38 @@ async function run() {
         };
         console.log('[geometry-e2e] Suite 6 PASSED (Dark & Light Contrast + Narrow 720x800)');
 
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const otherSession = await context.request.post(baseUrl + '/api/chat/conversations', {
+            headers: { Origin: baseUrl }, data: { title: 'Cross-session settings QA', permissionProfile: 'cautious' },
+        });
+        assert.ok(otherSession.ok());
+        await page.reload({ waitUntil: 'networkidle' });
+        const activeModel = page.locator('.composer-toolbar select.toolbar-select').first();
+        await activeModel.selectOption({ index: 1 });
+        await permissionSelect.selectOption('allow_all');
+        const otherRow = page.locator('.conversation-row').filter({ hasText: 'Cross-session settings QA' }).first();
+        const otherId = await otherRow.getAttribute('data-conversation-id');
+        injectedConfigurationUrl = baseUrl + '/api/chat/conversations/' + otherId + '/configuration';
+        await page.route(injectedConfigurationUrl, route => route.fulfill({ status: 503, body: 'Temporarily unavailable' }));
+        await Promise.all([
+            page.waitForResponse(res => res.url() === injectedConfigurationUrl && res.status() === 503),
+            otherRow.locator('button.conversation').click(),
+        ]);
+        await page.waitForFunction(() => {
+            const [model, permissions] = document.querySelectorAll('.composer-toolbar select.toolbar-select');
+            return model?.value === '' && permissions?.value === 'cautious';
+        });
+        await snap(page, 'web-session-configuration-recovery.png');
+        await page.unroute(injectedConfigurationUrl);
+        const posted = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/messages'));
+        await sendChatMessage(page, 'Check the current session settings.');
+        const request = (await posted).postDataJSON();
+        assert.equal(request.permissionProfile, 'cautious');
+        assert.equal(request.selectedModelId, undefined);
+        assert.equal(request.modelId, undefined);
+        await waitForStreamComplete(page);
+        results.sessionSwitch = { configurationFailureRecovered: true, permissions: request.permissionProfile };
+
         // Final global cleanliness assertions
         assert.equal(extraPages.length, 0, `Expected ZERO popup tabs/windows, saw: ${JSON.stringify(extraPages)}`);
         assert.deepEqual(pageErrors, [], `Uncaught pageerrors: ${JSON.stringify(pageErrors)}`);
@@ -1554,6 +1696,12 @@ async function run() {
         );
     } catch (err) {
         console.error('[geometry-e2e] FAILED:', err);
+        const failedPage = context?.pages()[0];
+        if (failedPage) {
+            await snap(failedPage, 'web-failure.png').catch(() => {});
+            console.error('[geometry-e2e] Failed page:', await failedPage.locator('body').innerText().catch(() => 'unavailable'));
+        }
+        console.error('[geometry-e2e] Browser errors:', { pageErrors, consoleErrors, pending: [...pendingRequests].map(req => req.method() + ' ' + new URL(req.url()).pathname) });
         if (serverLogs.length) {
             console.error('[geometry-e2e] Recent nola web logs:\n', serverLogs.join('').slice(-3000));
         }

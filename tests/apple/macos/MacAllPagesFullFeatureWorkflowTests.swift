@@ -8,6 +8,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import Vision
 import XCTest
 @testable import Nola
 
@@ -53,13 +54,29 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         )
     }
 
+    // Coordinates are in points measured from the top-left of the fixed-size
+    // reference window. Sending NSEvents exercises SwiftUI and AppKit hit testing.
+    private func click(x: CGFloat, y: CGFloat, in view: NSView) async throws {
+        let window = try XCTUnwrap(view.window)
+        let locationInView = NSPoint(x: x, y: view.isFlipped ? y : view.bounds.height - y)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: view.convert(locationInView, to: nil),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+            window.sendEvent(event)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+
     @discardableResult
     private func renderHostedView<V: View>(
         _ view: V,
         label: String,
         size: NSSize = NSSize(width: 1120, height: 760),
-        colorScheme: ColorScheme = .dark
-    ) throws -> Data {
+        colorScheme: ColorScheme = .dark,
+        expectedText: String? = nil,
+        interact: ((NSView) async throws -> Void)? = nil
+    ) async throws -> Data {
         let wrapped = AnyView(
             view
                 .frame(width: size.width, height: size.height)
@@ -76,7 +93,11 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
         window.contentView = hosting
+        window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(150))
         window.displayIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        try await interact?(hosting)
         hosting.layoutSubtreeIfNeeded()
         XCTAssertGreaterThan(hosting.bounds.width, 0, "\(label): rendered width must be > 0")
         XCTAssertGreaterThan(hosting.bounds.height, 0, "\(label): rendered height must be > 0")
@@ -85,11 +106,38 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             "\(label): bitmapImageRepForCachingDisplay returned nil"
         )
         hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        if let expectedText {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .fast
+            request.minimumTextHeight = 0.003
+            for (stage, devices) in try request.supportedComputeStageDevices {
+                if let cpu = devices.first(where: { if case .cpu = $0 { return true }; return false }) {
+                    request.setComputeDevice(cpu, for: stage)
+                }
+            }
+            request.recognitionLanguages = ["en-US"]
+            let deadline = ContinuousClock.now + .seconds(5)
+            var visible = false
+            repeat {
+                try VNImageRequestHandler(cgImage: XCTUnwrap(rep.cgImage)).perform([request])
+                let text = request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ") ?? ""
+                visible = text.localizedCaseInsensitiveContains(expectedText)
+                if visible || ContinuousClock.now >= deadline { break }
+                try await Task.sleep(for: .milliseconds(100))
+                hosting.layoutSubtreeIfNeeded()
+                hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            } while true
+            XCTAssertTrue(visible, "\(label): missing rendered text \(expectedText)")
+        }
         let png = try XCTUnwrap(
             rep.representation(using: .png, properties: [:]),
             "\(label): PNG representation failed"
         )
-        XCTAssertGreaterThan(png.count, 100, "\(label): rendered PNG must be non-empty")
+        let evidence = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        evidence.name = "\(label)-\(colorScheme == .dark ? "dark" : "light")"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+        try assertRenderedBitmapHasVisibleInk(try XCTUnwrap(rep.cgImage), context: label)
         window.contentView = nil
         window.close()
         return png
@@ -97,7 +145,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
     // MARK: - 1. Capabilities (Skills, MCP, Extensions/Plugins)
 
-    func testCapabilitiesSkillsMCPAndExtensionsFullLifecycleAndUI() throws {
+    func testCapabilitiesSkillsMCPAndExtensionsFullLifecycleAndUI() async throws {
         let root = try makeTempDirectory("capabilities")
         let dbURL = root.appendingPathComponent("capabilities.db")
         let port = try MacApplicationPort(databaseURL: dbURL)
@@ -253,20 +301,20 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let skillsNav = MacExtensionsNavigationState()
         let remoteHost = E2ENoOpRemoteHost()
 
-        try renderHostedView(MacCapabilityCenterView(), label: "MacCapabilityCenterView", colorScheme: .dark)
-        try renderHostedView(
+        try await renderHostedView(MacCapabilityCenterView(), label: "MacCapabilityCenterView", colorScheme: .dark)
+        try await renderHostedView(
             MacExtensionsCenterView(remoteHost: remoteHost, kinds: [.skill], store: reopenedPort2),
             label: "MacExtensionsCenterView.skill",
             colorScheme: .dark
         )
-        try renderHostedView(
+        try await renderHostedView(
             MacExtensionsCenterView(remoteHost: remoteHost, kinds: [.mcp], store: reopenedPort2),
             label: "MacExtensionsCenterView.mcp",
             colorScheme: .light
         )
         for tab in MacExpertsAndSkillsCenterView.Tab.allCases {
             skillsNav.centerTab = tab
-            try renderHostedView(
+            try await renderHostedView(
                 MacExpertsAndSkillsCenterView(
                     roomWorkspace: roomWorkspace,
                     remoteHost: remoteHost,
@@ -290,7 +338,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
     // MARK: - 2. Automation Center & Activity Store
 
-    func testAutomationCenterSchedulesVerificationActivityAndUI() throws {
+    func testAutomationCenterSchedulesVerificationActivityAndUI() async throws {
         let root = try makeTempDirectory("automations")
         let dbURL = root.appendingPathComponent("automations.db")
         let port = try MacApplicationPort(databaseURL: dbURL)
@@ -457,20 +505,20 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
         // 2e. Render REAL MacAutomationCenterView (list mode & run history mode) + MacActivityCenterView
         let autoNav = MacAutomationCenterNavigationState()
-        try renderHostedView(
+        try await renderHostedView(
             MacAutomationCenterView(navigation: autoNav, store: automationStore, activityStore: activityStore)
                 .environment(\.macActivityApplicationClient, port),
             label: "MacAutomationCenterView.list",
             colorScheme: .dark
         )
         autoNav.showRunHistory()
-        try renderHostedView(
+        try await renderHostedView(
             MacAutomationCenterView(navigation: autoNav, store: automationStore, activityStore: activityStore)
                 .environment(\.macActivityApplicationClient, port),
             label: "MacAutomationCenterView.runHistory",
             colorScheme: .light
         )
-        try renderHostedView(
+        try await renderHostedView(
             MacActivityCenterView(automationOnly: false)
                 .environment(\.macActivityApplicationClient, port),
             label: "MacActivityCenterView.all",
@@ -496,9 +544,10 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let runtime = MacAgentHostRuntime(credentialStore: configStore)
 
         // 3a. Memory full CRUD (create -> search/list -> revise -> delete)
+        let workspaceScope = macMemoryWorkspaceScope(for: root)
         let prefMem = try await runtime.createMemory(
             MacAgentHostMemoryDraft(
-                scope: "global",
+                scope: workspaceScope,
                 kind: "preference",
                 content: "Always use isolated temporary SQLite v2 databases in automated macOS tests.",
                 summary: "SQLite isolation preference",
@@ -529,7 +578,10 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             databaseURL: dbURL
         )
         XCTAssertEqual(prefMem.kind, "preference")
-        XCTAssertEqual(projectMem.scope, "project")
+        XCTAssertEqual(prefMem.scope, "workspace:" + root.resolvingSymlinksInPath().path)
+        XCTAssertEqual(projectMem.scope, "custom:project")
+        XCTAssertEqual(macMemoryScopeTitle(projectMem.scope), "project")
+        XCTAssertNotEqual(macMemoryScopeTitle(projectMem.scope), macMemoryScopeTitle("global"))
 
         let allMemories = try await runtime.listMemoryRecords(databaseURL: dbURL)
         XCTAssertEqual(allMemories.filter { $0.content.localizedCaseInsensitiveContains("SQLite") }.count, 1)
@@ -539,7 +591,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let revisedPref = try await runtime.reviseMemory(
             id: prefMem.id,
             draft: MacAgentHostMemoryDraft(
-                scope: "global",
+                scope: workspaceScope,
                 kind: "preference",
                 content: "Always use isolated temporary SQLite v2 databases and tear them down after macOS tests.",
                 summary: "Updated SQLite isolation preference",
@@ -553,7 +605,9 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             ),
             databaseURL: dbURL
         )
-        XCTAssertTrue(revisedPref.supersedes.contains(prefMem.id))
+        XCTAssertEqual(revisedPref.id, prefMem.id)
+        XCTAssertFalse(revisedPref.supersedes.contains(revisedPref.id),
+                       "An in-place revision must remain visible in the active memory list")
         XCTAssertEqual(revisedPref.confidence, 0.97, accuracy: 0.001)
 
         // Delete project memory & verify gone
@@ -563,8 +617,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertTrue(afterDelete.contains(where: { $0.id == revisedPref.id }))
 
         // Render REAL MacMemoryCenterView & MacMemoryCenterPage
-        try renderHostedView(MacMemoryCenterView(), label: "MacMemoryCenterView", colorScheme: .dark)
-        try renderHostedView(MacMemoryCenterPage(), label: "MacMemoryCenterPage", colorScheme: .light)
+        try await renderHostedView(MacMemoryCenterView(databaseURL: dbURL), label: "MacMemoryCenterView", colorScheme: .dark, expectedText: "tear them down")
+        try await renderHostedView(MacMemoryCenterPage(databaseURL: dbURL), label: "MacMemoryCenterPage", colorScheme: .light, expectedText: "tear them down")
 
         // 3b. Web Sources CRUD (MacWebSourceStore)
         let registry = MacDataSourceRegistry(
@@ -742,13 +796,13 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let dcNav = MacDataCenterNavigationState()
         for section in [MacDataCenterSection.sources, .memory, .usage] {
             dcNav.section = section
-            try renderHostedView(
+            try await renderHostedView(
                 MacDataCenterView(navigation: dcNav, service: platformData, registry: reopenedRegistry, webSources: reopenedWebStore),
                 label: "MacDataCenterView.\(section.rawValue)",
                 colorScheme: .dark
             )
         }
-        try renderHostedView(
+        try await renderHostedView(
             MacWebSourcesView(store: reopenedWebStore),
             label: "MacWebSourcesView",
             colorScheme: .light
@@ -757,7 +811,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
     // MARK: - 4. Experts & Agent Rooms
 
-    func testExpertsAndAgentRoomsFullLifecycleAndUI() throws {
+    func testExpertsAndAgentRoomsFullLifecycleAndUI() async throws {
         let root = try makeTempDirectory("experts-rooms")
         let dbURL = root.appendingPathComponent("rooms.db")
         let port = try MacApplicationPort(databaseURL: dbURL)
@@ -868,20 +922,51 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let roomWorkspace = MacAgentRoomWorkspace(service: roomService)
         roomWorkspace.directory = dir4.agents
         roomWorkspace.rooms = [room3]
+        let parentID = "expert-review"
+        let review = sub1.input.text
+        let repository = MacCanonicalConversationRepository(store: port)
+        try repository.restoreBackupSnapshot([
+            MacStoredConversation(
+                conversation: MacConversation(id: parentID, title: "Architecture review", preview: review,
+                                              updatedAt: Date(), isPinned: false, isPersisted: true),
+                messages: [MacChatMessage(role: .user, text: review, createdAt: Date())]
+            )
+        ])
         let workspaceModel = try makeIsolatedWorkspaceModel(root: root, port: port)
+        workspaceModel.selectedConversationID = parentID
+        await workspaceModel.loadSelectedConversationIfNeeded()
+        XCTAssertEqual(workspaceModel.selectedMessages.map(\.text), [review])
 
-        try renderHostedView(
+        try await renderHostedView(
             MacExpertDirectoryManagementView(workspace: roomWorkspace, showsCloseButton: false),
             label: "MacExpertDirectoryManagementView",
             colorScheme: .dark
         )
-        try renderHostedView(
-            MacChatExpertPicker(agents: dir4.agents, selection: .constant(Set([updatedArchitect.id]))),
+        var picked: [String] = []
+        var openedLibrary = false
+        try await renderHostedView(
+            MacChatExpertPicker(agents: [updatedArchitect, updatedAuditor], selection: .constant([updatedArchitect.id]),
+                                manage: { openedLibrary = true }, selected: { picked.append($0.id) }),
             label: "MacChatExpertPicker",
             size: NSSize(width: 480, height: 520),
             colorScheme: .light
-        )
-        try renderHostedView(
+        ) { root in
+            try await self.click(x: 430, y: 224, in: root)
+            try await self.click(x: 430, y: 170, in: root)
+            XCTAssertEqual(picked, [updatedAuditor.id, updatedArchitect.id])
+            try await self.click(x: 110, y: 108, in: root)
+            let searchEditor = try XCTUnwrap(root.window?.firstResponder as? NSTextView)
+            searchEditor.insertText("  Staff Security Auditor  ", replacementRange: searchEditor.selectedRange())
+            try await Task.sleep(for: .milliseconds(100))
+            try await self.click(x: 430, y: 170, in: root)
+            XCTAssertEqual(picked.last, updatedAuditor.id)
+            try await self.click(x: 442, y: 108, in: root)
+            try await self.click(x: 430, y: 170, in: root)
+            XCTAssertEqual(picked, [updatedAuditor.id, updatedArchitect.id, updatedAuditor.id, updatedArchitect.id])
+            try await self.click(x: 360, y: 32, in: root)
+            XCTAssertTrue(openedLibrary)
+        }
+        try await renderHostedView(
             MacUnifiedExpertTranscript(model: workspaceModel, workspace: roomWorkspace, width: 760),
             label: "MacUnifiedExpertTranscript",
             colorScheme: .dark
@@ -1049,8 +1134,9 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         )
 
         for tab in MacChatInspector.InspectorTab.allCases {
-            let nav = MacInspectorNavigationState(selectedTab: tab)
-            try renderHostedView(
+            let other = try XCTUnwrap(MacChatInspector.InspectorTab.allCases.first { $0 != tab })
+            let nav = MacInspectorNavigationState(selectedTab: other)
+            try await renderHostedView(
                 MacChatInspector(
                     model: wm,
                     hostDisplayName: "This Mac",
@@ -1062,12 +1148,16 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 label: "MacChatInspector.\(tab.rawValue)",
                 size: NSSize(width: 380, height: 780),
                 colorScheme: .dark
-            )
+            ) { root in
+                let x: CGFloat = switch tab { case .task: 178; case .artifacts: 240; case .context: 323 }
+                try await self.click(x: x, y: 23, in: root)
+                XCTAssertEqual(nav.selectedTab, tab)
+            }
         }
         // Also render Context tab with Knowledge Points & Wiki expanded
         for pane in [MacInspectorKnowledgePane.points, .wiki] {
             let nav = MacInspectorNavigationState(selectedTab: .context, revealedKnowledge: pane)
-            try renderHostedView(
+            try await renderHostedView(
                 MacChatInspector(
                     model: wm,
                     hostDisplayName: "This Mac",
@@ -1452,7 +1542,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
         // 6d. Render REAL MacSettingsView, MacModelCenterView, and MacOnboardingView
         for category in ["general", "providers", "agent", "connections", "data", "diagnostics"] {
-            try renderHostedView(
+            try await renderHostedView(
                 MacSettingsView(snapshotHostState: .notConfigured, initialCategory: category),
                 label: "MacSettingsView.\(category)",
                 size: NSSize(width: 860, height: 640),
@@ -1462,7 +1552,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
         let modelCenterNav = MacModelCenterNavigationState(selectedTab: .local)
         let modelPref = MacDefaultChatModelPresentation(store: .init(application: coldVerifyPort))
-        try renderHostedView(
+        try await renderHostedView(
             MacModelCenterView(
                 remoteHost: E2ENoOpRemoteHost(),
                 navigation: modelCenterNav,
@@ -1472,7 +1562,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             colorScheme: .dark
         )
         modelCenterNav.selectedTab = .api
-        try renderHostedView(
+        try await renderHostedView(
             MacModelCenterView(
                 remoteHost: E2ENoOpRemoteHost(),
                 navigation: modelCenterNav,
@@ -1482,13 +1572,13 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             colorScheme: .light
         )
 
-        try renderHostedView(
+        try await renderHostedView(
             MacOnboardingView(isHelpWindow: false, onComplete: {}),
             label: "MacOnboardingView.dark",
             size: NSSize(width: 680, height: 680),
             colorScheme: .dark
         )
-        try renderHostedView(
+        try await renderHostedView(
             MacOnboardingView(isHelpWindow: true, onComplete: {}),
             label: "MacOnboardingView.light",
             size: NSSize(width: 680, height: 680),

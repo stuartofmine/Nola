@@ -3045,12 +3045,19 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching { conversationRepo.deleteConversation(convId) }.onSuccess {
                 runRegistry.remove(ownerKey)
-                composerDrafts.remove(convId)
+                try {
+                    composerDrafts.remove(convId)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    conversationListError.value = error.localizedMessage ?: error.toString()
+                }
                 conversationPreviews.update { it - convId }
                 conversationExperts.update { it - convId }
                 conversationActivity.update { it - convId }
+                conversationCatalog.update { rows -> rows.filterNot { it.id == convId } }
+                _uiState.update { state -> state.copy(conversations = state.conversations.filterNot { it.id == convId }) }
                 if (displayedState.value.conversationId == convId) newConversation()
-                loadConversations()
             }.onFailure { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 conversationListError.value = error.message ?: error.toString()
@@ -5356,6 +5363,7 @@ class ChatViewModel @Inject constructor(
             expectedConfigurationRevision = expectedConfigurationRevision.takeIf { convId == remoteConvId },
             expectedParentMessageId = expectedParentMessageId.takeIf { convId == remoteConvId },
             selectedExperts = selectedExperts, expertSourceEpoch = expertSourceEpoch, expertMentions = expertMentions,
+            mainAgentDispatch = state.expertContextOwner == null,
         )
         val frozen = preparePairedSubmission(request, webAgentProvider.submissionTransport(configuration))
         val bound = RemoteSubmissionIntent(frozen.identity, frozen.requestDigest, RemoteSubmissionPhase.Bound)
@@ -5626,7 +5634,7 @@ class ChatViewModel @Inject constructor(
                     ?: event.arguments?.toString()?.takeIf { it.isNotBlank() && it != "null" && it != "{}" }
                 val safeReviewText = event.safeReviewText ?: if (reviewDetail != null) "$toolLabel: $reviewDetail" else toolLabel
                 val request = HostAgentPermissionRequest(
-                    allowConversation = true,
+                    allowConversation = event.allowSessionGrant,
                     id = requestId,
                     toolName = toolLabel,
                     args = argsMap,

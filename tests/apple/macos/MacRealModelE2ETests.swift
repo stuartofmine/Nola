@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // File Overview:
-// - Purpose: Real macOS production UI E2E suite driving the real LAN model and capturing PNG evidence across all core macOS views.
+// - Purpose: Real macOS production UI E2E suite driving the configured model and capturing PNG evidence across all core macOS views.
 
 import AppKit
 import Foundation
@@ -81,7 +81,7 @@ final class MacRealModelE2ETests: XCTestCase {
         // Real user API connection flow: create -> discover (/v1/models) -> enable
         let connectionService = MacModelConnectionService(application: port)
         let createdConnection = try connectionService.create(
-            name: "LAN Real Model",
+            name: config.model,
             endpoint: config.endpoint,
             wireProtocol: config.wireProtocol.rawValue,
             secret: config.apiKey
@@ -89,10 +89,11 @@ final class MacRealModelE2ETests: XCTestCase {
         let discoveredConnection = try await connectionService.discover(createdConnection)
         let discoveredModels = try XCTUnwrap(
             discoveredConnection.document.catalog?.models,
-            "Real LAN server discovery should populate connection catalog"
+            "Real model provider discovery should populate connection catalog"
         )
-        XCTAssertFalse(discoveredModels.isEmpty, "Discovered catalog from real LAN server must be non-empty")
-        let selectedCatalogModel = discoveredModels.first(where: { $0.model_id == config.model }) ?? discoveredModels[0]
+        XCTAssertFalse(discoveredModels.isEmpty, "Discovered catalog from real model provider must be non-empty")
+        let selectedCatalogModel = try XCTUnwrap(discoveredModels.first(where: { $0.model_id == config.model }),
+                                                "Requested model \(config.model) missing from the provider catalog")
         let connectionForEnable: MacModelConnectionSnapshot
         if selectedCatalogModel.execution_capabilities == nil {
             let capabilities: MacCanonicalJSONValue = .object([
@@ -190,7 +191,7 @@ final class MacRealModelE2ETests: XCTestCase {
             chromeMessaging: MacChromeMessagingService.shared
         )
 
-        // 1. Real MacChatWorkspaceView: send real prompt to real LAN model & capture reply
+        // 1. Real MacChatWorkspaceView: send real prompt to configured model & capture reply
         let chatView = MacChatWorkspaceView(
             forcesInspectorVisible: false,
             canonicalRepository: repository,
@@ -213,8 +214,7 @@ final class MacRealModelE2ETests: XCTestCase {
         await workspaceModel.loadSelectedConversationIfNeeded()
         try await workspaceModel.waitForModelConfigurationCommit()
         let configuredOption = try XCTUnwrap(
-            workspaceModel.configuredModelOptions.first(where: { $0.modelID == selectedCatalogModel.model_id })
-                ?? workspaceModel.configuredModelOptions.first,
+            workspaceModel.configuredModelOptions.first(where: { $0.modelID == selectedCatalogModel.model_id }),
             "workspaceModel.configuredModelOptions should include newly enabled API model \(selectedCatalogModel.model_id)"
         )
         XCTAssertEqual(configuredOption.modelID, selectedCatalogModel.model_id)
@@ -258,7 +258,7 @@ final class MacRealModelE2ETests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(100))
         }
-        XCTAssertFalse(workspaceModel.isRunning, "Real LAN model turn timed out after 120s")
+        XCTAssertFalse(workspaceModel.isRunning, "Real model turn timed out after 120s")
         XCTAssertTrue(
             observedMidStreamJournal,
             "Live reasoning/text journal publications MUST stream to the UI while the turn is running, not only at turn completion"
@@ -417,10 +417,10 @@ final class MacRealModelE2ETests: XCTestCase {
             "Imported Codex connection should appear in connectionService.connections()"
         )
 
-        // 3b. Real Capability Probe (prepareProbe -> confirmProbe) against the real LAN server
+        // 3b. Real Capability Probe (prepareProbe -> confirmProbe) against the real model provider
         let connectionBeforeProbe = try XCTUnwrap(
             connectionsAfterImport.first(where: { $0.id == createdConnection.id }),
-            "LAN connection should exist before capability probe"
+            "model connection should exist before capability probe"
         )
         let probeBridge = try MacModelImportBridge(application: port)
         defer { probeBridge.cancel() }
@@ -445,7 +445,7 @@ final class MacRealModelE2ETests: XCTestCase {
         let connectionsAfterProbe = try connectionService.connections()
         let reloadedProbedConnection = try XCTUnwrap(
             connectionsAfterProbe.first(where: { $0.id == createdConnection.id }),
-            "Reloaded connections should contain probed LAN connection"
+            "Reloaded connections should contain probed model connection"
         )
         XCTAssertGreaterThan(
             reloadedProbedConnection.revision,

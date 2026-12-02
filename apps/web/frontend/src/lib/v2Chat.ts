@@ -1,3 +1,4 @@
+import { reasoningOptions, type ReasoningConfiguration } from './modelProfiles';
 import { api, apiResponse, ApiError, extractErrorText } from './api';
 import {
     parseChatConversation,
@@ -26,8 +27,48 @@ export interface V2ToolCall {
     callId: string;
     name: string;
     arguments?: unknown;
-    status: 'running' | 'completed' | 'failed';
+    status: 'running' | 'completed' | 'failed' | 'unknown';
     summary?: string;
+}
+
+function reconcileToolCall(previous: V2ToolCall | undefined, incoming: V2ToolCall): V2ToolCall {
+    if (!previous) return incoming;
+    // A replayed start may supply missing arguments after the terminal event.
+    const terminal = previous.status === 'completed' || previous.status === 'failed';
+    const keepStatus = incoming.status === 'unknown' || (incoming.status === 'running' && terminal);
+    return {
+        ...previous, ...incoming, status: keepStatus ? previous.status : incoming.status,
+        arguments: incoming.arguments ?? previous.arguments,
+        summary: incoming.summary || previous.summary,
+    };
+}
+
+export function mergeV2ToolCall(calls: V2ToolCall[], incoming: V2ToolCall): V2ToolCall[] {
+    const index = calls.findIndex(existing => existing.callId === incoming.callId);
+    if (index < 0) return [...calls, incoming];
+    const updated = [...calls];
+    updated[index] = reconcileToolCall(calls[index], incoming);
+    return updated;
+}
+
+export function parseV2ToolCalls(raw: unknown, prefix: string): V2ToolCall[] {
+    if (!Array.isArray(raw)) return [];
+    const calls = new Map<string, V2ToolCall>();
+    raw.forEach((item, index) => {
+        if (!item || typeof item !== 'object') return;
+        const state = item.status ?? item.state;
+        let status: V2ToolCall['status'] = 'unknown';
+        if (state === 'failed' || state === 'error' || item.ok === false || item.is_error === true) status = 'failed';
+        else if (state === 'running') status = 'running';
+        else if (state === 'completed' || item.ok === true || item.is_error === false) status = 'completed';
+        const callId = String(item.callId ?? item.call_id ?? `${prefix}-${index}`);
+        calls.set(callId, reconcileToolCall(calls.get(callId), {
+            callId,
+            name: String(item.name ?? 'tool'), arguments: item.arguments,
+            status, summary: typeof item.summary === 'string' ? item.summary : undefined,
+        }));
+    });
+    return [...calls.values()];
 }
 
 export interface V2Attachment {
@@ -74,6 +115,7 @@ export function emptyV2TokenUsage(): V2TokenUsage {
 export function parseV2TokenUsage(raw: unknown): V2TokenUsage | null {
     if (!raw || typeof raw !== 'object') return null;
     const o = raw as Record<string, unknown>;
+    if (o.usage_reported === false) return null;
     const input = Number(o.input_tokens ?? o.inputTokens ?? 0);
     const output = Number(o.output_tokens ?? o.outputTokens ?? 0);
     const cacheRead = Number(o.cache_read_tokens ?? o.cacheReadTokens ?? 0);
@@ -118,6 +160,8 @@ export interface V2UiActionPayload {
 }
 
 export interface V2Expert {
+    revision?: number;
+    defaults?: Record<string, unknown>;
     id: string;
     name: string;
     description?: string;
@@ -157,6 +201,7 @@ export interface V2AgentRoomsDirectory {
 }
 
 export interface V2ExpertReply {
+    error?: string;
     expertId?: string;
     expertName: string;
     role?: string;
@@ -312,7 +357,21 @@ export interface V2ConversationConfiguration {
     configurationRevision?: number;
 }
 
+interface V2TurnOutcome {
+    status: 'failed' | 'cancelled' | 'incomplete';
+    stopReason?: string;
+    error?: string;
+}
+
+function parseTurnOutcome(record: Record<string, unknown>): V2TurnOutcome | undefined {
+    const stopReason = typeof record.stop_reason === 'string' ? record.stop_reason : undefined;
+    const status = record.status ?? (record.cancelled === true ? 'cancelled' : stopReason ? 'incomplete' : undefined);
+    if (status !== 'failed' && status !== 'cancelled' && status !== 'incomplete') return undefined;
+    return { status, stopReason, error: typeof record.error === 'string' ? record.error : undefined };
+}
+
 export interface V2Message {
+    outcome?: V2TurnOutcome;
     id: string;
     seq?: number;
     role: 'user' | 'assistant' | 'system';
@@ -325,6 +384,7 @@ export interface V2Message {
     expertName?: string;
     expertColor?: string;
     expertReplies?: V2ExpertReply[];
+    expertMentions?: Pick<V2Expert, 'id' | 'name'>[];
     createdAtMs?: number;
     streaming?: boolean;
 }
@@ -334,6 +394,7 @@ export interface V2ModelChoice {
     displayName: string;
     modelName: string;
     endpointId: string;
+    efforts?: string[];
     selected: boolean;
     source?: 'remote' | 'local';
 }
@@ -349,6 +410,7 @@ export interface V2SendOptions {
 }
 
 export interface V2StreamCallbacks {
+    onAccepted?: () => void;
     onSessionStarted?: (sessionId: string) => void;
     onStreamReset?: () => void;
     onTextDelta?: (delta: string) => void;
@@ -360,7 +422,7 @@ export interface V2StreamCallbacks {
     onUserQuestion?: (question: V2UserQuestion) => void;
     onExpertReply?: (reply: V2ExpertReply) => void;
     onCompacted?: (summary: string) => void;
-    onTurnCompleted?: (finalText?: string, usage?: V2TokenUsage) => void;
+    onTurnCompleted?: (finalText?: string, usage?: V2TokenUsage, outcome?: V2TurnOutcome) => void;
     onError?: (message: string) => void;
 }
 
@@ -453,7 +515,8 @@ export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelC
                 enabled?: boolean;
                 selected?: boolean;
                 capabilities?: string[];
-                endpoint?: { id?: string; enabled?: boolean };
+                reasoning?: ReasoningConfiguration;
+                endpoint?: { id?: string; enabled?: boolean; wireProtocol?: string };
             }>;
         }>('/api/model-profiles', { signal }),
         api<{
@@ -489,6 +552,7 @@ export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelC
                 displayName: String(p.displayName || p.modelName || p.id),
                 modelName: String(p.modelName || p.id),
                 endpointId: String(p.endpoint?.id || ''),
+                efforts: p.reasoning?.control === 'effort' ? reasoningOptions(p.reasoning, p.endpoint?.wireProtocol ?? '') : [],
                 selected: p.selected === true,
                 source: 'remote',
             });
@@ -566,17 +630,7 @@ export async function loadV2MessagesWithUsage(
               const m = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
               const role: V2Message['role'] =
                   m.role === 'user' || m.role === 'assistant' || m.role === 'system' ? m.role : 'assistant';
-              const rawTools = Array.isArray(m.toolCalls) ? m.toolCalls : [];
-              const toolCalls: V2ToolCall[] = rawTools.map((t, ti) => {
-                  const o = (t && typeof t === 'object' ? t : {}) as Record<string, unknown>;
-                  return {
-                      callId: typeof o.callId === 'string' ? o.callId : `tool-${idx}-${ti}`,
-                      name: typeof o.name === 'string' ? o.name : 'tool',
-                      arguments: o.arguments,
-                      status: o.ok === false ? 'failed' : 'completed',
-                      summary: typeof o.summary === 'string' ? o.summary : '',
-                  };
-              });
+              const toolCalls = parseV2ToolCalls(m.toolCalls ?? m.tool_calls, `tool-${idx}`);
               const uiSurfaces = Array.isArray(m.uiSurfaces) ? (m.uiSurfaces as UiSnapshot[]) : [];
               const attachments = Array.isArray(m.attachments) ? (m.attachments as V2Attachment[]) : [];
               const rawExpertReplies = Array.isArray(m.expertReplies)
@@ -595,6 +649,7 @@ export async function loadV2MessagesWithUsage(
                       expertName: String(r.expertName ?? r.expert_name ?? r.name ?? r.speaker ?? 'Expert'),
                       role: typeof r.role === 'string' ? r.role : undefined,
                       content: String(r.content ?? r.text ?? r.reply ?? ''),
+                      error: typeof r.error === 'string' ? r.error : undefined,
                       status: typeof r.status === 'string' ? r.status : undefined,
                       color: typeof r.color === 'string' ? r.color : undefined,
                       createdAtMs: typeof r.createdAtMs === 'number' ? r.createdAtMs : typeof r.created_at_ms === 'number' ? r.created_at_ms : undefined,
@@ -607,11 +662,16 @@ export async function loadV2MessagesWithUsage(
                   id: typeof m.id === 'string' ? m.id : `msg-${idx}`,
                   seq: typeof m.seq === 'number' ? m.seq : undefined,
                   role,
+                  outcome: parseTurnOutcome(m),
                   content: typeof m.content === 'string' ? m.content : '',
                   reasoning: typeof m.reasoning === 'string' && m.reasoning ? m.reasoning : undefined,
                   toolCalls: toolCalls.length ? toolCalls : undefined,
                   uiSurfaces: uiSurfaces.length ? uiSurfaces : undefined,
                   attachments: attachments.length ? attachments : undefined,
+                  expertMentions: Array.isArray(m.expertMentions)
+                      ? m.expertMentions.filter((item): item is { id: string; name: string } =>
+                          typeof item?.id === 'string' && typeof item?.name === 'string')
+                      : undefined,
                   expertId,
                   expertName,
                   expertColor,
@@ -979,54 +1039,7 @@ export async function listV2Experts(forceRefresh = false, signal?: AbortSignal):
         return pendingExpertsRequest;
     }
     const loader = (async () => {
-        const res = await api<Record<string, unknown>>('/api/agent-rooms', { signal });
-        const byId = new Map<string, V2Expert>();
-        const ingest = (raw: unknown) => {
-            if (!raw || typeof raw !== 'object') return;
-            const o = raw as Record<string, unknown>;
-            const id = String(o.id ?? o.agentId ?? o.agent_id ?? o.participantId ?? o.roomId ?? '').trim();
-            const name = String(o.name ?? o.displayName ?? o.display_name ?? o.title ?? id).trim();
-            if (id && name) {
-                if (!byId.has(id)) {
-                    byId.set(id, {
-                        id,
-                        name,
-                        description: typeof o.description === 'string' ? o.description : typeof o.responsibilities === 'string' ? o.responsibilities : undefined,
-                        role: typeof o.role === 'string' ? o.role : undefined,
-                    });
-                }
-            }
-        };
-
-        if (Array.isArray(res.experts)) {
-            for (const exp of res.experts) ingest(exp);
-        }
-        if (Array.isArray(res.roleTemplates)) {
-            for (const tmpl of res.roleTemplates) ingest(tmpl);
-        }
-        if (Array.isArray(res.role_templates)) {
-            for (const tmpl of res.role_templates) ingest(tmpl);
-        }
-        if (Array.isArray(res.rooms)) {
-            for (const room of res.rooms) {
-                if (!room || typeof room !== 'object') continue;
-                const r = room as Record<string, unknown>;
-                const nested = [
-                    ...(Array.isArray(r.participants) ? r.participants : []),
-                    ...(Array.isArray(r.agents) ? r.agents : []),
-                    ...(Array.isArray(r.members) ? r.members : []),
-                    ...(Array.isArray(r.experts) ? r.experts : []),
-                ];
-                if (nested.length > 0) {
-                    for (const member of nested) ingest(member);
-                } else {
-                    ingest(r);
-                }
-            }
-        }
-        const list = Array.from(byId.values());
-        cachedExperts = list;
-        return list;
+        return (await fetchV2AgentRoomsDirectory(signal)).experts;
     })();
 
     pendingExpertsRequest = loader;
@@ -1272,6 +1285,7 @@ export function dispatchV2StreamFrame(
                 callbacks.onExpertReply?.({
                     expertId: typeof payloadObj.expertId === 'string' ? payloadObj.expertId : typeof payloadObj.expert_id === 'string' ? payloadObj.expert_id : undefined,
                     expertName,
+                    error: typeof payloadObj.error === 'string' ? payloadObj.error : undefined,
                     role: typeof payloadObj.role === 'string' ? payloadObj.role : undefined,
                     content,
                     status: typeof payloadObj.status === 'string' ? payloadObj.status : 'completed',
@@ -1285,11 +1299,39 @@ export function dispatchV2StreamFrame(
             callbacks.onTurnCompleted?.(
                 typeof ev.final_text === 'string' ? ev.final_text : undefined,
                 parseV2TokenUsage(ev.usage) ?? undefined,
+                parseTurnOutcome(ev),
             );
             break;
         case 'error':
             callbacks.onError?.(extractErrorText(ev.message ?? ev.error, 'Unknown error'));
             break;
+    }
+}
+
+/** A Host may keep a socket alive after its SSE terminator. The marker closes the stream,
+ * while the turn result still requires an explicit turn_completed or error event. */
+async function readTurnFrames(response: Response, handleFrame: (frame: string) => void): Promise<void> {
+    const reader = response.body?.getReader();
+    if (!reader) return;
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+        while (true) {
+            const { value, done } = await reader.read();
+            buffer += decoder.decode(value, { stream: !done });
+            const frames = buffer.split(/\r?\n\r?\n/);
+            buffer = done ? '' : frames.pop() ?? '';
+            for (const frame of frames) {
+                if (/^data:\s*\[DONE\]\s*$/m.test(frame)) {
+                    await reader.cancel();
+                    return;
+                }
+                if (frame.trim()) handleFrame(frame);
+            }
+            if (done) return;
+        }
+    } finally {
+        reader.releaseLock();
     }
 }
 
@@ -1311,6 +1353,7 @@ export async function streamV2ChatMessage(
             ...(options.permissionProfile ? { permissionProfile: options.permissionProfile } : {}),
             ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
             ...(options.attachments?.length ? { attachments: options.attachments } : {}),
+            expert_dispatch: 'main_agent',
             ...(options.selectedExperts?.length ? { selected_experts: options.selectedExperts } : {}),
             ...(options.uiAction ? { ui_action: options.uiAction } : {}),
         }),
@@ -1330,17 +1373,14 @@ export async function streamV2ChatMessage(
                   : undefined,
         );
     }
-    const reader = response.body?.getReader();
-    if (!reader) return { sawTerminalEvent: false };
-    const decoder = new TextDecoder();
-    let buffer = '';
+    callbacks.onAccepted?.();
     let sawTerminalEvent = false;
 
     const trackedCallbacks: V2StreamCallbacks = {
         ...callbacks,
-        onTurnCompleted: (finalText, usage) => {
+        onTurnCompleted: (finalText, usage, outcome) => {
             sawTerminalEvent = true;
-            callbacks.onTurnCompleted?.(finalText, usage);
+            callbacks.onTurnCompleted?.(finalText, usage, outcome);
         },
         onError: msg => {
             sawTerminalEvent = true;
@@ -1348,21 +1388,7 @@ export async function streamV2ChatMessage(
         },
     };
 
-    const handleFrame = (frame: string) => dispatchV2StreamFrame(frame, trackedCallbacks, false);
-
-    try {
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const parts = buffer.split(/\r?\n\r?\n/);
-            buffer = parts.pop() ?? '';
-            for (const part of parts) handleFrame(part);
-        }
-        if (buffer.trim()) handleFrame(buffer);
-    } finally {
-        reader.releaseLock();
-    }
+    await readTurnFrames(response, frame => dispatchV2StreamFrame(frame, trackedCallbacks, false));
     return { sawTerminalEvent };
 }
 
@@ -1382,6 +1408,8 @@ function parseExpertItem(raw: unknown): V2Expert | null {
             : undefined;
     return {
         id,
+        defaults,
+        revision: typeof o.revision === 'number' ? o.revision : undefined,
         name,
         description: typeof o.description === 'string' ? o.description : typeof o.responsibilities === 'string' ? o.responsibilities : undefined,
         role: typeof o.role === 'string' ? o.role : undefined,
@@ -1402,7 +1430,7 @@ function parseExpertItem(raw: unknown): V2Expert | null {
                   ? o.subagent_callable
                   : true,
         color: typeof o.color === 'string' ? o.color : undefined,
-        enabled: o.enabled !== false,
+        enabled: o.enabled !== false && !['disabled', 'archived'].includes(String(o.availability ?? '').toLowerCase()),
     };
 }
 
@@ -1477,6 +1505,8 @@ export async function fetchV2AgentRoomsDirectory(signal?: AbortSignal): Promise<
 export async function upsertV2Expert(
     input: {
         id?: string;
+        expectedRevision?: number;
+        defaults?: Record<string, unknown>;
         name: string;
         role?: string;
         description?: string;
@@ -1493,6 +1523,7 @@ export async function upsertV2Expert(
             type: 'configure_agent',
             input: {
                 ...(input.id ? { id: input.id, expert_id: input.id } : {}),
+                expected_agent_revision: input.expectedRevision,
                 name: input.name.trim(),
                 role: input.role?.trim() || 'specialist',
                 description: input.description?.trim() ?? '',
@@ -1502,6 +1533,7 @@ export async function upsertV2Expert(
                     : {}),
                 allowed_tools: input.allowedTools ?? [],
                 defaults: {
+                    ...input.defaults,
                     systemPrompt: input.systemPrompt?.trim() ?? '',
                     allowedTools: input.allowedTools ?? [],
                     subagentCallable: input.subagentCallable ?? true,
@@ -2500,16 +2532,7 @@ function parseTurnObservation(raw: unknown): V2TurnObservation {
         ? outer.result
         : outer) as Record<string, unknown>;
     const status = String(o.status ?? o.state ?? o.phase ?? '').toLowerCase();
-    const rawTools = Array.isArray(o.toolCalls) ? o.toolCalls : Array.isArray(o.tool_calls) ? o.tool_calls : [];
-    const toolCalls: V2ToolCall[] = rawTools
-        .filter((t): t is Record<string, unknown> => !!t && typeof t === 'object')
-        .map((t, i) => ({
-            callId: String(t.callId ?? t.call_id ?? `obs-tool-${i}`),
-            name: String(t.name ?? 'tool'),
-            arguments: t.arguments,
-            status: t.status === 'running' ? 'running' : t.ok === false || t.status === 'failed' ? 'failed' : 'completed',
-            summary: typeof t.summary === 'string' ? t.summary : undefined,
-        }));
+    const toolCalls = parseV2ToolCalls(o.toolCalls ?? o.tool_calls, 'obs-tool');
     const rawPerm =
         firstRecord(o.pendingPermission) ??
         firstRecord(o.pending_permission) ??
@@ -2529,6 +2552,9 @@ function parseTurnObservation(raw: unknown): V2TurnObservation {
                             ? rawPerm.message
                             : '',
                   arguments: rawPerm.arguments ?? rawPerm.args,
+                  riskLevel: rawPerm.risk_level === 'high' ? 'high' : rawPerm.risk_level === 'normal' ? 'normal' : undefined,
+                  allowSessionGrant: rawPerm.allow_session_grant === true,
+                  targetPreview: typeof rawPerm.target_preview === 'string' ? rawPerm.target_preview : undefined,
               }
             : null;
     const rawQ =
@@ -2612,9 +2638,9 @@ export async function observeV2ConversationProgress(
             usage: observeObs.usage ?? progressObs.usage,
         };
     } catch (cause) {
-        if (signal?.aborted) throw cause;
+        if (!progressObs || signal?.aborted) throw cause;
+        return progressObs;
     }
-    return progressObs ?? { active: false };
 }
 
 export async function streamV2ConversationObserve(
@@ -2634,7 +2660,7 @@ export async function streamV2ConversationObserve(
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.includes('application/json')) {
         // Polling fallback when /observe returns JSON snapshots instead of SSE
-        let obs = parseTurnObservation(await response.json().catch(() => ({})));
+        let obs = parseTurnObservation(await response.json());
         callbacks.onSnapshot?.(obs);
         while (obs.active && !signal?.aborted) {
             await sleepWithAbort(900, signal);
@@ -2648,26 +2674,7 @@ export async function streamV2ConversationObserve(
         return;
     }
 
-    const reader = response.body?.getReader();
-    if (!reader) return;
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    const handleFrame = (frame: string) => dispatchV2StreamFrame(frame, callbacks, true);
-
-    try {
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const parts = buffer.split(/\r?\n\r?\n/);
-            buffer = parts.pop() ?? '';
-            for (const part of parts) handleFrame(part);
-        }
-        if (buffer.trim()) handleFrame(buffer);
-    } finally {
-        reader.releaseLock();
-    }
+    await readTurnFrames(response, frame => dispatchV2StreamFrame(frame, callbacks, true));
 }
 
 export async function getV2BrowserState(signal?: AbortSignal): Promise<V2BrowserState> {

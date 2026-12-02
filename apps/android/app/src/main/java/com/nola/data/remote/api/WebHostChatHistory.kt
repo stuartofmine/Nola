@@ -28,11 +28,13 @@ internal fun decodeWebHostChatHistory(
         val tools = (row["toolCalls"] as? JsonArray).orEmpty().mapNotNull { item ->
             val tool = item as? JsonObject ?: return@mapNotNull null
             val id = (tool["callId"] ?: tool["call_id"] ?: tool["id"])?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val ok = tool["ok"]?.jsonPrimitive?.booleanOrNull
             HostAgentToolEvent(id = id, toolName = (tool["name"] ?: tool["tool"])?.jsonPrimitive?.contentOrNull.orEmpty(),
-                status = when (tool["ok"]?.jsonPrimitive?.booleanOrNull) {
+                error = ok == false,
+                status = when (ok) {
                     true -> "done"
                     false -> "error"
-                    null -> tool["status"]?.jsonPrimitive?.contentOrNull ?: "done"
+                    null -> tool["status"]?.jsonPrimitive?.contentOrNull ?: "unknown"
                 },
                 resultSummary = tool["summary"]?.jsonPrimitive?.contentOrNull)
         }
@@ -52,7 +54,7 @@ internal fun decodeWebHostChatHistory(
             add(SseEvent.V2PermissionRequested(it.getValue("requestId").jsonPrimitive.content,
                 it.getValue("tool").jsonPrimitive.content, it["reason"]?.jsonPrimitive?.contentOrNull.orEmpty(), it["arguments"],
                 it["safe_review_text"]?.jsonPrimitive?.contentOrNull,
-                it["supports_intervention"]?.jsonPrimitive?.contentOrNull != "false"))
+                allowSessionGrant = it["allow_session_grant"]?.jsonPrimitive?.contentOrNull == "true"))
         }
         (progress["pendingQuestion"] as? JsonObject)?.let {
             add(SseEvent.V2UserQuestion(it.getValue("requestId").jsonPrimitive.content,

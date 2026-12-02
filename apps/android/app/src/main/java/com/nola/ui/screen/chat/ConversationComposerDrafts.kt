@@ -252,7 +252,9 @@ internal class ConversationComposerDrafts(private val repository: ConversationDr
                     mentions = draft.mentions, configuration = configuration.value.takeIf { owner.startsWith("draft:") }))
             loadedRevisions[owner] = observedRevision
             if ((saved?.missingAttachments ?: 0) > 0) draft.notice.value = "Some attachments could not be restored. Please attach them again."
-            draft.persistenceStatus.value = ConversationComposerDraft.PersistenceStatus.Ready
+            draft.persistenceError.value = saved?.mirrorError
+            draft.persistenceStatus.value = if (saved?.mirrorError == null) ConversationComposerDraft.PersistenceStatus.Ready
+                else ConversationComposerDraft.PersistenceStatus.Error
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -281,13 +283,13 @@ internal class ConversationComposerDrafts(private val repository: ConversationDr
         if (!initializing.value && owner == key(null) && owner !in retired) forConversation(null).configuration.value = configuration
     }
 
-    fun remove(id: String) {
+    suspend fun remove(id: String) {
         val owner = key(id)
         retired += owner
         loads.remove(owner)?.cancel()
         drafts.remove(owner)
         if (pickerOwner == owner) pickerOwner = null
-        if (repository != null) callbacks.launch { repository.remove(owner) }
+        repository?.remove(owner)
     }
 
     fun beginPicker(id: String?) {

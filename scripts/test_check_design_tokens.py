@@ -95,9 +95,9 @@ class TestCheckDesignTokens(unittest.TestCase):
         self.assertEqual(schema_version, 1)
         self.assertGreater(contrast_checks, 0)
 
-    def test_xcassets_pure_black_fails(self) -> None:
+    def test_xcassets_noncanonical_black_surface_fails(self) -> None:
         workspace = self.make_workspace()
-        colorset = workspace / "apps/macos/Assets.xcassets/NolaCanvas.colorset/Contents.json"
+        colorset = workspace / "apps/macos/Assets.xcassets/NolaSurface.colorset/Contents.json"
         payload = json.loads(colorset.read_text(encoding="utf-8"))
         for entry in payload["colors"]:
             if entry.get("appearances"):
@@ -106,7 +106,7 @@ class TestCheckDesignTokens(unittest.TestCase):
 
         errors, _, _ = cdt.run_checks(workspace)
         self.assertTrue(
-            any("NolaCanvas.colorset/Contents.json" in err and "#000000" in err for err in errors),
+            any("NolaSurface.colorset/Contents.json" in err and "#000000" in err for err in errors),
             f"Expected xcassets #000000 failure, got: {errors}",
         )
 
@@ -138,7 +138,7 @@ class TestCheckDesignTokens(unittest.TestCase):
             f"Expected iOS systemGroupedBackground failure, got: {errors}",
         )
 
-    def test_android_oled_black_fails_but_translucent_alpha_allowed(self) -> None:
+    def test_android_cold_surface_fails_but_translucent_alpha_allowed(self) -> None:
         workspace = self.make_workspace()
         kt_file = workspace / "apps/android/app/src/main/java/com/nola/ui/components/DesignSystem.kt"
         original = kt_file.read_text(encoding="utf-8")
@@ -146,11 +146,11 @@ class TestCheckDesignTokens(unittest.TestCase):
         errors, _, _ = cdt.run_checks(workspace)
         self.assertEqual(errors, [], f"Translucent 0x20000000 must not fail: {errors}")
 
-        kt_file.write_text(original + "\nval oledLeak = Color(0xFF000000)\n", encoding="utf-8")
+        kt_file.write_text(original + "\nval coldSurface = Color(0xFF14161B)\n", encoding="utf-8")
         errors, _, _ = cdt.run_checks(workspace)
         self.assertTrue(
-            any("DesignSystem.kt" in err and "0xFF000000" in err for err in errors),
-            f"Expected Android 0xFF000000 failure, got: {errors}",
+            any("DesignSystem.kt" in err and "0xFF14161B" in err for err in errors),
+            f"Expected Android 0xFF14161B failure, got: {errors}",
         )
 
     def test_windows_missing_role_fails(self) -> None:

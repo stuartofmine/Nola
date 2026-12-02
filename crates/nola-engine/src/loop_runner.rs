@@ -75,6 +75,14 @@ impl AgentError {
 
 /// Trait abstracting LLM execution (production uses `HttpModelCaller`; tests inject mocks).
 pub trait ModelCaller: Send + Sync {
+    /// Resolve an expert selection using the host catalog. Custom callers can use
+    /// wire model names within their single connection.
+    fn expert_route(&self, _store: &Store, parent: &ModelRouteConfig, selection: &str) -> Result<ModelRouteConfig, String> {
+        let mut route = parent.clone();
+        route.model = selection.to_owned();
+        Ok(route)
+    }
+
     /// Unknown destinations, including loopback proxies, may transmit data externally.
     fn discloses_externally(&self, _route: &ModelRouteConfig) -> bool { true }
 
@@ -110,8 +118,11 @@ pub trait ModelCaller: Send + Sync {
 /// Alias matching callers referring to the concrete `LlmClient`-backed `ModelCaller`.
 pub type LlmClientModelCaller = HttpModelCaller;
 
+pub type ExpertRouteResolver = fn(&Store, &ModelRouteConfig, &str) -> Result<ModelRouteConfig, String>;
+
 /// Production `ModelCaller` backed by `nola-llm::LlmClient`.
 pub struct HttpModelCaller {
+    expert_resolver: Option<ExpertRouteResolver>,
     client: LlmClient,
     verified_local: Option<fn(&ModelRouteConfig) -> bool>,
     fallbacks: Vec<ModelRouteConfig>,
@@ -124,6 +135,7 @@ impl HttpModelCaller {
         Ok(Self {
             client: LlmClient::new(timeout_secs)?,
             verified_local: None,
+            expert_resolver: None,
             fallbacks: Vec::new(),
             generation: GenerationParams::default(),
             on_retry: None,
@@ -134,10 +146,16 @@ impl HttpModelCaller {
         Self {
             client,
             verified_local: None,
+            expert_resolver: None,
             fallbacks: Vec::new(),
             generation: GenerationParams::default(),
             on_retry: None,
         }
+    }
+
+    pub fn with_expert_route_resolver(mut self, resolver: ExpertRouteResolver) -> Self {
+        self.expert_resolver = Some(resolver);
+        self
     }
 
     pub fn with_local_runtime_verifier(mut self, verify: fn(&ModelRouteConfig) -> bool) -> Self {
@@ -169,6 +187,14 @@ impl HttpModelCaller {
 }
 
 impl ModelCaller for HttpModelCaller {
+    fn expert_route(&self, store: &Store, parent: &ModelRouteConfig, selection: &str) -> Result<ModelRouteConfig, String> {
+        match self.expert_resolver {
+            Some(resolve) => resolve(store, parent, selection),
+            None if selection == parent.model => Ok(parent.clone()),
+            None => Err(format!("unresolved expert model: {selection}")),
+        }
+    }
+
     fn discloses_externally(&self, route: &ModelRouteConfig) -> bool {
         let Some(local) = self.verified_local else { return true };
         !(local(route) && self.fallbacks.iter().all(local))
@@ -1631,6 +1657,7 @@ impl AgentEngine {
                     pending_reminders.push(reminder);
                 }
                 LoopGuardVerdict::TerminateNoProgress(summary) => {
+                    stop_reason = Some("no_progress".into());
                     if cfg.stream {
                         emit_step_text_delta(
                             summary.clone(),

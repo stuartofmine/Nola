@@ -17,6 +17,7 @@ after(async () => { await server.close(); });
 
 const {
     dispatchV2StreamFrame,
+    parseV2ToolCalls,
     sleepWithAbort,
     streamV2ChatMessage,
     streamV2ConversationObserve,
@@ -43,6 +44,20 @@ function stubGlobals(overrides: Record<string, unknown>, run: () => Promise<void
             }
         });
 }
+
+test('tool trace replay preserves order, arguments and terminal states without inventing success', () => {
+    const calls = parseV2ToolCalls([
+        { call_id: 'a', name: 'bash', status: 'running', arguments: { command: 'false' } },
+        { call_id: 'b', name: 'bash', status: 'running' },
+        { callId: 'b', name: 'bash', ok: true, summary: 'exited 0' },
+        { callId: 'a', name: 'bash', is_error: true, summary: 'exited 1' },
+        { call_id: 'a', name: 'bash', status: 'running' },
+        { call_id: 'c', name: 'read_file' },
+    ], 'fixture');
+    assert.deepEqual(calls.map(call => [call.callId, call.status]), [['a', 'failed'], ['b', 'completed'], ['c', 'unknown']]);
+    assert.deepEqual(calls[0].arguments, { command: 'false' });
+    assert.equal(calls[0].summary, 'exited 1');
+});
 
 test('copyTextToClipboard uses navigator.clipboard.writeText when available', async () => {
     const written: string[] = [];
@@ -409,7 +424,7 @@ test('streamV2ConversationObserve delivers ui_surface, expert_reply, and compact
         `data: ${JSON.stringify({ type: 'ui_surface', snapshot: { identity: { surface_id: 'obs-surf', generation: 1 }, components: [], data_model: {} } })}\n\n`,
         `data: ${JSON.stringify({ type: 'expert_reply', expert_name: 'Planner', content: 'Step 1 ready.' })}\n\n`,
         `data: ${JSON.stringify({ type: 'compacted', summary: 'Context compacted.' })}\n\n`,
-        `data: ${JSON.stringify({ type: 'turn_completed', final_text: 'Done' })}\n\n`,
+        `data: ${JSON.stringify({ type: 'turn_completed', final_text: 'Done', stop_reason: 'max_steps' })}\n\n`,
     ].join('');
 
     const stream = new ReadableStream<Uint8Array>({
@@ -439,7 +454,9 @@ test('streamV2ConversationObserve delivers ui_surface, expert_reply, and compact
                 onUiSurface: snap => surfaces.push(snap),
                 onExpertReply: reply => replies.push(reply),
                 onCompacted: summary => compacted.push(summary),
-                onTurnCompleted: text => {
+                onTurnCompleted: (text, _usage, outcome) => {
+                    assert.equal(outcome?.status, 'incomplete');
+                    assert.equal(outcome?.stopReason, 'max_steps');
                     completedText = text;
                 },
             });
@@ -492,11 +509,11 @@ test('extractErrorText, api(), and dispatchV2StreamFrame never produce [object O
 
 test('streamV2ChatMessage reports sawTerminalEvent false on silent EOF and true on turn_completed/error', async () => {
     const encoder = new TextEncoder();
-    const makeStream = (payload: string) =>
+    const makeStream = (payload: string, keepOpen = false) =>
         new ReadableStream<Uint8Array>({
             start(controller) {
                 controller.enqueue(encoder.encode(payload));
-                controller.close();
+                if (!keepOpen) controller.close();
             },
         });
 
@@ -528,7 +545,8 @@ test('streamV2ChatMessage reports sawTerminalEvent false on silent EOF and true 
                 new Response(
                     makeStream(
                         `data: ${JSON.stringify({ type: 'text_delta', delta: 'done' })}\n\n` +
-                            `data: ${JSON.stringify({ type: 'turn_completed', final_text: 'done' })}\n\n`,
+                            `data: ${JSON.stringify({ type: 'turn_completed', final_text: 'done' })}\n\ndata: [DONE]\n\n`,
+                        true,
                     ),
                     {
                         status: 200,

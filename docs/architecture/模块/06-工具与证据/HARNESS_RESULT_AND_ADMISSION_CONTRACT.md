@@ -67,7 +67,7 @@ review 存在于原任务范围及 checkpoint，依赖的来源不受普通读�
 
 ### 完整文件写入的创建与替换边界（2026-11-24 更新）
 
-`write_file`创建不存在的目标无需原版本；替换已有且内容不同的文件必须提交观察到的`expected_sha256`。缺失时返回`existing_file_version_required`并明确未执行；不将“允许新增”解释为允许覆盖。相同内容返回`changed=false`，不改mtime、不产生新变更。`dry_run`只预览，不授予写入权限。版本摘要是并发保护，不是用户授权，禁止据此扩大用户允许的修改范围。
+创建一次性检查点时，调用 `write_file` 并设置 `create_only=true`。目标已存在时，预览和正式写入均返回 `already_exists`，原文件的内容和修改时间保持不变。并发创建同一路径只有一次可以提交。重试方应回读该路径，核对业务回执后再继续。普通写入若要覆盖已有且内容不同的文件，需要已观察到当前版本，或提供匹配的 `expected_sha256`。相同内容返回 `Unchanged` 并保留修改时间。`create_only=true` 与已有版本条件互斥。
 
 成功写入后，`write_file` 在输出中回传 `(sha256: <hex>)`，并在磁盘内容与本次写入一致（未被外部格式化器改写）时登记 Run 局部的 `Full` 文件读取覆盖（[editing.rs](../../../../crates/nola-tools/src/file_pipeline.rs)），使后续 `edit_file`/`apply_patch` 无需重复读取刚由本轮完整写出的文件。`apply_patch` 解析 unified diff hunk 的旧行区间（[checkpoints_review.rs](../../../../crates/nola-tools/src/code_tools.rs)）：目标 hunk 落在已分段读取的行区间内时放行，命中未读行区间仍明确拒绝。
 

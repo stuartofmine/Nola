@@ -510,9 +510,9 @@ nonisolated final class IOSAgentRoomService: Sendable {
             "at_ms": timestamp])
     }
 
-    func createAgent(name: String, description: String, defaults: AgentCoreJSONValue, directory: IOSAgentDirectory) throws -> IOSAgentDirectory {
+    func createAgent(id: String = UUID().uuidString.lowercased(), name: String, description: String, defaults: AgentCoreJSONValue, directory: IOSAgentDirectory) throws -> IOSAgentDirectory {
         try command(["type": .string("configure_agent"), "input": .object([
-            "id": .string(UUID().uuidString.lowercased()), "name": .string(name), "description": .string(description),
+            "id": .string(id), "name": .string(name), "description": .string(description),
             "expected_directory_revision": directory.revision.map { .signedInteger($0) } ?? .null,
             "expected_agent_revision": .null, "defaults": defaults,
             "availability": .string("active"), "updated_at_ms": timestamp

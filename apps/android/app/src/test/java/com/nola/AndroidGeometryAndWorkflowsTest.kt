@@ -100,6 +100,24 @@ class AndroidGeometryAndWorkflowsTest {
         }
     }
 
+    @Test
+    fun sharedDraftAttachmentIsRemovedOnlyAfterTheLastOwnerDropsIt() = runBlocking {
+        val root = Files.createTempDirectory("draft-attachments").toFile()
+        try {
+            val repository = com.nola.ui.screen.chat.ConversationDraftRepository(root, "nola")
+            val attachment = com.nola.ui.screen.chat.AndroidChatAttachment(name = "notes.txt", typeLabel = "text",
+                sizeBytes = 3, content = "draft-only-content", extractionLabel = "text", contentDigest = "a",
+                uri = "content://nola/chat_attachments/test", mimeType = "text/plain")
+            val snapshot = com.nola.ui.screen.chat.ConversationDraftRepository.Snapshot(attachments = listOf(attachment))
+            repository.conditionalSave("conversation:first", snapshot)
+            repository.conditionalSave("conversation:second", snapshot)
+            repository.remove("conversation:first")
+            assertEquals(listOf(attachment), repository.load("conversation:second")?.attachments)
+            repository.conditionalSave("conversation:second", snapshot.copy(attachments = emptyList()))
+            assertFalse(root.listFiles().orEmpty().any { it.isFile && it.readText().contains(attachment.content) })
+        } finally { root.deleteRecursively() }
+    }
+
     // -------------------------------------------------------------------------
     // 1. Inline Inspector Preview Contract (Zero External Popup for Local Files)
     // -------------------------------------------------------------------------
@@ -625,6 +643,8 @@ class AndroidGeometryAndWorkflowsTest {
                 val permReq = v2Turn2Events.filterIsInstance<SseEvent.V2PermissionRequested>().single()
                 assertEquals("perm-req-42", permReq.requestId)
                 assertEquals("shell_exec", permReq.tool)
+                assertFalse(permReq.allowSessionGrant)
+                assertFalse(permReq.supportsIntervention)
                 assertTrue(permReq.reason.contains("cautious"))
 
                 // Approve once and verify encrypted response + request payload
@@ -653,6 +673,7 @@ class AndroidGeometryAndWorkflowsTest {
                 // Verify cautious permission profile was sent on the wire
                 val turn2Body = hostCapturedRequests.filter { it.first.contains("/messages ") }[1].second
                 assertEquals(JsonPrimitive("cautious"), turn2Body?.get("permissionProfile"))
+                assertEquals(JsonPrimitive("main_agent"), turn2Body?.get("expert_dispatch"))
 
                 // --- Turn 3: Upstream HTTP 400 Bad Request JSON error -> clean surfaced error, zero hang ---
                 val openAiErr = runCatching {

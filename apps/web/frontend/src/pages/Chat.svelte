@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onMount, tick } from 'svelte';
-    import { locale, t, type Locale } from '../lib/i18n';
+    import { locale, localizedToolName, t, type Locale } from '../lib/i18n';
     import { darkAppearance, toggleAppearance } from '../lib/appearance';
     import { api, ApiError, errorMessage } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
@@ -44,6 +44,7 @@
         compactV2Conversation,
         createV2Conversation,
         emptyV2TokenUsage,
+        mergeV2ToolCall,
         extractPendingInteractionsFromSnapshot,
         fetchV2AgentRoomsDirectory,
         formatPermissionSummary,
@@ -53,7 +54,6 @@
         getV2ConversationRuntimeSnapshot,
         hasConfiguredChatModel,
         listV2Conversations,
-        listV2Experts,
         listV2ModelChoices,
         loadV2Messages,
         loadV2MessagesWithUsage,
@@ -301,6 +301,7 @@
     let expertColorVersion = $state(0);
     let expertsLoading = $state(false);
     let expertsLoaded = $state(false);
+    let expertDirectoryFailed = $state(false);
     let expertPickerOpen = $state(false);
     let expertQuery = $state('');
     let expertTriggerRange = $state<{ start: number; end: number } | null>(null);
@@ -327,7 +328,7 @@
         const q = expertQuery.trim().toLowerCase();
         const selectedIds = new Set(selectedExperts.map(e => e.id));
         return availableExperts.filter(exp => {
-            if (selectedIds.has(exp.id)) return false;
+            if (exp.enabled === false || exp.subagentCallable === false || selectedIds.has(exp.id)) return false;
             if (!q) return true;
             return (
                 exp.name.toLowerCase().includes(q) ||
@@ -355,8 +356,7 @@
         return cleaned;
     }
 
-    function formatToolInlinePreview(tc: V2ToolCall): string {
-        const summary = (tc.summary ?? '').trim();
+    function formatToolInlinePreview(tc: V2ToolCall, summary: string): string {
         const args =
             tc.arguments && typeof tc.arguments === 'object' && !Array.isArray(tc.arguments)
                 ? (tc.arguments as Record<string, unknown>)
@@ -403,6 +403,8 @@
     function formatPermissionReason(prompt: V2PermissionPrompt, currentLocale: Locale): string {
         const raw = (prompt.reason ?? '').trim();
         if (!raw) return t(currentLocale, 'chatPermission.ready');
+        const overwriteMatch = raw.match(/^cautious profile requires approval to overwrite existing file via (\S+)$/i);
+        if (overwriteMatch) return t(currentLocale, 'chatPermission.overwriteRequiresApproval', { tool: overwriteMatch[1] });
         const cautiousMatch = raw.match(/^(?:cautious profile requires approval for|approval required for)\s+(.+)$/i);
         if (cautiousMatch) {
             return t(currentLocale, 'chatPermission.cautiousRequiresApproval', {
@@ -605,6 +607,7 @@
     function isEmptyAssistantMessage(msg: V2Message): boolean {
         return (
             msg.role === 'assistant' &&
+            !msg.outcome &&
             !msg.content.trim() &&
             !(msg.reasoning ?? '').trim() &&
             !(msg.toolCalls?.length) &&
@@ -749,8 +752,9 @@
     }
 
     let cancelling = $state(false);
+    let observeRetry: ReturnType<typeof setTimeout> | undefined;
 
-    /** Explicit user Stop button: cancels the active Host run and always detaches the SSE reader in finally. */
+    /** Explicit user Stop button: cancels the active Host run. Keep observing if cancellation fails. */
     async function cancelActiveRun() {
         if (cancelling) return;
         const targetId = active?.conversationId ?? null;
@@ -769,9 +773,12 @@
             while (serial === generation && streaming && Date.now() < settleDeadline) {
                 try {
                     const obs = await observeV2ConversationProgress(targetId);
-                    if (!obs.active) break;
+                    if (!obs.active) {
+                        if (serial === generation) detachStream();
+                        return;
+                    }
                 } catch {
-                    break;
+                    return;
                 }
                 await new Promise(resolve => setTimeout(resolve, 100));
             }
@@ -783,7 +790,6 @@
             pushToast(msg, 'error');
         } finally {
             if (serial === generation) {
-                detachStream();
                 cancelling = false;
             }
         }
@@ -793,7 +799,7 @@
         try {
             const list = await listV2ModelChoices();
             modelChoices = list;
-            if (!selectedModelId || !list.some(m => m.id === selectedModelId)) {
+            if (!active && (!selectedModelId || !list.some(m => m.id === selectedModelId))) {
                 selectedModelId = list.find(m => m.selected)?.id ?? list[0]?.id ?? '';
             }
             if (list.length > 0) {
@@ -818,13 +824,11 @@
                 attachedRoom = dir.rooms.find(r => r.sessionId === active?.conversationId) ?? attachedRoom;
             }
             expertsLoaded = true;
+            expertDirectoryFailed = false;
         } catch {
-            try {
-                availableExperts = await listV2Experts(forceRefresh);
-                expertsLoaded = true;
-            } catch {
-                // Keep graceful empty list if agent-rooms is unavailable.
-            }
+            availableExperts = [];
+            expertsLoaded = false;
+            expertDirectoryFailed = true;
         } finally {
             expertsLoading = false;
         }
@@ -874,23 +878,16 @@
                 if (wasEmpty) questionAnswerDraft = '';
             }
             if (!obs.active) {
-                const hadLiveState =
-                    streaming ||
-                    messages.some(m => m.streaming || m.toolCalls?.some(tc => tc.status === 'running'));
-                if (hadLiveState) {
-                    messages = messages.map(m =>
-                        m.streaming || m.toolCalls?.some(tc => tc.status === 'running')
-                            ? { ...markRunningToolCallsFailed(m), streaming: false }
-                            : m,
-                    );
-                    streaming = false;
-                    reconnecting = false;
-                    setStatusNotice('');
-                    await reloadActiveConversation(convId, serial).catch(() => {});
-                } else {
-                    streaming = false;
-                    reconnecting = false;
+                if (streaming || messages.some(m => m.streaming || m.toolCalls?.some(tc => tc.status === 'running'))) {
+                    await reloadActiveConversation(convId, serial);
+                    if (serial !== generation) return;
                 }
+                streaming = false;
+                reconnecting = false;
+                pendingPermissions = [];
+                pendingQuestions = [];
+                questionAnswerDraft = '';
+                setStatusNotice('');
                 return;
             }
             reconnecting = true;
@@ -949,8 +946,6 @@
                 }
             };
 
-            let freshPendingPerms: V2PermissionPrompt[] = [];
-            let freshPendingQuestions: V2UserQuestion[] = [];
             try {
                 await streamV2ConversationObserve(
                     convId,
@@ -1001,30 +996,16 @@
                         onToolStarted: (callId, name, args) => {
                             if (serial !== generation) return;
                             flushObservedDeltas();
-                            updateObserved(m => ({
-                                ...m,
-                                toolCalls: [...(m.toolCalls ?? []), { callId, name, arguments: args, status: 'running' }],
-                            }));
+                            updateObserved(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
+                                callId, name, arguments: args, status: 'running',
+                            }) }));
                         },
                         onToolFinished: (callId, name, ok, summary) => {
                             if (serial !== generation) return;
                             flushObservedDeltas();
-                            updateObserved(m => {
-                                const list = m.toolCalls ?? [];
-                                const idx = list.findIndex(tc => tc.callId === callId);
-                                const next = {
-                                    callId,
-                                    name,
-                                    status: ok ? ('completed' as const) : ('failed' as const),
-                                    summary,
-                                };
-                                if (idx >= 0) {
-                                    const copy = [...list];
-                                    copy[idx] = { ...copy[idx], ...next };
-                                    return { ...m, toolCalls: copy };
-                                }
-                                return { ...m, toolCalls: [...list, next] };
-                            });
+                            updateObserved(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
+                                callId, name, status: ok ? 'completed' : 'failed', summary,
+                            }) }));
                         },
                         onUiSurface: snapshot => {
                             if (serial !== generation) return;
@@ -1064,9 +1045,10 @@
                             }));
                             void scrollToBottom(false);
                         },
-                        onTurnCompleted: (_finalText, turnUsage) => {
+                        onTurnCompleted: (_finalText, turnUsage, outcome) => {
                             if (serial !== generation) return;
                             flushObservedDeltas();
+                            if (outcome) updateObserved(m => ({ ...m, outcome }));
                             if (turnUsage) sessionUsage = mergeV2TokenUsage(sessionUsage, turnUsage);
                         },
                         onError: msg => {
@@ -1078,67 +1060,43 @@
                     },
                     controller.signal,
                 );
-                flushObservedDeltas();
-                if (serial === generation && active?.conversationId === convId) {
-                    const [, snapRes] = await Promise.allSettled([
-                        reloadActiveConversation(convId, serial),
-                        getV2ConversationRuntimeSnapshot(convId),
-                    ]);
-                    if (snapRes.status === 'fulfilled' && serial === generation && active?.conversationId === convId) {
-                        runtimeSnapshot = snapRes.value;
-                        const extracted = extractPendingInteractionsFromSnapshot(snapRes.value);
-                        freshPendingPerms = extracted.permissions;
-                        freshPendingQuestions = extracted.questions;
+                if (serial !== generation || controller.signal.aborted) return;
+                const snapshot = await getV2ConversationRuntimeSnapshot(convId);
+                if (serial !== generation || controller.signal.aborted) return;
+                runtimeSnapshot = snapshot;
+                const pending = extractPendingInteractionsFromSnapshot(snapshot);
+                pendingPermissions = pending.permissions;
+                pendingQuestions = pending.questions;
+                if (!pending.questions.length) questionAnswerDraft = '';
+                if (snapshot.phase === 'running' || snapshot.phase === 'waiting_interaction' || snapshot.phase === 'cancelling') {
+                    queueObservation(convId, serial);
+                } else {
+                    await reloadActiveConversation(convId, serial);
+                    if (serial === generation) {
+                        streaming = false;
+                        setStatusNotice('');
                     }
                 }
             } finally {
                 flushObservedDeltas();
                 if (streamController === controller) streamController = null;
-                if (serial === generation) {
-                    updateObserved(m => ({ ...markRunningToolCallsFailed(m), streaming: false }));
-                    const observedMsg = messages.find(m => m.id === targetId);
-                    if (observedMsg && isEmptyAssistantMessage(observedMsg)) {
-                        messages = messages.filter(m => m.id !== targetId);
-                    }
-                    streaming = false;
-                    reconnecting = false;
-                    setStatusNotice('');
-                    pendingPermissions = freshPendingPerms;
-                    permissionSubmitting = false;
-                    pendingQuestions = freshPendingQuestions;
-                    questionSubmitting = false;
-                    if (freshPendingQuestions.length === 0) questionAnswerDraft = '';
-                }
+                if (serial === generation) reconnecting = false;
             }
         } catch {
-            // Optional active turn reconnection if host does not report an active run.
-            if (serial === generation && active?.conversationId === convId) {
-                const hadLiveState =
-                    streaming ||
-                    messages.some(m => m.streaming || m.toolCalls?.some(tc => tc.status === 'running'));
-                if (hadLiveState) {
-                    messages = messages.map(m =>
-                        m.streaming || m.toolCalls?.some(tc => tc.status === 'running')
-                            ? { ...markRunningToolCallsFailed(m), streaming: false }
-                            : m,
-                    );
-                }
-                streaming = false;
-                reconnecting = false;
-                setStatusNotice('');
-                pendingPermissions = [];
-                permissionSubmitting = false;
-                pendingQuestions = [];
-                questionSubmitting = false;
-                questionAnswerDraft = '';
-                if (hadLiveState) {
-                    await reloadActiveConversation(convId, serial).catch(() => {});
-                }
-            } else if (serial === generation) {
-                streaming = false;
-                reconnecting = false;
-            }
+            if (serial !== generation || active?.conversationId !== convId) return;
+            reconnecting = false;
+            queueObservation(convId, serial);
         }
+    }
+
+    function queueObservation(id: string, serial: number) {
+        clearTimeout(observeRetry);
+        setStatusNotice(t($locale, 'chatInspector.reconnecting'));
+        observeRetry = setTimeout(() => {
+            if (serial === generation && active?.conversationId === id && !streamController && !sending) {
+                void reconnectActiveTurn(id, serial);
+            }
+        }, 2000);
     }
 
     function detectExpertMentionTrigger() {
@@ -1161,8 +1119,8 @@
             expertTriggerRange = { start: atPos, end: cursor };
             expertQuery = query;
             expertHighlightIdx = 0;
+            if (!expertPickerOpen) void ensureExpertsLoaded(true);
             expertPickerOpen = true;
-            void ensureExpertsLoaded();
         } else if (expertTriggerRange !== null) {
             expertPickerOpen = false;
             expertTriggerRange = null;
@@ -1195,7 +1153,7 @@
         expertQuery = '';
         expertHighlightIdx = 0;
         expertPickerOpen = true;
-        void ensureExpertsLoaded();
+        void ensureExpertsLoaded(true);
     }
 
     function selectExpert(expert: V2Expert) {
@@ -1303,6 +1261,7 @@
 
     function leaveConversation() {
         ++generation;
+        clearTimeout(observeRetry);
         ++truncateToken;
         detachStream();
         sending = false;
@@ -1337,7 +1296,9 @@
         isPinnedToBottom = true;
         lastScrollTop = 0;
         sessionUsage = emptyV2TokenUsage();
-        if (conv.selectedModelId) selectedModelId = conv.selectedModelId;
+        selectedModelId = conv.selectedModelId ?? '';
+        permissionProfile = 'cautious';
+        reasoningEffort = 'automatic';
         if (!preserveTab) {
             contentTabs = selectContentTab(contentTabs, conversationTabKey);
             syncUrl(conv.conversationId, null);
@@ -1365,9 +1326,10 @@
             if (cfgResult.status === 'fulfilled') {
                 permissionProfile = normalizeV2PermissionProfile(cfgResult.value.permissionProfile);
                 reasoningEffort = normalizeV2ReasoningEffort(cfgResult.value.reasoningEffort);
-                if (cfgResult.value.selectedModelId) {
-                    selectedModelId = cfgResult.value.selectedModelId;
-                }
+                selectedModelId = cfgResult.value.selectedModelId ?? '';
+            }
+            if (cfgResult.status === 'rejected' && runtimeResult.status === 'rejected' && !error) {
+                error = errorMessage(cfgResult.reason);
             }
             if (planResult.status === 'fulfilled') {
                 conversationPlan = planResult.value;
@@ -1375,6 +1337,11 @@
             if (runtimeResult.status === 'fulfilled') {
                 const snap = runtimeResult.value;
                 runtimeSnapshot = snap;
+                if (cfgResult.status === 'rejected') {
+                    permissionProfile = normalizeV2PermissionProfile(snap.control.permission_profile);
+                    reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
+                    selectedModelId = snap.control.model_override ?? conv.selectedModelId ?? '';
+                }
                 const extracted = extractPendingInteractionsFromSnapshot(snap);
                 for (const p of extracted.permissions) {
                     pendingPermissions = enqueueByRequestId(pendingPermissions, p);
@@ -1705,7 +1672,7 @@
         rawText: string,
         attached: V2Attachment[] = [],
         uiAction?: V2UiActionPayload,
-        options: { preserveDraft?: boolean } = {},
+        options: { preserveDraft?: boolean; experts?: V2Expert[] } = {},
     ) {
         const preserveDraft = Boolean(options.preserveDraft);
         const text = rawText.trim();
@@ -1791,10 +1758,11 @@
 
             const sentText = text;
             const sentAttachments = [...attached];
-            const sentExperts = preserveDraft ? [] : [...selectedExperts];
+            const sentExperts = options.experts ?? (preserveDraft ? [] : [...selectedExperts]);
             const preSendMessageCount = messages.length;
             let streamErrored = false;
             let sawTerminalEvent = false;
+            let acceptedByHost = false;
             if (!preserveDraft) {
                 draft = '';
                 conversationDrafts.set(NEW_DRAFT_KEY, { text: '', attachments: [], experts: [] });
@@ -1814,6 +1782,7 @@
                 id: `u-${Date.now()}`,
                 role: 'user',
                 content: sentText,
+                expertMentions: sentExperts.map(({ id, name }) => ({ id, name })),
                 attachments: sentAttachments.length ? sentAttachments : undefined,
                 createdAtMs: Date.now(),
             };
@@ -1882,6 +1851,7 @@
                     conv.conversationId,
                     sentText,
                     {
+                        onAccepted: () => { acceptedByHost = true; },
                         onStreamReset: () => {
                             if (serial !== generation) return;
                             if (deltaFlushRaf) {
@@ -1907,34 +1877,17 @@
                             if (serial !== generation) return;
                             flushStreamDeltas();
                             needsTextBreakAfterTool = true;
-                            updateAssistant(m => ({
-                                ...m,
-                                toolCalls: [
-                                    ...(m.toolCalls ?? []),
-                                    { callId, name, arguments: args, status: 'running' },
-                                ],
-                            }));
+                            updateAssistant(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
+                                callId, name, arguments: args, status: 'running',
+                            }) }));
                             void scrollToBottom(false);
                         },
                         onToolFinished: (callId, name, ok, summary) => {
                             if (serial !== generation) return;
                             flushStreamDeltas();
-                            updateAssistant(m => {
-                                const list = m.toolCalls ?? [];
-                                const idx = list.findIndex(tc => tc.callId === callId);
-                                const next = {
-                                    callId,
-                                    name,
-                                    status: ok ? ('completed' as const) : ('failed' as const),
-                                    summary,
-                                };
-                                if (idx >= 0) {
-                                    const copy = [...list];
-                                    copy[idx] = { ...copy[idx], ...next };
-                                    return { ...m, toolCalls: copy };
-                                }
-                                return { ...m, toolCalls: [...list, next] };
-                            });
+                            updateAssistant(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
+                                callId, name, status: ok ? 'completed' : 'failed', summary,
+                            }) }));
                         },
                         onUiSurface: snapshot => {
                             if (serial !== generation) return;
@@ -1978,11 +1931,12 @@
                             }));
                             void scrollToBottom(false);
                         },
-                        onTurnCompleted: (finalText, turnUsage) => {
+                        onTurnCompleted: (finalText, turnUsage, outcome) => {
                             if (serial !== generation) return;
                             sawTerminalEvent = true;
                             lastFailedPrompt = null;
                             flushStreamDeltas();
+                            if (outcome) updateAssistant(m => ({ ...m, outcome }));
                             if (finalText) {
                                 updateAssistant(m => {
                                     if (!m.content) return { ...m, content: finalText };
@@ -2034,7 +1988,7 @@
                         const snap = await getV2ConversationRuntimeSnapshot(conv.conversationId);
                         if (serial !== generation) return;
                         runtimeSnapshot = snap;
-                        if (snap.phase === 'running' || snap.phase === 'waiting_interaction') {
+                        if (snap.phase === 'running' || snap.phase === 'waiting_interaction' || snap.phase === 'cancelling') {
                             reconnectAfterSendConvId = conv.conversationId;
                         } else if (snap.phase === 'failed' && snap.last_error) {
                             streamErrored = true;
@@ -2045,26 +1999,10 @@
                                 experts: [...sentExperts],
                                 uiAction,
                             };
-                        } else {
-                            streamErrored = true;
-                            error = t($locale, 'chatPage.uncertain');
-                            lastFailedPrompt = {
-                                text: sentText,
-                                attachments: [...sentAttachments],
-                                experts: [...sentExperts],
-                                uiAction,
-                            };
                         }
                     } catch {
                         if (serial !== generation) return;
-                        streamErrored = true;
-                        error = t($locale, 'chatPage.uncertain');
-                        lastFailedPrompt = {
-                            text: sentText,
-                            attachments: [...sentAttachments],
-                            experts: [...sentExperts],
-                            uiAction,
-                        };
+                        reconnectAfterSendConvId = conv.conversationId;
                     }
                 }
                 if (serial === generation && !reconnectAfterSendConvId) {
@@ -2116,14 +2054,17 @@
                 if (serial !== generation) return;
                 flushStreamDeltas();
                 if (!controller.signal.aborted) {
-                    const msg = errorMessage(cause);
-                    const isBusyConflict = cause instanceof ApiError && cause.status === 409;
+                    const unavailableExpert = cause instanceof ApiError && cause.code === 'expert_unavailable';
+                    const msg = unavailableExpert ? t($locale, 'rooms.mentionUnavailable') : errorMessage(cause);
+                    const isBusyConflict = cause instanceof ApiError && cause.status === 409 && !unavailableExpert;
                     const missingModel =
                         (cause instanceof ApiError &&
                             (cause.code === 'model_not_configured' || cause.code === 'no_model_configured')) ||
                         msg.includes('model_not_configured') ||
                         msg.includes('no_model_configured');
-                    if (isBusyConflict) {
+                    if (acceptedByHost && !sawTerminalEvent) {
+                        reconnectAfterSendConvId = conv.conversationId;
+                    } else if (isBusyConflict) {
                         if (!preserveDraft) {
                             draft = sentText;
                             attachments = [...sentAttachments];
@@ -2198,10 +2139,8 @@
             } finally {
                 flushStreamDeltas();
                 if (streamController === controller) streamController = null;
-                if (serial === generation) {
-                    if (!reconnectAfterSendConvId) {
-                        updateAssistant(markRunningToolCallsFailed);
-                    }
+                if (serial === generation && !reconnectAfterSendConvId) {
+                    if (streamErrored) updateAssistant(markRunningToolCallsFailed);
                     const finalAssistant = messages.find(m => m.id === assistantId);
                     if (finalAssistant && isEmptyAssistantMessage(finalAssistant)) {
                         messages = messages.filter(m => m.id !== assistantId);
@@ -2376,7 +2315,7 @@
             if (!isCurrentConversation(convId, serial)) return;
             draft = msg.content;
             attachments = msg.attachments?.length ? msg.attachments.map(att => ({ ...att })) : [];
-            selectedExperts = [];
+            selectedExperts = [...(msg.expertMentions ?? [])];
             saveDraftForKey(convId);
             await tick();
             if (isCurrentConversation(convId, serial)) {
@@ -2429,7 +2368,7 @@
             if (truncateToken === token) truncating = false;
         }
         if (readyToResend && isCurrentConversation(convId, serial)) {
-            await sendPrompt(userMsg.content, userMsg.attachments ?? [], undefined, { preserveDraft: true });
+            await sendPrompt(userMsg.content, userMsg.attachments ?? [], undefined, { preserveDraft: true, experts: userMsg.expertMentions ?? [] });
         }
     }
 
@@ -2457,6 +2396,7 @@
             }
             await sendPrompt(failed.text, failed.attachments, failed.uiAction, {
                 preserveDraft: preserveCurrentDraft,
+                experts: failed.experts,
             });
             return;
         }
@@ -2853,6 +2793,8 @@
                     <div class="transcript-stage">
                     <div
                         class="transcript"
+                        role="region"
+                        aria-labelledby={contentTabDomId('tab', ownerKey, conversationTabKey)}
                         bind:this={transcriptEl}
                         onscroll={handleTranscriptScroll}
                         onwheel={handleTranscriptWheel}
@@ -2966,6 +2908,13 @@
                                             </div>
                                         {/if}
 
+                                        {#if msg.expertMentions?.length}
+                                            <div class="attachment-chips" aria-label={t($locale, 'rooms.experts')}>
+                                                {#each msg.expertMentions as exp (exp.id)}
+                                                    <span class="attachment-chip expert-chip">@{exp.name}</span>
+                                                {/each}
+                                            </div>
+                                        {/if}
                                         {#if msg.attachments?.length}
                                             <div class="attachment-chips">
                                                 {#each msg.attachments as att, attIdx (attachmentItemKey(msg.id, attIdx, att.name))}
@@ -3008,19 +2957,30 @@
                                             </details>
                                         {/if}
                                         {#if msg.toolCalls?.length}
-                                            <div class="tool-calls">
+                                            {@const runningTools = msg.toolCalls.filter(tc => tc.status === 'running')}
+                                            <details class="tool-history">
+                                                <summary class="tool-history-heading">
+                                                    <span>{t($locale, 'chatPage.toolHistory', { count: msg.toolCalls.length })}</span>
+                                                    {#if runningTools.length}
+                                                        <span class="tool-current">{localizedToolName($locale, runningTools[runningTools.length - 1].name)} · {t($locale, 'chatPage.toolRunning')}</span>
+                                                    {/if}
+                                                </summary>
+                                                <div class="tool-calls">
                                                 {#each msg.toolCalls as tc (tc.callId)}
-                                                    {@const inlinePreview = formatToolInlinePreview(tc)}
+                                                    {@const createConflict = tc.name === 'write_file' && tc.status === 'failed' && tc.summary?.startsWith('already_exists:')}
+                                                    {@const summary = createConflict ? t($locale, 'chatPage.existingFileKept') : (tc.summary ?? '').trim()}
+                                                    {@const inlinePreview = formatToolInlinePreview(tc, createConflict ? '' : summary)}
                                                     {@const formattedArgs = formatToolArguments(tc.arguments)}
                                                     {@const isSubagentTool = tc.name === 'spawn_agent' || tc.name === 'delegate_expert' || tc.name === 'task_control'}
                                                     <details
                                                         class="tool-card"
                                                         class:subagent-tool-card={isSubagentTool}
                                                         data-status={tc.status}
-                                                        open={isSubagentTool && tc.status === 'failed'}
+                                                        data-call-id={tc.callId}
+                                                        data-tool-name={tc.name}
                                                     >
                                                         <summary>
-                                                            <span class="tool-name">{tc.name}</span>
+                                                            <span class="tool-name" title={tc.name}>{localizedToolName($locale, tc.name)}</span>
                                                             {#if inlinePreview}
                                                                 <span class="tool-inline-preview" title={inlinePreview}>{inlinePreview}</span>
                                                             {/if}
@@ -3029,7 +2989,7 @@
                                                                     ? t($locale, 'chatPage.toolRunning')
                                                                     : tc.status === 'failed'
                                                                       ? t($locale, 'chatPage.toolFailed')
-                                                                      : t($locale, 'chatPage.toolCompleted')}
+                                                                      : tc.status === 'completed' ? t($locale, 'chatPage.toolCompleted') : t($locale, 'chatPage.toolUnreported')}
                                                             </span>
                                                             <svg class="disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true">
                                                                 <path d="M4 6l4 4 4-4" />
@@ -3041,10 +3001,11 @@
                                                                 <pre class="interactive-args">{formattedArgs}</pre>
                                                             </div>
                                                         {/if}
-                                                        {#if tc.summary}<pre class="tool-summary">{tc.summary}</pre>{/if}
+                                                        {#if summary}<pre class="tool-summary">{summary}</pre>{/if}
                                                     </details>
                                                 {/each}
-                                            </div>
+                                                </div>
+                                            </details>
                                         {/if}
 
                                         {#if msg.uiSurfaces?.length}
@@ -3090,10 +3051,13 @@
                                                             </span>
                                                             <strong>@{reply.expertName}</strong>
                                                             {#if reply.role}<span class="expert-reply-meta">{reply.role}</span>{/if}
-                                                            {#if reply.status}<span class="expert-reply-status">{reply.status}</span>{/if}
+                                                            {#if reply.status && ['completed', 'failed', 'cancelled', 'incomplete'].includes(reply.status)}
+                                                                <span class="expert-reply-status">{t($locale, reply.status === 'completed' ? 'activity.status.action_completed' : `activity.status.${reply.status}`)}</span>
+                                                            {/if}
                                                         </header>
                                                         <div class="expert-reply-body">
                                                             <Markdown source={reply.content} />
+                                                            {#if reply.error}<p>{reply.error}</p>{/if}
                                                         </div>
                                                     </section>
                                                 {/each}
@@ -3113,12 +3077,24 @@
                                                 {/if}
                                             </div>
                                         {/if}
+                                        {#if msg.outcome}
+                                            <p class="turn-outcome" data-status={msg.outcome.status}>
+                                                {#if msg.outcome.status === 'incomplete' && msg.outcome.stopReason === 'max_steps'}
+                                                    {t($locale, 'chatPage.stepLimit')}
+                                                {:else if msg.outcome.status === 'incomplete' && msg.outcome.stopReason === 'no_progress'}
+                                                    {t($locale, 'chatPage.noProgress')}
+                                                {:else}
+                                                    {t($locale, `activity.status.${msg.outcome.status}`)}
+                                                {/if}
+                                                {#if msg.outcome.error}<span>{msg.outcome.error}</span>{/if}
+                                            </p>
+                                        {/if}
                                     </article>
                                 {/each}
 
                                 {#if pendingPermission && permissionSummary}
                                     {@const isHighRiskPermission = pendingPermission.riskLevel === 'high'}
-                                    {@const allowSessionGrant = pendingPermission.allowSessionGrant !== false}
+                                    {@const allowSessionGrant = pendingPermission.allowSessionGrant === true}
                                     {@const effectiveTarget = pendingPermission.targetPreview || permissionSummary.target}
                                     <div
                                         class="interactive-card permission-card"
@@ -3149,7 +3125,7 @@
                                                         ? permissionSummary.headline
                                                         : t($locale, 'chatPermission.title')}
                                                 </strong>
-                                                <code class="permission-tool-badge">{pendingPermission.tool}</code>
+                                                <span class="permission-tool-badge" title={pendingPermission.tool}>{localizedToolName($locale, pendingPermission.tool)}</span>
                                                 {#if pendingPermissions.length > 1}
                                                     <span class="queue-count-badge" aria-label={`1 / ${pendingPermissions.length}`}>
                                                         1 / {pendingPermissions.length}
@@ -3397,6 +3373,9 @@
                                 <div bind:this={expertPopupEl} class="expert-popup" role="listbox" aria-label={t($locale, 'rooms.experts')}>
                                     {#if expertsLoading}
                                         <p class="expert-popup-empty">{t($locale, 'rooms.loading')}</p>
+                                    {:else if expertDirectoryFailed}
+                                        <p class="expert-popup-empty">{t($locale, 'rooms.expertCatalogUnavailable')}</p>
+                                        <button type="button" onclick={() => void ensureExpertsLoaded(true)}>{t($locale, 'rooms.refresh')}</button>
                                     {:else if filteredExperts.length === 0}
                                         <p class="expert-popup-empty">{t($locale, 'rooms.noExperts')}</p>
                                     {:else}
@@ -3531,6 +3510,7 @@
                                                 disabled={streaming}
                                                 onchange={e => void handleModelChange(e.currentTarget.value)}
                                             >
+                                                <option value="">{t($locale, 'chatSession.autoModel')}</option>
                                                 {#each modelChoices as choice (choice.id)}
                                                     <option value={choice.id}>{choice.displayName}</option>
                                                 {/each}
@@ -4216,6 +4196,14 @@
         overflow-wrap: anywhere;
         line-height: 1.55;
     }
+    .tool-history-heading {
+        cursor: pointer;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.5;
+        padding-block: 8px;
+    }
+    .tool-current { margin-inline-start: 6px; overflow-wrap: anywhere; }
     .reasoning-box,
     .tool-card,
     .permission-raw-details {
@@ -4305,11 +4293,18 @@
         flex-direction: column;
         gap: 8px;
     }
+    .turn-outcome {
+        margin: 0.5rem 0 0;
+        font-size: 0.875rem;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+    }
+    .turn-outcome span { display: block; }
     .tool-name {
-        font-family: var(--font-code, monospace);
+        overflow-wrap: anywhere;
         font-weight: 550;
         color: var(--content);
-        flex: none;
+        min-width: 0;
     }
     .tool-inline-preview {
         flex: 1;

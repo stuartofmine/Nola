@@ -693,7 +693,7 @@ nonisolated public enum AgentTraceAdapter {
                 spanId: span,
                 payload: .init(summary: summary.isEmpty ? name : summary, toolName: name, callId: span)
             )]
-        case .v2PermissionRequested(let requestID, let tool, let reason, _):
+        case .v2PermissionRequested(let requestID, let tool, let reason, _, _, _):
             let span = requestID.isEmpty ? UUID().uuidString : requestID
             return [context.makeEvent(
                 kind: .toolPermissionRequested,

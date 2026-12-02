@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Comprehensive 60-tool completeness matrix and complex multi-step scenario E2E suite.
+//! Registered-tool contracts and agent workflows using a scripted model and real tool handlers.
 //!
 //! Covers:
-//! 1. 100% completeness gate over EVERY registered `ToolHandler` across `nola-tools` (29),
-//!    `nola-modules` (24), and `nola-engine` (7) — fails automatically if any tool is untested.
+//! 1. Compare verified successes and explicit rejection paths with the runtime registry.
+//!    Network policy and desktop status probes do not certify live Internet search or GUI automation.
 //! 2. Real multi-file coding refactor + Jupyter notebook + Git + PTY + background shell
 //!    control + QuickJS code_exec + workspace checkpoints end-to-end via `AgentEngine`.
 //! 3. Heavy 12-round interleaved reasoning + tools + PNG/SVG/CSV deliverable generation +
@@ -76,21 +76,8 @@ impl ModelCaller for ScriptedCaller {
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
         self.seen_requests.lock().unwrap().push(req.clone());
-        let resp =
-            self.turns
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| NormalizedModelResponse {
-                    response_id: Some("fallback".into()),
-                    response_model: Some("scripted".into()),
-                    content: "Done.".into(),
-                    reasoning: None,
-                    tool_calls: vec![],
-                    stop_reason: ModelStopReason::Stop,
-                    usage: TokenUsage::default(),
-                    continuation: None,
-                });
+        let resp = self.turns.lock().unwrap().pop_front()
+            .ok_or_else(|| LlmError::Wire("Unexpected request after the scripted turns ended".into()))?;
         if stream {
             if let Some(ref r) = resp.reasoning {
                 on_delta(ModelStreamDelta::Reasoning(r.clone()));
@@ -262,11 +249,17 @@ fn build_full_registry(
 }
 
 // ============================================================================
-// Suite 1: 100% Completeness Matrix Across ALL 60 Registered Tools
+// Suite 1: Runtime registry and tool outcome matrix
 // ============================================================================
 
 #[test]
-fn all_60_registered_tools_completeness_and_schema_security_matrix() {
+fn registered_tools_completeness_and_schema_security_matrix() {
+    for run in 1..=2 {
+        verify_registry_in_fresh_workspace(run);
+    }
+}
+
+fn verify_registry_in_fresh_workspace(run: usize) {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("ws");
     fs::create_dir_all(ws.join("src")).unwrap();
@@ -291,7 +284,7 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
 
     let store = Store::open_in_memory().unwrap();
     let caller: Arc<dyn ModelCaller> =
-        Arc::new(ScriptedCaller::new(vec![step_final(None, "subagent ok")]));
+        Arc::new(ScriptedCaller::new(vec![step_final(None, "subagent ok"), step_final(None, "expert ok")]));
     let (reg, _suite, planning, _subagents) = build_full_registry(&store, &ws, caller);
     planning.set_user_input_callback(Some(Arc::new(|_q, opts| {
         opts.first().cloned().or_else(|| Some("confirmed".into()))
@@ -299,11 +292,6 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
 
     // 1. Validate EVERY registered tool schema contract
     let all_specs = reg.all_specs();
-    assert!(
-        all_specs.len() >= 58,
-        "expected full ~60-tool registry, found only {}",
-        all_specs.len()
-    );
     let all_names: BTreeSet<String> = all_specs.iter().map(|s| s.schema.name.clone()).collect();
     for spec in &all_specs {
         assert!(
@@ -335,28 +323,26 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
     ctx.output_store = output_store;
     let reg_arc = Arc::new(reg);
 
-    let tested = std::cell::RefCell::new(BTreeSet::new());
+    let successful = std::cell::RefCell::new(BTreeSet::new());
+    let rejected = std::cell::RefCell::new(BTreeSet::new());
     let invoke_ok = |name: &str, args: Value| -> nola_types::ToolExecutionResult {
-        tested.borrow_mut().insert(name.to_string());
         let res = reg_arc.execute(name, &ctx, args);
         assert!(
             !res.is_error,
             "tool '{name}' unexpectedly failed: {:?}",
             res.payload
         );
+        successful.borrow_mut().insert(name.to_owned());
         res
     };
-    let invoke_any = |name: &str, args: Value| -> nola_types::ToolExecutionResult {
-        tested.borrow_mut().insert(name.to_string());
+    let invoke_rejected = |name: &str, args: Value, code: &str| {
         let res = reg_arc.execute(name, &ctx, args);
-        assert!(
-            !res.payload.to_model_string().is_empty(),
-            "tool '{name}' returned empty payload"
-        );
-        res
+        assert!(res.is_error, "{name} unexpectedly succeeded");
+        assert_eq!(res.payload.to_model_value()["error"], code, "{name}: {:?}", res.payload);
+        rejected.borrow_mut().insert(name.to_owned());
     };
 
-    // --- 29 Core nola-tools ---
+    // Workspace, execution and search tools.
     invoke_ok("list_dir", json!({"path": "."}));
     invoke_ok("glob", json!({"pattern": "**/*.rs"}));
     invoke_ok("grep", json!({"pattern": "pub fn add"}));
@@ -415,38 +401,31 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
     );
     let bg_job_id = bg_job.payload.to_model_value()["job_id"]
         .as_str()
-        .unwrap_or("missing")
+        .expect("missing result identifier")
         .to_string();
     invoke_ok(
         "bash_control",
         json!({"action": "status", "job_id": bg_job_id}),
     );
     invoke_ok("pty_exec", json!({"command": "printf PTY_OK"}));
-    invoke_ok("code_exec", json!({"code": "return 6 * 7;"}));
+    assert_eq!(invoke_ok("code_exec", json!({"code": "return 6 * 7;"})).payload.to_model_value()["result"], 42);
     invoke_ok(
         "tool_output",
         json!({"action": "read", "output_id": spilled_meta.output_id, "offset_bytes": 0, "max_bytes": 64}),
     );
     invoke_ok("tool_search", json!({"query": "notebook"}));
 
-    // Tools that require external host/network/GUI are exercised for structured policy/guardrail contracts:
-    for (name, args) in [
-        (
-            "lsp",
-            json!({"action": "diagnostics", "path": "src/math.rs"}),
-        ),
-        ("web_fetch", json!({"url": "http://127.0.0.1:1/blocked"})),
-        (
-            "web_search",
-            json!({"query": "nola", "undeclared_bad": true}),
-        ),
-        ("browser", json!({"action": "status"})),
-        ("computer", json!({"action": "status"})),
-    ] {
-        invoke_any(name, args);
-    }
+    let lsp = invoke_ok("lsp", json!({"action": "list_servers"})).payload.to_model_value();
+    assert!(lsp["servers"].is_array());
+    invoke_rejected("web_fetch", json!({"url":"http://127.0.0.1:1/blocked"}), "ssrf_blocked");
+    invoke_rejected("web_search", json!({"query":"nola", "undeclared_bad": true}), "undeclared_parameter_rejected");
+    let browser = invoke_ok("browser", json!({"action":"status"})).payload.to_model_value();
+    assert!(browser["running"].is_boolean());
+    let computer = invoke_ok("computer", json!({"action":"status"})).payload.to_model_value();
+    assert_eq!(computer["ok"], true);
+    assert!(computer["text"].as_str().is_some_and(|text| text.contains("Platform:")));
 
-    // --- 24 nola-modules tools ---
+    // Module tools.
     invoke_ok("codebase_index", json!({}));
     invoke_ok("codebase_search", json!({"query": "add"}));
     invoke_ok("codebase_text_search", json!({"query": "saturating_add"}));
@@ -459,7 +438,7 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
         "memory_save",
         json!({"title": "Codename", "content": "Project Helios uses Rust 2021.", "namespace": "project", "tags": ["arch"]}),
     );
-    invoke_ok("memory_search", json!({"query": "Helios"}));
+    assert_eq!(invoke_ok("memory_search", json!({"query": "Helios"})).payload.to_model_value()["count"], 1);
     invoke_ok(
         "conversation_recall",
         json!({"action": "search", "query": "Helios"}),
@@ -472,7 +451,7 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
         json!({"name": "debugging", "reason": "matrix check"}),
     );
     // github_skill tested via offline/validation error path so no external network flake
-    invoke_any("github_skill", json!({"action": "list"}));
+    invoke_rejected("github_skill", json!({"action": "list"}), "invalid_action");
 
     let goal_res = invoke_ok(
         "goal_manage",
@@ -484,11 +463,11 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
         .or_else(|| goal_val.get("goal_id"))
         .or_else(|| goal_val.pointer("/goal/id"))
         .and_then(|v| v.as_str())
-        .unwrap_or("g1")
+        .expect("created goal id")
         .to_string();
     let sop_res = invoke_ok(
         "sop_manage",
-        json!({"action": "create", "title": "Release SOP", "steps": ["Test", "Publish"]}),
+        json!({"action": "create", "name": "Release SOP", "steps": ["Test", "Publish"]}),
     );
     let sop_val = sop_res.payload.to_model_value();
     let sop_id = sop_val
@@ -496,12 +475,15 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
         .or_else(|| sop_val.get("sop_id"))
         .or_else(|| sop_val.pointer("/sop/id"))
         .and_then(|v| v.as_str())
-        .unwrap_or("s1")
+        .expect("created SOP id")
         .to_string();
-    invoke_any(
+    let run_state = invoke_ok(
         "sop_run_update",
-        json!({"sop_id": sop_id, "step_index": 0, "status": "done"}),
-    );
+        json!({"sop_id": sop_id, "step_index": 0, "status": "completed"}),
+    ).payload.to_model_value();
+    assert_eq!(run_state["status"], "running");
+    let complete = invoke_ok("sop_run_update", json!({"run_id": run_state["id"], "step_index":1, "status":"completed"}));
+    assert_eq!(complete.payload.to_model_value()["status"], "completed");
     invoke_ok(
         "goal_complete",
         json!({"id": goal_id, "summary": "Completed in matrix"}),
@@ -526,10 +508,10 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
     invoke_ok("local_model_manage", json!({"action": "list"}));
     invoke_ok("plugin_manage", json!({"action": "list"}));
 
-    // --- 7 nola-engine tools ---
+    // Planning and delegation tools.
     invoke_ok(
         "update_agent_todos",
-        json!({"todos": [{"id": "t1", "title": "Verify 60 tools", "status": "completed"}]}),
+        json!({"todos": [{"id": "t1", "title": "Verify registered tools", "status": "completed"}]}),
     );
     invoke_ok(
         "propose_agent_plan",
@@ -546,26 +528,36 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
     );
     let task_id = spawned.payload.to_model_value()["task_id"]
         .as_str()
-        .unwrap_or("missing")
+        .expect("missing result identifier")
         .to_string();
     invoke_ok(
         "task_control",
         json!({"action": "read", "task_id": task_id}),
     );
-    invoke_any(
-        "delegate_expert",
-        json!({"expert_id": "nonexistent", "prompt": "Audit"}),
-    );
+    invoke_rejected("delegate_expert", json!({"expert_id":"nonexistent","prompt":"Audit"}), "expert_not_found");
+    invoke_ok("room_manage", json!({"action":"create_expert", "id":"matrix-reviewer", "name":"Reviewer", "role":"reviewer", "system_prompt":"Review the fixture."}));
+    let delegated = invoke_ok("delegate_expert", json!({"expert_id":"matrix-reviewer","prompt":"Review","background":false}));
+    assert!(delegated.payload.to_model_string().contains("expert ok"), "{:?}", delegated.payload);
 
-    // STRICT COMPLETENESS GATE: fail immediately if ANY registered tool was missed!
-    let tested_set = tested.into_inner();
-    let untested: Vec<&String> = all_names.difference(&tested_set).collect();
-    assert!(
-        untested.is_empty(),
-        "60-tool completeness gate failed! Untested registered tools: {untested:?} (tested={}, total={})",
-        tested_set.len(),
-        all_names.len()
-    );
+    let live_network = std::env::var("NOLA_LIVE_TOOL_E2E").as_deref() == Ok("1");
+    if live_network {
+        let page = invoke_ok("web_fetch", json!({"url":"https://example.com"})).payload.to_model_value();
+        assert_eq!(page["status"], 200);
+        assert!(page["content"].as_str().unwrap().contains("Example Domain"));
+        let repos = invoke_ok("github_skill", json!({"action":"find","query":"org:anthropics"})).payload.to_model_value();
+        assert!(repos["repositories"].as_array().unwrap().iter().any(|r| r["repo"] == "anthropics/skills"));
+        let search = invoke_ok("web_search", json!({"query":"Rust programming language rust-lang.org"})).payload.to_model_value();
+        assert!(search["results"].as_array().unwrap().iter().any(|r| r["url"].as_str().is_some_and(|url| url.starts_with("https://"))));
+    }
+    let successful = successful.into_inner();
+    let rejected = rejected.into_inner();
+    let verified: BTreeSet<_> = successful.union(&rejected).cloned().collect();
+    assert_eq!(verified, all_names, "each runtime tool needs an observed result");
+    let rejection_only: Vec<_> = rejected.difference(&successful).map(String::as_str).collect();
+    if live_network { assert!(rejection_only.is_empty()); }
+    else { assert_eq!(rejection_only, ["github_skill", "web_fetch", "web_search"]); }
+    eprintln!("registry pass {run}: registered={}, successful={}, rejection_only={rejection_only:?}; browser/computer/LSP status only",
+        all_names.len(), successful.len());
 }
 
 // ============================================================================
@@ -573,7 +565,7 @@ fn all_60_registered_tools_completeness_and_schema_security_matrix() {
 // ============================================================================
 
 #[test]
-fn real_scenario_full_coding_refactor_notebook_git_pty_background_shell_and_code_mode() {
+fn scripted_scenario_full_coding_refactor_notebook_git_pty_background_shell_and_code_mode() {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("repo");
     fs::create_dir_all(ws.join("pkg")).unwrap();
@@ -644,7 +636,7 @@ fn real_scenario_full_coding_refactor_notebook_git_pty_background_shell_and_code
                 ("c8", "bash", json!({"command": "python3 -m unittest test_calc.py"})),
                 ("c9", "workspace_checkpoint", json!({"action": "list"})),
                 ("c10", "pty_exec", json!({"command": "echo PTY_VERIFIED"})),
-                ("c11", "git", json!({"action": "diff"})),
+                ("c11", "git", json!({"action": "diff", "checkpoint_id":"cp_1_before-edits"})),
             ],
         ),
         step_final(
@@ -699,7 +691,7 @@ fn real_scenario_full_coding_refactor_notebook_git_pty_background_shell_and_code
 // ============================================================================
 
 #[test]
-fn real_scenario_12_round_interleaved_reasoning_tools_vision_o1_journal_and_attachments() {
+fn scripted_scenario_12_round_interleaved_reasoning_tools_vision_o1_journal_and_attachments() {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("paper-ws");
     fs::create_dir_all(&ws).unwrap();
@@ -727,7 +719,7 @@ fn real_scenario_12_round_interleaved_reasoning_tools_vision_o1_journal_and_atta
                 ""
             },
             vec![(
-                Box::leak(format!("tc_r{round}").into_boxed_str()),
+                &format!("tc_r{round}"),
                 "read_file",
                 json!({"path": format!("section_{round}.md")}),
             )],
@@ -743,13 +735,16 @@ fn real_scenario_12_round_interleaved_reasoning_tools_vision_o1_journal_and_atta
             json!({"command": "cp seed.png paper-figure.png && printf '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"/>' > paper-figure.svg && printf 'layout,mb\\nDFD-R,42.5\\n' > metrics.csv"}),
         )],
     ));
-    // Round 9: inspect generated PNG via multimodal vision read_file
+    turns.push(step_tools(Some("Verify plotted data before reading the image."), "", vec![
+        ("tc_metrics", "read_file", json!({"path":"metrics.csv"})),
+    ]));
+    // Read the generated PNG as the last tool result before synthesis.
     turns.push(step_tools(
         Some(&format!("Round 9: {long_thought}")),
         "",
         vec![("tc_vis", "read_file", json!({"path": "paper-figure.png"}))],
     ));
-    // Final answer after all 10 tools
+    // Final synthesis after eleven tool calls.
     turns.push(step_final(
         Some(&format!("Final synthesis: {long_thought}")),
         "图已画完并自检确认：\n\n$$S_A = \\lambda \\cdot S_B + (\\text{一小坨残差})$$",
@@ -778,8 +773,9 @@ fn real_scenario_12_round_interleaved_reasoning_tools_vision_o1_journal_and_atta
         )
         .unwrap();
 
-    assert_eq!(tool_finishes, 10);
-    assert!(reasoning_chunks >= 10, "expected >=10 reasoning rounds");
+    assert_eq!(tool_finishes, 11);
+    assert_eq!(reasoning_chunks, 12);
+    assert_eq!(res.steps, 12);
     assert!(
         res.usage.reasoning_tokens > 500,
         "expected substantial estimated reasoning_tokens"
@@ -788,16 +784,16 @@ fn real_scenario_12_round_interleaved_reasoning_tools_vision_o1_journal_and_atta
 
     // Verify the final LLM request received real image content (NOT media_omitted)
     let reqs = caller.requests();
-    let last_req_json = serde_json::to_string(reqs.last().unwrap()).unwrap();
-    assert!(
-        !last_req_json.contains("media_omitted"),
-        "vision-enabled run must pass PNG bytes to model"
-    );
-    assert!(
-        ws.join("paper-figure.png").exists()
-            && ws.join("paper-figure.svg").exists()
-            && ws.join("metrics.csv").exists()
-    );
+    let image = reqs.last().unwrap().history.iter().find_map(|message| match message {
+        nola_types::HistoryMessage::Tool { call_id, media, .. } if call_id == "tc_vis" => media.first(),
+        _ => None,
+    }).expect("PNG must reach the final model request as media");
+    assert_eq!(image.mime_type, "image/png");
+    assert_eq!(image.raw_bytes_len, TINY_PNG.len());
+    assert!(image.bytes_base64.starts_with("iVBORw0KGgo"));
+    assert_eq!(fs::read(ws.join("paper-figure.png")).unwrap(), TINY_PNG);
+    assert_eq!(fs::read_to_string(ws.join("metrics.csv")).unwrap(), "layout,mb\nDFD-R,42.5\n");
+    assert!(fs::read_to_string(ws.join("paper-figure.svg")).unwrap().contains("<svg"));
 }
 
 // ============================================================================
@@ -805,7 +801,7 @@ fn real_scenario_12_round_interleaved_reasoning_tools_vision_o1_journal_and_atta
 // ============================================================================
 
 #[test]
-fn real_scenario_planning_todos_interactive_user_input_a2ui_and_subagent_task_control() {
+fn scripted_scenario_planning_todos_interactive_user_input_a2ui_and_subagent_task_control() {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("plan-ws");
     fs::create_dir_all(&ws).unwrap();
@@ -935,7 +931,7 @@ fn real_scenario_planning_todos_interactive_user_input_a2ui_and_subagent_task_co
 // ============================================================================
 
 #[test]
-fn real_scenario_cross_session_memory_codebase_skills_goals_and_data_sources() {
+fn scripted_scenario_cross_session_memory_codebase_skills_goals_and_data_sources() {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("kb-ws");
     let docs = ws.join("docs");
@@ -1080,7 +1076,7 @@ fn real_scenario_cross_session_memory_codebase_skills_goals_and_data_sources() {
 // ============================================================================
 
 #[test]
-fn real_scenario_unknown_tool_malformed_args_permission_denial_and_routing_guardrails() {
+fn scripted_scenario_unknown_tool_malformed_args_permission_denial_and_routing_guardrails() {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("recovery-ws");
     fs::create_dir_all(&ws).unwrap();
@@ -1196,7 +1192,7 @@ fn real_scenario_unknown_tool_malformed_args_permission_denial_and_routing_guard
 // ============================================================================
 
 #[test]
-fn real_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_disconnect() {
+fn scripted_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_disconnect() {
     let server = tiny_http::Server::http("127.0.0.1:0").expect("bind loopback mcp server");
     let port = server.server_addr().to_ip().unwrap().port();
     let stop = Arc::new(AtomicBool::new(false));
@@ -1342,9 +1338,18 @@ fn real_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_d
     let mut cfg_deny = run_cfg("sess-mcp-deny", false, PermissionProfile::Cautious, false);
     cfg_deny.approval = Some(Arc::new(|_spec, _args, _summary| false));
     let ctx = ToolContext::new(&ws).with_session_id("sess-mcp-deny");
-    let _ = engine_deny
-        .run(&ctx, "Call mcp sum", cfg_deny, |_| {})
+    let mut denied_call = false;
+    engine_deny
+        .run(&ctx, "Call mcp sum", cfg_deny, |event| {
+            if let AgentEvent::ToolFinished { name, is_error, summary, .. } = event {
+                if name == "mcp_lab_calc_sum" {
+                    assert!(is_error && summary.contains("approval_required"), "{summary}");
+                    denied_call = true;
+                }
+            }
+        })
         .unwrap();
+    assert!(denied_call);
     assert_eq!(
         tool_hits.load(Ordering::SeqCst),
         0,
@@ -1377,7 +1382,7 @@ fn real_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_d
         ),
         step_final(None, "MCP sum=42, resource and prompt read."),
     ]));
-    let engine_allow = AgentEngine::new(store, Arc::clone(&reg), caller_allow);
+    let engine_allow = AgentEngine::new(store, Arc::clone(&reg), caller_allow.clone());
     let mut ok_mcp = 0usize;
     let res = engine_allow
         .run(
@@ -1397,6 +1402,12 @@ fn real_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_d
     assert_eq!(ok_mcp, 3);
     assert_eq!(tool_hits.load(Ordering::SeqCst), 1);
     assert!(res.final_text.contains("42"));
+    let requests = caller_allow.requests();
+    for (id, marker) in [("m1","MCP_SUM=42"), ("m2","MCP_RESOURCE_BODY_OK"), ("m3","MCP_PROMPT_OK")] {
+        assert!(requests.last().unwrap().history.iter().any(|message| matches!(message,
+            nola_types::HistoryMessage::Tool { call_id, payload, is_error: false, .. }
+            if call_id == id && payload.to_model_string().contains(marker))), "missing MCP result for {id}");
+    }
 
     // 3. Explicit disconnect must fail closed (no silent auto-reconnect!)
     mcp_mgr.disconnect("lab");
@@ -1411,12 +1422,12 @@ fn real_scenario_mcp_streamable_http_discovery_execution_permission_gating_and_d
 }
 
 // ============================================================================
-// Scenario 8: 20-Round Complex Long-Task Stress (All Tools, Security Guards,
+// Scenario 8: 200-round scripted task (tool outcomes, security guards,
 // Cancel Unblocking, Edit-and-Resend After Failed Turn, Compaction, Backup 0600)
 // ============================================================================
 
 #[test]
-fn real_scenario_20_round_long_task_all_tools_compaction_cancel_resend_and_security_stress() {
+fn scripted_200_round_long_task_cancel_resend_and_security_guards() {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("long-task-ws");
     fs::create_dir_all(ws.join("src")).unwrap();
@@ -1425,38 +1436,18 @@ fn real_scenario_20_round_long_task_all_tools_compaction_cancel_resend_and_secur
         "pub fn version() -> &'static str { \"v1\" }\n",
     )
     .unwrap();
-    // Initialize git repo for git + worktree stress
-    let _ = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&ws)
-        .status();
-    let _ = std::process::Command::new("git")
-        .args(["config", "user.email", "qa@nola.test"])
-        .current_dir(&ws)
-        .status();
-    let _ = std::process::Command::new("git")
-        .args(["config", "user.name", "Nola QA"])
-        .current_dir(&ws)
-        .status();
-    let _ = std::process::Command::new("git")
-        .args(["add", "."])
-        .current_dir(&ws)
-        .status();
-    let _ = std::process::Command::new("git")
-        .args(["commit", "-q", "-m", "init"])
-        .current_dir(&ws)
-        .status();
+    init_git_repo(&ws);
 
     let db_path = dir.path().join("long_task.db");
     let store = Store::open(&db_path).unwrap();
     let suite = Arc::new(nola_modules::ModulesSuite::new(store.clone(), ws.clone(), None));
     let mut reg = ToolRegistry::with_builtin_tools();
     suite.register_tools(&mut reg);
+    register_planning_tools(store.clone(), &Arc::new(PlanningState::default()), &mut reg);
     let reg = Arc::new(reg);
 
-    // 1. Multi-step 16-round long task exercising file, search, checkpoint, git,
-    //    bash, code_exec, memory, planning/todo, security escape guards, and compaction.
-    let caller = Arc::new(ScriptedCaller::new(vec![
+    const ROUNDS: usize = 200;
+    let mut turns = vec![
         step_tools(
             Some("Inspecting workspace layout"),
             "Step 1: scanning workspace.",
@@ -1511,11 +1502,11 @@ fn real_scenario_20_round_long_task_all_tools_compaction_cancel_resend_and_secur
             vec![
                 (
                     "t11",
-                    "memory_write",
+                    "memory_save",
                     json!({
-                        "kind": "fact",
+                        "title": "Upgrade app.rs", "kind": "fact",
                         "content": "Long task upgraded src/app.rs to v2.",
-                        "scope": "global"
+                        "namespace": "project"
                     }),
                 ),
                 (
@@ -1525,38 +1516,49 @@ fn real_scenario_20_round_long_task_all_tools_compaction_cancel_resend_and_secur
                 ),
                 (
                     "t13",
-                    "todo_write",
+                    "update_agent_todos",
                     json!({
                         "todos": [
-                            {"id": "1", "content": "Upgrade app.rs", "status": "completed"},
-                            {"id": "2", "content": "Verify backup & resend", "status": "in_progress"}
+                            {"id": "1", "title": "Upgrade app.rs", "status": "completed"},
+                            {"id": "2", "title": "Verify backup & resend", "status": "in_progress"}
                         ]
                     }),
                 ),
             ],
         ),
-        step_final(
-            Some("All steps verified"),
-            "LONG_TASK_20_ROUND_COMPLETE: app.rs=v2, JS_RESULT=42, guards=enforced.",
-        ),
-    ]));
+    ];
+    let mut expected_log = String::new();
+    for round in turns.len() + 1..ROUNDS {
+        let id = format!("progress-{round}");
+        let line = format!("verified {round}\n");
+        expected_log.push_str(&line);
+        turns.push(step_tools(None, "", vec![(&id, "append_file", json!({"path":"progress.txt", "content":line}))]));
+    }
+    turns.push(step_final(None, "Workflow complete."));
+    let expected_call_count = turns.iter().map(|t| t.tool_calls.len()).sum::<usize>();
+    let caller = Arc::new(ScriptedCaller::new(turns));
 
     let session_id = "LONG-TASK-UUID-0001";
     let engine = AgentEngine::new(store.clone(), Arc::clone(&reg), caller);
     let ctx = ToolContext::new(ws.clone()).with_session_id(session_id);
     let mut cfg = run_cfg(session_id, false, PermissionProfile::AllowAll, false);
-    cfg.max_steps = 25;
+    cfg.max_steps = ROUNDS;
 
     let mut tool_results: Vec<(String, bool)> = Vec::new();
     let res = engine
-        .run(&ctx, "Execute full 20-round complex long task", cfg, |ev| {
-            if let AgentEvent::ToolFinished { name, is_error, .. } = ev {
+        .run(&ctx, "Execute the 200-round workflow", cfg, |ev| {
+            if let AgentEvent::ToolFinished { call_id, name, is_error, summary, .. } = ev {
+                assert_eq!(is_error, matches!(call_id.as_str(), "t7" | "t8"), "{call_id} {name}: {summary}");
                 tool_results.push((name, is_error));
             }
         })
         .expect("long task run must succeed");
 
-    assert!(res.final_text.contains("LONG_TASK_20_ROUND_COMPLETE"));
+    assert_eq!(res.final_text.lines().last(), Some("Workflow complete."));
+    assert_eq!(res.steps, ROUNDS);
+    assert_eq!(tool_results.len(), expected_call_count);
+    assert_eq!(fs::read_to_string(ws.join("progress.txt")).unwrap(), expected_log);
+    eprintln!("scripted long task: {} model rounds, {} completed tool calls, two expected denials", res.steps, tool_results.len());
     assert!(
         fs::read_to_string(ws.join("src/app.rs"))
             .unwrap()
@@ -1691,12 +1693,12 @@ fn real_scenario_20_round_long_task_all_tools_compaction_cancel_resend_and_secur
 }
 
 // ============================================================================
-// Suite 9: Mega Long-Task E2E — ALL 63 Tools + Cautious Policy + A2UI Core +
+// Suite 9: Multi-tool scripted workflow with cautious policy, A2UI Core,
 //          Plan Mode + Compaction + Runtime Cancel/FIFO + Security Invariants
 // ============================================================================
 
 #[test]
-fn real_scenario_mega_long_task_all_63_tools_cautious_policy_a2ui_and_full_lifecycle() {
+fn scripted_cautious_policy_a2ui_and_full_lifecycle() {
     use std::collections::BTreeSet;
     use std::sync::Mutex;
 
@@ -1799,10 +1801,10 @@ fn real_scenario_mega_long_task_all_63_tools_cautious_policy_a2ui_and_full_lifec
                 ("p2_new_append", "append_file", json!({"path": "CHANGELOG.md", "content": "- Added feature.rs\n"})),
                 ("p2_cp_create", "workspace_checkpoint", json!({"action": "create", "label": "before-edits"})),
                 ("p2_cp_list", "workspace_checkpoint", json!({"action": "list"})),
-                ("p2_cp_diff", "workspace_checkpoint", json!({"action": "diff"})),
-                ("p2_mem_save", "memory_save", json!({"content": "Mega project uses Rust 2021 edition", "scope": "workspace", "kind": "fact"})),
+                ("p2_cp_diff", "workspace_checkpoint", json!({"action": "diff", "checkpoint_id":"cp_1_before-edits"})),
+                ("p2_mem_save", "memory_save", json!({"title":"Mega project", "content": "Mega project uses Rust 2021 edition", "namespace": "project", "kind": "fact"})),
                 ("p2_mem_search", "memory_search", json!({"query": "Rust 2021"})),
-                ("p2_conv_recall", "conversation_recall", json!({"query": "Mega Refactor"})),
+                ("p2_conv_recall", "conversation_recall", json!({"action":"search", "query": "Mega Refactor"})),
                 ("p2_cb_index", "codebase_index", json!({})),
                 ("p2_cb_search", "codebase_search", json!({"query": "add"})),
                 ("p2_cb_text", "codebase_text_search", json!({"query": "greet"})),
@@ -1825,7 +1827,7 @@ fn real_scenario_mega_long_task_all_63_tools_cautious_policy_a2ui_and_full_lifec
                 ("p2_skill_skip", "skill_skip", json!({"name": "unused-skill", "reason": "not needed"})),
                 ("p2_experts", "list_experts", json!({})),
                 ("p2_tool_search", "tool_search", json!({"query": "browser"})),
-                ("p2_code_exec", "code_exec", json!({"code": "1 + 2 + 3"})),
+                ("p2_code_exec", "code_exec", json!({"code": "return 1 + 2 + 3;"})),
                 ("p2_browser_status", "browser", json!({"action": "status"})),
                 ("p2_task_list", "task_control", json!({"action": "list"})),
             ],
@@ -1878,7 +1880,23 @@ fn real_scenario_mega_long_task_all_63_tools_cautious_policy_a2ui_and_full_lifec
         "render_ui_surface must be ToolTier::Core"
     );
 
-    let executed_tools: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
+    let expected_calls: BTreeMap<_,_> = caller.turns.lock().unwrap().iter()
+        .flat_map(|turn| turn.tool_calls.iter().map(|call| (call.call_id.clone(), call.name.clone())))
+        .collect();
+    let mut completed_calls = BTreeMap::new();
+    let mut record_call = |event| {
+        if let AgentEvent::ToolFinished { call_id, name, is_error, summary, .. } = event {
+            let expected_error = match call_id.as_str() {
+                "p1_deny_write" => Some("plan_mode_blocked"),
+                "p3_env_deny" => Some("approval_required"),
+                "p3_escape_deny" => Some("permission_denied"),
+                _ => None,
+            };
+            assert_eq!(is_error, expected_error.is_some(), "{call_id} {name}: {summary}");
+            if let Some(reason) = expected_error { assert!(summary.contains(reason), "{call_id}: {summary}"); }
+            assert!(completed_calls.insert(call_id, name).is_none(), "duplicate terminal tool result");
+        }
+    };
     let prompted_tools: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let prompted_cb = Arc::clone(&prompted_tools);
     let approval_cb: nola_engine::ApprovalCallback = Arc::new(move |spec, args, _reason| {
@@ -1901,17 +1919,12 @@ fn real_scenario_mega_long_task_all_63_tools_cautious_policy_a2ui_and_full_lifec
     let mut cfg1 = run_cfg(sid, false, PermissionProfile::Cautious, false);
     cfg1.policy.plan_mode = true;
     cfg1.approval = Some(Arc::clone(&approval_cb));
-    let exec_log = Arc::clone(&executed_tools);
     let out1 = engine
         .run(
             &ctx,
             "Phase 1: Plan and explore",
             cfg1,
-            |ev| {
-                if let AgentEvent::ToolStarted { name, .. } = ev {
-                    exec_log.lock().unwrap().insert(name);
-                }
-            },
+            &mut record_call,
         )
         .expect("Phase 1 must succeed");
     assert_eq!(out1.final_text, "Phase 1 complete.");
@@ -1939,17 +1952,12 @@ fn real_scenario_mega_long_task_all_63_tools_cautious_policy_a2ui_and_full_lifec
     // --- Run Turn 2: Cautious non-destructive/new-file/reversible tools -> ZERO prompts! ---
     let mut cfg2 = run_cfg(sid, true, PermissionProfile::Cautious, false);
     cfg2.approval = Some(Arc::clone(&approval_cb));
-    let exec_log = Arc::clone(&executed_tools);
     let out2 = engine
         .run(
             &ctx,
             "Phase 2: Create new files and run non-destructive tools",
             cfg2,
-            |ev| {
-                if let AgentEvent::ToolStarted { name, .. } = ev {
-                    exec_log.lock().unwrap().insert(name);
-                }
-            },
+            &mut record_call,
         )
         .expect("Phase 2 must succeed");
     assert_eq!(out2.final_text, "Phase 2 complete.");
@@ -1964,17 +1972,12 @@ fn real_scenario_mega_long_task_all_63_tools_cautious_policy_a2ui_and_full_lifec
     // --- Run Turn 3: Cautious destructive/overwrite/sensitive/escape ---
     let mut cfg3 = run_cfg(sid, true, PermissionProfile::Cautious, false);
     cfg3.approval = Some(Arc::clone(&approval_cb));
-    let exec_log = Arc::clone(&executed_tools);
     let out3 = engine
         .run(
             &ctx,
             "Phase 3: Mutate existing files, run shell, verify sensitive/escape guards",
             cfg3,
-            |ev| {
-                if let AgentEvent::ToolStarted { name, .. } = ev {
-                    exec_log.lock().unwrap().insert(name);
-                }
-            },
+            &mut record_call,
         )
         .expect("Phase 3 must succeed");
     assert_eq!(out3.final_text, "Phase 3 complete.");
@@ -2005,44 +2008,9 @@ fn real_scenario_mega_long_task_all_63_tools_cautious_policy_a2ui_and_full_lifec
         );
     }
 
-    // Exercise remaining registered tools directly through `reg_arc` (offline/interactive/auxiliary tools)
-    // so 100% of ALL 63 registered tools are executed and verified in this single long-task test!
-    let extra_calls: Vec<(&str, Value)> = vec![
-        ("bash_control", json!({"action": "status", "job_id": "nonexistent"})),
-        ("tool_output", json!({"action": "list"})),
-        ("goal_complete", json!({"goal_id": "missing", "summary": "done"})),
-        ("sop_run_update", json!({"run_id": "missing", "step_index": 0, "status": "completed"})),
-        ("spawn_agent", json!({"role": "Reviewer", "prompt": "Check feature.rs"})),
-        ("delegate_expert", json!({"expert": "reviewer", "prompt": "Review diff"})),
-        ("request_user_input", json!({"question": "Proceed?", "options": ["Yes", "No"]})),
-        ("web_fetch", json!({"url": "http://127.0.0.1:9/private"})),
-        ("web_search", json!({"query": "nola local ai"})),
-        ("github_skill", json!({"action": "find", "query": "rust"})),
-        ("computer", json!({"action": "status"})),
-    ];
-    for (tool_name, args) in extra_calls {
-        let _ = reg_arc.execute(tool_name, &ctx, args);
-        executed_tools.lock().unwrap().insert(tool_name.to_string());
-    }
-
-    // Verify 100% coverage of EVERY SINGLE registered tool!
-    let all_registered: BTreeSet<String> = reg_arc
-        .all_specs()
-        .into_iter()
-        .map(|s| s.schema.name)
-        .collect();
-    let covered = executed_tools.lock().unwrap().clone();
-    let missing: Vec<&String> = all_registered.difference(&covered).collect();
-    assert!(
-        missing.is_empty(),
-        "Mega long-task MUST exercise 100% of registered tools ({} total); missing: {missing:?}",
-        all_registered.len()
-    );
-    assert!(
-        all_registered.len() >= 63,
-        "expected >= 63 registered tools, got {}",
-        all_registered.len()
-    );
+    assert_eq!(completed_calls, expected_calls, "every requested tool call must finish exactly once");
+    eprintln!("cautious workflow: {} finished calls across {} tools, 3 expected denials",
+        completed_calls.len(), completed_calls.values().collect::<BTreeSet<_>>().len());
 
     // --- Phase 4: Compaction + ConversationRuntime StreamReset/Cancel/FIFO Verification ---
     let compact_res = nola_engine::compact_session_now(&store, None, None, sid)

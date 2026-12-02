@@ -457,6 +457,10 @@ struct ChatBubble: View {
                         }
                     }
                 }
+                editMessageButton
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
                 if sourceAllowsEditing && readOnlyHistoryOwner == nil && ownerIsRunning {
                     Text("chat.message.editWait").font(.caption2).foregroundStyle(.secondary)
                 }

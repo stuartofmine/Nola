@@ -530,7 +530,7 @@ public enum WebAgentStreamEvent {
     case v2ToolFinished(callID: String, name: String, isError: Bool, summary: String)
     case v2Compacted(summary: String)
     case v2UiSurface(AgentCoreJSONValue)
-    case v2PermissionRequested(requestID: String, tool: String, reason: String, supportsIntervention: Bool?)
+    case v2PermissionRequested(requestID: String, tool: String, reason: String, allowSessionGrant: Bool, preview: String, target: String)
     case v2UserQuestion(requestID: String, question: String, options: [String])
     case v2TurnCompleted(sessionID: String, finalText: String)
     case error(String)
@@ -3116,6 +3116,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         var payload: [String: Any] = [
             "content": message,
             "messages": hostMessages,
+            "expert_dispatch": "main_agent",
             "allow_local_dev_tools": allowLocalDevTools,
             "agent_mode": true,
             "max_iterations": maxIterations,
@@ -3251,11 +3252,16 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                     return .v2UiSurface(val)
                 }
             case "permission_requested":
+                let arguments = (object["arguments"] as? [String: Any]).flatMap {
+                    try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys])
+                }.flatMap { String(data: $0, encoding: .utf8) }
                 return .v2PermissionRequested(
                     requestID: object["request_id"] as? String ?? "",
                     tool: object["tool"] as? String ?? "tool",
                     reason: object["reason"] as? String ?? "",
-                    supportsIntervention: object["supports_intervention"] as? Bool
+                    allowSessionGrant: object["allow_session_grant"] as? Bool == true,
+                    preview: object["safe_review_text"] as? String ?? arguments ?? "",
+                    target: object["target_preview"] as? String ?? ""
                 )
             case "user_question":
                 return .v2UserQuestion(

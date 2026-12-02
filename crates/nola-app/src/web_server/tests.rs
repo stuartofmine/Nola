@@ -429,6 +429,20 @@ fn channel_reader_drop_cancels_on_disconnect_only() {
     ));
     assert!(!paired_cancel.load(Ordering::SeqCst));
 
+    // Even if a background task keeps a sender, drain the final frame and end immediately.
+    let (retained, rx) = mpsc::channel();
+    let flag = Arc::new(AtomicBool::new(false));
+    retained.send(b"data: [DONE]\n\n".to_vec()).unwrap();
+    let mut reader = ChannelReader::with_cancel(rx, Arc::clone(&flag))
+        .with_keepalive_interval(Duration::from_millis(1));
+    let mut frame = [0; 14];
+    reader.read_exact(&mut frame[..3]).unwrap();
+    reader.read_exact(&mut frame[3..]).unwrap();
+    assert_eq!(&frame, b"data: [DONE]\n\n");
+    assert_eq!(reader.read(&mut frame).unwrap(), 0);
+    drop(reader);
+    assert!(!flag.load(Ordering::SeqCst));
+
     // Draining to EOF keeps cancel = false
     let (tx2, rx2) = mpsc::channel::<Vec<u8>>();
     tx2.send(b"done".to_vec()).unwrap();
@@ -1510,7 +1524,14 @@ fn second_pass_security_and_cross_client_contracts_hold() {
         Some((false, "once"))
     );
 
-    assert!(parse_permission_resolution(&json!({"decision":"unknown"})).is_none());
+    for invalid in [
+        json!({"decision":"unknown"}),
+        json!({"allow":true,"instruction":"review first"}),
+        json!({"resolution":{"type":"intervention","decision":"allow_once"}}),
+        json!({"allow":true,"scope":"unknown"}),
+    ] {
+        assert!(parse_permission_resolution(&invalid).is_none());
+    }
 
     // 9. Goal schedule + applied_operations + plan reject/clear + recall messageId + worktree isMain
     let (gs, sched) = handle_conversation_goal_control(
@@ -2247,11 +2268,13 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
     });
 
     let srv_handle = std::thread::spawn(move || {
-        for _ in 0..14 {
-            if let Ok(req) = server.recv() {
-                handle_http_request(req, Arc::clone(&state));
+        std::thread::scope(|scope| {
+            for _ in 0..24 {
+                let req = server.recv().unwrap();
+                let state = Arc::clone(&state);
+                scope.spawn(move || handle_http_request(req, state));
             }
-        }
+        });
     });
 
     let client = reqwest::blocking::Client::builder()
@@ -2481,6 +2504,73 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
     let retained = store.read_event_range(conv_id, anchor.seq, 10).unwrap();
     assert_eq!(retained.len(), 1);
     assert_eq!(retained[0].seq, anchor.seq);
+
+    // Two clients start at the same MCP snapshot. Only the first save commits, and a
+    // conflicting Skill edit cannot delete the MCP row already committed by that client.
+    let path = "/api/agent/settings";
+    let initial = get_json(path);
+    assert!(initial["mcp_servers"].as_array().unwrap().is_empty());
+    let race = |method: reqwest::Method, path: &str, payloads: [Value; 2]| {
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let responses = payloads.map(|payload| {
+                let method = method.clone();
+                let start = &start;
+                let client = &client;
+                let base = &base;
+                scope.spawn(move || {
+                    start.wait();
+                    let response = client.request(method, format!("{base}{path}")).bearer_auth("test-access-token")
+                        .header("Origin", base).json(&payload).send().unwrap();
+                    (response.status().as_u16(), response.json::<Value>().unwrap())
+                })
+            });
+            responses.map(|r| r.join().unwrap())
+        })
+    };
+    let mut responses = race(reqwest::Method::POST, path, ["Notes A", "Notes B"].map(|name|
+        json!({"mcp_baseline":[],"mcp_servers":[{"id":"notes","name":name,
+            "endpoint":"https://example.invalid/mcp","enabled":false}]})));
+    responses.sort_by_key(|(status, _)| *status);
+    assert_eq!((responses[0].0, responses[1].0), (200, 409));
+    assert_eq!(responses[1].1["error"], "mcp_settings_conflict");
+    let updated = &responses[0].1;
+    let revision = updated["mcp_servers"][0]["revision"].as_i64().unwrap();
+    assert!(revision > 0);
+    for (payload, expected) in [
+        (json!({"mcp_baseline":[], "mcp_servers":[]}), "mcp_settings_conflict"),
+        (json!({"mcp_baseline":[{"server_id":"notes","revision":revision}], "mcp_servers":[],
+            "skills":[], "skill_baseline":[{"id":"obsolete","revision":0}]}), "skill_settings_conflict"),
+    ] {
+        let response = client.post(format!("{base}{path}")).header("Authorization","Bearer test-access-token")
+            .header("Origin",&base).json(&payload).send().unwrap();
+        assert_eq!(response.status(), 409);
+        assert_eq!(response.json::<Value>().unwrap()["error"], expected);
+        assert_eq!(store.list_mcp_servers_with_revisions().unwrap()[0].1, revision);
+    }
+
+    let conversation = format!("/api/chat/conversations/{conv_id}");
+    let control_path = format!("{conversation}/runtime-state");
+    let patches = race(reqwest::Method::PATCH, &control_path, [
+        json!({"draft_text":"edited on phone","permission_profile":"cautious", "projection_cursor":120}),
+        json!({"reasoning_effort":"high","model_override":"chosen-model","projection_cursor":90}),
+    ]);
+    assert!(patches.iter().all(|(status, _)| *status == 200));
+    let snapshot = get_json(&format!("{conversation}/runtime-snapshot"));
+    assert_eq!(snapshot["control"]["draft_text"], "edited on phone");
+    assert_eq!(snapshot["control"]["permission_profile"], "cautious");
+    assert_eq!(snapshot["control"]["model_override"], "chosen-model");
+    assert_eq!(snapshot["control"]["projection_cursor"], 120);
+    let deleted = client.delete(format!("{base}{conversation}")).bearer_auth("test-access-token")
+        .header("Origin", &base).send().unwrap();
+    assert_eq!(deleted.status(), 200);
+    let late = client.patch(format!("{base}{control_path}")).bearer_auth("test-access-token")
+        .header("Origin", &base).json(&json!({"draft_text":"late update"})).send().unwrap();
+    assert_eq!(late.status(), 404);
+    assert!(store.get_kv(&format!("session_draft:{conv_id}")).unwrap().is_none());
+    assert!(store.list_module_records_with_prefix::<Value>("assistant_journal_record", &format!("{conv_id}:")).unwrap().is_empty());
+    assert!(store.get_kv(&format!("run_admissions:{conv_id}:sub-prep-1")).unwrap().is_none());
+    assert!(store.get_kv(&format!("run_terminal_seal:{conv_id}:sub-prep-1")).unwrap().is_none());
 
     srv_handle.join().unwrap();
 }
@@ -4148,7 +4238,7 @@ fn stress_seven_subsystems_simultaneous_goals_scheduler_skills_mcp_plugins_subag
                 let pty_tool = PtyExecTool;
                 let victim_pty = &pty_ids[0].1;
                 let close_res = pty_tool.execute(
-                    &base_ctx,
+                    &base_ctx.clone().with_session_id("conv-pty-stress-0"),
                     json!({
                         "action": "close",
                         "session_id": victim_pty
@@ -4165,7 +4255,7 @@ fn stress_seven_subsystems_simultaneous_goals_scheduler_skills_mcp_plugins_subag
                 let bash_ctrl = BashControlTool;
                 let victim_job = &bash_ids[0].1;
                 let stop_res = bash_ctrl.execute(
-                    &base_ctx,
+                    &base_ctx.clone().with_session_id("conv-bash-stress-0"),
                     json!({
                         "job_id": victim_job,
                         "action": "stop"
@@ -4195,7 +4285,7 @@ fn stress_seven_subsystems_simultaneous_goals_scheduler_skills_mcp_plugins_subag
                 assert!(base_ctx.pty.list_session_infos().is_empty());
 
                 let stop_survivor = bash_ctrl.execute(
-                    &base_ctx,
+                    &base_ctx.clone().with_session_id("conv-bash-stress-1"),
                     json!({
                         "job_id": &bash_ids[1].1,
                         "action": "stop"

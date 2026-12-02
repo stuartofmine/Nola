@@ -201,7 +201,7 @@ public final class ChatManager: ObservableObject {
 
     func reconcileCommittedDraftSubmissions() throws {
         guard let store = container.conversationStore else { return }
-        let repository = FileConversationDraftRepository.scoped(to: container.applicationRuntime.databaseURL)
+        let repository = FileConversationDraftRepository.scoped(to: container.applicationRuntime)
         for ticket in try repository.pendingSubmissions() {
             let messages = try store.getMessages(conversationId: ticket.conversationID, limit: 0)
             if messages.contains(where: { $0.id == ticket.userMessageID && $0.role == .user }) {
@@ -4689,8 +4689,10 @@ public final class ChatManager: ObservableObject {
                 } else {
                     let sourceWitness = try remoteStore.confirmedTerminalOwner(conversationID: conversationID,
                         observedMessage: submittedConversation?.messages.last)
+                    var payload = journalProvider.makeHostAgentPayload(input: input)
+                    if roomRemotePreparationOnly { payload.removeValue(forKey: "expert_dispatch") }
                     let semanticRequest = try await journalProvider.prepareHostToolPlan(
-                        journalProvider.makeHostAgentPayload(input: input), sourceRunID: sourceWitness?.run_id,
+                        payload, sourceRunID: sourceWitness?.run_id,
                         sourceAssistantMessageID: sourceWitness?.assistant_message_id)
                     guard myGeneration == activeGenerationId else { throw CancellationError() }
                     frozenPayload = try JSONDecoder().decode(AgentCoreJSONValue.self,
@@ -4979,7 +4981,7 @@ public final class ChatManager: ObservableObject {
                         case .v2UiSurface(let snapshot):
                             upsertV2UiSurface(snapshot)
                             applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
-                        case .v2PermissionRequested(let requestID, let tool, let reason, let supportsIntervention):
+                        case .v2PermissionRequested(let requestID, let tool, let reason, let allowSessionGrant, let preview, let target):
                             let id = requestID.isEmpty ? UUID().uuidString : requestID
                             applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
                             upsertHostToolEvent(HostAgentToolEvent(
@@ -4993,9 +4995,11 @@ public final class ChatManager: ObservableObject {
                             self.processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
                             let v2Request = HostAgentPermissionRequest(
                                 id: id,
-                                allowConversation: true,
-                                supportsIntervention: supportsIntervention,
+                                allowConversation: allowSessionGrant,
+                                supportsIntervention: false,
                                 toolName: tool,
+                                argsPreview: preview,
+                                match: target,
                                 reason: reason,
                                 message: reason.isEmpty ? tool : reason,
                                 hostId: journalProvider.journalSourceHostID,
@@ -5006,7 +5010,11 @@ public final class ChatManager: ObservableObject {
                                 conversationId: generationConversationId,
                                 isCurrent: { myGeneration == self.activeGenerationId },
                                 send: { payload in
-                                    let resolutionDecision = (payload["resolution"] as? [String: Any])?["decision"] as? String
+                                    let resolution = payload["resolution"] as? [String: Any]
+                                    guard resolution?["type"] as? String != "intervention" else {
+                                        throw IOSApplicationRuntimeError.invalidResponse
+                                    }
+                                    let resolutionDecision = resolution?["decision"] as? String
                                     let decision = (payload["decision"] as? String) ?? resolutionDecision
                                     let allow = (payload["allow"] as? Bool)
                                         ?? (decision == "allow_once" || decision == "allow_conversation" || decision == "allow")

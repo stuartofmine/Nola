@@ -248,6 +248,40 @@ pub fn conversation_configuration_json(store: &Store, s: &Session) -> Value {
     session_to_conversation_json(store, s)
 }
 
+/// CLI and expert turns can persist tool events without a rich chat_assistant row.
+/// Preserve start order across parallel finishes. Without a finish the outcome is unknown.
+#[derive(Default)]
+struct TurnToolHistory<'a> {
+    calls: Vec<Value>,
+    indices: std::collections::HashMap<&'a str, usize>,
+}
+
+impl<'a> TurnToolHistory<'a> {
+    fn take(&mut self) -> Vec<Value> {
+        self.indices.clear();
+        std::mem::take(&mut self.calls)
+    }
+
+    fn record(&mut self, event: &'a nola_types::SessionEvent) {
+        let payload = &event.payload;
+        let Some(id) = payload["call_id"].as_str().filter(|id| !id.is_empty()) else { return };
+        let index = *self.indices.entry(id).or_insert_with(|| {
+            self.calls.push(json!({"callId": id, "name": payload["name"], "status": "unknown"}));
+            self.calls.len() - 1
+        });
+        let call = &mut self.calls[index];
+        if event.kind == "tool_started" {
+            call["arguments"] = payload["arguments"].clone();
+        } else {
+            if let Some(failed) = payload["is_error"].as_bool() {
+                call["status"] = json!(if failed { "failed" } else { "completed" });
+                call["ok"] = json!(!failed);
+            }
+            call["summary"] = payload["summary"].clone();
+        }
+    }
+}
+
 /// Reconstruct clean v2 conversation messages from persisted `session_events` for history reload.
 pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Value>, Vec<Value>) {
     let events = match store.events_after(conversation_id, 0, i64::MAX as usize) {
@@ -257,10 +291,13 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
     let mut messages: Vec<Value> = Vec::new();
     let mut raw_events: Vec<Value> = Vec::new();
     let mut last_was_turn_completed = false;
+    let mut turn_tools = TurnToolHistory::default();
     for ev in &events {
         raw_events.push(serde_json::to_value(ev).unwrap_or(json!({})));
         match ev.kind.as_str() {
+            "tool_started" | "tool_finished" => turn_tools.record(ev),
             "user_message" | "chat_user" => {
+                turn_tools.take();
                 last_was_turn_completed = false;
                 let text = ev
                     .payload
@@ -291,6 +328,9 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     "attachments": attachments,
                     "createdAtMs": ev.created_at_ms
                 });
+                if let Some(mentions) = ev.payload.get("expertMentions").filter(|v| v.is_array()) {
+                    entry["expertMentions"] = mentions.clone();
+                }
                 if let Some(parts) = ev.payload.get("parts").filter(|v| v.is_array()) {
                     entry["parts"] = parts.clone();
                 }
@@ -308,11 +348,11 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     .get("reasoning")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let tool_calls = ev
-                    .payload
-                    .get("toolCalls")
+                let recorded = turn_tools.take();
+                let tool_calls = ev.payload.get("toolCalls")
+                    .filter(|calls| calls.as_array().is_some_and(|items| !items.is_empty()))
                     .cloned()
-                    .unwrap_or_else(|| json!([]));
+                    .unwrap_or(Value::Array(recorded));
                 let ui_surfaces = ev
                     .payload
                     .get("uiSurfaces")
@@ -335,8 +375,11 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     .as_ref()
                     .and_then(|v| v.as_array())
                     .is_some_and(|a| !a.is_empty());
-                let failed = ev.payload["status"] == "failed";
-                if failed
+                let stop_reason = ev.payload["stop_reason"].as_str();
+                let status = ev.payload["status"].as_str()
+                    .or_else(|| (ev.payload["cancelled"] == true).then_some("cancelled"))
+                    .or_else(|| stop_reason.map(|_| "incomplete"));
+                if matches!(status, Some("failed" | "cancelled" | "incomplete"))
                     || !text.is_empty()
                     || !reasoning.is_empty()
                     || has_surfaces
@@ -361,8 +404,13 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                         "uiSurfaces": ui_surfaces,
                         "createdAtMs": ev.created_at_ms
                     });
-                    if failed {
-                        entry["status"] = json!("failed");
+                    if let Some(status) = status {
+                        entry["status"] = json!(status);
+                    }
+                    if let Some(reason) = stop_reason {
+                        entry["stop_reason"] = json!(reason);
+                    }
+                    if status == Some("failed") {
                         for field in ["error", "error_code"] {
                             if let Some(value) = ev.payload[field].as_str() {
                                 entry[field] = json!(value);
@@ -405,6 +453,13 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                                     entry["content"] = json!(prev_text);
                                 }
                             }
+                            if last_was_turn_completed && !has_tools {
+                                entry["toolCalls"] = last["toolCalls"].take();
+                            }
+                            if last_was_turn_completed && status.is_none() && last["status"] == "incomplete" {
+                                entry["status"] = last["status"].clone();
+                                entry["stop_reason"] = last["stop_reason"].clone();
+                            }
                             *last = entry;
                         }
                         last_was_turn_completed = false;
@@ -415,6 +470,7 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                 }
             }
             "turn_failed" => {
+                let recorded = turn_tools.take();
                 let detail = ev
                     .payload
                     .get("error")
@@ -426,6 +482,9 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     .is_some_and(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant"));
                 if has_trailing_assistant {
                     if let Some(last) = messages.last_mut() {
+                        if !recorded.is_empty() && last["toolCalls"].as_array().is_none_or(Vec::is_empty) {
+                            last["toolCalls"] = Value::Array(recorded);
+                        }
                         if last.get("status").and_then(|v| v.as_str()) != Some("failed") {
                             last["status"] = json!("failed");
                         }
@@ -455,7 +514,7 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                         "status": "failed",
                         "content": detail,
                         "reasoning": "",
-                        "toolCalls": [],
+                        "toolCalls": recorded,
                         "uiSurfaces": [],
                         "error": detail,
                         "createdAtMs": ev.created_at_ms
@@ -477,23 +536,66 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                 } else {
                     "failed"
                 };
+                let recorded = turn_tools.take();
                 let existing = messages
                     .iter_mut()
                     .rev()
                     .take_while(|message| message["role"] != "user")
                     .find(|message| message["id"] == id);
                 if let Some(message) = existing {
+                    if !recorded.is_empty() && message["toolCalls"].as_array().is_none_or(Vec::is_empty) {
+                        message["toolCalls"] = Value::Array(recorded);
+                    }
                     message["status"] = json!(state);
                     message["error"] = json!(detail);
                 } else {
                     messages.push(json!({
                         "id": id, "seq": ev.seq, "role": "assistant", "status": state,
-                        "content": detail, "error": detail, "createdAtMs": ev.created_at_ms
+                        "content": detail, "error": detail, "toolCalls": recorded, "createdAtMs": ev.created_at_ms
                     }));
                 }
                 last_was_turn_completed = false;
             }
             _ => {}
+        }
+    }
+    if let Some(task_id) = conversation_id.strip_prefix("sub_") {
+        if let Ok(Some(task)) = store.get_module_record::<Value>("durable_task", task_id) {
+            if task["session_id"] == conversation_id && task["parent_session_id"].is_string() {
+                // Older worker runs stored the assignment only in engine history.
+                if !messages.iter().any(|m| m["role"] == "user") {
+                    let state = store.get_kv(&format!("session_state:{conversation_id}")).ok().flatten();
+                    let first = state.as_ref().and_then(|v| v["history"].as_array())
+                        .and_then(|history| history.iter().find(|m| m["role"] == "user"));
+                    if let Some(prompt) = first.and_then(|m| m["content"].as_str())
+                        .or_else(|| task["prompt_summary"].as_str()) {
+                        messages.insert(0, json!({
+                            "id": format!("{conversation_id}:assignment"),
+                            "seq": events.first().map(|e| e.seq).unwrap_or(0),
+                            "role": "user", "content": prompt, "reasoning": "",
+                            "toolCalls": [], "attachments": [], "createdAtMs": task["started_at_ms"]
+                        }));
+                    }
+                }
+                if let Some(status) = match task["status"].as_str() {
+                    Some("failed" | "interrupted") => Some("failed"),
+                    Some("stopped") => Some("cancelled"),
+                    _ => None,
+                } {
+                    if messages.last().is_none_or(|m| m["role"] != "assistant") {
+                        messages.push(json!({
+                            "id": format!("{conversation_id}:result"),
+                            "seq": events.last().map(|e| e.seq).unwrap_or(0),
+                            "role": "assistant", "content": task["output"], "reasoning": "",
+                            "toolCalls": [], "createdAtMs": task["ended_at_ms"]
+                        }));
+                    }
+                    if let Some(result) = messages.last_mut() {
+                        result["status"] = json!(status);
+                        result["error"] = task["error"].clone();
+                    }
+                }
+            }
         }
     }
     (messages, raw_events)
@@ -566,6 +668,7 @@ pub fn persist_memory_v2_metadata(
             }
         }
     }
+    v2.provenance.supersedes.retain(|other| other != id);
     let _ = store.put_module_record(nola_modules::memory::KIND_MEMORY_META, id, &v2);
 }
 
@@ -647,6 +750,7 @@ fn memory_item_to_record_with_meta_v2(
             }
         }
     }
+    supersedes.retain(|other| other != &item.id);
     let sensitivity = match v2_meta {
         Some(v2) => match v2.sensitivity {
             nola_modules::MemorySensitivity::Sensitive => json!("sensitive"),
@@ -703,116 +807,55 @@ fn memory_item_to_record_with_meta_v2(
     })
 }
 
-const BUILTIN_SKILL_CATEGORIES: &[&str] = &[
-    "documents",
-    "data-analysis",
-    "design-presentations",
-    "communication",
-    "planning-automation",
-    "knowledge-research",
-    "workspace",
-];
-
-fn builtin_skill_category_id(name: &str) -> &'static str {
-    match name.trim().to_ascii_lowercase().as_str() {
-        "code-review" | "debugging" | "tdd" => "workspace",
-        _ => "workspace",
+fn project_host_skill(
+    mut item: Value,
+    builtins: &[nola_types::SkillDescriptor],
+    revision: u64,
+) -> Value {
+    let builtin = item["source"] == "builtin";
+    if builtin {
+        item["source"] = json!("built_in");
+        if let Some(default) = builtins.iter().find(|sk| item["id"] == sk.name) {
+            item["default_content"] = json!(default.body);
+        }
     }
+    item["built_in"] = json!(builtin);
+    item["category_id"] = json!(if builtin { "workspace" } else { "custom" });
+    item["display_name"] = item["name"].clone();
+    item["content"] = item["body"].clone();
+    item["revision"] = json!(revision);
+    item
 }
 
-/// Project a discovered `SkillDescriptor` into the canonical JSON object expected by
-/// `/api/agent/settings`, `/api/skills`, and `/api/automation-skills`.
 pub fn project_skill_descriptor(s: &nola_types::SkillDescriptor, store: &Store) -> Value {
     let name = s.name.trim();
-    let builtins = nola_modules::skills::builtin_skills();
-    let builtin_match = builtins.iter().find(|b| b.name.eq_ignore_ascii_case(name));
-    let is_builtin = s.path.starts_with("builtin://") || builtin_match.is_some();
-    let enabled = nola_modules::skills::is_skill_enabled(store, name);
-    let category_id = if is_builtin {
-        builtin_skill_category_id(name)
-    } else {
-        "custom"
-    };
-    let mut obj = json!({
-        "id": name,
-        "name": name,
-        "display_name": name,
-        "description": s.description,
-        "path": s.path,
-        "body": s.body,
-        "content": s.body,
-        "enabled": enabled,
-        "source": if is_builtin { "built_in" } else { "discovered" },
-        "built_in": is_builtin,
-        "category_id": category_id,
-        "revision": 1
-    });
-    if is_builtin {
-        let default_body = builtin_match
-            .map(|b| b.body.as_str())
-            .unwrap_or(s.body.as_str());
-        obj["default_content"] = json!(default_body);
-    }
-    obj
+    project_host_skill(
+        json!({
+            "id":name, "name":name, "description":s.description, "path":s.path, "body":s.body,
+            "source":if s.path.starts_with("builtin://") {"builtin"} else {"discovered"},
+            "enabled":nola_modules::skills::is_skill_enabled(store,name)
+        }),
+        &nola_modules::skills::builtin_skills(),
+        1,
+    )
 }
 
-fn normalize_saved_skill_entry(
-    raw: &Value,
-    builtins: &[nola_types::SkillDescriptor],
-    store: &Store,
-) -> Value {
-    let mut item = raw.clone();
-    let Some(map) = item.as_object_mut() else {
-        return item;
-    };
-    let name = map
-        .get("name")
-        .or_else(|| map.get("id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    let path = map.get("path").and_then(|v| v.as_str()).unwrap_or("");
-    let existing_source = map.get("source").and_then(|v| v.as_str()).unwrap_or("");
-    let builtin_match = builtins.iter().find(|b| b.name.eq_ignore_ascii_case(&name));
-    let is_builtin = builtin_match.is_some()
-        || path.starts_with("builtin://")
-        || map.get("built_in").and_then(|v| v.as_bool()) == Some(true)
-        || map.get("builtin").and_then(|v| v.as_bool()) == Some(true)
-        || map.get("isBuiltin").and_then(|v| v.as_bool()) == Some(true)
-        || matches!(existing_source, "built_in" | "builtin");
-
-    if is_builtin {
-        map.insert("source".into(), json!("built_in"));
-        map.insert("built_in".into(), json!(true));
-        let valid_cat = map
-            .get("category_id")
-            .and_then(|v| v.as_str())
-            .is_some_and(|c| BUILTIN_SKILL_CATEGORIES.contains(&c));
-        if !valid_cat {
-            map.insert(
-                "category_id".into(),
-                json!(builtin_skill_category_id(&name)),
-            );
-        }
-        if !map.contains_key("default_content") {
-            if let Some(b) = builtin_match {
-                map.insert("default_content".into(), json!(b.body));
-            }
-        }
-    } else {
-        map.entry("built_in".to_string())
-            .or_insert_with(|| json!(false));
-        map.entry("category_id".to_string())
-            .or_insert_with(|| json!("custom"));
-    }
-    if !name.is_empty() && !map.contains_key("enabled") {
-        map.insert(
-            "enabled".into(),
-            json!(nola_modules::skills::is_skill_enabled(store, &name)),
-        );
-    }
-    item
+pub fn host_skills(store: &Store, suite: &ModulesSuite) -> Vec<Value> {
+    let builtins = nola_modules::skills::builtin_skills();
+    let revision = store
+        .get_kv("skill_settings_revision")
+        .ok()
+        .flatten()
+        .and_then(|r| r.as_u64())
+        .unwrap_or(1);
+    nola_modules::skills::discover_skills_detailed(
+        Some(store),
+        &suite.workspace_root,
+        suite.user_home.as_deref(),
+    )
+    .into_iter()
+    .map(|item| project_host_skill(item, &builtins, revision))
+    .collect()
 }
 
 pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Value {
@@ -867,19 +910,9 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
 
-    let builtins = nola_modules::skills::builtin_skills();
-    let skills: Vec<Value> = if let Some(arr) = saved.get("skills").and_then(|v| v.as_array()) {
-        arr.iter()
-            .map(|entry| normalize_saved_skill_entry(entry, &builtins, store))
-            .collect()
-    } else {
-        nola_modules::skills::discover_skills(&suite.workspace_root, suite.user_home.as_deref())
-            .into_iter()
-            .map(|s| project_skill_descriptor(&s, store))
-            .collect()
-    };
+    let skills = host_skills(store, suite);
 
-    let store_mcp_servers = store.list_mcp_servers().unwrap_or_default();
+    let store_mcp_servers = store.list_mcp_servers_with_revisions().unwrap_or_default();
     let mcp_servers: Vec<Value> =
         if let Some(arr) = saved.get("mcp_servers").and_then(|v| v.as_array()) {
             let mut merged: Vec<Value> = Vec::new();
@@ -895,9 +928,9 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
                     Some((id, item.clone()))
                 })
                 .collect();
-            for srv in &store_mcp_servers {
+            for (srv, revision) in &store_mcp_servers {
                 seen_ids.insert(srv.id.clone());
-                merged.push(project_store_mcp_server(srv, saved_by_id.get(&srv.id)));
+                merged.push(project_store_mcp_server(srv, *revision, saved_by_id.get(&srv.id)));
             }
             for item in arr {
                 let id = item
@@ -927,7 +960,7 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         } else {
             store_mcp_servers
                 .iter()
-                .map(|srv| project_store_mcp_server(srv, None))
+                .map(|(srv, revision)| project_store_mcp_server(srv, *revision, None))
                 .collect()
         };
 
@@ -1079,11 +1112,18 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
     })
 }
 
-fn project_store_mcp_server(srv: &nola_types::McpServerConfig, existing: Option<&Value>) -> Value {
+pub(crate) fn project_store_mcp_server(
+    srv: &nola_types::McpServerConfig,
+    revision: i64,
+    existing: Option<&Value>,
+) -> Value {
     let mut obj = existing
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
-    let revision = obj.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
+
+    for key in ["env", "headers", "oauth_client_id", "oauth_scopes"] {
+        obj.remove(key);
+    }
     obj.insert("id".into(), json!(srv.id));
     obj.insert("server_id".into(), json!(srv.id));
     obj.insert("name".into(), json!(srv.name));
@@ -1100,34 +1140,38 @@ fn project_store_mcp_server(srv: &nola_types::McpServerConfig, existing: Option<
 /// Keep `agent_settings.mcp_servers` consistent with the authoritative `store.list_mcp_servers()`
 /// table after `/api/mcp` mutations so Capabilities immediately reflects additions, edits, and deletions.
 pub fn sync_agent_settings_mcp_servers(store: &Store) {
-    let Ok(Some(mut saved)) = store.get_kv("agent_settings") else {
-        return;
-    };
-    let Some(obj) = saved.as_object_mut() else {
-        return;
-    };
-    let prev_by_id: std::collections::BTreeMap<String, Value> = obj
-        .get("mcp_servers")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            let id = item
-                .get("server_id")
-                .or_else(|| item.get("id"))
-                .and_then(|v| v.as_str())?
-                .to_string();
-            Some((id, item.clone()))
-        })
-        .collect();
-    let updated: Vec<Value> = store
-        .list_mcp_servers()
-        .unwrap_or_default()
-        .iter()
-        .map(|srv| project_store_mcp_server(srv, prev_by_id.get(&srv.id)))
-        .collect();
-    obj.insert("mcp_servers".into(), Value::Array(updated));
-    let _ = store.set_kv("agent_settings", &saved);
+    let result = store.with_write_tx(|tx| {
+        let Some(mut saved) = tx.get_kv("agent_settings")? else {
+            return Ok(());
+        };
+        let Some(obj) = saved.as_object_mut() else {
+            return Ok(());
+        };
+        let prev_by_id: std::collections::BTreeMap<String, Value> = obj
+            .get("mcp_servers")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let id = item
+                    .get("server_id")
+                    .or_else(|| item.get("id"))
+                    .and_then(|v| v.as_str())?
+                    .to_string();
+                Some((id, item.clone()))
+            })
+            .collect();
+        let updated: Vec<Value> = tx
+            .list_mcp_servers_with_revisions()?
+            .iter()
+            .map(|(srv, rev)| project_store_mcp_server(srv, *rev, prev_by_id.get(&srv.id)))
+            .collect();
+        obj.insert("mcp_servers".into(), Value::Array(updated));
+        tx.set_kv("agent_settings", &saved)
+    });
+    if let Err(error) = result {
+        eprintln!("MCP settings projection: {error}");
+    }
 }
 
 fn scrub_secret_fields(val: &mut Value) {
@@ -2437,7 +2481,7 @@ mod tests {
             .set_kv(
                 &memory_meta_key("mem-meta-1"),
                 &json!({
-                    "supersedes": ["mem-old-0"],
+                    "supersedes": ["mem-old-0", "mem-meta-1"],
                     "confidence": 0.9,
                     "importance": 0.85,
                     "sensitivity": "private",
@@ -2655,7 +2699,7 @@ mod tests {
             .append_event(
                 "conv-multi",
                 "chat_user",
-                json!({"content": "show table"}),
+                json!({"content": "show table","expertMentions":[{"id":"exp-1","name":"Architect"}]}),
                 100,
             )
             .unwrap();
@@ -2700,6 +2744,8 @@ mod tests {
             "content": "", "message_id": "failed-answer"
         }), 3000).unwrap();
         let (msgs, _) = reconstruct_v2_messages(&store, "conv-multi");
+        assert_eq!(msgs[0]["expertMentions"][0], json!({"id":"exp-1","name":"Architect"}));
+        assert!(msgs[2].get("expertMentions").is_none());
         assert_eq!(msgs[2]["content"], "latest");
         assert_eq!(msgs.len(), 4);
         assert_eq!(msgs[3]["id"], "failed-answer");
@@ -2938,5 +2984,53 @@ mod tests {
         assert_eq!(msgs[3]["status"], "failed");
         assert_eq!(msgs[3]["content"], "Partial reply...");
         assert_eq!(msgs[3]["error"], "Stream dropped");
+
+        for (kind, payload) in [
+            ("chat_user", json!({"content":"Resume"})),
+            ("tool_started", json!({"call_id":"first","name":"read_file","arguments":{"path":"ledger"}})),
+            ("tool_started", json!({"call_id":"second","name":"read_file","arguments":{"path":"missing"}})),
+            ("tool_finished", json!({"call_id":"second","name":"read_file","is_error":true,"summary":"missing"})),
+            ("tool_finished", json!({"call_id":"first","name":"read_file","is_error":false,"summary":"found"})),
+            ("turn_completed", json!({"stop_reason":"no_progress","final_text":"partial"})),
+            ("chat_assistant", json!({"content":"partial","toolCalls":[]})),
+            ("chat_user", json!({"content":"Cancel"})),
+            ("chat_assistant", json!({"status":"cancelled","content":""})),
+        ] {
+            store.append_event(sid, kind, payload, 100).unwrap();
+        }
+        let (msgs, _) = reconstruct_v2_messages(&store, sid);
+        assert_eq!(msgs.len(), 8);
+        assert_eq!(msgs[5]["status"], "incomplete");
+        assert_eq!(msgs[5]["stop_reason"], "no_progress");
+        let tools = msgs[5]["toolCalls"].as_array().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["arguments"]["path"], "ledger");
+        assert_eq!(tools[0]["status"], "completed");
+        assert_eq!(tools[1]["callId"], "second");
+        assert_eq!(tools[1]["ok"], false);
+        assert_eq!(msgs[7]["toolCalls"], json!([]));
+        assert_eq!(msgs[7]["status"], "cancelled");
+
+        // A persisted worker predating assignment events must remain readable under its parent.
+        let child = "sub_task_legacy";
+        let mut session = store.get_session(sid).unwrap().unwrap();
+        session.id = child.into();
+        session.updated_at_ms += 10;
+        store.upsert_session(&session).unwrap();
+        store.put_module_record("durable_task", "task_legacy", &json!({
+            "task_id":"task_legacy", "session_id":child, "parent_session_id":sid,
+            "status":"failed", "output":"", "error":"Worker timeout", "ended_at_ms":11
+        })).unwrap();
+        store.set_kv(&format!("session_state:{child}"), &json!({
+            "history":[{"role":"user","content":"Verify the ledger"}]
+        })).unwrap();
+        assert_eq!(store.list_root_sessions(1).unwrap()[0].id, sid);
+        assert_eq!(store.list_sessions(1).unwrap()[0].id, child);
+        let (history, _) = reconstruct_v2_messages(&store, child);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0]["content"], "Verify the ledger");
+        assert_eq!(history[0]["role"], "user");
+        assert_eq!(history[1]["status"], "failed");
+        assert_eq!(history[1]["error"], "Worker timeout");
     }
 }

@@ -582,6 +582,24 @@ fn three_tier_compaction_dedup_reasoning_hard_limit_and_overflow_recovery() {
         },
     ];
 
+    let mut compacted_exchange = history[..3].to_vec();
+    if let HistoryMessage::Assistant { continuation, .. } = &mut compacted_exchange[1] {
+        *continuation = Some(nola_types::ProviderContinuation {
+            protocol: nola_types::ModelProtocol::OpenAiResponses,
+            model: "test-model".into(),
+            response_id: None,
+            items: vec![
+                json!({"type":"reasoning","id":"rs_original"}),
+                json!({"type":"function_call","id":"fc_original","call_id":"c1"}),
+            ],
+        });
+    }
+    crate::compaction::compact_history_force(&mut compacted_exchange, ContextBudget::for_window(128_000, false), 0, None);
+    assert!(matches!(&compacted_exchange[1], HistoryMessage::Assistant {
+        continuation: None, tool_calls, ..
+    } if tool_calls[0].call_id == "c1"));
+    assert!(matches!(&compacted_exchange[2], HistoryMessage::Tool { call_id, .. } if call_id == "c1"));
+
     // Tiny window forces Tier 1 -> Tier 2 -> Tier 3 hard-limit guard!
     let budget = ContextBudget::for_window(8_192, false);
     let report = compact_history(&mut history, budget, 500, None);
@@ -1598,6 +1616,7 @@ fn loop_guard_canonical_sort_investigation_stall_and_hard_circuit_breaker() {
         .unwrap();
     assert_eq!(res.steps, 6, "circuit breaker must stop after 6 identical batches");
     assert!(!res.cancelled);
+    assert_eq!(res.stop_reason.as_deref(), Some("no_progress"));
     assert!(
         res.final_text.contains("No-progress circuit breaker triggered"),
         "expected structured no-progress summary, got: {}",
@@ -3602,6 +3621,21 @@ fn real_scenario_30_turn_compaction_preserves_facts_and_tool_call_pairing() {
         });
     }
 
+    // The current batch's filename comes only from the active instruction. The summarizer omits it.
+    let active_request = "Settle batch 13 into close-013.json. Keep the prior receipts intact.";
+    history.push(HistoryMessage::User { content: active_request.into(), media: vec![] });
+    for index in 0..12 {
+        let id = format!("ledger_{index}");
+        history.push(HistoryMessage::Assistant {
+            content: String::new(), reasoning: None, continuation: None,
+            tool_calls: vec![ModelToolCall { call_id: id.clone(), name: "read_file".into(), arguments: json!({"path": id}) }],
+        });
+        history.push(HistoryMessage::Tool {
+            call_id: id, tool_name: "read_file".into(), payload: ToolModelPayload::text("posted +2"),
+            is_error: false, media: vec![],
+        });
+    }
+
     let before_len = history.len();
     assert!(before_len > 100);
 
@@ -3621,6 +3655,7 @@ fn real_scenario_30_turn_compaction_preserves_facts_and_tool_call_pairing() {
 
     let budget = ContextBudget::for_window(16_384, false);
     let report = compact_history(&mut history, budget, 1_000, Some(&summarizer));
+    assert_eq!(history.iter().filter(|msg| matches!(msg, HistoryMessage::User { content, .. } if content == active_request)).count(), 1);
     assert!(report.saved_tokens() > 0, "compaction must save tokens");
     assert!(
         history.len() < before_len,
@@ -4111,7 +4146,8 @@ fn spawn_agent_and_delegate_expert_inherit_editable_prompt_and_tool_suite_and_fi
                 "system_prompt": "Always cite primary web URLs.",
                 "allowed_tools": ["read_file", "grep"],
                 "availability": "active",
-                "defaults": { "subagentCallable": true },
+                "model_override": null,
+                "defaults": { "subagentCallable": true, "modelSelectionID": "configured-model", "expertReasoningEffort": "high" },
                 "updated_at_ms": 100
             }),
         )
@@ -4136,16 +4172,18 @@ fn spawn_agent_and_delegate_expert_inherit_editable_prompt_and_tool_suite_and_fi
 
     struct RecordingCaller {
         captured_prompts: Mutex<Vec<String>>,
+        captured_routes: Mutex<Vec<ModelRouteConfig>>,
         captured_tool_names: Mutex<Vec<Vec<String>>>,
     }
     impl ModelCaller for RecordingCaller {
         fn call(
             &self,
-            _route: &ModelRouteConfig,
+            route: &ModelRouteConfig,
             req: &StructuredModelRequest,
             _stream: bool,
             _on_delta: &mut dyn FnMut(ModelStreamDelta),
         ) -> Result<NormalizedModelResponse, LlmError> {
+            self.captured_routes.lock().unwrap().push(route.clone());
             let sys_joined: String = req
                 .frozen_system_prefix
                 .iter()
@@ -4171,9 +4209,10 @@ fn spawn_agent_and_delegate_expert_inherit_editable_prompt_and_tool_suite_and_fi
 
     let caller = Arc::new(RecordingCaller {
         captured_prompts: Mutex::new(Vec::new()),
+        captured_routes: Mutex::new(Vec::new()),
         captured_tool_names: Mutex::new(Vec::new()),
     });
-    let mgr = Arc::new(crate::SubagentManager::new(store, caller.clone()));
+    let mgr = Arc::new(crate::SubagentManager::new(store.clone(), caller.clone()));
     mgr.configure_parent(mock_route(ModelProtocol::OpenAiChat), EffectivePolicy::default());
     let mut reg = ToolRegistry::with_builtin_tools();
     crate::register_subagent_tools(&mgr, &mut reg);
@@ -4189,6 +4228,7 @@ fn spawn_agent_and_delegate_expert_inherit_editable_prompt_and_tool_suite_and_fi
     let experts = listed_val["experts"].as_array().unwrap();
     assert_eq!(experts.len(), 1);
     assert_eq!(experts[0]["name"], "Web Researcher");
+    assert_eq!(experts[0]["model_override"], "configured-model");
     assert_eq!(experts[0]["allowed_tools"], json!(["read_file", "grep"]));
 
     // 2. spawn_agent(expert=...) directly invokes the saved expert with its prompt & scoped tool suite.
@@ -4211,6 +4251,35 @@ fn spawn_agent_and_delegate_expert_inherit_editable_prompt_and_tool_suite_and_fi
         json!({ "expert_id": "exp-muted", "task": "Write draft" }),
     );
     assert!(blocked.is_error);
+    let spawn = reg.get("spawn_agent").unwrap();
+    let blocked_by_name = spawn.execute(&ctx, json!({"role": "Private Draft", "prompt": "Write draft"}));
+    assert!(blocked_by_name.is_error);
+    for (requested, expected) in [
+        (json!([]), vec!["grep", "read_file"]),
+        (json!(["read_file", "bash"]), vec!["read_file"]),
+        (json!(["bash"]), vec![]),
+    ] {
+        let result = spawn.execute(&ctx, json!({"expert":"Web Researcher", "prompt":"Review", "allowed_tools":requested}));
+        assert!(!result.is_error);
+        let mut actual = caller.captured_tool_names.lock().unwrap().last().unwrap().clone();
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
+    let mut duplicate: serde_json::Value = store.get_module_record("expert_peer", "exp-callable").unwrap().unwrap();
+    duplicate["id"] = json!("exp-duplicate");
+    store.put_module_record("expert_peer", "exp-duplicate", &duplicate).unwrap();
+    let failed = spawn.execute(&ctx, json!({"expert":"Web Researcher", "prompt":"Review"}));
+    assert!(failed.is_error);
+    duplicate["name"] = json!("exp-muted");
+    store.put_module_record("expert_peer", "exp-duplicate", &duplicate).unwrap();
+    assert!(spawn.execute(&ctx, json!({"expert":"exp-muted", "prompt":"Review"})).is_error);
+    assert!(!spawn.execute(&ctx, json!({"expert":"exp-duplicate", "prompt":"Review"})).is_error);
+    let delegated = reg.get("delegate_expert").unwrap().execute(&ctx, json!({"expert_id":"exp-duplicate","task":"Review"}));
+    assert!(!delegated.is_error);
+    assert_eq!(experts[0]["reasoning_effort"], "high");
+    assert!(caller.captured_routes.lock().unwrap().iter().all(|route|
+        route.reasoning_effort.as_deref() == Some("high") && route.model == "configured-model"));
+
 }
 
 #[test]

@@ -508,7 +508,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     public func deleteConversation(conversationId: UUID) throws {
         try queue.sync { _ = try applicationRuntime.deleteConversation(id: conversationId.uuidString) }
-        try FileConversationDraftRepository.scoped(to: applicationRuntime.databaseURL).remove(.conversation(conversationId))
+        try FileConversationDraftRepository.scoped(to: applicationRuntime).remove(.conversation(conversationId))
     }
 
     /// A user rename owns its title even when it equals the current first message.
@@ -519,7 +519,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
             var page = try applicationRuntime.loadConversationTitlePage(id: id, offset: 0)
             let revision = page.revision
             let source = try applicationRuntime.conversationTitleSource(id: id)
-            guard source == "automatic" || source == "first_message" || (source == nil && page.title.isEmpty) else { return nil }
+            guard source == "automatic" || ((source == nil || source == "first_message") && page.title.isEmpty) else { return nil }
             var offset = 0
             var seen = Set<String>()
             while !page.messages.isEmpty {
@@ -528,7 +528,6 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
                     guard first.role == .user, let message = domainMessage(first, conversationID: conversationId) else { continue }
                     let title = ChatTextPolicy.normalizedConversationTitle(from: message.text)
                     if !title.isEmpty {
-                        guard page.title != title || source != "first_message" else { return nil }
                         try applicationRuntime.renameConversation(id: id, title: title,
                             updatedAtMs: Date().millisecondsSince1970, firstMessageAtRevision: revision)
                         return title

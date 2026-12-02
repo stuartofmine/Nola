@@ -35,6 +35,12 @@ Goal、Task、AgentRun 分离聚合与生命周期；子代理持有受限任务
 
 当前源码仍有 AgentRoom、Room submission/dispatch 与独立成员 Context；统一 Conversation 是产品方向，不能文档化为底层 Room 已删除。主控结构化路由函数已有实现，也不能再一概标成“未实现”。 逐模块差距与证据边界见[源码核对](../../总体设计/ARCHITECTURE_SOURCE_AUDIT_20261108.md)。
 
+独立工具 `list_experts` 返回可调度的专家及其稳定 ID。`delegate_expert` 与指定专家的 `spawn_agent` 优先匹配精确 ID，按显示名调用时要求名称唯一。保存的 `defaults.expertReasoningEffort` 用于子会话请求。选择自动时，子会话继承主会话路由的推理偏好。
+
+Web 与 Windows 编辑器通过 `expert_dispatch: "main_agent"` 和所选专家 ID 提交提及。Core 在接收消息前检查专家是否仍可调用，由主 Agent 调度子任务并汇总回复。未指定该字段的既有客户端保留协作房间的事件协议。
+
+管理页、Host 命令和模型工具共用专家保存事务。事务同时更新专家记录与目录版本。客户端提交的 `expected_agent_revision` 或 `expected_directory_revision` 与当前版本冲突时，Core 返回 `revision_conflict`，客户端可重新读取目录并核对编辑。仅改名会保留专家的可用状态、工具范围与推理设置。
+
 ## 相关设计
 
 - [GOAL_LONG_HORIZON_ARCHITECTURE](GOAL_LONG_HORIZON_ARCHITECTURE.md)

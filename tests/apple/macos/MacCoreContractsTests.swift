@@ -1392,12 +1392,12 @@ final class MacCoreContractsTests: XCTestCase {
         wm.newConversation()
         let convB = try XCTUnwrap(wm.selectedConversation)
 
-        func makePermission(id: String, conversationID: String) -> MacRemotePermissionRequest {
+        func makePermission(id: String, conversationID: String, v2: Bool = false) -> MacRemotePermissionRequest {
             MacRemotePermissionRequest(
                 id: id,
                 allowConversation: true,
                 protocolVersion: 1,
-                nonce: "nonce-\(id)",
+                nonce: v2 ? "v2-\(id)" : "nonce-\(id)",
                 hostID: "host-1",
                 clientID: "client-1",
                 sessionID: conversationID,
@@ -1408,6 +1408,10 @@ final class MacCoreContractsTests: XCTestCase {
                 expiresAt: Int64(Date().timeIntervalSince1970) + 600
             )
         }
+
+        let onceOnly = makePermission(id: "v2-request", conversationID: convA.id, v2: true)
+        XCTAssertFalse(onceOnly.allowsIntervention)
+        XCTAssertThrowsError(try onceOnly.instructionDecision("Wait for confirmation."))
 
         // Conversation A receives a permission while A is selected.
         wm.selectedConversationID = convA.id

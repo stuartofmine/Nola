@@ -383,7 +383,7 @@ internal fun DataSourcesContent(
                 .fillMaxWidth()
                 .widthIn(max = 840.dp)
                 .testTag("data.sources"),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 104.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
         item {

@@ -693,7 +693,7 @@ final class MacCanonicalConversationRepository {
         loadsAllTranscripts: Bool
     ) throws -> [MacStoredConversation] {
         var archives: [MacStoredConversation] = []
-        for summary in try store.listConversations() {
+        for summary in try store.listConversations(rootsOnly: !loadsAllTranscripts) {
             do {
                 let configuration = try store.loadConversationMetadata(summary.id)
                 if !loadsAllTranscripts, eagerConversationID != summary.id,

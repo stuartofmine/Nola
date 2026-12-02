@@ -49,6 +49,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         let attachments: [AttachmentReference]
         let configuration: ConversationComposerDraftStore.ModelConfiguration?
         var mentions: [AppleDraftMention]? = nil
+        var mirrorPending: Bool? = nil
     }
     private struct SubmissionRecord: Codable { let ticket: ConversationDraftSubmissionTicket; let committed: Bool }
     private var revisions: [ConversationComposerDraftStore.Owner: Int64] = [:]
@@ -63,18 +64,23 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
     }
     private let root: URL
     private let beforeManifestCommit: @Sendable () throws -> Void
+    private var cachedAttachments: (owner: ConversationComposerDraftStore.Owner, revision: Int64, values: [ChatAttachmentDraft])?
+    private let runtime: (() throws -> IOSApplicationRuntime)?
     private var encoder: JSONEncoder { let value = JSONEncoder(); value.outputFormatting = .sortedKeys; return value }
     private var decoder: JSONDecoder { JSONDecoder() }
-    init(root: URL, beforeManifestCommit: @escaping @Sendable () throws -> Void = {}) {
+    init(root: URL, runtime: (() throws -> IOSApplicationRuntime)? = nil, beforeManifestCommit: @escaping @Sendable () throws -> Void = {}) {
         self.root = root
+        self.runtime = runtime
         self.beforeManifestCommit = beforeManifestCommit
     }
     private func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     static func application() -> FileConversationDraftRepository {
-        scoped(to: IOSApplicationRuntime.shared?.databaseURL ?? IOSApplicationRuntime.defaultDatabaseURL)
+        if let runtime = IOSApplicationRuntime.shared { return scoped(to: runtime) }
+        return .init(root: IOSApplicationRuntime.defaultDatabaseURL.appendingPathExtension("drafts"),
+                     runtime: { try IOSApplicationRuntime.requireShared() })
     }
-    static func scoped(to databaseURL: URL) -> FileConversationDraftRepository {
-        .init(root: databaseURL.standardizedFileURL.appendingPathExtension("drafts"))
+    static func scoped(to runtime: IOSApplicationRuntime) -> FileConversationDraftRepository {
+        .init(root: runtime.databaseURL.standardizedFileURL.appendingPathExtension("drafts"), runtime: { runtime })
     }
     private func folder(_ owner: ConversationComposerDraftStore.Owner) -> URL {
         let name: String
@@ -162,9 +168,10 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
     func commitSubmission(_ ticket: ConversationDraftSubmissionTicket) throws {
         try Self.disk.sync { try locked {
             let url = submissionURL(ticket.userMessageID)
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
             let record = try decoder.decode(SubmissionRecord.self, from: Data(contentsOf: url))
             guard record.ticket == ticket else { throw Failure.conflict }
-            if record.committed { return }
+            if record.committed { try FileManager.default.removeItem(at: url); return }
             let current = try manifest(ticket.sourceOwner)
             // New edits have a new local version. Commit the intent while
             // preserving those edits; never remove content by text matching.
@@ -175,7 +182,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
                 case .conversation: try saveToDisk(.init(), owner: ticket.sourceOwner)
                 }
             }
-            try write(encoder.encode(SubmissionRecord(ticket: ticket, committed: true)), to: url)
+            try FileManager.default.removeItem(at: url)
         } }
     }
     func retireRejectedSubmission(_ ticket: ConversationDraftSubmissionTicket) throws {
@@ -188,15 +195,20 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         } }
     }
     func pendingSubmissions() throws -> [ConversationDraftSubmissionTicket] {
-        try Self.disk.sync { try locked {
-            let folder = root.appendingPathComponent("submissions", isDirectory: true)
-            guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
-            return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-                .filter { $0.pathExtension == "json" }.compactMap { url in
-                    let record = try decoder.decode(SubmissionRecord.self, from: Data(contentsOf: url))
-                    return record.committed ? nil : record.ticket
+        try Self.disk.sync { try locked { try pendingSubmissionsFromDisk() } }
+    }
+    private func pendingSubmissionsFromDisk(removing conversation: UUID? = nil) throws -> [ConversationDraftSubmissionTicket] {
+        let directory = root.appendingPathComponent("submissions", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }.compactMap { url in
+                let record = try decoder.decode(SubmissionRecord.self, from: Data(contentsOf: url))
+                if record.committed || record.ticket.conversationID == conversation {
+                    try FileManager.default.removeItem(at: url)
+                    return nil
                 }
-        } }
+                return record.ticket
+            }
     }
     func pendingOwner() throws -> UUID {
         try Self.disk.sync { try locked { try pendingOwnerFromDisk() } }
@@ -234,7 +246,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         guard let manifest = try manifest(owner) else {
             revisions[owner] = 0
             if case .conversation(let id) = owner,
-               let snap = try? IOSApplicationRuntime.shared?.conversationRuntimeSnapshot(conversationID: id.uuidString),
+               let snap = try runtime?().conversationRuntimeSnapshot(conversationID: id.uuidString),
                !snap.control.draftText.isEmpty {
                 return .init(text: snap.control.draftText, mentions: [], attachments: [], notice: nil, configuration: nil, restored: true)
             }
@@ -258,8 +270,12 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
             } catch { failed = true; return nil }
         }
         guard manifest.mentions?.isEmpty != false || AppleDraftMention.segments(manifest.mentions ?? [], in: manifest.text) != nil else { throw CocoaError(.fileReadCorruptFile) }
+        if !failed { cachedAttachments = (owner, manifest.revision, attachments) }
+        var notice = failed ? NSLocalizedString("Some attachments could not be restored. Please attach them again.", comment: "Draft recovery") : nil
+        do { try syncDraft(manifest, owner: owner) }
+        catch { notice = [notice, error.localizedDescription].compactMap { $0 }.joined(separator: "\n") }
         return .init(text: manifest.text, mentions: manifest.mentions ?? [], attachments: attachments,
-                     notice: failed ? NSLocalizedString("Some attachments could not be restored. Please attach them again.", comment: "Draft recovery") : nil,
+                     notice: notice,
                      configuration: manifest.configuration, restored: true)
     }
     func save(_ draft: ConversationComposerDraftStore.Draft, owner: ConversationComposerDraftStore.Owner) throws {
@@ -282,27 +298,52 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         let expected = revisions[owner] ?? 0
         guard (old?.revision ?? 0) == expected, expected < Int64.max else { throw Failure.conflict }
         let directory = folder(owner)
-        var references: [AttachmentReference] = []
-        for attachment in draft.attachments {
-            let data = try encoder.encode(attachment)
-            let reference = AttachmentReference(id: attachment.id, sha256: digest(data))
-            let url = directory.appendingPathComponent(reference.filename)
-            if !FileManager.default.fileExists(atPath: url.path) { try write(data, to: url) }
-            else if digest(try Data(contentsOf: url)) != reference.sha256 { throw CocoaError(.fileReadCorruptFile) }
-            references.append(reference)
+        let references: [AttachmentReference]
+        if let cache = cachedAttachments, let old, cache.owner == owner, cache.revision == old.revision,
+           cache.values == draft.attachments {
+            references = old.attachments
+        } else {
+            references = try draft.attachments.map { attachment in
+                let data = try encoder.encode(attachment)
+                let reference = AttachmentReference(id: attachment.id, sha256: digest(data))
+                let url = directory.appendingPathComponent(reference.filename)
+                if !FileManager.default.fileExists(atPath: url.path) { try write(data, to: url) }
+                else if try Data(contentsOf: url) != data { throw CocoaError(.fileReadCorruptFile) }
+                return reference
+            }
         }
         let configuration: ConversationComposerDraftStore.ModelConfiguration?
         if case .unsent = owner { configuration = draft.configuration } else { configuration = nil }
+        var value = Manifest(revision: expected + 1, deleted: false, text: draft.text, attachments: references,
+                             configuration: configuration, mentions: draft.mentions)
+        if case .conversation = owner, runtime != nil, old?.mirrorPending == true || old?.text != draft.text {
+            value.mirrorPending = true
+        }
         try beforeManifestCommit()
-        try write(encoder.encode(Manifest(revision: expected + 1, deleted: false, text: draft.text,
-                  attachments: references, configuration: configuration, mentions: draft.mentions)),
-                  to: directory.appendingPathComponent("manifest.json"))
-        revisions[owner] = expected + 1
-        if case .conversation(let id) = owner {
-            _ = try? IOSApplicationRuntime.shared?.patchConversationControlState(
-                conversationID: id.uuidString,
-                patch: AppleConversationControlPatch(draftText: draft.text)
-            )
+        try write(encoder.encode(value), to: directory.appendingPathComponent("manifest.json"))
+        revisions[owner] = value.revision
+        cachedAttachments = (owner, value.revision, draft.attachments)
+        if old?.attachments.map(\.filename) != references.map(\.filename) {
+            try cleanAttachments(in: directory, keeping: references)
+        }
+        try syncDraft(value, owner: owner)
+    }
+    private func syncDraft(_ value: Manifest, owner: ConversationComposerDraftStore.Owner) throws {
+        guard value.mirrorPending == true, case .conversation(let id) = owner, let runtime else { return }
+        _ = try runtime().patchConversationControlState(conversationID: id.uuidString,
+            patch: AppleConversationControlPatch(draftText: value.text))
+        var acknowledged = value
+        acknowledged.mirrorPending = nil
+        try write(encoder.encode(acknowledged), to: folder(owner).appendingPathComponent("manifest.json"))
+    }
+    private func cleanAttachments(in directory: URL, keeping references: [AttachmentReference]) throws {
+        let retained = Set(references.map(\.filename))
+        for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            let name = url.lastPathComponent
+            guard name.count == 106, name.hasSuffix(".json"), UUID(uuidString: String(name.prefix(36))) != nil,
+                  name.dropFirst(36).first == "-", name.dropFirst(37).prefix(64).allSatisfy(\.isHexDigit),
+                  !retained.contains(name) else { continue }
+            try FileManager.default.removeItem(at: url)
         }
     }
     func remove(_ owner: ConversationComposerDraftStore.Owner) throws {
@@ -312,6 +353,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         try Self.disk.sync {
             guard FileManager.default.fileExists(atPath: root.path) else {
                 revisions.removeAll()
+                cachedAttachments = nil
                 return
             }
             try locked {
@@ -323,6 +365,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
                     try FileManager.default.removeItem(at: entry)
                 }
                 revisions.removeAll()
+                cachedAttachments = nil
             }
         }
     }
@@ -357,13 +400,12 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         try write(encoder.encode(Manifest(revision: revision + 1, deleted: true, text: "", attachments: [], configuration: nil)),
             to: directory.appendingPathComponent("manifest.json"))
         revisions[owner] = nil
+        if cachedAttachments?.owner == owner { cachedAttachments = nil }
+        try cleanAttachments(in: directory, keeping: [])
         if case .conversation(let id) = owner {
+            _ = try pendingSubmissionsFromDisk(removing: id)
             do { try FileManager.default.removeItem(at: editURL(id)) }
             catch let error as CocoaError where error.code == .fileNoSuchFile {}
-            _ = try? IOSApplicationRuntime.shared?.patchConversationControlState(
-                conversationID: id.uuidString,
-                patch: AppleConversationControlPatch(draftText: "")
-            )
         }
         if case .unsent(let id) = owner, try pendingOwnerFromDisk() == id {
             _ = try newPendingOwnerFromDisk()

@@ -137,7 +137,7 @@ enum MacDesignTokens {
             static let userBubbleInk: UInt32 = 0xFFFFFF
             static let ink: UInt32 = 0x111113
             static let inkSecondary: UInt32 = 0x52525B
-            static let inkMuted: UInt32 = 0x8E8E98
+            static let inkMuted: UInt32 = 0x63636E
             static let border: UInt32 = 0xE5E5EA
             static let outline: UInt32 = 0x71717A
             static let accent: UInt32 = 0x18181B
@@ -159,7 +159,7 @@ enum MacDesignTokens {
             static let userBubbleInk: UInt32 = 0xF5F5F7
             static let ink: UInt32 = 0xF5F5F7
             static let inkSecondary: UInt32 = 0xA1A1AA
-            static let inkMuted: UInt32 = 0x71717A
+            static let inkMuted: UInt32 = 0x95959F
             static let border: UInt32 = 0x262629
             static let outline: UInt32 = 0x71717A
             static let accent: UInt32 = 0xF5F5F7

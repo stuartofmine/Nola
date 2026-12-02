@@ -565,9 +565,19 @@ impl ToolHandler for McpToolAdapter {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 if is_error {
+                    let reason = result["content"].as_array().into_iter().flatten()
+                        .filter(|block| block["type"] == "text")
+                        .filter_map(|block| block["text"].as_str())
+                        .map(str::trim)
+                        .find(|text| !text.is_empty());
+                    let message = match reason {
+                        Some(reason) => reason.chars().take(300)
+                            .map(|ch| if ch.is_control() { ' ' } else { ch }).collect(),
+                        None => format!("MCP tool '{}' returned error", self.info.original_name),
+                    };
                     ToolExecutionResult::err_structured(
                         "mcp_tool_error",
-                        format!("MCP tool '{}' returned error", self.info.original_name),
+                        message,
                         Some(result),
                     )
                 } else {
@@ -662,7 +672,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            for stream in listener.incoming().take(8) {
+            for stream in listener.incoming().take(9) {
                 let mut stream = stream.unwrap();
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 4096];
@@ -731,6 +741,10 @@ mod tests {
                         "result": { "messages": [{"role": "user", "content": {"type": "text", "text": "Hello!"}}] }
                     })
                     .to_string(),
+                    "tools/call" if req["params"]["arguments"]["fail"] == true => json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": { "isError": true, "content": [{"type":"text", "text":"Check the previous receipt."}] }
+                    }).to_string(),
                     "tools/call" => json!({
                         "jsonrpc": "2.0", "id": id,
                         "result": { "content": [{"type": "text", "text": "echoed"}] }
@@ -798,6 +812,12 @@ mod tests {
             .call_tool_with_options("docs", "echo", json!({"msg": "hi"}), None, None)
             .unwrap();
         assert_eq!(call_res["content"][0]["text"], "echoed");
+
+        let echo = tools.iter().find(|t| t.spec().schema.name == "mcp_docs_echo").unwrap();
+        let rejected = echo.execute(&ctx, json!({"fail": true}));
+        assert!(rejected.is_error);
+        assert!(rejected.payload.ui_summary().contains("Check the previous receipt."));
+        assert_eq!(rejected.payload.to_model_value()["content"][0]["text"], "Check the previous receipt.");
 
         server.join().unwrap();
     }

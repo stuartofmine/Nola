@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
 use nola_types::{
@@ -27,7 +27,6 @@ use serde_json::{json, Value};
 use crate::binary_docs::try_read_binary_document;
 use crate::{ToolContext, ToolHandler};
 
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 const MAX_READ_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_READ_LINE_CHARS: usize = 2_000;
 const MAX_READ_RESPONSE_BYTES: usize = 32 * 1024;
@@ -337,6 +336,24 @@ pub fn path_within_workspace(workspace_root: &Path, target: &Path) -> bool {
     resolved.starts_with(&root)
 }
 
+struct ExistingFile {
+    permissions: fs::Permissions,
+    sha256: String,
+}
+
+fn write_target(path: &Path, create_only: bool) -> Result<Option<ExistingFile>, (&'static str, String)> {
+    match path.symlink_metadata() {
+        Ok(_) if create_only => Err(("already_exists", io::Error::from(io::ErrorKind::AlreadyExists).to_string())),
+        Ok(_) => {
+            let metadata = ensure_regular_file(path).map_err(|error| ("not_regular_file", error))?;
+            let bytes = fs::read(path).map_err(|error| ("write_error", error.to_string()))?;
+            Ok(Some(ExistingFile { permissions: metadata.permissions(), sha256: sha256_hex(&bytes) }))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(("write_error", error.to_string())),
+    }
+}
+
 /// Single authoritative pipeline for every file write, edit, patch, or delete.
 pub struct FileMutationPipeline;
 
@@ -355,20 +372,20 @@ impl FileMutationPipeline {
                 path.display()
             ));
         }
-        let existing_perms = if path.symlink_metadata().is_ok() {
-            let meta = ensure_regular_file(path)?;
-            Some(meta.permissions())
-        } else {
-            None
-        };
-        let before = if existing_perms.is_some() {
-            fs::read(path)
-                .ok()
-                .map(|b| ContentVersion::Sha256(sha256_hex(&b)))
-        } else {
-            None
-        };
-        let after_sha = sha256_hex(new_bytes);
+        let existing = write_target(path, false).map_err(|(_, message)| message)?;
+        Self::write_observed(ctx, path, new_bytes, op_hint, existing, sha256_hex(new_bytes))
+            .map_err(|error| format!("failed to commit file {}: {error}", path.display()))
+    }
+
+    fn write_observed(
+        ctx: &ToolContext,
+        path: &Path,
+        new_bytes: &[u8],
+        op_hint: ResourceOperation,
+        existing: Option<ExistingFile>,
+        after_sha: String,
+    ) -> io::Result<ResourceEffect> {
+        let before = existing.as_ref().map(|file| ContentVersion::Sha256(file.sha256.clone()));
         let after = ContentVersion::Sha256(after_sha.clone());
         // Preserve mtime if file already exists with identical content!
         if before.as_ref() == Some(&after) {
@@ -379,36 +396,16 @@ impl FileMutationPipeline {
                 transition: VersionTransition::Unchanged { version: after },
             });
         }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("failed to create parent dir: {e}"))?;
+        if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
+            && !path_within_workspace(&ctx.workspace_root, path)
+        {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "write target escapes workspace boundary"));
         }
-        // Thread-safe unique sibling temp file preserving executable bits!
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = PathBuf::from(format!(
-            "{}.nola.tmp.{}.{seq}",
-            path.display(),
-            std::process::id()
-        ));
-        fs::write(&tmp, new_bytes).map_err(|e| format!("failed to write temp file: {e}"))?;
-        if let Some(perms) = existing_perms {
-            let _ = fs::set_permissions(&tmp, perms);
-        }
-        fs::rename(&tmp, path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("failed to commit file {}: {e}", path.display())
-        })?;
-        // Verify written disk digest matches authored bytes before granting Full coverage.
-        let verified_sha = fs::read(path)
-            .ok()
-            .map(|b| sha256_hex(&b))
-            .unwrap_or_else(|| after_sha.clone());
-        if verified_sha == after_sha {
-            ctx.file_state.record_full_access(path, after_sha);
-        }
+        Self::commit_bytes(path, new_bytes, existing.as_ref().map(|file| &file.permissions))?;
+        ctx.file_state.record_full_access(path, after_sha);
 
         let (operation, transition) = match before {
             None => (ResourceOperation::Create, VersionTransition::Created { after }),
-            Some(b) if b == after => (op_hint, VersionTransition::Unchanged { version: after }),
             Some(b) => (
                 if op_hint == ResourceOperation::Create {
                     ResourceOperation::Edit
@@ -423,6 +420,29 @@ impl FileMutationPipeline {
             operation,
             transition,
         })
+    }
+
+    // Only publish fully written bytes. A concurrent creator wins if the caller observed no file.
+    fn commit_bytes(path: &Path, bytes: &[u8], replace: Option<&fs::Permissions>) -> io::Result<()> {
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if replace.is_none() {
+                builder.permissions(fs::Permissions::from_mode(0o666));
+            }
+        }
+        let mut staged = builder.prefix(".nola-write-").tempfile_in(parent)?;
+        staged.write_all(bytes)?;
+        if let Some(perms) = replace {
+            staged.as_file().set_permissions(perms.clone())?;
+            staged.persist(path)?;
+        } else {
+            staged.persist_noclobber(path)?;
+        }
+        Ok(())
     }
 
     pub fn delete_file(ctx: &ToolContext, path: &Path) -> Result<ResourceEffect, String> {
@@ -681,6 +701,7 @@ impl ToolHandler for WriteFileTool {
                     "properties": {
                         "path": { "type": "string" },
                         "content": { "type": "string" },
+                        "create_only": { "type": "boolean", "description": "For a new checkpoint or artifact, set true to atomically refuse replacement of any existing destination, including files already read." },
                         "expected_sha256": { "type": "string", "description": "Expected SHA-256 hex digest of existing file when overwriting an unread or externally-modified file" },
                         "dry_run": { "type": "boolean", "description": "Validate and preview transition without writing to disk (default false)" }
                     },
@@ -724,25 +745,30 @@ impl ToolHandler for WriteFileTool {
         let path_lock = ctx.file_locks.lock_for(&path);
         let _guard = path_lock.lock().unwrap();
 
-        let existing_sha = if path.symlink_metadata().is_ok() {
-            if let Err(e) = ensure_regular_file(&path) {
-                return ToolExecutionResult::err_structured("not_regular_file", e, None);
-            }
-            fs::read(&path).ok().map(|b| sha256_hex(&b))
-        } else {
-            None
+        let create_only = match args.get("create_only") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return ToolExecutionResult::err_structured("invalid_param", "create_only must be a boolean", None),
         };
+        if create_only && expected_sha256.is_some() {
+            return ToolExecutionResult::err_structured("invalid_param", "create_only conflicts with expected_sha256", None);
+        }
+        let existing = match write_target(&path, create_only) {
+            Ok(file) => file,
+            Err((code, message)) => return ToolExecutionResult::err_structured(code, message, None),
+        };
+        let existing_sha = existing.as_ref().map(|file| file.sha256.as_str());
         let new_sha = sha256_hex(content.as_bytes());
 
         if let Some(expected) = expected_sha256 {
-            if existing_sha.as_deref() != Some(expected) {
+            if existing_sha != Some(expected) {
                 return ToolExecutionResult::err_structured(
                     "existing_file_version_mismatch",
                     format!(
                         "existing file version mismatch for {}: expected sha256 '{}', actual '{}'",
                         path.display(),
                         expected,
-                        existing_sha.as_deref().unwrap_or("<missing>")
+                        existing_sha.unwrap_or("<missing>")
                     ),
                     Some(json!({
                         "path": path.display().to_string(),
@@ -751,10 +777,10 @@ impl ToolHandler for WriteFileTool {
                     })),
                 );
             }
-        } else if let Some(ref disk_sha) = existing_sha {
+        } else if let Some(disk_sha) = existing_sha {
             // Overwriting an existing file with different content requires either prior observation
             // of this exact disk version in this run OR an explicit matching `expected_sha256`.
-            if disk_sha != &new_sha {
+            if disk_sha != new_sha {
                 match ctx.file_state.verify_observed(&path, disk_sha) {
                     Ok(()) => {}
                     Err(FileCoverageError::Unread) => {
@@ -796,9 +822,9 @@ impl ToolHandler for WriteFileTool {
             let after = ContentVersion::Sha256(new_sha.clone());
             let transition = match existing_sha {
                 None => VersionTransition::Created { after },
-                Some(ref b) if b == &new_sha => VersionTransition::Unchanged { version: after },
+                Some(b) if b == new_sha => VersionTransition::Unchanged { version: after },
                 Some(b) => VersionTransition::Modified {
-                    before: ContentVersion::Sha256(b),
+                    before: ContentVersion::Sha256(b.to_owned()),
                     after,
                 },
             };
@@ -821,7 +847,9 @@ impl ToolHandler for WriteFileTool {
             );
         }
 
-        match FileMutationPipeline::write_bytes(ctx, &path, content.as_bytes(), ResourceOperation::Create) {
+        match FileMutationPipeline::write_observed(
+            ctx, &path, content.as_bytes(), ResourceOperation::Create, existing, new_sha.clone(),
+        ) {
             Ok(effect) => {
                 let bytes = content.len();
                 let lines = content.lines().count();
@@ -840,7 +868,10 @@ impl ToolHandler for WriteFileTool {
                 )
                 .with_effects(vec![effect])
             }
-            Err(e) => ToolExecutionResult::err_structured("write_error", e, None),
+            Err(error) => {
+                let code = if error.kind() == io::ErrorKind::AlreadyExists { "already_exists" } else { "write_error" };
+                ToolExecutionResult::err_structured(code, error.to_string(), None)
+            }
         }
     }
 }

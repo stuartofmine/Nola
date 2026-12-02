@@ -186,9 +186,15 @@ nonisolated final class MacModelImportBridge: @unchecked Sendable {
         while true {
             let frame = try read()
             guard frame["request_id"] as? String == requestID, let kind = frame["type"] as? String else { throw invalidResponse() }
-            if kind == "error" { throw MacApplicationPortError.rejected(type.hasPrefix("probe")
-                ? "Text capability was not confirmed. A provider request may have been charged. Refresh before confirming a new request."
-                : String(localized: "Import could not finish. Refresh the preview and check the selected source file. No source files were changed.", table: "ModelCenter")) }
+            if kind == "error" {
+                guard type.hasPrefix("probe") else {
+                    throw MacApplicationPortError.rejected(String(localized: "Import could not finish. Refresh the preview and check the selected source file. No source files were changed.", table: "ModelCenter"))
+                }
+                if let status = frame["http_status"] as? Int, (400...599).contains(status) {
+                    throw MacApplicationPortError.rejected(String(format: String(localized: "The model provider rejected the test request (HTTP %d).", table: "ModelCenter"), status))
+                }
+                throw MacApplicationPortError.rejected(String(localized: "The test did not confirm a text response. Check the connection and model before trying again.", table: "ModelCenter"))
+            }
             if kind == "credential_read_request" {
                 credentialReads += 1
                 guard type == "probe_prepare" || type == "probe",

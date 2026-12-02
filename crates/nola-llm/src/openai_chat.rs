@@ -271,7 +271,10 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
         let mut body = serde_json::Map::new();
         body.insert("model".into(), Value::String(route.model.clone()));
         body.insert("messages".into(), Value::Array(messages));
-        body.insert("max_tokens".into(), json!(req.max_output_tokens));
+        let official_openai = Url::parse(&route.endpoint)
+            .is_ok_and(|url| url.host_str() == Some("api.openai.com"));
+        let limit_field = if official_openai { "max_completion_tokens" } else { "max_tokens" };
+        body.insert(limit_field.into(), json!(req.max_output_tokens));
         body.insert("stream".into(), Value::Bool(stream));
         if stream {
             body.insert("stream_options".into(), json!({"include_usage": true}));
@@ -296,7 +299,14 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
         if !params.stop.is_empty() {
             body.insert("stop".into(), json!(params.stop));
         }
-        if let Some(effort) = normalized_wire_reasoning_effort(route.reasoning_effort.as_deref()) {
+        let effort = normalized_wire_reasoning_effort(route.reasoning_effort.as_deref());
+        if official_openai && (route.model == "gpt-6" || route.model.starts_with("gpt-6-") || route.model.starts_with("gpt-6.")) && effort.is_none()
+            && route.capabilities.tool_calls && !req.prefix_stable_tools.is_empty()
+        {
+            // This Chat route rejects function tools under the provider's default reasoning level.
+            body.insert("reasoning_effort".into(), json!("none"));
+        }
+        if let Some(effort) = effort {
             if is_deepseek_chat_route(route) {
                 if effort.eq_ignore_ascii_case("none") {
                     body.insert("thinking".into(), json!({"type": "disabled"}));

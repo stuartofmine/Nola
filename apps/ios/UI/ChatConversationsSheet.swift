@@ -86,7 +86,7 @@ nonisolated struct IOSConversationListPreview: Sendable {
         var result = Self(lastActiveAt: entry.lastActiveAt, revision: entry.revision, checkedOnVisit: visit)
         do {
             if entry.canonicalID.caseInsensitiveCompare(entry.id.uuidString) == .orderedSame {
-                result.draft = try FileConversationDraftRepository.scoped(to: runtime.databaseURL).textPreview(.conversation(entry.id))
+                result.draft = try FileConversationDraftRepository.scoped(to: runtime).textPreview(.conversation(entry.id))
             }
         } catch {
             result.draft = previous?.draft

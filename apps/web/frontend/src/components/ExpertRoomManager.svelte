@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onDestroy, onMount } from 'svelte';
-    import { errorMessage } from '../lib/api';
+    import { randomId } from '../lib/randomId';
+    import { ApiError, errorMessage } from '../lib/api';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { pushToast } from '../lib/toast';
@@ -10,7 +11,7 @@
         saveExpertBubbleColor,
         type ExpertBubbleColor,
     } from '../lib/expertBubbleColors';
-    import { locale, t } from '../lib/i18n';
+    import { locale, localizedToolName, t } from '../lib/i18n';
     import {
         attachV2ConversationToRoom,
         createV2AgentRoom,
@@ -70,15 +71,19 @@
     let models = $state<V2ModelChoice[]>([]);
     let loading = $state(false);
     let saving = $state(false);
+    let expertSaveError = $state('');
     let error = $state('');
     let notice = $state('');
 
     // Expert form state
     let editingExpertId = $state<string | null>(null);
+    let editingExpert = $state<V2Expert>();
+    let expertEffort = $state('');
     let expertName = $state('');
     let expertRole = $state('specialist');
     let expertDescription = $state('');
     let expertModel = $state('');
+    const effortOptions = $derived((expertModel ? models.find(model => model.id === expertModel) : models.find(model => model.selected))?.efforts ?? []);
     let expertPrompt = $state('');
     let expertTools = $state<string[]>([]);
     let expertSubagentCallable = $state(true);
@@ -144,7 +149,10 @@
     }
 
     function resetExpertForm() {
+        expertSaveError = '';
         editingExpertId = null;
+        editingExpert = undefined;
+        expertEffort = '';
         selectedTemplateId = '';
         expertName = '';
         expertRole = 'specialist';
@@ -157,8 +165,11 @@
     }
 
     function editExpert(exp: V2Expert) {
+        expertSaveError = '';
         editingExpertId = exp.id;
-        selectedTemplateId = '';
+        editingExpert = exp;
+        expertEffort = typeof exp.defaults?.expertReasoningEffort === 'string' ? exp.defaults.expertReasoningEffort : '';
+        selectedTemplateId = typeof exp.defaults?.selectedPromptTemplateID === 'string' ? exp.defaults.selectedPromptTemplateID : '';
         expertName = exp.name;
         expertRole = exp.role || 'specialist';
         expertDescription = exp.description || '';
@@ -183,11 +194,20 @@
     async function saveExpert() {
         if (!expertName.trim() || saving) return;
         saving = true;
+        expertSaveError = '';
         error = '';
         notice = '';
         try {
+            const id = editingExpertId ?? randomId();
+            const defaults = { ...editingExpert?.defaults };
+            if (expertEffort) defaults.expertReasoningEffort = expertEffort;
+            else delete defaults.expertReasoningEffort;
+            if (selectedTemplateId) defaults.selectedPromptTemplateID = selectedTemplateId;
+            else delete defaults.selectedPromptTemplateID;
             const dir = await upsertV2Expert({
-                id: editingExpertId ?? undefined,
+                id,
+                defaults,
+                expectedRevision: editingExpert ? editingExpert.revision ?? 1 : 0,
                 name: expertName,
                 role: expertRole,
                 description: expertDescription,
@@ -201,17 +221,17 @@
             hostId = dir.hostId;
             experts = dir.experts;
             rooms = dir.rooms;
-            const savedTarget =
-                (editingExpertId ? dir.experts.find(e => e.id === editingExpertId) : null) ??
-                dir.experts.find(e => e.name === expertName.trim());
-            if (savedTarget) {
-                saveExpertBubbleColor(hostId, savedTarget.id, expertColor);
-            }
+            saveExpertBubbleColor(hostId, id, expertColor);
             onupdated?.(dir.experts, dir.rooms);
-            notice = t($locale, 'rooms.saveAgent');
+            notice = t($locale, 'chatKnowledge.saved');
             resetExpertForm();
         } catch (cause) {
-            if (!disposed) error = errorMessage(cause);
+            if (!disposed && cause instanceof ApiError && cause.code === 'revision_conflict') {
+                await loadDirectory();
+                expertSaveError = t($locale, 'rooms.editConflict');
+            } else if (!disposed) {
+                expertSaveError = errorMessage(cause);
+            }
         } finally {
             if (!disposed) saving = false;
         }
@@ -475,12 +495,14 @@
                                     <p class="entity-desc">{exp.description}</p>
                                 {/if}
                                 <div class="member-chips">
-                                    {#if exp.subagentCallable !== false}
+                                    {#if exp.enabled === false}
+                                        <span class="member-chip">{t($locale, 'rooms.inactive')}</span>
+                                    {:else if exp.subagentCallable !== false}
                                         <span class="attached-pill">{t($locale, 'rooms.subagentBadge')}</span>
                                     {/if}
                                     {#if exp.allowedTools?.length}
                                         {#each exp.allowedTools as toolId (toolId)}
-                                            <span class="member-chip">{toolId}</span>
+                                            <span class="member-chip" title={toolId}>{localizedToolName($locale, toolId)}</span>
                                         {/each}
                                     {/if}
                                 </div>
@@ -541,13 +563,25 @@
                 </label>
                 <label class="field">
                     <span>{t($locale, 'rooms.model')}</span>
-                    <select bind:value={expertModel} disabled={saving}>
+                    <select bind:value={expertModel} disabled={saving} onchange={() => (expertEffort = '')}>
+                        {#if expertModel && !models.some(model => model.id === expertModel)}<option value={expertModel}>{expertModel}</option>{/if}
                         <option value="">{t($locale, 'rooms.useConversationModel')}</option>
                         {#each models as m (m.id)}
                             <option value={m.id}>{m.displayName}</option>
                         {/each}
                     </select>
                 </label>
+                {#if effortOptions.length || expertEffort || editingExpert?.defaults?.expertReasoningEffort}
+                    <label class="field">
+                        <span>{t($locale, 'chatSession.reasoning')}</span>
+                        <select bind:value={expertEffort} disabled={saving}>
+                            <option value="">{t($locale, 'chatSession.inherit')}</option>
+                            {#each [...new Set([...effortOptions, ...(expertEffort ? [expertEffort] : [])])] as effort (effort)}
+                                <option value={effort}>{['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort) ? t($locale, `chatSession.${effort}`) : effort}</option>
+                            {/each}
+                        </select>
+                    </label>
+                {/if}
                 <label class="field">
                     <span>{t($locale, 'rooms.rolePrompt')}</span>
                     <textarea rows="5" bind:value={expertPrompt} disabled={saving}></textarea>
@@ -568,10 +602,12 @@
                                 type="button"
                                 class="tool-chip"
                                 class:selected={active}
+                                aria-pressed={active}
+                                title={toolId}
                                 disabled={saving}
                                 onclick={() => toggleExpertTool(toolId)}
                             >
-                                {active ? '✓ ' : ''}{toolId}
+                                {active ? '✓ ' : ''}{localizedToolName($locale, toolId)}
                             </button>
                         {/each}
                     </div>
@@ -588,6 +624,7 @@
                         onchange={next => (expertColor = next)}
                     />
                 </div>
+                {#if expertSaveError}<p class="mgr-error" role="alert">{expertSaveError}</p>{/if}
                 <div class="form-actions">
                     <button type="submit" class="primary compact-btn" disabled={saving || !expertName.trim()}>
                         {saving ? t($locale, 'rooms.saving') : t($locale, 'rooms.saveAgent')}

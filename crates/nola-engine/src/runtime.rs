@@ -276,6 +276,8 @@ impl InteractionHub {
         let (tx, rx) = mpsc::channel();
         let now = now_ms();
         let meta = crate::policy::classify_approval_metadata(&tool_name, &arguments, &reason);
+        let mut arguments = arguments;
+        nola_llm::PrivacyRedactor::redact_json_value(&mut arguments);
         let rec = PendingInteractionRecord {
             view: PendingInteractionView::Approval {
                 request_id,
@@ -433,8 +435,8 @@ impl InteractionHub {
         resolution: ApprovalResolution,
     ) -> bool {
         let now = now_ms();
+        let mut st = self.state.lock().unwrap();
         let (tool_name, target_key, tx) = {
-            let mut st = self.state.lock().unwrap();
             Self::prune_expired_locked(&mut st, now);
             let Some(queue) = st.queues.get_mut(conversation_id) else {
                 return false;
@@ -445,6 +447,11 @@ impl InteractionHub {
             }) else {
                 return false;
             };
+            if resolution == ApprovalResolution::AllowSession
+                && matches!(queue[pos].view, PendingInteractionView::Approval { allow_session_grant: false, .. })
+            {
+                return false;
+            }
             let rec = queue.remove(pos).unwrap();
             if queue.is_empty() {
                 st.queues.remove(conversation_id);
@@ -462,7 +469,7 @@ impl InteractionHub {
             return false;
         }
         if resolution == ApprovalResolution::AllowSession {
-            self.grant_session(conversation_id, &tool_name, &target_key);
+            st.session_grants.insert((conversation_id.to_owned(), tool_name, target_key));
         }
         true
     }
@@ -679,12 +686,17 @@ pub struct ToolCallRecord {
 impl ToolCallRecord {
     /// Canonical compact tool summary shape persisted in `chat_assistant` events.
     pub fn to_legacy_web_json(&self) -> Value {
-        json!({
+        let mut record = json!({
             "callId": self.call_id,
             "name": self.name,
-            "ok": !self.is_error,
+            "arguments": self.arguments,
+            "status": self.status,
             "summary": self.summary
-        })
+        });
+        if self.status != ToolCallStatus::Running {
+            record["ok"] = json!(self.status == ToolCallStatus::Completed && !self.is_error);
+        }
+        record
     }
 }
 
@@ -989,8 +1001,13 @@ impl ConversationRuntime {
                 if let Some(ref mut turn) = entry.live_turn {
                     if let Some(existing) = turn.tool_calls.iter_mut().find(|t| t.call_id == *call_id)
                     {
-                        existing.status = ToolCallStatus::Running;
-                        existing.arguments = arguments.clone();
+                        // A replayed start can fill missing arguments but cannot reopen a
+                        // terminal call or commit text from the subsequent model step.
+                        if existing.arguments.is_null() {
+                            existing.arguments = arguments.clone();
+                            entry.touch();
+                        }
+                        return entry.revision;
                     } else {
                         turn.tool_calls.push(ToolCallRecord {
                             call_id: call_id.clone(),
@@ -1023,6 +1040,9 @@ impl ConversationRuntime {
                     };
                     if let Some(existing) = turn.tool_calls.iter_mut().find(|t| t.call_id == *call_id)
                     {
+                        if existing.status != ToolCallStatus::Running {
+                            return entry.revision;
+                        }
                         existing.status = status;
                         existing.is_error = *is_error;
                         existing.summary = summary.clone();
@@ -1365,7 +1385,7 @@ mod tests {
             "conv-A".into(),
             "write_file".into(),
             "src/lib.rs".into(),
-            "edit file".into(),
+            "edit sensitive file".into(),
             json!({"path": "src/lib.rs"}),
             exp,
         );
@@ -1395,6 +1415,9 @@ mod tests {
         assert_eq!(rx_a1.try_recv().unwrap(), true);
         assert!(hub.has_session_grant("conv-A", "bash", "cargo test"));
         assert!(!hub.has_session_grant("conv-B", "bash", "cargo test"));
+
+        assert!(!hub.resolve_approval("conv-A", "aaa_second", ApprovalResolution::AllowSession));
+        assert!(!hub.has_session_grant("conv-A", "write_file", "src/lib.rs"));
 
         // Deleting conv-A immediately unblocks remaining rx_a2 with Deny and clears grants!
         assert_eq!(hub.cancel_conversation("conv-A", true), 1);
@@ -1471,6 +1494,11 @@ mod tests {
             ToolCallStatus::Running
         );
 
+        let live_tool = snap.live_turn.as_ref().unwrap().tool_calls[0].to_legacy_web_json();
+        assert_eq!(live_tool["arguments"]["command"], "cargo test");
+        assert_eq!(live_tool["status"], "running");
+        assert!(live_tool.get("ok").is_none());
+
         // Failing the turn mid-stream MUST:
         // 1) unblock pending approval with Deny
         // 2) preserve partial streamed text & reasoning
@@ -1484,6 +1512,10 @@ mod tests {
         assert_eq!(artifact.reasoning, "clean reasoning");
         assert_eq!(artifact.tool_calls[0].status, ToolCallStatus::Failed);
         assert!(artifact.tool_calls[0].is_error);
+        let stored_tool = artifact.tool_calls[0].to_legacy_web_json();
+        assert_eq!(stored_tool["arguments"], live_tool["arguments"]);
+        assert_eq!(stored_tool["status"], "failed");
+        assert_eq!(stored_tool["ok"], false);
         let meta = artifact.to_canonical_meta();
         assert_eq!(meta["reasoning"], json!("clean reasoning"));
         assert_eq!(meta["tool_calls"][0]["status"], json!("failed"));
@@ -1556,10 +1588,25 @@ mod tests {
                 delta: "Uncommitted thought".into(),
             },
         );
+        rt.apply_event("conv-sr", &AgentEvent::ToolStarted {
+            call_id: "c1".into(),
+            name: "read_file".into(),
+            arguments: json!({"path": "a.rs"}),
+        });
+        rt.apply_event("conv-sr", &AgentEvent::ToolFinished {
+            call_id: "c1".into(),
+            name: "read_file".into(),
+            is_error: false,
+            summary: "ok".into(),
+            effects: Vec::new(),
+            full_output_ref: None,
+        });
         rt.apply_event("conv-sr", &AgentEvent::StreamReset);
 
         let snap = rt.snapshot("conv-sr");
         let live = snap.live_turn.as_ref().unwrap();
+        assert_eq!(live.tool_calls.len(), 1);
+        assert_eq!(live.tool_calls[0].status, ToolCallStatus::Completed);
         assert_eq!(live.text, "Step 1 intro.");
         assert_eq!(live.reasoning, "Step 1 thought.");
     }

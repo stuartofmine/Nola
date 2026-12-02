@@ -554,6 +554,41 @@ fn write_file_expected_sha256_dry_run_mtime_and_read_file_byte_range() {
     let orig_mtime = std::fs::metadata(&file_path).unwrap().modified().unwrap();
     let actual_sha = nola_types::sha256_hex("你好世界\nline2\n".as_bytes());
 
+    // Even an already observed checkpoint must survive duplicate commits and previews.
+    for preview in [false, true] {
+        let refused = reg.execute("write_file", &ctx, json!({
+            "path": "doc.txt", "content": "second receipt", "create_only": true, "dry_run": preview
+        }));
+        assert_eq!(refused.payload.to_model_value()["error"], "already_exists");
+        assert!(refused.effects.is_empty());
+    }
+    for args in [
+        json!({"path": "new.txt", "content": "x", "create_only": "true"}),
+        json!({"path": "new.txt", "content": "x", "create_only": true, "expected_sha256": actual_sha}),
+    ] {
+        let invalid = reg.execute("write_file", &ctx, args);
+        assert_eq!(invalid.payload.to_model_value()["error"], "invalid_param");
+        assert!(!dir.path().join("new.txt").exists());
+    }
+    let contenders = {
+        let gate = std::sync::Barrier::new(2);
+        let write = |receipt: &str| {
+            let independent = ToolContext::new(dir.path());
+            gate.wait();
+            reg.execute("write_file", &independent, json!({
+                "path": "race.txt", "content": receipt, "create_only": true
+            }))
+        };
+        std::thread::scope(|workers| {
+            let first = workers.spawn(|| write("first"));
+            let second = write("second");
+            [first.join().unwrap(), second]
+        })
+    };
+    let winner = contenders.iter().position(|out| !out.is_error).unwrap();
+    assert_eq!(contenders[1 - winner].payload.to_model_value()["error"], "already_exists");
+    assert_eq!(std::fs::read_to_string(dir.path().join("race.txt")).unwrap(), ["first", "second"][winner]);
+
     // Sleep briefly, write identical content -> mtime MUST be preserved!
     std::thread::sleep(std::time::Duration::from_millis(30));
     let w_same = reg.execute(

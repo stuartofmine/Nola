@@ -488,7 +488,7 @@ impl ToolHandler for WorkspaceStatusTool {
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_else(|| "(not a git repository)".into());
-        let jobs = ctx.shell.list_jobs();
+        let jobs = ctx.shell.list_jobs_for(Some(&ctx.session_id));
         ToolExecutionResult::ok_structured(
             json!({
                 "workspace_root": ctx.workspace_root.display().to_string(),

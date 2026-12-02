@@ -8,6 +8,8 @@ An admitted call binds the schema, resource, permission and cancellation scope. 
 
 The model selects a tool from its exposed schema. The Host reports the resource, result and checks actually observed. Application records their source. Reading a browser page, acting on it and observing the result can fail independently.
 
+For a new checkpoint, call `write_file` with `create_only: true`. An existing destination returns `already_exists` during preview or commit. Concurrent creators can publish at most one complete file. After a conflict, read the checkpoint and verify its receipt before continuing. To replace a known version, use the separate `expected_sha256` precondition.
+
 ## Failure and verification
 
 Test a missing browser page, partial output and a tool that exits successfully without producing the requested artifact. Keep preview tokens out of model input, summaries and recall. A verified change needs an observed result on the requested resource.

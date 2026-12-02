@@ -16,7 +16,7 @@ use chrono::Utc;
 use nola_engine::{
     approve_agent_plan, is_plan_mode, load_session_plan, load_session_todos,
     register_planning_tools, register_subagent_tools, set_plan_mode, AgentEngine, AgentEvent,
-    AgentRunConfig, ApprovalCallback, EffectivePolicy, ForceToolSet, HookRunner, HttpModelCaller,
+    AgentRunConfig, ApprovalCallback, EffectivePolicy, ForceToolSet, HookRunner,
     ModelCaller, PlanningState, SubagentManager, UserInputCallback,
 };
 use nola_llm::is_loopback_url;
@@ -25,6 +25,7 @@ use nola_modules::a2ui::{
     list_conversation_surfaces, register_scoped_tools as register_a2ui_tools,
 };
 use nola_modules::{
+    effective_mcp_servers,
     built_in_role_templates, spawn_messaging_channel_worker, test_data_source_connection,
     ExtendedGoalRecord, GoalWorker, LocalModelProcessManager, ModulesSuite, RoomRuntime,
 };
@@ -3265,70 +3266,7 @@ pub(super) fn handle_gateway_route(
     }
 }
 
-pub(super) fn resolve_requested_model_selection(
-    store: &Store,
-    cfg: &crate::config::AppliedConfig,
-    mid: &str,
-) -> Option<(String, String)> {
-    // 1. Check `web_model_profiles` (handles user-created remote model UUIDs!)
-    if let Ok(Some(Value::Array(profiles))) = store.get_kv("web_model_profiles") {
-        if let Some(prof) = profiles.iter().find(|p| {
-            p.get("id").and_then(|v| v.as_str()) == Some(mid)
-                || p.get("profile_id").and_then(|v| v.as_str()) == Some(mid)
-        }) {
-            let ep_id = prof
-                .pointer("/endpoint/id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let model_name = prof
-                .get("modelName")
-                .or_else(|| prof.get("model_name"))
-                .or_else(|| prof.get("modelId"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if let (Some(cid), Some(mname)) = (ep_id, model_name) {
-                if cfg.llm.connections.iter().any(|c| c.id == cid) {
-                    return Some((cid.to_string(), mname.to_string()));
-                }
-            }
-        }
-    }
-    // 2. Check `conn_id:model_id` ONLY when `conn_id` matches a real `connection.id`
-    //    (so model names like `llama3:8b` are NEVER split incorrectly!)
-    if let Some((conn_id, model_name)) = mid.split_once(':') {
-        if !model_name.is_empty() && cfg.llm.connections.iter().any(|c| c.id == conn_id) {
-            return Some((conn_id.to_string(), model_name.to_string()));
-        }
-    }
-    // 3. Direct match on any connection's model list
-    if let Some(conn) = cfg
-        .llm
-        .connections
-        .iter()
-        .find(|c| c.models.iter().any(|m| m.id == mid))
-    {
-        return Some((conn.id.clone(), mid.to_string()));
-    }
-    // 4. Match running local models in LocalModelProcessManager cleanly
-    let running = LocalModelProcessManager::global().list_running_models();
-    let stripped_local = mid.strip_prefix("local:").unwrap_or(mid);
-    if let Some(rt) = running.iter().find(|r| {
-        let rid = r.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        let rmodel = r.get("model").and_then(|v| v.as_str()).unwrap_or("");
-        rid == mid || rid == stripped_local || rmodel == mid
-    }) {
-        if let Some(rid) = rt
-            .get("id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-        {
-            return Some((format!("local:{rid}"), rid.to_string()));
-        }
-    }
-    None
-}
+pub(super) use crate::config::resolve_requested_model_selection;
 
 pub(super) fn load_messaging_worker_snapshot(store: &Store) -> Value {
     let saved = store
@@ -3537,6 +3475,87 @@ pub(super) fn resolve_channel_webhook_secret(store: &Store, channel: &Value) -> 
         }
     }
     std::env::var("NOLA_CHANNEL_WEBHOOK_SECRET").unwrap_or_default()
+}
+
+pub(super) fn mcp_baseline_matches(
+    baseline: &Value,
+    saved: &Value,
+    current: &[(McpServerConfig, i64)],
+) -> bool {
+    let mut revisions = BTreeMap::new();
+    for row in saved.as_array().into_iter().flatten() {
+        if let Some(id) = row["server_id"].as_str().or(row["id"].as_str()) {
+            revisions.insert(id, row["revision"].as_i64());
+        }
+    }
+    for (cfg, revision) in current {
+        revisions.insert(cfg.id.as_str(), Some(*revision));
+    }
+    baseline.as_array().is_some_and(|rows| {
+        rows.len() == revisions.len()
+            && rows.iter().all(|row| {
+                row["server_id"]
+                    .as_str()
+                    .is_some_and(|id| revisions.remove(id) == Some(row["revision"].as_i64()))
+            })
+    })
+}
+
+pub(super) fn replace_settings_mcp_servers(
+    tx: &nola_store::StoreTx<'_>,
+    entries: &[Value],
+    saved: &Value,
+    current: &[(McpServerConfig, i64)],
+) -> Result<(Vec<Value>, Vec<String>, Vec<String>), nola_store::StoreError> {
+    use crate::web_api::project_store_mcp_server;
+    let mut rows = Vec::new();
+    let mut changed = Vec::new();
+    let mut removed = Vec::new();
+    let mut kept = HashSet::new();
+    for entry in entries {
+        let mut cfg = parse_mcp_server_config(entry, None);
+        let existing = current.iter().find(|(old, _)| old.id == cfg.id);
+        if let Some((old, _)) = existing {
+            if entry.get("transport").is_none() {
+                cfg.transport = old.transport;
+            }
+            if entry.get("env").is_none() {
+                cfg.env.clone_from(&old.env);
+            }
+            if entry.get("headers").is_none() {
+                cfg.headers.clone_from(&old.headers);
+            }
+            if entry.get("oauth_client_id").is_none() {
+                cfg.oauth_client_id.clone_from(&old.oauth_client_id);
+            }
+            if entry.get("oauth_scopes").is_none() {
+                cfg.oauth_scopes.clone_from(&old.oauth_scopes);
+            }
+        }
+        let prior = saved
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["server_id"].as_str().or(row["id"].as_str()) == Some(&cfg.id));
+        let revision = existing.map(|(_, revision)| *revision).unwrap_or(1);
+        let display = project_store_mcp_server(&cfg, revision, Some(entry));
+        let config_changed = existing.is_none_or(|(old, _)| old != &cfg);
+        if config_changed || display != project_store_mcp_server(&cfg, revision, prior) {
+            tx.upsert_mcp_server(&cfg)?;
+        }
+        if config_changed {
+            changed.push(cfg.id.clone());
+        }
+        kept.insert(cfg.id);
+        rows.push(display);
+    }
+    for (old, _) in current {
+        if !kept.contains(&old.id) {
+            tx.delete_mcp_server(&old.id)?;
+            removed.push(old.id.clone());
+        }
+    }
+    Ok((rows, changed, removed))
 }
 
 pub(super) fn parse_mcp_server_config(body: &Value, path_id: Option<&str>) -> McpServerConfig {
@@ -3949,6 +3968,23 @@ fn discover_mcp_tools_bounded(
     rx.recv_timeout(timeout).ok().flatten()
 }
 
+fn session_accepts_turn_result(
+    store: &Store,
+    id: &str,
+    sender: &mpsc::Sender<Vec<u8>>,
+    crypto: Option<&str>,
+) -> bool {
+    match store.get_session(id) {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
+        Err(error) => {
+            let frame = json!({"type":"error","session_id":id,"code":"storage_error","message":error.to_string()});
+            let _ = sender.send(encode_sse_frame(&frame, crypto));
+            false
+        }
+    }
+}
+
 pub(super) fn handle_sse_chat_turn(
     req: Request,
     store: Store,
@@ -4097,12 +4133,15 @@ pub(super) fn handle_sse_chat_turn(
     }
 
     let mut cfg = load_active_config(&store);
-    let sess = store.get_session(&conversation_id).ok().flatten();
-    let conv_meta = store
-        .get_kv(&session_meta_key(&conversation_id))
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| json!({}));
+    let (sess, conv_meta) = match store.get_session(&conversation_id).and_then(|session| {
+        store.get_kv(&session_meta_key(&conversation_id)).map(|meta| (session, meta.unwrap_or_else(|| json!({}))))
+    }) {
+        Ok(settings) => settings,
+        Err(error) => {
+            let _ = respond_api_json(req, 500, &json!({"error":"storage_error","message":error.to_string()}), crypto_tok.as_deref());
+            return;
+        }
+    };
 
     // Respect per-conversation or per-request model override (including `model_intent`,
     // running `selectedModelSource == "local"`, AND user-created remote model UUIDs in KV `web_model_profiles`!)
@@ -4315,7 +4354,7 @@ pub(super) fn handle_sse_chat_turn(
     }
 
     let fallback_routes = crate::config::resolve_fallback_routes(&cfg);
-    let caller: Arc<dyn ModelCaller> = match HttpModelCaller::new(300) {
+    let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
         Ok(c) => Arc::new(c.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route).with_fallbacks(fallback_routes.clone())),
         Err(e) => {
             drop(cancel_guard);
@@ -4329,6 +4368,26 @@ pub(super) fn handle_sse_chat_turn(
         }
     };
 
+    // New composers send explicit mention chips to the main conversation agent.
+    // Older clients retain their room SSE protocol.
+    let main_agent_dispatch = body["expert_dispatch"].as_str() == Some("main_agent");
+    let mut requested_experts = Vec::<Value>::new();
+    if main_agent_dispatch {
+        for target in &selected_expert_ids {
+            match nola_engine::subagents::find_callable_expert(&store, target) {
+                Ok(Some((expert, _))) => {
+                    if !requested_experts.iter().any(|item| item["id"] == expert.id) {
+                        requested_experts.push(json!({"id":expert.id,"name":expert.name}));
+                    }
+                }
+                result => {
+                    let detail = result.err().unwrap_or_else(|| format!("Unknown expert: {target}"));
+                    let _ = respond_api_json(req, 409, &json!({"code":"expert_unavailable","error":detail}), crypto_tok.as_deref());
+                    return;
+                }
+            }
+        }
+    }
     let paired_turn = {
         let _workers = cancels.lock().unwrap();
         match PairedTurnJournal::admit(&store,&host_id,&conversation_id,&body,&raw_prompt) {
@@ -4344,7 +4403,7 @@ pub(super) fn handle_sse_chat_turn(
     let _ = store.append_event(
         &conversation_id,
         "chat_user",
-        json!({"content": &raw_prompt, "attachments": &attachments}),
+        json!({"content": &raw_prompt, "attachments": &attachments, "expertMentions": &requested_experts}),
         50_000,
     );
 
@@ -4423,7 +4482,7 @@ pub(super) fn handle_sse_chat_turn(
 
     // Resolve manual `@ExpertName` mentions in prompt when `selectedExperts` was not explicitly passed.
     let mut selected_expert_ids = selected_expert_ids;
-    if selected_expert_ids.is_empty() && prompt.contains('@') {
+    if !main_agent_dispatch && selected_expert_ids.is_empty() && prompt.contains('@') {
         let mentions = nola_modules::parse_expert_mentions(&prompt);
         if !mentions.is_empty() {
             let saved_experts = suite.list_records::<Value>("expert_peer").unwrap_or_default();
@@ -4463,7 +4522,7 @@ pub(super) fn handle_sse_chat_turn(
     }
 
     // Real multi-agent `@expert` execution via `RoomRuntime::send_message_with_parallel` when `selectedExperts` is non-empty!
-    if !selected_expert_ids.is_empty() {
+    if !main_agent_dispatch && !selected_expert_ids.is_empty() {
         let suite_for_room = Arc::clone(&suite);
         let room_ws = effective_workspace_root.clone();
         let conv_id_room = conversation_id.clone();
@@ -4484,7 +4543,7 @@ pub(super) fn handle_sse_chat_turn(
             let _ = tx_room.send(encode_sse_frame(&frame,crypto_for_room.as_deref()));
         }
         std::thread::spawn(move || {
-            let _cancel_guard = cancel_guard;
+            let turn_guard = cancel_guard;
             let room_run_id = new_id();
             pending_room.runtime.begin_turn(
                 &conv_id_room,
@@ -4504,6 +4563,7 @@ pub(super) fn handle_sse_chat_turn(
                 &prompt,
                 Arc::clone(&cancel),
             );
+            let _commit_guard = crate::runtime_state::conversation_commit_guard();
             match room_res {
                 Ok((room_id, replies)) => {
                     let mut combined_sections: Vec<String> = Vec::new();
@@ -4551,35 +4611,39 @@ pub(super) fn handle_sse_chat_turn(
                     );
                     let status = if was_cancelled {
                         "cancelled"
-                    } else if final_content.is_empty() {
+                    } else if final_content.is_empty() || replies.iter().any(|r| r["status"] != "completed") {
                         "incomplete"
                     } else {
                         "completed"
                     };
-                    if store_room.get_session(&conv_id_room).ok().flatten().is_some() {
-                        let _ = store_room.append_event(
-                            &conv_id_room,
-                            "chat_assistant",
-                            json!({
-                                "content": final_content,
-                                "reasoning": "",
-                                "toolCalls": [],
-                                "uiSurfaces": [],
-                                "roomId": room_id,
-                                "expertReplies": replies
-                            }),
-                            50_000,
-                        );
-                        PairedTurnJournal::finish(paired_turn, &store_room, status, &final_content);
-                    } else {
-                        let _ = store_room.delete_session(&conv_id_room);
+                    if !session_accepts_turn_result(&store_room, &conv_id_room, &tx_room, crypto_for_room.as_deref()) {
+                        let _ = tx_room.send(b"data: [DONE]\n\n".to_vec());
+                        return;
                     }
+                    let _ = store_room.append_event(
+                        &conv_id_room,
+                        "chat_assistant",
+                        json!({
+                            "content": final_content,
+                            "reasoning": "",
+                            "toolCalls": [],
+                            "uiSurfaces": [],
+                            "status": status,
+                            "roomId": room_id,
+                            "expertReplies": replies
+                        }),
+                        50_000,
+                    );
+                    PairedTurnJournal::finish(paired_turn, &store_room, status, &final_content);
                     let completed_frame = json!({
                         "type": "turn_completed",
                         "session_id": conv_id_room,
                         "room_id": room_id,
                         "final_text": final_content,
-                        "expert_replies": replies
+                        "expert_replies": replies,
+                        "status": status,
+                        "cancelled": was_cancelled,
+                        "stop_reason": if status == "incomplete" { Some("incomplete") } else { None }
                     });
                     let _ = tx_room.send(encode_sse_frame(
                         &completed_frame,
@@ -4588,11 +4652,11 @@ pub(super) fn handle_sse_chat_turn(
                 }
                 Err(e) => {
                     let _ = pending_room.runtime.finish_turn_error(&conv_id_room, e.clone());
-                    if store_room.get_session(&conv_id_room).ok().flatten().is_some() {
-                        PairedTurnJournal::finish(paired_turn, &store_room, "failed", "");
-                    } else {
-                        let _ = store_room.delete_session(&conv_id_room);
+                    if !session_accepts_turn_result(&store_room, &conv_id_room, &tx_room, crypto_for_room.as_deref()) {
+                        let _ = tx_room.send(b"data: [DONE]\n\n".to_vec());
+                        return;
                     }
+                    PairedTurnJournal::finish(paired_turn, &store_room, "failed", "");
                     let err_frame = json!({
                         "type": "error",
                         "session_id": conv_id_room,
@@ -4601,6 +4665,7 @@ pub(super) fn handle_sse_chat_turn(
                     let _ = tx_room.send(encode_sse_frame(&err_frame, crypto_for_room.as_deref()));
                 }
             }
+            drop(turn_guard);
             let _ = tx_room.send(b"data: [DONE]\n\n".to_vec());
         });
         let headers = vec![
@@ -4640,7 +4705,8 @@ pub(super) fn handle_sse_chat_turn(
     let approval_cb: ApprovalCallback = Arc::new(move |spec, args, reason| {
         let tool_name = spec.schema.name.clone();
         let target_key = approval_target_key(args);
-        if pending_approval.has_session_grant(&conv_id_for_approval, &tool_name, &target_key) {
+        let approval_meta = nola_engine::classify_approval_metadata(&tool_name, args, reason);
+        if approval_meta.allow_session_grant && pending_approval.has_session_grant(&conv_id_for_approval, &tool_name, &target_key) {
             return true;
         }
         let req_id = new_id();
@@ -4652,11 +4718,9 @@ pub(super) fn handle_sse_chat_turn(
             tool_name.clone(),
             target_key.clone(),
             reason.to_string(),
-            review_args.clone(),
+            args.clone(),
             now_ms() + 120_000,
         );
-        let approval_meta =
-            nola_engine::classify_approval_metadata(&tool_name, &review_args, reason);
         let frame = json!({
             "type": "permission_requested",
             "request_id": req_id,
@@ -4760,7 +4824,7 @@ pub(super) fn handle_sse_chat_turn(
     // without holding any `tx` clone on the HTTP handler thread.
     drop(caller);
     std::thread::spawn(move || {
-        let _cancel_guard = cancel_guard;
+        let turn_guard = cancel_guard;
         let runtime_run_id = paired_turn
             .as_ref()
             .and_then(|t| {
@@ -4781,7 +4845,7 @@ pub(super) fn handle_sse_chat_turn(
         let tx_retry = Mutex::new(tx.clone());
         let crypto_retry = crypto_for_stream.clone();
         let conv_id_retry = conv_id_c.clone();
-        let caller: Arc<dyn ModelCaller> = match HttpModelCaller::new(300) {
+        let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
             Ok(c) => Arc::new(
                 c.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route).with_fallbacks(fallback_routes)
                     .with_retry_notice(move |notice| {
@@ -4821,6 +4885,7 @@ pub(super) fn handle_sse_chat_turn(
                     "message": msg
                 });
                 let _ = tx.send(encode_sse_frame(&err_frame, crypto_for_stream.as_deref()));
+                drop(turn_guard);
                 let _ = tx.send(b"data: [DONE]\n\n".to_vec());
                 return;
             }
@@ -4831,7 +4896,7 @@ pub(super) fn handle_sse_chat_turn(
         let mut registry = ToolRegistry::with_builtin_tools();
         suite.register_tools(&mut registry);
         let mut discovered_mcp_tools: Vec<Arc<dyn ToolHandler>> = Vec::new();
-        for srv in store.list_mcp_servers().unwrap_or_default() {
+        for srv in effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default() {
             if cancel.load(Ordering::SeqCst) {
                 break;
             }
@@ -4929,6 +4994,13 @@ pub(super) fn handle_sse_chat_turn(
             discloses_externally,
         ));
 
+        if !requested_experts.is_empty() {
+            frozen_blocks.push(FrozenSystemBlock {
+                id: "requested_experts".into(),
+                text: format!("The user selected these experts for this turn (ID and display name): {}. Delegate the requested work to each via delegate_expert, then answer the user using their results.", json!(requested_experts)),
+            });
+        }
+
         let run_cfg = AgentRunConfig {
             session_id: Some(conversation_id.clone()),
             resume: true,
@@ -4977,6 +5049,7 @@ pub(super) fn handle_sse_chat_turn(
         let format_artifact_tools = |tools: &[nola_engine::ToolCallRecord]| -> Vec<Value> {
             tools.iter().map(|t| t.to_legacy_web_json()).collect()
         };
+        let _commit_guard = crate::runtime_state::conversation_commit_guard();
         match run_res {
             Ok(res) => {
                 let artifact = pending.runtime.finish_turn_ok(
@@ -5003,23 +5076,26 @@ pub(super) fn handle_sse_chat_turn(
                     .map(|a| a.ui_surfaces.clone())
                     .unwrap_or_default();
                 let status = if res.cancelled {"cancelled"} else if res.stop_reason.is_some() || final_content.is_empty() {"incomplete"} else {"completed"};
-                if store_persist.get_session(&conv_id_c).ok().flatten().is_some() {
-                    PairedTurnJournal::finish(paired_turn, &store_persist, status, &final_content);
-                    let _ = store_persist.append_event(
-                        &conv_id_c,
-                        "chat_assistant",
-                        json!({
-                            "content": final_content,
-                            "reasoning": reasoning,
-                            "toolCalls": tool_calls,
-                            "uiSurfaces": ui_surfaces,
-                            "usage": res.usage
-                        }),
-                        50_000,
-                    );
-                } else {
-                    let _ = store_persist.delete_session(&conv_id_c);
+                if !session_accepts_turn_result(&store_persist, &conv_id_c, &tx, crypto_for_stream.as_deref()) {
+                    let _ = tx.send(b"data: [DONE]\n\n".to_vec());
+                    return;
                 }
+                PairedTurnJournal::finish(paired_turn, &store_persist, status, &final_content);
+                let _ = store_persist.append_event(
+                    &conv_id_c,
+                    "chat_assistant",
+                    json!({
+                        "content": final_content,
+                        "reasoning": reasoning,
+                        "toolCalls": tool_calls,
+                        "status": status,
+                        "stop_reason": res.stop_reason,
+                        "cancelled": res.cancelled,
+                        "uiSurfaces": ui_surfaces,
+                        "usage": res.usage
+                    }),
+                    50_000,
+                );
             }
             Err(e) => {
                 let friendly_msg = e.user_friendly_message();
@@ -5042,43 +5118,43 @@ pub(super) fn handle_sse_chat_turn(
                     .as_ref()
                     .map(|a| a.ui_surfaces.clone())
                     .unwrap_or_default();
-                if store_persist.get_session(&conv_id_c).ok().flatten().is_some() {
-                    PairedTurnJournal::finish(paired_turn, &store_persist, "failed", &partial_text);
-                    if !partial_text.trim().is_empty()
-                        || !partial_reasoning.trim().is_empty()
-                        || !partial_tools.is_empty()
-                    {
-                        let _ = store_persist.append_event(
-                            &conv_id_c,
-                            "chat_assistant",
-                            json!({
-                                "content": partial_text,
-                                "reasoning": partial_reasoning,
-                                "toolCalls": partial_tools,
-                                "uiSurfaces": partial_surfaces,
-                                "partial": true,
-                                "status": "failed",
-                                "error": friendly_msg
-                            }),
-                            50_000,
-                        );
-                    }
+                if !session_accepts_turn_result(&store_persist, &conv_id_c, &tx, crypto_for_stream.as_deref()) {
+                    let _ = tx.send(b"data: [DONE]\n\n".to_vec());
+                    return;
+                }
+                PairedTurnJournal::finish(paired_turn, &store_persist, "failed", &partial_text);
+                if !partial_text.trim().is_empty()
+                    || !partial_reasoning.trim().is_empty()
+                    || !partial_tools.is_empty()
+                {
                     let _ = store_persist.append_event(
                         &conv_id_c,
-                        "turn_failed",
+                        "chat_assistant",
                         json!({
-                            "type": "turn_failed",
-                            "session_id": conv_id_c,
-                            "message": friendly_msg,
-                            "error": friendly_msg,
-                            "raw_error": e.to_string(),
-                            "partial_text_len": partial_text.len()
+                            "content": partial_text,
+                            "reasoning": partial_reasoning,
+                            "toolCalls": partial_tools,
+                            "uiSurfaces": partial_surfaces,
+                            "partial": true,
+                            "status": "failed",
+                            "error": friendly_msg
                         }),
                         50_000,
                     );
-                } else {
-                    let _ = store_persist.delete_session(&conv_id_c);
                 }
+                let _ = store_persist.append_event(
+                    &conv_id_c,
+                    "turn_failed",
+                    json!({
+                        "type": "turn_failed",
+                        "session_id": conv_id_c,
+                        "message": friendly_msg,
+                        "error": friendly_msg,
+                        "raw_error": e.to_string(),
+                        "partial_text_len": partial_text.len()
+                    }),
+                    50_000,
+                );
                 let err_frame = json!({
                     "type": "error",
                     "session_id": conv_id_c,
@@ -5087,8 +5163,8 @@ pub(super) fn handle_sse_chat_turn(
                 let _ = tx.send(encode_sse_frame(&err_frame, crypto_for_stream.as_deref()));
             }
         }
+        drop(turn_guard);
         let _ = tx.send(b"data: [DONE]\n\n".to_vec());
-        ctx.pty.close_all();
     });
 
     let headers = vec![
@@ -5763,7 +5839,7 @@ pub(super) fn handle_conversation_goal_control(
     if matches!(action.to_ascii_lowercase().as_str(), "run" | "start") {
         let cfg = load_active_config(store);
         if let Ok(route) = resolve_model_route(&cfg) {
-            if let Ok(caller) = HttpModelCaller::new(300) {
+            if let Ok(caller) = crate::config::http_model_caller(300) {
                 let suite_bg = Arc::clone(suite);
                 let gid_bg = record.id.clone();
                 let policy = EffectivePolicy::load(
@@ -5811,7 +5887,7 @@ pub(super) fn handle_conversation_goal_control(
 /// 1. `durable_task` background subagent records matching `parent_session_id == conv_id`
 ///    (sorted running-first, then most-recent `updated_at_ms` descending) with full metadata.
 /// 2. Session todos (`load_session_todos`) tagged with `kind: "todo"`.
-pub(super) fn build_conversation_task_projection_items(store: &Store, conv_id: &str) -> Vec<Value> {
+pub(crate) fn build_conversation_task_projection_items(store: &Store, conv_id: &str) -> Vec<Value> {
     let mut subagent_items: Vec<(bool, i64, String, Value)> = Vec::new();
     if let Ok(durable_tasks) = store.list_module_records::<Value>("durable_task") {
         for rec in durable_tasks {
@@ -6778,7 +6854,7 @@ pub(super) fn handle_auxiliary_dispatch(
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
 
-            let caller: Arc<dyn ModelCaller> = match HttpModelCaller::new(120) {
+            let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(120) {
                 Ok(c) => Arc::new(c),
                 Err(e) => {
                     let msg = e.to_string();
@@ -7908,19 +7984,13 @@ pub(super) fn dispatch_selected_experts_parallel(
     prompt: &str,
     cancel: Arc<AtomicBool>,
 ) -> Result<(String, Vec<Value>), String> {
-    let stored_experts = suite
-        .list_records::<ExpertPeer>("expert_peer")
-        .unwrap_or_default();
     let builtins = built_in_role_templates();
     let mut participant_ids: Vec<String> = Vec::new();
     let mut mention_names: Vec<String> = Vec::new();
     let now = now_ms();
 
     for raw_eid in selected_expert_ids {
-        if let Some(exp) = stored_experts
-            .iter()
-            .find(|e| e.id == *raw_eid || e.name.eq_ignore_ascii_case(raw_eid))
-        {
+        if let Some((exp, _)) = nola_engine::subagents::find_callable_expert(&suite.store, raw_eid)? {
             if !participant_ids.contains(&exp.id) {
                 participant_ids.push(exp.id.clone());
                 mention_names.push(exp.name.clone());
@@ -7960,11 +8030,13 @@ pub(super) fn dispatch_selected_experts_parallel(
                 allowed_tools: Vec::new(),
                 updated_at_ms: now,
             };
-            let _ = suite.upsert_record("expert_peer", &peer.id, &peer);
+            suite.upsert_record("expert_peer", &peer.id, &peer).map_err(|e| e.to_string())?;
             if !participant_ids.contains(&id) {
                 participant_ids.push(id);
                 mention_names.push(name);
             }
+        } else {
+            return Err(format!("expert '{raw_eid}' not found"));
         }
     }
 

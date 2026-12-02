@@ -83,7 +83,7 @@ internal fun ActivityScreen(
     val fallbackTitle = stringResource(R.string.conversation_untitled)
     Box(Modifier.fillMaxSize().imePadding()) {
         LazyColumn(Modifier.align(Alignment.TopCenter).widthIn(max = 720.dp).fillMaxSize(),
-            contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 80.dp),
+            contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 val actions: @Composable () -> Unit = {

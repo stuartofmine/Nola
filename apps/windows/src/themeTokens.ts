@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Canonical Monochrome Obsidian & Porcelain surface tokens synchronized with shared/design-tokens/tokens.json.
+// Canonical Liquid Obsidian & Porcelain surface tokens synchronized with shared/design-tokens/tokens.json.
 
 export interface DesktopThemeTokens {
     readonly canvas: string;
@@ -21,39 +21,39 @@ export interface DesktopThemeTokens {
 }
 
 export const LIGHT_THEME_TOKENS: DesktopThemeTokens = {
-    canvas: "#fafafb",
+    canvas: "#f6f6f8",
     surface: "#ffffff",
-    surfaceSubtle: "#f3f3f6",
+    surfaceSubtle: "#efeff2",
     surfaceElevated: "#ffffff",
     ink: "#111113",
     inkSecondary: "#52525b",
     inkMuted: "#63636e",
-    border: "#e4e4e9",
+    border: "#e5e5ea",
     outline: "#71717a",
     accent: "#18181b",
     onAccent: "#ffffff",
-    accentSubtle: "#ebebf0",
+    accentSubtle: "#e8e8ed",
     success: "#166e43",
     warning: "#94540a",
     danger: "#b82525",
-    info: "#2d5da8",
+    info: "#2563eb",
 };
 
 export const DARK_THEME_TOKENS: DesktopThemeTokens = {
-    canvas: "#0b0b0d",
-    surface: "#141418",
-    surfaceSubtle: "#19191f",
-    surfaceElevated: "#222229",
+    canvas: "#000000",
+    surface: "#1c1c1e",
+    surfaceSubtle: "#161618",
+    surfaceElevated: "#242426",
     ink: "#f5f5f7",
     inkSecondary: "#a1a1aa",
-    inkMuted: "#8e8e98",
-    border: "#27272e",
-    outline: "#7c7c87",
+    inkMuted: "#95959f",
+    border: "#262629",
+    outline: "#71717a",
     accent: "#f5f5f7",
-    onAccent: "#0b0b0d",
-    accentSubtle: "#202027",
+    onAccent: "#000000",
+    accentSubtle: "#2a2a2d",
     success: "#58c98a",
     warning: "#e6b25e",
     danger: "#eb7a7a",
-    info: "#7baee8",
+    info: "#6ca8ff",
 };
