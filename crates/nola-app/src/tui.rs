@@ -43,6 +43,7 @@ use nola_mcp::{
 };
 use nola_modules::local_models_plugins::find_binary_on_path;
 use nola_modules::{
+    effective_mcp_servers,
     built_in_role_templates, index_data_source, save_memory_v2, search_memory_v2,
     ExtendedGoalRecord, GoalWorker, MemoryKind, MemoryMetadata, MemoryOwner, MemoryProvenance,
     MemoryScope, MemorySearchFilter, MemorySensitivity, MemoryWorker, ModulesSuite, RoomRuntime,
@@ -2062,9 +2063,17 @@ enum TranscriptKind {
     User,
     Assistant,
     Reasoning,
-    Tool { is_error: bool },
+    Tool { is_error: bool, arguments: Option<String> },
     System,
     Error,
+}
+
+struct ActiveToolCall {
+    call_id: String,
+    name: String,
+    preview: String,
+    started: Instant,
+    arguments: String,
 }
 
 #[derive(Debug, Clone)]
@@ -2078,12 +2087,18 @@ struct TranscriptEntry {
 struct ActiveExpert {
     name: String,
     role: String,
-    system_prompt: String,
+    id: String,
 }
 
 // ============================================================================
 // Main TUI Application State
 // ============================================================================
+
+#[derive(Default)]
+struct SessionDraft {
+    attachments: Vec<PendingAttachment>,
+    inbox: Arc<Mutex<Vec<String>>>,
+}
 
 struct TuiApp {
     store: Store,
@@ -2095,6 +2110,9 @@ struct TuiApp {
     cfg: AppliedConfig,
     live_route: Arc<Mutex<ModelRouteConfig>>,
     last_step_usage: Arc<Mutex<Option<TokenUsage>>>,
+    caller: Arc<dyn ModelCaller>,
+    planning: Arc<PlanningState>,
+    default_permission: PermissionProfile,
     raw_caller: Arc<dyn ModelCaller>,
     llm_client: Option<LlmClient>,
     registry: Arc<ToolRegistry>,
@@ -2114,12 +2132,12 @@ struct TuiApp {
     session_inbox: Arc<Mutex<Vec<String>>>,
     active_expert: Option<ActiveExpert>,
     pending_attachments: Vec<PendingAttachment>,
+    session_drafts: HashMap<String, SessionDraft>,
     verbose_tools: bool,
     locale: TuiLocale,
     running: bool,
     turn_started_at: Option<Instant>,
-    active_tool: Option<(String, String, Instant)>,
-    tool_call_previews: HashMap<String, String>,
+    active_tools: Vec<ActiveToolCall>,
     spinner_idx: usize,
     transcript: Vec<TranscriptEntry>,
     entry_render_cache: Vec<Option<(usize, bool, Vec<String>)>>,
@@ -2315,6 +2333,92 @@ impl TuiApp {
         self.push_entry(TranscriptKind::Error, "ERR", msg);
     }
 
+    fn callable_experts(&self) -> Result<Vec<ExpertPeer>, String> {
+        let records = self
+            .suite
+            .list_records::<Value>("expert_peer")
+            .map_err(|e| e.to_string())?;
+        records
+            .into_iter()
+            .filter(nola_engine::subagents::is_callable_expert_record)
+            .map(|value| serde_json::from_value(value).map_err(|e| e.to_string()))
+            .collect()
+    }
+
+    fn resolve_expert(&self, target: &str) -> Result<Option<ExpertPeer>, String> {
+        use nola_engine::subagents::find_callable_expert;
+        if let Some((peer, _)) = find_callable_expert(&self.store, target)? {
+            return Ok(Some(peer));
+        }
+        if target.contains('_') {
+            if let Some((peer, _)) = find_callable_expert(&self.store, &target.replace('_', " "))? {
+                return Ok(Some(peer));
+            }
+        }
+        let Some(template) = built_in_role_templates().into_iter().find(|t| {
+            ["id", "name"].iter().any(|k| {
+                t[*k]
+                    .as_str()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(target))
+            })
+        }) else {
+            return Ok(None);
+        };
+        let id = format!("builtin-{}", template["id"].as_str().unwrap_or_default());
+        if self
+            .store
+            .get_module_record::<Value>("expert_peer", &id)
+            .map_err(|e| e.to_string())?
+            .is_none()
+        {
+            let mut payload = template.clone();
+            payload["allowed_tools"] = template["suggested_tools"].clone();
+            payload["expected_agent_revision"] = json!(0);
+            if let Err((code, error)) = self.suite.save_expert(&id, &payload, "specialist") {
+                if code != "revision_conflict" {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(find_callable_expert(&self.store, &id)?.map(|(peer, _)| peer))
+    }
+
+    fn selected_experts_for_turn(&self, prompt: &str) -> Result<BTreeSet<String>, String> {
+        let mut selected = BTreeSet::new();
+        for token in prompt
+            .split_whitespace()
+            .filter_map(|token| token.strip_prefix('@'))
+        {
+            let target = token.trim_end_matches([
+                ',', ';', ')', ']', '.', '!', '?', ':', '，', '。', '！', '？', '、', '：',
+            ]);
+            if let Some(peer) = self.resolve_expert(target)? {
+                selected.insert(peer.id);
+            }
+        }
+        if let Some(active) = &self.active_expert {
+            let peer = self.resolve_expert(&active.id)?.ok_or_else(|| {
+                format!(
+                    "{}: {}",
+                    self.locale.pick([
+                        "Expert unavailable",
+                        "专家不可用",
+                        "專家無法使用",
+                        "専門家を利用できません",
+                        "전문가를 사용할 수 없습니다",
+                        "Experte nicht verfügbar",
+                        "Experto no disponible",
+                        "Expert indisponible",
+                        "Эксперт недоступен",
+                    ]),
+                    active.name
+                )
+            })?;
+            selected.insert(peer.id);
+        }
+        Ok(selected)
+    }
+
     fn known_expert_names(&self) -> Vec<String> {
         let mut names = BTreeSet::new();
         for tpl in built_in_role_templates() {
@@ -2322,9 +2426,10 @@ impl TuiApp {
                 names.insert(id.to_string());
             }
         }
-        if let Ok(peers) = self.suite.list_records::<ExpertPeer>("expert_peer") {
+        if let Ok(peers) = self.callable_experts() {
             for p in peers {
                 if !p.name.trim().is_empty() {
+                    names.insert(p.id);
                     names.insert(p.name.replace(' ', "_"));
                 }
             }
@@ -2338,13 +2443,14 @@ impl TuiApp {
 
     fn refresh_cached_runtime_state(&mut self) {
         self.cached_plan_mode = is_plan_mode(&self.store, &self.session_id);
-        self.cached_subagents = self.subagents.list();
+        self.cached_subagents = self.subagents.list_for_parent(&self.session_id);
         self.cached_todos =
             Self::parse_session_todos(load_session_todos(&self.store, &self.session_id));
         self.last_runtime_sync = Instant::now();
     }
 
     fn upsert_subagent_snapshot(&mut self, snap: SubagentTaskSnapshot) {
+        if snap.parent_session_id.as_deref() != Some(self.session_id.as_str()) { return; }
         let was_running = self
             .cached_subagents
             .iter()
@@ -2594,6 +2700,25 @@ impl TuiApp {
         }
     }
 
+    /// Adjacent successful calls share a summary line in compact view. Failed calls
+    /// and intervening messages always keep their own place in the timeline.
+    fn visible_transcript_groups(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let mut index = 0;
+        std::iter::from_fn(move || {
+            let entry = self.transcript.get(index)?;
+            let start = index;
+            index += 1;
+            if !self.verbose_tools && matches!(entry.kind, TranscriptKind::Tool { is_error: false, .. }) {
+                while self.transcript.get(index).is_some_and(|next| matches!(
+                    next.kind, TranscriptKind::Tool { is_error: false, .. }
+                )) {
+                    index += 1;
+                }
+            }
+            Some((start, index - start))
+        })
+    }
+
     /// Jump viewport scroll to the previous (`older == true`) or next (`older == false`) user turn.
     fn jump_to_adjacent_turn(&mut self, older: bool) {
         if self.transcript.is_empty() {
@@ -2601,7 +2726,12 @@ impl TuiApp {
         }
         let mut total_lines = 1usize; // leading blank spacer line in render_transcript_lines
         let mut user_line_starts: Vec<usize> = Vec::new();
-        for (idx, entry) in self.transcript.iter().enumerate() {
+        for (idx, count) in self.visible_transcript_groups() {
+            if count > 1 {
+                total_lines += 1;
+                continue;
+            }
+            let entry = &self.transcript[idx];
             if matches!(entry.kind, TranscriptKind::User) {
                 user_line_starts.push(total_lines);
             }
@@ -2698,38 +2828,85 @@ impl TuiApp {
         }
     }
 
-    fn resume_session(&mut self, sess: &Session, preserve_cli_overrides: bool) {
+    fn switch_session_draft(&mut self, next: &str) {
+        if next != self.session_id {
+            let next_draft = self.session_drafts.remove(next).unwrap_or_default();
+            let previous = SessionDraft {
+                attachments: std::mem::replace(&mut self.pending_attachments, next_draft.attachments),
+                inbox: std::mem::replace(&mut self.session_inbox, next_draft.inbox),
+            };
+            self.session_drafts
+                .insert(self.session_id.clone(), previous);
+            self.subagents
+                .set_parent_inbox_for(next, self.session_inbox.clone());
+            self.session_grants = Arc::new(Mutex::new(BTreeSet::new()));
+            self.active_expert = None;
+        }
+    }
+
+    fn resume_session(&mut self, sess: &Session, keep_model: bool, keep_permission: bool) {
+        let target = match session_workspace(sess, self.locale) {
+            Ok(path) => path,
+            Err(message) => {
+                self.push_error(message);
+                return;
+            }
+        };
+        if target != self.ctx.workspace_root {
+            self.ctx.pty.close_all();
+            self.workspace = target.clone();
+            self.suite = Arc::new(ModulesSuite::new(
+                self.store.clone(),
+                target.clone(),
+                self.suite.user_home.clone(),
+            ));
+            self.registry =
+                workspace_registry(&self.suite, &self.db_path, &self.subagents, &self.planning);
+            self.engine = Arc::new(AgentEngine::new(
+                self.store.clone(),
+                self.registry.clone(),
+                self.caller.clone(),
+            ));
+            self.git_root = detect_git_root(&target);
+            self.git_branch = detect_git_branch(&target);
+            self.ctx = ToolContext::new(target);
+            self.ctx.interactive_user_input = true;
+            self.ctx.network_allowed = self.network_allowed;
+            self.ctx.sandbox_mode = SandboxMode::from_env();
+        }
+        self.switch_session_draft(&sess.id);
         self.clear_session_modals();
         self.clear_transcript();
         self.session_id = sess.id.clone();
         self.ctx.session_id = self.session_id.clone();
         self.first_turn = false;
         self.session_grants.lock().unwrap().clear();
-        if let Ok(mut q) = self.session_inbox.lock() {
-            q.clear();
-        }
         self.last_usage = None;
         self.last_reply_usage = None;
         self.session_usage = load_session_usage(&self.store, &self.session_id);
         self.focused_task_id = None;
 
         // Restore saved permission profile from session_state unless CLI explicitly overrode it.
-        if !preserve_cli_overrides {
-            if let Ok(Some(val)) = self.store.get_kv(&format!("session_state:{}", sess.id)) {
-                if let Some(prof_raw) = val.pointer("/policy/profile").and_then(|v| v.as_str()) {
-                    if let Some(prof) = PermissionProfile::parse(prof_raw) {
-                        self.permission_profile = prof;
-                        self.base_policy = EffectivePolicy::load(
-                            &self.workspace,
-                            self.suite.user_home.as_deref(),
-                            self.workspace_trusted,
-                            Some(self.permission_profile),
-                            self.network_allowed,
-                        );
-                        self.ctx.permission_profile = self.permission_profile;
-                    }
-                }
-            }
+        if !keep_permission {
+            self.permission_profile = self
+                .store
+                .get_kv(&format!("session_state:{}", sess.id))
+                .ok()
+                .flatten()
+                .and_then(|v| {
+                    PermissionProfile::parse_strict(v.pointer("/policy/profile")?.as_str()?).ok()
+                })
+                .unwrap_or(self.default_permission);
+        }
+        self.ctx.permission_profile = self.permission_profile;
+        self.base_policy = EffectivePolicy::load(
+            &self.workspace,
+            self.suite.user_home.as_deref(),
+            self.workspace_trusted,
+            Some(self.permission_profile),
+            self.network_allowed,
+        );
+        if !keep_model {
             // Restore the session's model route when available in active config.
             if let Some(mid) = sess.model_id.as_deref().filter(|s| !s.trim().is_empty()) {
                 let target = match sess
@@ -2766,7 +2943,7 @@ impl TuiApp {
     fn cmd_resume(&mut self, rest: &str) {
         let arg = rest.trim();
         if arg.is_empty() {
-            match self.store.list_sessions(30) {
+            match self.store.list_root_sessions(30) {
                 Ok(list) if !list.is_empty() => {
                     if self.interactive {
                         let items: Vec<PickerItem> = list
@@ -2800,7 +2977,7 @@ impl TuiApp {
                         &self.workspace,
                         self.git_root.as_deref(),
                     ) {
-                        self.resume_session(&latest, false);
+                        self.resume_session(&latest, false, false);
                     }
                 }
                 Ok(_) => self.push_system(
@@ -2813,7 +2990,7 @@ impl TuiApp {
         }
         if arg.eq_ignore_ascii_case("latest") {
             match pick_best_resume_session(&self.store, &self.workspace, self.git_root.as_deref()) {
-                Some(sess) => self.resume_session(&sess, false),
+                Some(sess) => self.resume_session(&sess, false, false),
                 None => self.push_error(
                     self.locale
                         .t("No saved sessions to resume.", "暂无可恢复的历史会话。"),
@@ -2822,7 +2999,7 @@ impl TuiApp {
             return;
         }
         match self.store.get_session(arg) {
-            Ok(Some(sess)) => self.resume_session(&sess, false),
+            Ok(Some(sess)) => self.resume_session(&sess, false, false),
             Ok(None) => {
                 // Support unique session ID prefix matching (e.g. first 8 chars from /sessions).
                 match self.store.list_sessions(200) {
@@ -2830,7 +3007,7 @@ impl TuiApp {
                         let matches: Vec<Session> =
                             list.into_iter().filter(|s| s.id.starts_with(arg)).collect();
                         match matches.len() {
-                            1 => self.resume_session(&matches[0], false),
+                            1 => self.resume_session(&matches[0], false, false),
                             0 => self.push_error(self.locale.format_session_not_found(arg)),
                             n => {
                                 self.push_error(self.locale.format_session_prefix_ambiguous(arg, n))
@@ -2866,6 +3043,10 @@ impl TuiApp {
             self.push_error(message);
             return;
         }
+        let selected = match self.selected_experts_for_turn(&raw_prompt) {
+            Ok(selected) => selected,
+            Err(error) => { self.push_error(error); return; }
+        };
         if let Err(err) = self.store.append_event(
             &self.session_id,
             "chat_user",
@@ -2918,14 +3099,12 @@ impl TuiApp {
         }
         self.streaming_text.clear();
         self.streaming_reasoning.clear();
-        self.tool_call_previews.clear();
         self.running = true;
         self.turn_started_at = Some(Instant::now());
-        self.active_tool = None;
-        self.tool_call_previews.clear();
+        self.active_tools.clear();
 
         let inbox = Arc::clone(&self.session_inbox);
-        self.subagents.set_parent_inbox(Some(Arc::clone(&inbox)));
+        self.subagents.set_parent_inbox_for(&self.session_id, Arc::clone(&inbox));
 
         let hooks = HookRunner::load(
             &self.workspace,
@@ -2936,7 +3115,7 @@ impl TuiApp {
             .configure_runtime(hooks.clone(), Some(Arc::clone(&self.cancel)));
 
         let mut frozen_blocks = build_frozen_system_blocks(&self.workspace, &self.cfg);
-        if let Ok(peers) = self.suite.list_records::<ExpertPeer>("expert_peer") {
+        if let Ok(peers) = self.callable_experts() {
             if !peers.is_empty() {
                 let mut dir_lines = vec![
                     "Saved Experts Directory (invoke via `delegate_expert` or `spawn_agent(expert=...)` when specialized work helps):".to_string(),
@@ -2957,39 +3136,11 @@ impl TuiApp {
                     text: dir_lines.join("\n"),
                 });
             }
-            // Resolve explicit @expert mentions in the user's prompt
-            let mentioned: Vec<&ExpertPeer> = peers
-                .iter()
-                .filter(|p| {
-                    let handle = format!("@{}", p.name.replace(' ', "_"));
-                    let raw_handle = format!("@{}", p.name);
-                    final_prompt.contains(&handle) || final_prompt.contains(&raw_handle)
-                })
-                .collect();
-            if !mentioned.is_empty() {
-                let mut m_lines = vec!["User explicitly mentioned saved expert(s):".to_string()];
-                for p in mentioned {
-                    m_lines.push(format!(
-                        "- @{} (id={}, role={}): {}",
-                        p.name,
-                        p.id,
-                        p.role,
-                        truncate_to_width(&p.system_prompt, 240)
-                    ));
-                }
-                frozen_blocks.push(FrozenSystemBlock {
-                    id: "active_expert_mentions".into(),
-                    text: m_lines.join("\n"),
-                });
-            }
         }
-        if let Some(ref expert) = self.active_expert {
+        if !selected.is_empty() {
             frozen_blocks.push(FrozenSystemBlock {
-                id: format!("expert:{}", expert.role),
-                text: format!(
-                    "Active expert persona: {} ({})\n{}",
-                    expert.name, expert.role, expert.system_prompt
-                ),
+                id: "active_expert_mentions".into(),
+                text: format!("The user selected these expert IDs: {}. Delegate the requested work to each via delegate_expert and use their results to answer the user.", json!(selected)),
             });
         }
 
@@ -3154,7 +3305,7 @@ impl TuiApp {
     fn finish_turn(&mut self, prompt: String, result: Result<AgentRunResult, String>) {
         self.running = false;
         self.turn_started_at = None;
-        self.active_tool = None;
+        self.active_tools.clear();
         // Intentionally preserve `self.session_inbox` and `subagents.parent_inbox` across
         // turns and Esc interrupts so queued/in-flight background subagent replies are NEVER
         // dropped and are automatically delivered on the next turn.
@@ -3210,13 +3361,8 @@ impl TuiApp {
                 if res.cancelled {
                     self.push_system(self.locale.t("Turn cancelled.", "当前轮次已中断。"));
                 }
-                if res.stop_reason.as_deref() == Some("max_steps") {
-                    let n = res.steps;
-                    self.push_system(if self.locale == TuiLocale::ZhHans {
-                        format!("已达到最大步数上限（{n} 步），任务可能尚未完成。发送「继续」可接着执行，或在配置中调高 max_iterations。")
-                    } else {
-                        format!("Stopped: reached the max step limit ({n} steps); the task may be unfinished. Send \"continue\" to resume or raise max_iterations in config.")
-                    });
+                if let Some(reason) = res.stop_reason.as_deref().filter(|_| !res.cancelled) {
+                    self.push_system(incomplete_turn_notice(reason, Some(self.locale.code())));
                 }
                 if !self.interactive {
                     let route = self.route_snapshot();
@@ -3301,19 +3447,13 @@ impl TuiApp {
                             });
                         }
                         let preview = summarize_tool_args(&name, &arguments);
-                        self.tool_call_previews
-                            .insert(call_id.clone(), preview.clone());
-                        self.active_tool = Some((name.clone(), preview.clone(), Instant::now()));
-                        if self.verbose_tools {
-                            let safe_args = PrivacyRedactor::redact_text(
-                                &serde_json::to_string(&arguments).unwrap_or_default(),
-                            );
-                            self.transcript.push(TranscriptEntry {
-                                kind: TranscriptKind::Tool { is_error: false },
-                                title: format!("RUN {name}"),
-                                body: safe_args,
-                            });
-                        }
+                        self.active_tools.push(ActiveToolCall {
+                            call_id,
+                            name,
+                            preview,
+                            started: Instant::now(),
+                            arguments: clip_restore_body(&PrivacyRedactor::redact_text(&arguments.to_string())),
+                        });
                     }
                     AgentEvent::ToolFinished {
                         call_id,
@@ -3322,18 +3462,10 @@ impl TuiApp {
                         summary,
                         ..
                     } => {
-                        let arg_preview =
-                            self.tool_call_previews.remove(&call_id).unwrap_or_default();
-                        if self.tool_call_previews.is_empty() {
-                            self.active_tool = None;
-                        } else if let Some((_, next_preview)) =
-                            self.tool_call_previews.iter().next()
-                        {
-                            let label = self
-                                .locale
-                                .format_tools_count(self.tool_call_previews.len());
-                            self.active_tool = Some((label, next_preview.clone(), Instant::now()));
-                        }
+                        let active = self.active_tools.iter()
+                            .position(|call| call.call_id == call_id)
+                            .map(|index| self.active_tools.remove(index));
+                        let arg_preview = active.as_ref().map(|call| call.preview.as_str()).unwrap_or_default();
                         let body = if arg_preview.is_empty() {
                             summary
                         } else if is_error {
@@ -3343,7 +3475,7 @@ impl TuiApp {
                         };
                         let tool_name = name.clone();
                         self.transcript.push(TranscriptEntry {
-                            kind: TranscriptKind::Tool { is_error },
+                            kind: TranscriptKind::Tool { is_error, arguments: active.map(|call| call.arguments) },
                             title: name,
                             body,
                         });
@@ -3543,13 +3675,17 @@ impl TuiApp {
             }
             "/new" => {
                 self.clear_session_modals();
-                self.session_id = new_id();
+                let next = new_id();
+                self.switch_session_draft(&next);
+                self.session_id = next;
                 self.ctx.session_id = self.session_id.clone();
                 self.first_turn = true;
-                self.session_grants.lock().unwrap().clear();
-                if let Ok(mut q) = self.session_inbox.lock() {
-                    q.clear();
-                }
+                self.permission_profile = self.default_permission;
+                self.ctx.permission_profile = self.default_permission;
+                self.base_policy = EffectivePolicy::load(
+                    &self.workspace, self.suite.user_home.as_deref(), self.workspace_trusted,
+                    Some(self.default_permission), self.network_allowed,
+                );
                 self.base_policy.plan_mode = false;
                 self.subagents
                     .configure_parent(self.route_snapshot(), self.base_policy.clone());
@@ -3573,7 +3709,7 @@ impl TuiApp {
             "/resume" => self.cmd_resume(rest),
             "/sessions" => {
                 let limit = rest.parse::<usize>().unwrap_or(15).clamp(1, 50);
-                match self.store.list_sessions(limit) {
+                match self.store.list_root_sessions(limit) {
                     Ok(list) if !list.is_empty() => {
                         let lines: Vec<String> = list
                             .into_iter()
@@ -4857,51 +4993,27 @@ impl TuiApp {
             return;
         }
 
-        // Resolve saved ExpertPeer or built-in role template
-        let mut resolved_role = raw_role.to_string();
-        let mut system_prompt = String::new();
-        let mut model_override: Option<String> = None;
-        let mut allowed_tools: Option<Vec<String>> = None;
-
-        if let Ok(peers) = self.suite.list_records::<ExpertPeer>("expert_peer") {
-            if let Some(p) = peers.into_iter().find(|p| {
-                p.id.eq_ignore_ascii_case(raw_role)
-                    || p.name.eq_ignore_ascii_case(raw_role)
-                    || p.name.replace(' ', "_").eq_ignore_ascii_case(raw_role)
-            }) {
-                resolved_role = p.name;
-                system_prompt = p.system_prompt;
-                model_override = p.model_override;
-                if !p.allowed_tools.is_empty() {
-                    allowed_tools = Some(p.allowed_tools);
-                }
+        let mut args = json!({"prompt": prompt, "background": true});
+        match self.resolve_expert(raw_role) {
+            Ok(Some(peer)) => args["expert"] = json!(peer.id),
+            Ok(None) => args["role"] = json!(raw_role),
+            Err(error) => {
+                self.push_error(error);
+                return;
             }
         }
-        if system_prompt.is_empty() {
-            for tpl in built_in_role_templates() {
-                let id = tpl["id"].as_str().unwrap_or("");
-                let name = tpl["name"].as_str().unwrap_or(id);
-                if id.eq_ignore_ascii_case(raw_role) || name.eq_ignore_ascii_case(raw_role) {
-                    resolved_role = name.to_string();
-                    system_prompt = tpl["system_prompt"].as_str().unwrap_or("").to_string();
-                    break;
-                }
-            }
-        }
-
         self.ctx.session_id = self.session_id.clone();
         self.subagents
             .set_approval_callback(Some(self.build_approval_callback()));
-        match self.subagents.spawn_with_options(
-            &self.ctx,
-            resolved_role.clone(),
-            system_prompt,
-            prompt.to_string(),
-            true,
-            24,
-            model_override,
-            allowed_tools,
-        ) {
+        let result = self.registry.execute("spawn_agent", &self.ctx, args);
+        if result.is_error {
+            self.push_error(result.payload.ui_summary().to_owned());
+            return;
+        }
+        let ToolModelPayload::Structured { model_data, .. } = result.payload else {
+            return;
+        };
+        match serde_json::from_value::<SubagentTaskSnapshot>(model_data) {
             Ok(snap) => {
                 self.focused_task_id = Some(snap.task_id.clone());
                 self.sidebar_visible = true;
@@ -4940,19 +5052,19 @@ impl TuiApp {
                 .into(),
             is_current: self.active_expert.is_none(),
         }];
-        if let Ok(peers) = self.suite.list_records::<ExpertPeer>("expert_peer") {
+        if let Ok(peers) = self.callable_experts() {
             for p in peers {
                 let is_curr = self
                     .active_expert
                     .as_ref()
-                    .is_some_and(|a| a.name.eq_ignore_ascii_case(&p.name));
+                    .is_some_and(|a| a.id == p.id);
                 let tools_note = if p.allowed_tools.is_empty() {
                     self.locale.t("all tools", "全部工具").to_string()
                 } else {
                     self.locale.format_tools_count(p.allowed_tools.len())
                 };
                 items.push(PickerItem {
-                    value: p.name.clone(),
+                    value: p.id.clone(),
                     label: format!("@{}", p.name),
                     detail: format!("{} · {}", p.role, tools_note),
                     is_current: is_curr,
@@ -4963,7 +5075,7 @@ impl TuiApp {
             let id = tpl["id"].as_str().unwrap_or("").to_string();
             let name = tpl["name"].as_str().unwrap_or(&id).to_string();
             let desc = tpl["description"].as_str().unwrap_or("").to_string();
-            if id.is_empty() {
+            if id.is_empty() || items.iter().any(|item| item.value == format!("builtin-{id}")) {
                 continue;
             }
             let is_curr = self
@@ -5564,7 +5676,7 @@ impl TuiApp {
         let body = parts.next().unwrap_or("").trim();
 
         match sub {
-            "" | "list" => match self.store.list_mcp_servers() {
+            "" | "list" => match effective_mcp_servers(&self.store, &self.workspace) {
                 Ok(servers) if !servers.is_empty() => {
                     let lines: Vec<String> = servers
                         .into_iter()
@@ -5618,7 +5730,7 @@ impl TuiApp {
                     );
                     return;
                 }
-                let servers = match self.store.list_mcp_servers() {
+                let servers = match effective_mcp_servers(&self.store, &self.workspace) {
                     Ok(s) => s,
                     Err(e) => {
                         self.push_error(format!("mcp auth error: {e}"));
@@ -5845,7 +5957,7 @@ impl TuiApp {
                 let desc = tpl["description"].as_str().unwrap_or("");
                 lines.push(format!("  @{id} — {desc}"));
             }
-            if let Ok(peers) = self.suite.list_records::<ExpertPeer>("expert_peer") {
+            if let Ok(peers) = self.callable_experts() {
                 if !peers.is_empty() {
                     lines.push("Custom ExpertPeers:".to_string());
                     for p in peers {
@@ -5866,48 +5978,14 @@ impl TuiApp {
             return;
         }
 
-        // 1. Check custom ExpertPeers first
-        if let Ok(peers) = self.suite.list_records::<ExpertPeer>("expert_peer") {
-            if let Some(p) = peers.into_iter().find(|p| {
-                p.id.eq_ignore_ascii_case(arg)
-                    || p.name.eq_ignore_ascii_case(arg)
-                    || p.name.replace(' ', "_").eq_ignore_ascii_case(arg)
-            }) {
-                let ov = p.model_override.clone();
-                self.active_expert = Some(ActiveExpert {
-                    name: p.name.clone(),
-                    role: p.role.clone(),
-                    system_prompt: p.system_prompt,
-                });
-                if let Some(ref m) = ov {
-                    self.cmd_model(m);
-                }
-                self.push_system(format!(
-                    "{} @{} ({})",
-                    self.locale.t("Selected expert", "已选择专家"),
-                    p.name,
-                    p.role
-                ));
+        match self.resolve_expert(arg) {
+            Ok(Some(p)) => {
+                self.push_system(format!("{} @{} ({})", self.locale.t("Selected expert", "已选择专家"), p.name, p.role));
+                self.active_expert = Some(ActiveExpert { id: p.id, name: p.name, role: p.role });
                 return;
             }
-        }
-
-        // 2. Check built-in role templates
-        for tpl in built_in_role_templates() {
-            let id = tpl["id"].as_str().unwrap_or("");
-            let name = tpl["name"].as_str().unwrap_or(id);
-            if id.eq_ignore_ascii_case(arg) || name.eq_ignore_ascii_case(arg) {
-                self.active_expert = Some(ActiveExpert {
-                    name: name.to_string(),
-                    role: id.to_string(),
-                    system_prompt: tpl["system_prompt"].as_str().unwrap_or("").to_string(),
-                });
-                self.push_system(format!(
-                    "{} @{id} ({name})",
-                    self.locale.t("Selected built-in expert", "已选择内置专家")
-                ));
-                return;
-            }
+            Err(error) => { self.push_error(error); return; }
+            Ok(None) => {}
         }
 
         self.push_error(if self.locale == TuiLocale::ZhHans {
@@ -6468,29 +6546,32 @@ impl TuiApp {
                     ));
                 }
             }
-            TranscriptKind::Tool { is_error } => {
+            TranscriptKind::Tool { is_error, ref arguments } => {
                 let is_subagent_tool = matches!(
                     entry.title.as_str(),
                     "spawn_agent" | "delegate_expert" | "task_control" | "list_experts"
-                ) || entry.title.starts_with("RUN spawn_agent")
-                    || entry.title.starts_with("RUN delegate_expert");
+                );
+                let label = locale.tool_label(&entry.title);
                 let line = if is_error {
                     format!(
                         "  \x1b[38;5;203m✗ {}\x1b[0m  \x1b[38;5;244m{}\x1b[0m",
-                        entry.title, entry.body
+                        label, entry.body
                     )
                 } else if is_subagent_tool {
                     format!(
                         "  \x1b[38;5;110m↳ {}\x1b[0m  \x1b[38;5;246m{}\x1b[0m",
-                        entry.title, entry.body
+                        label, entry.body
                     )
                 } else {
                     format!(
                         "  \x1b[38;5;78m✓\x1b[0m \x1b[38;5;250m{}\x1b[0m  \x1b[38;5;242m{}\x1b[0m",
-                        entry.title, entry.body
+                        label, entry.body
                     )
                 };
                 out.extend(wrap_ansi_line(&line, width));
+                if let Some(args) = arguments.as_ref().filter(|_| verbose_tools) {
+                    out.extend(wrap_ansi_line(&format!("    {} {args}", entry.title), width));
+                }
             }
             TranscriptKind::System => {
                 for l in entry.body.lines() {
@@ -6520,7 +6601,7 @@ impl TuiApp {
         if self.transcript.is_empty()
             && self.streaming_reasoning.is_empty()
             && self.streaming_text.is_empty()
-            && self.active_tool.is_none()
+            && self.active_tools.is_empty()
         {
             return self.render_welcome_lines(width);
         }
@@ -6532,7 +6613,13 @@ impl TuiApp {
         let mut lines = vec![String::new()];
         let verbose_tools = self.verbose_tools;
         let locale = self.locale;
-        for (idx, entry) in self.transcript.iter().enumerate() {
+        let groups: Vec<_> = self.visible_transcript_groups().collect();
+        for (idx, count) in groups {
+            if count > 1 {
+                lines.push(format!("  \x1b[38;5;78m✓\x1b[0m \x1b[38;5;246m{}\x1b[0m", locale.completed_tool_calls(count)));
+                continue;
+            }
+            let entry = &self.transcript[idx];
             let needs_rebuild = match self.entry_render_cache[idx] {
                 Some((cached_w, cached_v, _)) => cached_w != width || cached_v != verbose_tools,
                 None => true,
@@ -6566,9 +6653,11 @@ impl TuiApp {
                 lines.extend(wrapped.into_iter().skip(tail_start));
             }
         }
-        if let Some((ref name, ref preview, started)) = self.active_tool {
+        for call in &self.active_tools {
+            let name = &call.name;
+            let preview = &call.preview;
             let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
-            let secs = started.elapsed().as_secs_f32();
+            let secs = call.started.elapsed().as_secs_f32();
             let detail = if preview.is_empty() {
                 format!("{secs:.1}s")
             } else {
@@ -6578,6 +6667,7 @@ impl TuiApp {
                 name.as_str(),
                 "spawn_agent" | "delegate_expert" | "task_control"
             );
+            let name = self.locale.tool_label(name);
             let live_line = if is_subagent_tool {
                 format!("  \x1b[38;5;110m{spinner} ↳ {name}\x1b[0m  \x1b[38;5;244m{detail}\x1b[0m")
             } else {
@@ -6606,13 +6696,12 @@ impl TuiApp {
 
     fn build_sidebar_lines(&self, width: usize, height: usize) -> Vec<String> {
         let route = self.route_snapshot();
-        let active_tool_label = self.active_tool.as_ref().map(|(name, preview, _)| {
-            if preview.is_empty() {
-                name.clone()
-            } else {
-                format!("{name}: {preview}")
-            }
-        });
+        let active_tool_label = match self.active_tools.as_slice() {
+            [] => None,
+            [call] if call.preview.is_empty() => Some(self.locale.tool_label(&call.name).into()),
+            [call] => Some(format!("{}: {}", self.locale.tool_label(&call.name), call.preview)),
+            calls => Some(self.locale.format_tools_count(calls.len())),
+        };
         let session_tasks: Vec<SubagentTaskSnapshot> =
             self.session_subagents().into_iter().cloned().collect();
         let ctx = MissionControlContext {
@@ -7909,12 +7998,101 @@ impl TuiApp {
 // Public Entrypoint
 // ============================================================================
 
+fn session_workspace(sess: &Session, locale: TuiLocale) -> Result<PathBuf, String> {
+    let path = Path::new(&sess.workspace_root);
+    path.canonicalize()
+        .ok()
+        .filter(|target| path.is_absolute() && target.is_dir())
+        .ok_or_else(|| {
+            format!(
+                "{}: {}",
+                locale.pick([
+                    "Workspace unavailable",
+                    "工作区不可用",
+                    "工作區無法使用",
+                    "ワークスペースを開けません",
+                    "작업 공간을 열 수 없습니다",
+                    "Arbeitsbereich nicht verfügbar",
+                    "Espacio de trabajo no disponible",
+                    "Espace de travail indisponible",
+                    "Рабочая папка недоступна",
+                ]),
+                path.display()
+            )
+        })
+}
+
+fn workspace_registry(
+    suite: &Arc<ModulesSuite>,
+    db_path: &Path,
+    subagents: &Arc<SubagentManager>,
+    planning: &Arc<PlanningState>,
+) -> Arc<ToolRegistry> {
+    let mut registry = ToolRegistry::with_builtin_tools();
+    suite.register_tools(&mut registry);
+
+    // Wire enabled MCP servers into TUI tool registry using the active db's isolated vault.
+    let mut discovered_mcp_tools: Vec<Arc<dyn ToolHandler>> = Vec::new();
+    if let Ok(servers) = effective_mcp_servers(&suite.store, &suite.workspace_root) {
+        let vault = Vault::open(default_vault_path(db_path)).ok().map(Arc::new);
+        let mcp = Arc::new(McpManager::new(vault));
+        for srv in servers.into_iter().filter(|s| s.enabled) {
+            if let Ok(tools) = mcp.discover_tools(&srv) {
+                for t in tools {
+                    discovered_mcp_tools.push(Arc::clone(&t));
+                    registry.register(t);
+                }
+            }
+        }
+    }
+
+    subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(
+        suite,
+        discovered_mcp_tools,
+    )));
+    register_subagent_tools(subagents, &mut registry);
+
+    register_planning_tools(suite.store.clone(), planning, &mut registry);
+    Arc::new(registry)
+}
+
 pub fn run_tui(
     store: Store,
     suite: Arc<ModulesSuite>,
     workspace: &Path,
     launch: TuiLaunchOptions,
 ) -> Result<u8, String> {
+    let saved_locale = store
+        .get_kv("tui_locale")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned));
+    let locale = TuiLocale::from_env_or_override(launch.lang.as_deref(), saved_locale.as_deref());
+
+    let git_root = detect_git_root(workspace);
+
+    let (session_id, first_turn, resumed_session) = if let Some(sid) = launch.session_id.clone() {
+        let sess = store.get_session(&sid).map_err(|e| e.to_string())?;
+        let exists = sess.is_some();
+        (sid, !exists, sess)
+    } else if launch.resume {
+        if let Some(latest) = pick_best_resume_session(&store, workspace, git_root.as_deref()) {
+            let sid = latest.id.clone();
+            (sid, false, Some(latest))
+        } else {
+            (new_id(), true, None)
+        }
+    } else {
+        (new_id(), true, None)
+    };
+
+    let resumed_workspace = resumed_session.as_ref().map(|s| session_workspace(s, locale)).transpose()?;
+    let workspace = resumed_workspace.as_deref().unwrap_or(workspace);
+    let suite = if suite.workspace_root != workspace {
+        Arc::new(ModulesSuite::new(store.clone(), workspace.to_owned(), suite.user_home.clone()))
+    } else { suite };
+    let git_root = detect_git_root(workspace);
+    let git_branch = detect_git_branch(workspace);
     let cfg = load_active_config(&store);
     let mut route = resolve_model_route(&cfg)?;
     if let Some(ref model_override) = launch.model {
@@ -7932,7 +8110,7 @@ pub fn run_tui(
     let last_step_usage = Arc::new(Mutex::new(None::<TokenUsage>));
     let retry_tx = Mutex::new(worker_tx.clone());
     let caller: Arc<dyn ModelCaller> = Arc::new(LiveModelCaller {
-        inner: HttpModelCaller::new(300)
+        inner: crate::config::http_model_caller(300)
             .map_err(|e| e.user_friendly_message())?
             .with_fallbacks(fallbacks.clone())
             .with_retry_notice(move |notice| {
@@ -7952,7 +8130,7 @@ pub fn run_tui(
         last_step_usage: Arc::clone(&last_step_usage),
     });
     let raw_caller: Arc<dyn ModelCaller> = Arc::new(
-        HttpModelCaller::new(300)
+        crate::config::http_model_caller(300)
             .map_err(|e| e.user_friendly_message())?
             .with_fallbacks(fallbacks),
     );
@@ -7983,35 +8161,9 @@ pub fn run_tui(
         network_allowed,
     );
 
-    let mut registry = ToolRegistry::with_builtin_tools();
-    suite.register_tools(&mut registry);
-
-    // Wire enabled MCP servers into TUI tool registry using the active db's isolated vault.
-    let mut discovered_mcp_tools: Vec<Arc<dyn ToolHandler>> = Vec::new();
-    if let Ok(servers) = store.list_mcp_servers() {
-        let vault = Vault::open(default_vault_path(&launch.db_path))
-            .ok()
-            .map(Arc::new);
-        let mcp = Arc::new(McpManager::new(vault));
-        for srv in servers.into_iter().filter(|s| s.enabled) {
-            if let Ok(tools) = mcp.discover_tools(&srv) {
-                for t in tools {
-                    discovered_mcp_tools.push(Arc::clone(&t));
-                    registry.register(t);
-                }
-            }
-        }
-    }
-
     let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&raw_caller)));
     let _ = subagents.reconcile_orphaned_tasks();
     subagents.configure_parent(route.clone(), base_policy.clone());
-    subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(
-        &suite,
-        discovered_mcp_tools,
-    )));
-    register_subagent_tools(&subagents, &mut registry);
-
     {
         let tx_sub = worker_tx.clone();
         subagents.set_observer(Some(Arc::new(move |snap| {
@@ -8061,9 +8213,7 @@ pub fn run_tui(
             ans
         })));
     }
-    register_planning_tools(store.clone(), &planning, &mut registry);
-
-    let registry = Arc::new(registry);
+    let registry = workspace_registry(&suite, &launch.db_path, &subagents, &planning);
     let engine = Arc::new(AgentEngine::new(
         store.clone(),
         Arc::clone(&registry),
@@ -8075,24 +8225,6 @@ pub fn run_tui(
     ctx.network_allowed = network_allowed;
     ctx.permission_profile = permission_profile;
     ctx.sandbox_mode = SandboxMode::from_env();
-
-    let git_root = detect_git_root(workspace);
-    let git_branch = detect_git_branch(workspace);
-
-    let (session_id, first_turn, resumed_session) = if let Some(sid) = launch.session_id.clone() {
-        let sess = store.get_session(&sid).ok().flatten();
-        let exists = sess.is_some();
-        (sid, !(launch.resume || exists), sess)
-    } else if launch.resume {
-        if let Some(latest) = pick_best_resume_session(&store, workspace, git_root.as_deref()) {
-            let sid = latest.id.clone();
-            (sid, false, Some(latest))
-        } else {
-            (new_id(), true, None)
-        }
-    } else {
-        (new_id(), true, None)
-    };
 
     let cancel = Arc::new(AtomicBool::new(false));
     let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancel));
@@ -8107,20 +8239,13 @@ pub fn run_tui(
             signal_hook::flag::register(signal_hook::consts::SIGHUP, Arc::clone(&terminate_signal));
     }
     let session_grants = Arc::new(Mutex::new(BTreeSet::<(String, String)>::new()));
-    let saved_locale = store
-        .get_kv("tui_locale")
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_str().map(ToOwned::to_owned));
-    let locale = TuiLocale::from_env_or_override(launch.lang.as_deref(), saved_locale.as_deref());
-
     let initial_plan_mode = is_plan_mode(&store, &session_id);
     let mut base_policy = base_policy;
     base_policy.plan_mode = initial_plan_mode;
     let session_inbox = Arc::new(Mutex::new(Vec::<String>::new()));
-    subagents.set_parent_inbox(Some(Arc::clone(&session_inbox)));
+    subagents.set_parent_inbox_for(&session_id, Arc::clone(&session_inbox));
     subagents.configure_parent(live_route.lock().unwrap().clone(), base_policy.clone());
-    let initial_subagents = subagents.list();
+    let initial_subagents = subagents.list_for_parent(&session_id);
     let initial_todos = TuiApp::parse_session_todos(load_session_todos(&store, &session_id));
     let initial_session_usage = if first_turn {
         TokenUsage::default()
@@ -8145,6 +8270,9 @@ pub fn run_tui(
         cfg,
         live_route,
         last_step_usage,
+        caller,
+        planning,
+        default_permission: permission_profile,
         raw_caller,
         llm_client,
         registry,
@@ -8164,12 +8292,12 @@ pub fn run_tui(
         session_inbox,
         active_expert: None,
         pending_attachments: Vec::new(),
+        session_drafts: HashMap::new(),
         verbose_tools: false,
         locale,
         running: false,
         turn_started_at: None,
-        active_tool: None,
-        tool_call_previews: HashMap::new(),
+        active_tools: Vec::new(),
         spinner_idx: 0,
         transcript: Vec::new(),
         entry_render_cache: Vec::new(),
@@ -8207,11 +8335,14 @@ pub fn run_tui(
     app.subagents
         .set_approval_callback(Some(app.build_approval_callback()));
 
-    let has_cli_overrides =
-        launch.model.is_some() || launch.permission_profile.is_some() || launch.yes;
     if !first_turn {
         if let Some(sess) = resumed_session {
-            app.resume_session(&sess, has_cli_overrides);
+            app.resume_session(&sess, launch.model.is_some(), launch.permission_profile.is_some() || launch.yes);
+            if let Some(endpoint) = launch.endpoint {
+                let mut resumed = app.route_snapshot();
+                resumed.endpoint = endpoint;
+                app.update_route(resumed);
+            }
         } else {
             app.push_system(format!("Resuming session {session_id}"));
             app.load_session_preview(&session_id);
@@ -9357,7 +9488,7 @@ fn reconstruct_session_transcript(
         .unwrap_or_default();
 
     if !state_history.is_empty() {
-        let mut arg_previews: HashMap<String, String> = HashMap::new();
+        let mut arg_previews = HashMap::new();
         for msg in &state_history {
             match msg {
                 HistoryMessage::User { content, media } => {
@@ -9389,7 +9520,8 @@ fn reconstruct_session_transcript(
                     }
                     for tc in tool_calls {
                         let preview = summarize_tool_args(&tc.name, &tc.arguments);
-                        arg_previews.insert(tc.call_id.clone(), preview);
+                        let arguments = clip_restore_body(&PrivacyRedactor::redact_text(&tc.arguments.to_string()));
+                        arg_previews.insert(tc.call_id.clone(), (preview, Some(arguments)));
                     }
                     if !content.trim().is_empty() {
                         entries.push(TranscriptEntry {
@@ -9406,7 +9538,7 @@ fn reconstruct_session_transcript(
                     is_error,
                     ..
                 } => {
-                    let arg_preview = arg_previews.remove(call_id).unwrap_or_default();
+                    let (arg_preview, arguments) = arg_previews.remove(call_id).unwrap_or_default();
                     let summary = summarize_restored_tool_payload(payload);
                     let body = if arg_preview.is_empty() {
                         summary
@@ -9420,6 +9552,7 @@ fn reconstruct_session_transcript(
                     entries.push(TranscriptEntry {
                         kind: TranscriptKind::Tool {
                             is_error: *is_error,
+                            arguments,
                         },
                         title: tool_name.clone(),
                         body,
@@ -9475,7 +9608,7 @@ fn reconstruct_session_transcript(
                     let is_error = ev.payload["is_error"].as_bool().unwrap_or(false);
                     let summary = ev.payload["summary"].as_str().unwrap_or("");
                     entries.push(TranscriptEntry {
-                        kind: TranscriptKind::Tool { is_error },
+                        kind: TranscriptKind::Tool { is_error, arguments: None },
                         title: name.to_string(),
                         body: clip_restore_body(summary),
                     });
@@ -9558,7 +9691,7 @@ pub(crate) fn pick_best_resume_session(
     workspace: &Path,
     git_root: Option<&Path>,
 ) -> Option<Session> {
-    let list = store.list_sessions(200).ok()?;
+    let list = store.list_root_sessions(200).ok()?;
     if list.is_empty() {
         return None;
     }
@@ -10246,6 +10379,49 @@ fn persist_session_profile(store: &Store, session_id: &str, profile: PermissionP
             let _ = store.set_kv(&key, &val);
         }
     }
+}
+
+pub(crate) fn incomplete_turn_notice(reason: &str, lang: Option<&str>) -> &'static str {
+    let locale = TuiLocale::from_env_or_override(lang, None);
+    match reason {
+        "max_steps" => locale.pick([
+            "Step limit reached before completion.", "已达到步数上限，任务尚未完成。", "已達步數上限，任務尚未完成。",
+            "ステップ数の上限に達したため、タスクは未完了です。", "단계 한도에 도달해 작업이 완료되지 않았습니다.",
+            "Das Schrittlimit wurde vor Abschluss erreicht.", "Se alcanzó el límite de pasos antes de terminar.",
+            "La limite d’étapes a été atteinte avant la fin.", "Достигнут предел шагов. Задача не завершена.",
+        ]),
+        "no_progress" => locale.pick([
+            "Repeated tool calls made no progress. The task stopped.", "工具重复调用后仍无进展，任务已停止。", "工具重複呼叫後仍無進展，任務已停止。",
+            "ツールを繰り返し呼び出しても進展がなく、タスクを停止しました。", "도구 호출을 반복해도 진전이 없어 작업을 중단했습니다.",
+            "Wiederholte Werkzeugaufrufe brachten keinen Fortschritt. Die Aufgabe wurde gestoppt.",
+            "Las llamadas repetidas a herramientas no dieron resultado. La tarea se detuvo.",
+            "Les appels répétés aux outils n’ont permis aucun progrès. La tâche a été arrêtée.",
+            "Повторные вызовы инструментов не дали результата. Задача остановлена.",
+        ]),
+        _ => locale.pick([
+            "The task stopped before completion.", "任务提前停止。", "任務提前停止。", "完了前にタスクが停止しました。",
+            "완료 전에 작업이 중단되었습니다.", "Die Aufgabe endete vorzeitig.", "La tarea se detuvo antes de terminar.",
+            "La tâche s’est arrêtée avant la fin.", "Задача остановлена до завершения.",
+        ]),
+    }
+}
+
+pub(crate) fn memory_revision_changed(lang: Option<&str>) -> String {
+    TuiLocale::from_env_or_override(lang, None).pick([
+        "Memory changed. Reload and retry.", "记忆已变更，请重新读取后重试。", "記憶已變更，請重新載入後重試。",
+        "メモリが変更されました。再読み込みしてください。", "메모리가 변경되었습니다. 다시 불러오세요.",
+        "Erinnerung geändert. Bitte neu laden.", "El recuerdo ha cambiado. Vuelve a cargarlo.",
+        "Le souvenir a changé. Rechargez-le.", "Запись изменилась. Обновите её и повторите попытку.",
+    ]).to_owned()
+}
+
+pub(crate) fn memory_not_found(id: &str, lang: Option<&str>) -> String {
+    let message = TuiLocale::from_env_or_override(lang, None).pick([
+        "Memory not found", "未找到记忆", "找不到記憶", "メモリが見つかりません",
+        "메모리를 찾을 수 없습니다", "Erinnerung nicht gefunden", "No se encontró el recuerdo",
+        "Souvenir introuvable", "Запись памяти не найдена",
+    ]);
+    format!("{message}: {id}")
 }
 
 fn format_tui_help(locale: TuiLocale) -> String {

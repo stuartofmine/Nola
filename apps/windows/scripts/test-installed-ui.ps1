@@ -180,7 +180,19 @@ try {
             Start-Sleep -Milliseconds 300
         } while ([DateTime]::UtcNow -lt $deadline)
         if (!$reply) { throw 'Installed desktop did not persist the expected model reply' }
+        # The user prompt contains a prefix. Only the assistant should render the exact marker.
+        $null = Find-Control name $marker
+        $composer = Find-Control id 'chat-composer'
+        if ((Draft-Value $composer) -ne '') { throw 'Composer still contains the sent prompt' }
+        $null = Find-Control name 'Send'
         Save-StepImage '08-real-model-reply'
+        Close-Desktop
+        Open-Desktop
+        $reopened = @((Invoke-RestMethod "$after/api/chat/conversations").conversations | Where-Object { $_.conversationId -eq $saved[0].conversationId })
+        if ($reopened.Count -ne 1) { throw 'Sent conversation missing after restart' }
+        Click-Control (Find-Control name $reopened[0].title)
+        $null = Find-Control name $marker
+        Save-StepImage '09-reopened-model-reply'
     }
     if ($env:NOLA_DESKTOP_RESTART_EVIDENCE) {
         $proof = @{platform='win32';beforeOrigin=$before;afterOrigin=$after;draft=$actual;attachment=$attached}

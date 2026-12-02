@@ -512,6 +512,7 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
         toolName: String,
         arguments: String,
         permissionInstructions: [MacPermissionInstruction] = [],
+        supportsIntervention: Bool? = nil,
         callID: String? = nil,
         reason: String,
         message: String,
@@ -534,6 +535,7 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
         self.toolName = toolName
         self.arguments = arguments
         self.permissionInstructions = permissionInstructions
+        self.allowsIntervention = !nonce.hasPrefix("v2-") && supportsIntervention != false
         self.callID = callID
         self.reason = reason
         self.message = message
@@ -565,7 +567,10 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
         )
     }
 
+    let allowsIntervention: Bool
+
     func instructionDecision(_ instruction: String) throws -> MacRemotePermissionDecision {
+        guard allowsIntervention else { throw MacPermissionInstructionError.unsupported }
         let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         let total = permissionInstructions.reduce(id.utf8.count + text.utf8.count) {
             $0 + $1.permissionRequestID.utf8.count + $1.instruction.utf8.count
@@ -2351,6 +2356,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             "expected_configuration_revision": frontier.configuration_revision as Any? ?? NSNull(),
             "expected_parent_message_id": frontier.parent_message_id as Any? ?? NSNull(),
         ]
+        payload["expert_dispatch"] = "main_agent"
         payload["expert_mentions"] = try MacRemoteContextPayload.mentions(contextComponents)
         payload["selected_experts"] = try MacRemoteContextPayload.selectedExperts(contextComponents)
         if let epoch = try MacRemoteContextPayload.selectionEpoch(contextComponents) { payload["expected_source_store_epoch"] = epoch }
@@ -2614,25 +2620,6 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     func providePermissionInstruction(request: MacRemotePermissionRequest, instruction: String) async throws {
-        if request.nonce.hasPrefix("v2-") {
-            let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, text.utf8.count <= 4096 else {
-                throw MacPermissionInstructionError.invalidInstruction
-            }
-            guard let configuration = configuration(for: request.sessionID)
-                ?? (try? configurationStore.load()) else {
-                throw MacRemoteHostError.notConfigured
-            }
-            try await v2RespondPermission(
-                conversationID: request.sessionID,
-                requestID: request.id,
-                allow: true,
-                scope: "once",
-                instruction: text,
-                configuration: configuration
-            )
-            return
-        }
         try await sendPermissionDecision(request: request, decision: request.instructionDecision(instruction))
     }
 
@@ -3222,6 +3209,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             toolName: toolName,
             arguments: arguments,
             permissionInstructions: instructions,
+            supportsIntervention: object["supports_intervention"] as? Bool,
             callID: object["call_id"] as? String,
             reason: [object["reason"] as? String, object["safe_review_text"] as? String]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
@@ -3474,7 +3462,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             let clientID = (try? configurationStore.clientID()) ?? "nola-macos"
             let request = MacRemotePermissionRequest(
                 id: requestID,
-                allowConversation: true,
+                allowConversation: object["allow_session_grant"] as? Bool == true,
                 protocolVersion: MacRemotePermissionRequest.supportedProtocolVersion,
                 nonce: "v2-\(requestID)",
                 hostID: sourceHostID,
@@ -3552,15 +3540,11 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         requestID: String,
         allow: Bool,
         scope: String = "once",
-        instruction: String? = nil,
         configuration: MacRemoteHostConfiguration
     ) async throws {
         var req = URLRequest(url: mobileURL(baseURL: configuration.baseURL, path: "chat/conversations/\(conversationID)/permission"))
         req.httpMethod = "POST"
-        var payload: [String: Any] = ["request_id": requestID, "allow": allow, "scope": scope]
-        if let instruction, !instruction.isEmpty {
-            payload["instruction"] = instruction
-        }
+        let payload: [String: Any] = ["request_id": requestID, "allow": allow, "scope": scope]
         if !configuration.token.isEmpty {
             let envelope = try encrypt(payload, token: configuration.token)
             req.httpBody = try JSONSerialization.data(withJSONObject: envelope)

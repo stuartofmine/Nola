@@ -834,6 +834,9 @@ fn tui_hardening_inbox_persistence_approval_isolation_resume_policy_and_turn_jum
         cfg: AppliedConfig::default(),
         live_route: Arc::new(Mutex::new(route)),
         last_step_usage: Arc::new(Mutex::new(None)),
+        caller: caller.clone(),
+        planning: Arc::new(PlanningState::default()),
+        default_permission: PermissionProfile::Cautious,
         raw_caller: caller,
         llm_client: None,
         registry,
@@ -853,12 +856,12 @@ fn tui_hardening_inbox_persistence_approval_isolation_resume_policy_and_turn_jum
         session_inbox: Arc::clone(&session_inbox),
         active_expert: None,
         pending_attachments: Vec::new(),
+        session_drafts: HashMap::new(),
         verbose_tools: false,
         locale: TuiLocale::En,
         running: false,
         turn_started_at: None,
-        active_tool: None,
-        tool_call_previews: HashMap::new(),
+        active_tools: Vec::new(),
         spinner_idx: 0,
         transcript: Vec::new(),
         entry_render_cache: Vec::new(),
@@ -968,7 +971,7 @@ fn tui_hardening_inbox_persistence_approval_isolation_resume_policy_and_turn_jum
         )
         .unwrap();
     nola_engine::planning::set_plan_mode(&store, "sess-saved-plan", true).unwrap();
-    app.resume_session(&saved_sess, false);
+    app.resume_session(&saved_sess, false, false);
     assert_eq!(app.permission_profile, PermissionProfile::AllowAll);
     assert_eq!(app.base_policy.profile, PermissionProfile::AllowAll);
     assert!(
@@ -976,6 +979,48 @@ fn tui_hardening_inbox_persistence_approval_isolation_resume_policy_and_turn_jum
         "resume_session must restore plan_mode onto base_policy"
     );
     assert!(app.cached_plan_mode);
+
+    let secondary = tempfile::tempdir().unwrap();
+    let other = Session { id: "other".into(), workspace_root: secondary.path().display().to_string(),
+        model_connection: None, model_id: Some("other-model".into()), ..saved_sess.clone() };
+    let file = dir.path().join("notes.txt");
+    fs::write(&file, "signed @Ann").unwrap();
+    app.pending_attachments.push(load_file_attachment(dir.path(), "notes.txt").unwrap());
+    app.resume_session(&other, true, false);
+    assert_eq!(app.ctx.workspace_root, secondary.path().canonicalize().unwrap());
+    fs::write(secondary.path().join("notes.txt"), "secondary-only").unwrap();
+    let observed = app.registry.execute("read_file", &app.ctx, json!({"path": "notes.txt"}));
+    assert!(!observed.is_error, "{}", observed.payload.ui_summary());
+    assert!(observed.payload.to_model_string().contains("secondary-only"));
+    assert_eq!(app.suite.workspace_root, app.ctx.workspace_root);
+    assert!(app.pending_attachments.is_empty());
+    assert_eq!(app.permission_profile, PermissionProfile::Cautious);
+    assert_ne!(app.route_snapshot().model, "other-model");
+    app.resume_session(&saved_sess, false, true);
+    assert_eq!(app.permission_profile, PermissionProfile::Cautious);
+    assert_eq!(app.pending_attachments.len(), 1);
+    app.execute_slash_command("/new", "");
+    assert!(app.pending_attachments.is_empty());
+    app.resume_session(&saved_sess, true, false);
+    assert_eq!(app.permission_profile, PermissionProfile::AllowAll);
+    assert_eq!(app.pending_attachments.len(), 1);
+    for name in ["Ann", "Anna"] {
+        app.suite.save_expert(name, &json!({"name": name, "role": "tester"}), "tester").unwrap();
+    }
+    assert_eq!(app.selected_experts_for_turn("Ask @Anna. @Ann.pdf").unwrap(), BTreeSet::from(["Anna".into()]));
+    assert!(app.selected_experts_for_turn("read @notes.txt").unwrap().is_empty());
+    app.cmd_agent("Ann");
+    assert_eq!(app.selected_experts_for_turn("next").unwrap(), BTreeSet::from(["Ann".into()]));
+    app.suite.save_expert("Ann", &json!({"availability": "disabled"}), "tester").unwrap();
+    assert!(app.selected_experts_for_turn("next").is_err());
+    app.cmd_agent("clear");
+    app.cmd_agent("Ann");
+    assert!(app.active_expert.is_none());
+    app.cmd_agent("reviewer");
+    assert_eq!(app.active_expert.as_ref().unwrap().id, "builtin-reviewer");
+    let (reviewer, _) = nola_engine::subagents::find_callable_expert(&store, "builtin-reviewer").unwrap().unwrap();
+    assert!(reviewer.allowed_tools.contains(&"read_file".to_string()));
+    app.cmd_agent("clear");
 
     // 4. Shift+Up / Shift+Down turn jumping navigates across user prompts cleanly
     app.transcript.clear();
@@ -1136,6 +1181,9 @@ fn p0_4_5_9_and_model_key_leak_fixes_work_in_tui() {
         cfg,
         live_route: Arc::new(Mutex::new(cloud_route)),
         last_step_usage: Arc::new(Mutex::new(None)),
+        caller: caller.clone(),
+        planning: Arc::new(PlanningState::default()),
+        default_permission: PermissionProfile::Cautious,
         raw_caller: caller,
         llm_client: None,
         registry,
@@ -1155,12 +1203,12 @@ fn p0_4_5_9_and_model_key_leak_fixes_work_in_tui() {
         session_inbox,
         active_expert: None,
         pending_attachments: Vec::new(),
+        session_drafts: HashMap::new(),
         verbose_tools: false,
         locale: TuiLocale::En,
         running: false,
         turn_started_at: None,
-        active_tool: None,
-        tool_call_previews: HashMap::new(),
+        active_tools: Vec::new(),
         spinner_idx: 0,
         transcript: Vec::new(),
         entry_render_cache: Vec::new(),
@@ -1372,6 +1420,9 @@ fn p1_1_multiline_composer_paste_shift_enter_backslash_and_layout() {
         cfg: AppliedConfig::default(),
         live_route,
         last_step_usage: Arc::new(Mutex::new(None)),
+        caller: caller.clone(),
+        planning: Arc::new(PlanningState::default()),
+        default_permission: PermissionProfile::Cautious,
         raw_caller: caller,
         llm_client: None,
         registry,
@@ -1391,12 +1442,12 @@ fn p1_1_multiline_composer_paste_shift_enter_backslash_and_layout() {
         session_inbox: Arc::new(Mutex::new(Vec::new())),
         active_expert: None,
         pending_attachments: Vec::new(),
+        session_drafts: HashMap::new(),
         verbose_tools: false,
         locale: TuiLocale::En,
         running: false,
         turn_started_at: None,
-        active_tool: None,
-        tool_call_previews: HashMap::new(),
+        active_tools: Vec::new(),
         spinner_idx: 0,
         transcript: Vec::new(),
         entry_render_cache: Vec::new(),
@@ -1531,6 +1582,9 @@ fn p1_2_approval_and_ask_user_modals_wrap_long_fields_and_allow_transcript_scrol
         cfg: AppliedConfig::default(),
         live_route,
         last_step_usage: Arc::new(Mutex::new(None)),
+        caller: caller.clone(),
+        planning: Arc::new(PlanningState::default()),
+        default_permission: PermissionProfile::Cautious,
         raw_caller: caller,
         llm_client: None,
         registry,
@@ -1550,12 +1604,12 @@ fn p1_2_approval_and_ask_user_modals_wrap_long_fields_and_allow_transcript_scrol
         session_inbox: Arc::new(Mutex::new(Vec::new())),
         active_expert: None,
         pending_attachments: Vec::new(),
+        session_drafts: HashMap::new(),
         verbose_tools: false,
         locale: TuiLocale::En,
         running: true,
         turn_started_at: None,
-        active_tool: None,
-        tool_call_previews: HashMap::new(),
+        active_tools: Vec::new(),
         spinner_idx: 0,
         transcript: Vec::new(),
         entry_render_cache: Vec::new(),
@@ -1694,6 +1748,9 @@ fn p1_3_scroll_anchor_holds_viewport_steady_during_streaming() {
         cfg: AppliedConfig::default(),
         live_route,
         last_step_usage: Arc::new(Mutex::new(None)),
+        caller: caller.clone(),
+        planning: Arc::new(PlanningState::default()),
+        default_permission: PermissionProfile::Cautious,
         raw_caller: caller,
         llm_client: None,
         registry,
@@ -1713,12 +1770,12 @@ fn p1_3_scroll_anchor_holds_viewport_steady_during_streaming() {
         session_inbox: Arc::new(Mutex::new(Vec::new())),
         active_expert: None,
         pending_attachments: Vec::new(),
+        session_drafts: HashMap::new(),
         verbose_tools: false,
         locale: TuiLocale::En,
         running: true,
         turn_started_at: None,
-        active_tool: None,
-        tool_call_previews: HashMap::new(),
+        active_tools: Vec::new(),
         spinner_idx: 0,
         transcript: Vec::new(),
         entry_render_cache: Vec::new(),
@@ -1966,7 +2023,7 @@ fn p1_6_reconstruct_session_transcript_reads_session_state_and_falls_back_to_eve
         |e| matches!(e.kind, TranscriptKind::Reasoning) && e.body.contains("inspect workspace")
     ));
     assert!(restored.iter().any(
-        |e| matches!(e.kind, TranscriptKind::Tool { is_error: false })
+        |e| matches!(e.kind, TranscriptKind::Tool { is_error: false, .. })
             && e.title == "read_file"
             && e.body.contains("Cargo.toml")
     ));
@@ -2009,7 +2066,7 @@ fn p1_6_reconstruct_session_transcript_reads_session_state_and_falls_back_to_eve
     assert!(matches!(restored_fb[0].kind, TranscriptKind::User));
     assert!(matches!(
         restored_fb[1].kind,
-        TranscriptKind::Tool { is_error: true }
+        TranscriptKind::Tool { is_error: true, .. }
     ));
     assert!(matches!(restored_fb[2].kind, TranscriptKind::Error));
 }
@@ -2059,6 +2116,9 @@ fn p1_8_and_p1_9_tui_preserves_streamed_text_on_error_and_clears_on_stream_reset
         cfg: AppliedConfig::default(),
         live_route,
         last_step_usage: Arc::new(Mutex::new(None)),
+        caller: caller.clone(),
+        planning: Arc::new(PlanningState::default()),
+        default_permission: PermissionProfile::Cautious,
         raw_caller: caller,
         llm_client: None,
         registry,
@@ -2078,12 +2138,12 @@ fn p1_8_and_p1_9_tui_preserves_streamed_text_on_error_and_clears_on_stream_reset
         session_inbox: Arc::new(Mutex::new(Vec::new())),
         active_expert: None,
         pending_attachments: Vec::new(),
+        session_drafts: HashMap::new(),
         verbose_tools: false,
         locale: TuiLocale::En,
         running: true,
         turn_started_at: None,
-        active_tool: None,
-        tool_call_previews: HashMap::new(),
+        active_tools: Vec::new(),
         spinner_idx: 0,
         transcript: Vec::new(),
         entry_render_cache: Vec::new(),
@@ -2151,6 +2211,40 @@ fn p1_8_and_p1_9_tui_preserves_streamed_text_on_error_and_clears_on_stream_reset
     assert_eq!(app.transcript[0].body, "fresh partial before drop");
     assert!(matches!(app.transcript[1].kind, TranscriptKind::Error));
     assert!(app.transcript[1].body.contains("HTTP 503"));
+
+    app.clear_transcript();
+    app.verbose_tools = true;
+    for (id, name) in [("first", "read_file"), ("second", "grep")] {
+        worker_tx.send(WorkerMsg::AgentEvent(AgentEvent::ToolStarted {
+            call_id: id.into(), name: name.into(), arguments: json!({"path":"src"}),
+        })).unwrap();
+    }
+    app.drain_worker_messages();
+    let started = app.active_tools[0].started;
+    let pending = app.render_transcript_lines(100).join("\n");
+    assert!(pending.contains("Read file") && pending.contains(TuiLocale::En.tool_label("grep")));
+    assert!(!pending.contains('✓'));
+    worker_tx.send(WorkerMsg::AgentEvent(AgentEvent::ToolFinished {
+        call_id: "second".into(), name: "grep".into(), is_error: true,
+        summary: "missing file".into(), effects: vec![], full_output_ref: None,
+    })).unwrap();
+    app.drain_worker_messages();
+    assert_eq!(app.active_tools.len(), 1);
+    assert_eq!(app.active_tools[0].started, started);
+    let partial = app.render_transcript_lines(100).join("\n");
+    assert!(partial.contains(&format!("✗ {}", TuiLocale::En.tool_label("grep"))) && partial.contains("Read file"));
+    app.finish_turn("read files".into(), Err("interrupted".into()));
+    assert!(app.active_tools.is_empty());
+    for name in ["glob", "read_file", "grep"] {
+        app.push_entry(TranscriptKind::Tool { is_error: false, arguments: None }, name, "ok");
+    }
+    app.verbose_tools = false;
+    let compact = app.render_transcript_lines(100).join("\n");
+    assert!(compact.contains("3 tool calls completed") && compact.contains("missing file"));
+    app.verbose_tools = true;
+    let expanded = app.render_transcript_lines(100).join("\n");
+    assert!(expanded.contains(TuiLocale::En.tool_label("glob")) && !expanded.contains("3 tool calls completed"));
+    assert_eq!(TuiLocale::ZhHans.tool_label("device.files.read"), "读取文件");
 }
 
 #[test]

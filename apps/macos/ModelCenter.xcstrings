@@ -17317,6 +17317,122 @@
         }
       }
     },
+    "The model provider rejected the test request (HTTP %d)." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Modellanbieter hat die Testanfrage abgelehnt (HTTP %d)."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The model provider rejected the test request (HTTP %d)."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El proveedor del modelo rechazó la solicitud de prueba (HTTP %d)."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fournisseur du modèle a rejeté la requête de test (HTTP %d)."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデル提供元がテスト要求を拒否しました（HTTP %d）。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모델 제공업체가 테스트 요청을 거부했습니다(HTTP %d)."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поставщик модели отклонил тестовый запрос (HTTP %d)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型提供商拒绝了测试请求（HTTP %d）。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型供應商拒絕了測試請求（HTTP %d）。"
+          }
+        }
+      }
+    },
+    "The test did not confirm a text response. Check the connection and model before trying again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Test konnte keine Textantwort bestätigen. Prüfe vor einem neuen Versuch die Verbindung und das Modell."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The test did not confirm a text response. Check the connection and model before trying again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La prueba no confirmó una respuesta de texto. Comprueba la conexión y el modelo antes de volver a intentarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le test n’a pas confirmé de réponse textuelle. Vérifiez la connexion et le modèle avant de réessayer."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "テストでテキスト応答を確認できませんでした。再試行する前に接続とモデルを確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "테스트에서 텍스트 응답을 확인하지 못했습니다. 연결과 모델을 확인한 후 다시 시도하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Тест не подтвердил текстовый ответ. Перед повторной попыткой проверьте подключение и модель."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "测试未能确认文本回复。请检查连接和模型后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "測試未能確認文字回覆。請檢查連線和模型後重試。"
+          }
+        }
+      }
+    },
     "Model catalog returned HTTP %d." : {
       "localizations" : {
         "de" : {

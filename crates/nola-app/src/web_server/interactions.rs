@@ -87,9 +87,12 @@ impl Read for ChannelReader {
             return Ok(0);
         }
         while self.pos >= self.buf.len() {
+            if self.finished_eof { return Ok(0); }
             match self.rx.recv_timeout(self.keepalive_interval) {
                 Ok(chunk) if chunk.is_empty() => continue,
                 Ok(chunk) => {
+                    // Conversation-owned callbacks can outlive the response that installed them.
+                    self.finished_eof = chunk == b"data: [DONE]\n\n";
                     self.buf = chunk;
                     self.pos = 0;
                 }
@@ -265,11 +268,16 @@ impl PendingInteractions {
                     request_id,
                     tool_name,
                     reason,
+                    risk_level,
+                    target_preview,
+                    allow_session_grant,
                     arguments,
                     ..
                 } => Some(json!({
                     "requestId": request_id,
                     "request_id": request_id,
+                    "risk_level": risk_level, "target_preview": target_preview,
+                    "allow_session_grant": allow_session_grant,
                     "supports_intervention": false,
                     "safe_review_text": format!("{tool_name} {arguments}"),
                     "tool": tool_name,
@@ -298,6 +306,9 @@ impl PendingInteractions {
                     tool_name,
                     target_key,
                     reason,
+                    risk_level,
+                    target_preview,
+                    allow_session_grant,
                     arguments,
                     expires_at_ms,
                     ..
@@ -305,7 +316,9 @@ impl PendingInteractions {
                     "request_id": request_id, "id": request_id, "nonce": request_id,
                     "session_id": conv_id, "canonical_run_id": run,
                     "host_id": host, "client_id": client, "expires_at": expires_at_ms / 1000,
-                    "protocol_version": 1, "permission_instructions": [], "allow_conversation": true,
+                    "protocol_version": 1, "permission_instructions": [], "allow_conversation": allow_session_grant,
+                    "risk_level": risk_level, "target_preview": target_preview,
+                    "allow_session_grant": allow_session_grant,
                     "supports_intervention": false, "safe_review_text": format!("{tool_name} {arguments}"),
                     "tool": tool_name, "tool_name": tool_name,
                     "reason": reason, "match": target_key,

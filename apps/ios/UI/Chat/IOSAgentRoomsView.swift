@@ -154,16 +154,21 @@ struct IOSAgentRoomsView: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .font(.subheadline)
+            .accessibilityIdentifier("experts.search")
             if !searchQuery.isEmpty {
                 Button { searchQuery = "" } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.tertiary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(Text("chat.history.search.clear"))
+                .accessibilityIdentifier("experts.search.clear")
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
+        .padding(.leading, 12)
+        .frame(minHeight: 44)
         .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
@@ -460,14 +465,8 @@ struct IOSAgentRoomsView: View {
                         }
                         .accessibilityIdentifier("experts.subagent.callable")
                     }
-                    Section {
-                        if let editorError {
-                            Text(editorError)
-                                .font(.footnote)
-                                .foregroundStyle(DesignTokens.dangerColor)
-                                .accessibilityIdentifier("experts.editor.error")
-                        }
-                        editorActionButtons
+                    if editing != nil {
+                        Section { archiveButton }
                     }
                 }
                 .listRowBackground(DesignTokens.surfaceColor)
@@ -480,10 +479,16 @@ struct IOSAgentRoomsView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L10n.cancel) { requestEditorAction(.close) }
+                        .disabled(isSaving)
                         .accessibilityIdentifier("experts.editor.cancel")
                 }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("common.save") { saveAgentAsync() }
+                    .disabled(isSaving || !editorIsDirty || agentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("experts.save")
+                }
                 if focusedField != nil {
-                    ToolbarItem(placement: .confirmationAction) {
+                    ToolbarItem(placement: .keyboard) {
                         Button(L10n.done) { focusedField = nil }
                             .accessibilityIdentifier("experts.keyboard.done")
                     }
@@ -503,7 +508,15 @@ struct IOSAgentRoomsView: View {
             .onChange(of: configuration.modelID) { _, _ in
                 refreshReasoningEfforts()
             }
-            .interactiveDismissDisabled(editorIsDirty)
+            .interactiveDismissDisabled(editorIsDirty || isSaving)
+            .alert(Text("experts.manage"), isPresented: Binding(
+                get: { editorError != nil },
+                set: { if !$0 { editorError = nil } }
+            )) {
+                Button("common.ok") { editorError = nil }
+            } message: {
+                Text(editorError ?? "").accessibilityIdentifier("experts.editor.error")
+            }
             .alert(NSLocalizedString("common.discard_changes", value: "Discard Changes?", comment: "Discard expert edit"),
                 isPresented: $showDiscardConfirmation) {
                 Button(NSLocalizedString("common.discard", value: "Discard", comment: "Discard expert edit"), role: .destructive) {
@@ -852,18 +865,7 @@ struct IOSAgentRoomsView: View {
     }
 
     @ViewBuilder
-    private var editorActionButtons: some View {
-        Button { saveAgentAsync() } label: {
-            Group {
-                if editing == nil { Text(String(localized: "room.create_agent")) }
-                else { Text(String(localized: "experts.save")) }
-            }
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 44)
-        }
-            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_md))
-            .disabled(isSaving || agentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .accessibilityIdentifier("experts.save")
+    private var archiveButton: some View {
         if let editing {
             Button(role: editing.availability == "active" ? .destructive : nil) {
                 if editing.availability == "active" { showArchiveConfirmation = true }
@@ -1045,6 +1047,7 @@ struct IOSAgentRoomsView: View {
             let trimmedDescription = agentDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             let service = self.service
             let editingSnapshot = self.editing
+            let targetID = editingSnapshot?.id ?? UUID().uuidString.lowercased()
             isSaving = true
             Task { @MainActor in
                 defer { isSaving = false }
@@ -1061,15 +1064,14 @@ struct IOSAgentRoomsView: View {
                             ).agents
                         }
                         return try service.createAgent(
-                            name: trimmedName,
+                            id: targetID, name: trimmedName,
                             description: trimmedDescription,
                             defaults: nextDefaults,
                             directory: service.directory()
                         ).agents
                     }.value
                     agents = updated
-                    let savedAgent = editingSnapshot.flatMap { target in updated.first { $0.id == target.id } }
-                        ?? updated.last { $0.name == trimmedName }
+                    let savedAgent = updated.first { $0.id == targetID }
                     if let savedAgent,
                        let nextAppearance = AppleExpertAppearance.saving(draftBubbleColor, agentID: savedAgent.id, in: appearanceData) {
                         appearanceData = nextAppearance

@@ -84,6 +84,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -179,22 +181,23 @@ fun IntelligenceScreen(
     var skillEditor by remember { mutableStateOf<SkillEditor?>(null) }
     var savedSkillEditorOpen by rememberSaveable { mutableStateOf(false) }
     var savedSkillEditorIndex by rememberSaveable { mutableStateOf<Int?>(null) }
-    var savedSkillEditorEditable by rememberSaveable { mutableStateOf(true) }
     var savedSkillEditorResourceId by rememberSaveable { mutableStateOf<String?>(null) }
     var savedMcpEditorOpen by rememberSaveable { mutableStateOf(false) }
-    var savedMcpEditorIndex by rememberSaveable { mutableStateOf<Int?>(null) }
-    var savedMcpEditorEditable by rememberSaveable { mutableStateOf(true) }
+    var savedMcpServerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedMcpRevision by rememberSaveable { mutableStateOf<Long?>(null) }
     val mcpEditor: McpEditor? = if (!savedMcpEditorOpen) null else {
-        val index = savedMcpEditorIndex
-        if (index == null) {
+        val id = savedMcpServerId
+        if (id == null) {
             McpEditor(null, McpServerConfig(name = "", url = ""), isEditable = true)
         } else {
-            profile.mcpServers.getOrNull(index)?.let { server ->
-                McpEditor(index, server, isEditable = savedMcpEditorEditable)
+            val index = profile.mcpServers.indexOfFirst { it.serverId == id }
+            val access = state.mcpAccess.getOrNull(index)
+            profile.mcpServers.getOrNull(index)?.takeIf { access?.canReadContent == true }?.let { server ->
+                McpEditor(index, server, isEditable = access?.canEditContent == true)
             }
         }
     }
-    LaunchedEffect(savedSkillEditorOpen, savedSkillEditorIndex, profile.uploadedSkills) {
+    LaunchedEffect(savedSkillEditorOpen, savedSkillEditorResourceId, profile.uploadedSkills, state.isLoadingProfile, state.profileLoadError) {
         if (!savedSkillEditorOpen || skillEditor != null) return@LaunchedEffect
         val index = savedSkillEditorIndex
         if (index == null) {
@@ -209,16 +212,21 @@ fun IntelligenceScreen(
                     kind = "markdown",
                     resourceId = resourceId,
                 ),
-                isEditable = savedSkillEditorEditable,
             )
         } else {
-            val existing = profile.uploadedSkills.getOrNull(index)
-            if (existing != null) {
+            val currentIndex = profile.uploadedSkills.indexOfFirst { it.resourceId == savedSkillEditorResourceId }
+            val existing = profile.uploadedSkills.getOrNull(currentIndex)
+            val permission = state.skillAccess.getOrNull(currentIndex)
+            if (existing != null && permission?.canReadContent == true) {
                 viewModel.openSkill(existing) { loaded, snapshot ->
-                    if (savedSkillEditorOpen && savedSkillEditorIndex == index) {
-                        skillEditor = SkillEditor(index, loaded, savedSkillEditorEditable, snapshot)
+                    if (savedSkillEditorOpen && savedSkillEditorResourceId == loaded.resourceId) {
+                        skillEditor = SkillEditor(currentIndex, loaded, permission.canEditContent, snapshot)
                     }
                 }
+            } else if (!state.isLoadingProfile && state.profileLoadError == null) {
+                savedSkillEditorOpen = false
+                savedSkillEditorResourceId = null
+                viewModel.reportStaleEditor()
             }
         }
     }
@@ -227,6 +235,14 @@ fun IntelligenceScreen(
     var activeSection by rememberSaveable(section) { mutableStateOf(section ?: IntelligenceSection.MEMORY) }
     var activeCapabilitySection by rememberSaveable { mutableStateOf(CapabilitySection.SKILLS) }
     val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(savedMcpEditorOpen, savedMcpServerId, mcpEditor, state.isLoadingProfile, state.profileLoadError) {
+        if (savedMcpEditorOpen && savedMcpServerId != null && mcpEditor == null &&
+            !state.isLoadingProfile && state.profileLoadError == null) {
+            savedMcpEditorOpen = false
+            savedMcpServerId = null
+            viewModel.reportStaleEditor()
+        }
+    }
     val savedSnackbarMessage = stringResource(R.string.intelligence_changes_saved)
     var lastShownSaveRevision by remember { mutableStateOf(state.saveRevision) }
     LaunchedEffect(state.saveRevision) {
@@ -249,7 +265,7 @@ fun IntelligenceScreen(
                 start = 20.dp,
                 end = 20.dp,
                 top = if (showHeaderTitle) 20.dp else 8.dp,
-                bottom = 104.dp,
+                bottom = 20.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -389,7 +405,6 @@ fun IntelligenceScreen(
                             val resourceId = java.util.UUID.randomUUID().toString()
                             savedSkillEditorOpen = true
                             savedSkillEditorIndex = null
-                            savedSkillEditorEditable = true
                             savedSkillEditorResourceId = resourceId
                             skillEditor = SkillEditor(
                                 null,
@@ -407,7 +422,6 @@ fun IntelligenceScreen(
                             viewModel.openSkill(skill) { loaded, snapshot ->
                                 savedSkillEditorOpen = true
                                 savedSkillEditorIndex = index
-                                savedSkillEditorEditable = editable
                                 savedSkillEditorResourceId = loaded.resourceId
                                 skillEditor = SkillEditor(index, loaded, editable, snapshot)
                             }
@@ -425,14 +439,13 @@ fun IntelligenceScreen(
                         servers = profile.mcpServers,
                         access = state.mcpAccess,
                         onAdd = {
-                            savedMcpEditorIndex = null
-                            savedMcpEditorEditable = true
+                            savedMcpServerId = null
+                            savedMcpRevision = null
                             savedMcpEditorOpen = true
                         },
-                        onEdit = { index, _ ->
-                            val permission = state.mcpAccess.getOrNull(index)
-                            savedMcpEditorIndex = index
-                            savedMcpEditorEditable = permission?.canEditContent == true
+                        onEdit = { _, server ->
+                            savedMcpServerId = server.serverId
+                            savedMcpRevision = server.canonicalRevision
                             savedMcpEditorOpen = true
                         },
                         onToggle = viewModel::setMcpEnabled,
@@ -509,18 +522,19 @@ fun IntelligenceScreen(
     mcpEditor?.let { activeEditor ->
         McpEditorDialog(
             editor = activeEditor,
+            revisionChanged = activeEditor.index != null && activeEditor.server.canonicalRevision != savedMcpRevision,
             isSaving = state.isSaving,
             errorMessage = state.errorMessage,
             onDismiss = {
                 savedMcpEditorOpen = false
-                savedMcpEditorIndex = null
+                savedMcpServerId = null
                 viewModel.clearError()
             },
             onSave = { name, url ->
                 viewModel.saveMcpServer(activeEditor.server.takeIf { activeEditor.index != null }, name, url) {
-                    if (savedMcpEditorOpen && savedMcpEditorIndex == activeEditor.index) {
+                    if (savedMcpEditorOpen && savedMcpServerId == activeEditor.server.serverId.takeIf { activeEditor.index != null }) {
                         savedMcpEditorOpen = false
-                        savedMcpEditorIndex = null
+                        savedMcpServerId = null
                     }
                 }
             }
@@ -864,7 +878,7 @@ private fun SkillLibraryCard(
     access: List<com.nola.core.AndroidManagedResourceAccessProjection>,
     onAdd: () -> Unit,
     onEdit: (Int, UploadedContent) -> Unit,
-    onToggle: (Int, Boolean) -> Unit,
+    onToggle: (UploadedContent, Boolean) -> Unit,
     onDelete: (Int, UploadedContent) -> Unit
 ) {
     CapabilityLibraryCard(
@@ -891,7 +905,7 @@ private fun SkillLibraryCard(
                 canEdit = permission?.canEditContent == true,
                 canDelete = permission?.canDelete == true,
                 modifier = modifier,
-                onToggle = { onToggle(index, it) },
+                onToggle = { onToggle(skill, it) },
                 onEdit = { onEdit(index, skill) },
                 onDelete = { onDelete(index, skill) }
             )
@@ -905,7 +919,7 @@ private fun McpLibraryCard(
     access: List<com.nola.core.AndroidManagedResourceAccessProjection>,
     onAdd: () -> Unit,
     onEdit: (Int, McpServerConfig) -> Unit,
-    onToggle: (Int, Boolean) -> Unit,
+    onToggle: (McpServerConfig, Boolean) -> Unit,
     onDelete: (Int, McpServerConfig) -> Unit
 ) {
     CapabilityLibraryCard(
@@ -932,7 +946,7 @@ private fun McpLibraryCard(
                 canEdit = permission?.canEditContent == true,
                 canDelete = permission?.canDelete == true,
                 modifier = modifier,
-                onToggle = { onToggle(index, it) },
+                onToggle = { onToggle(server, it) },
                 onEdit = { onEdit(index, server) },
                 onDelete = { onDelete(index, server) }
             )
@@ -1051,6 +1065,7 @@ private fun CapabilityTile(
                 NolaSwitch(
                     checked = enabled,
                     onCheckedChange = onToggle,
+                    modifier = Modifier.semantics { contentDescription = title },
                     enabled = canEdit,
                 )
             }
@@ -1204,6 +1219,7 @@ internal fun SkillEditorDialog(editor: SkillEditor, isSaving: Boolean, errorMess
 @Composable
 internal fun McpEditorDialog(
     editor: McpEditor,
+    revisionChanged: Boolean,
     isSaving: Boolean,
     errorMessage: String?,
     onDismiss: () -> Unit,
@@ -1266,7 +1282,8 @@ internal fun McpEditorDialog(
                 enabled = editor.isEditable && !isSaving,
             )
             if (isSaving) androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            val feedback = if (revisionChanged) stringResource(R.string.ui_edit_review_version) else errorMessage
+            feedback?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -1276,7 +1293,7 @@ internal fun McpEditorDialog(
                     Text(stringResource(if (editor.isEditable) R.string.common_cancel else R.string.common_ok))
                 }
                 if (editor.isEditable) {
-                    Button(onClick = { onSave(name, normalizedUrl) }, enabled = !isSaving && name.isNotBlank() && isValidUrl) {
+                    Button(onClick = { onSave(name, normalizedUrl) }, enabled = !isSaving && !revisionChanged && name.isNotBlank() && isValidUrl) {
                         Text(stringResource(R.string.common_save))
                     }
                 }

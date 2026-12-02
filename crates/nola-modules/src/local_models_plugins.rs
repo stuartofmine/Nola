@@ -1988,7 +1988,8 @@ fn sanitize_plugin_dir_name(raw: &str) -> String {
 
 fn stage_plugin_directory(src_dir: &Path, dest_dir: &Path) -> Result<(usize, String), String> {
     fs::create_dir_all(dest_dir).map_err(|e| format!("failed to create plugin dir: {e}"))?;
-    let mut stack = vec![src_dir.to_path_buf()];
+    let source_root = src_dir.canonicalize().map_err(|e| e.to_string())?;
+    let mut stack = vec![source_root.clone()];
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
     while let Some(cur) = stack.pop() {
         let entries = fs::read_dir(&cur).map_err(|e| format!("failed reading plugin source: {e}"))?;
@@ -2000,7 +2001,10 @@ fn stage_plugin_directory(src_dir: &Path, dest_dir: &Path) -> Result<(usize, Str
                 continue;
             }
             if meta.is_dir() {
-                stack.push(path);
+                // When installing from the project root, exclude the package destination tree.
+                if Some(path.as_path()) != dest_dir.parent() {
+                    stack.push(path);
+                }
             } else if meta.is_file() {
                 if files.len() >= MAX_PLUGIN_STAGED_FILES {
                     return Err(format!(
@@ -2014,7 +2018,7 @@ fn stage_plugin_directory(src_dir: &Path, dest_dir: &Path) -> Result<(usize, Str
                     ));
                 }
                 let rel = path
-                    .strip_prefix(src_dir)
+                    .strip_prefix(&source_root)
                     .map_err(|_| "plugin file escaped source directory".to_string())?
                     .to_path_buf();
                 if rel
@@ -2166,7 +2170,21 @@ pub fn install_plugin_package(
             }
         }
 
-        let dest_dir = workspace_root.join(".nola/plugins").join(&safe_name);
+        let workspace = workspace_root.canonicalize().map_err(|e| e.to_string())?;
+        let plugins_dir = workspace.join(".nola/plugins");
+        let dest_dir = plugins_dir.join(&safe_name);
+        if !path_within_workspace(&workspace, &dest_dir) {
+            return Err("invalid plugin staging directory".into());
+        }
+        // Validate contributions before changing a previously working installation.
+        let mut tools = PluginRuntimeSummary::default();
+        collect_plugin_tools(&manifest, &safe_name, &src_dir, &mut tools);
+        if !tools.errors.is_empty() {
+            return Err(tools.errors.join(", "));
+        }
+        let skill_dirs = tools.skill_dirs.iter().map(|dir| {
+            dir.strip_prefix(&src_dir).map(|relative| dest_dir.join(relative)).map_err(|e| e.to_string())
+        }).collect::<Result<Vec<_>, _>>()?;
         let (_file_count, bundle_sha) = stage_plugin_directory(&src_dir, &dest_dir)?;
 
         let name = manifest
@@ -2199,6 +2217,18 @@ pub fn install_plugin_package(
         }
         capabilities.push(format!("sha256:{bundle_sha}"));
 
+        let prefix = format!("plugin:{safe_name}:");
+        for server in &mut tools.mcp_servers {
+            if !server.id.starts_with(&prefix) {
+                server.id = format!("{prefix}{}", server.id);
+            }
+        }
+        let installed_tools = InstalledPluginTools {
+            workspace,
+            bundle: format!("sha256:{bundle_sha}"),
+            servers: tools.mcp_servers,
+            skill_dirs,
+        };
         let rec = PluginRecord {
             id: safe_name,
             name,
@@ -2214,8 +2244,10 @@ pub fn install_plugin_package(
                 .unwrap_or(true),
             capabilities,
         };
-        store
-            .put_module_record(KIND_PLUGIN, &rec.id, &rec)
+        store.with_write_tx(|tx| {
+            tx.put_module_record(KIND_PLUGIN_TOOLS, &rec.id, &installed_tools)?;
+            tx.put_module_record(KIND_PLUGIN, &rec.id, &rec)
+        })
             .map_err(|e| e.to_string())?;
         return Ok(rec);
     }
@@ -2270,6 +2302,25 @@ pub fn install_plugin_package(
         .put_module_record(KIND_PLUGIN, &rec.id, &rec)
         .map_err(|e| e.to_string())?;
     Ok(rec)
+}
+
+/// Remove only the package staged by this workspace's installer. Registered
+/// external entry paths remain owned by their source directory.
+pub fn remove_plugin_package(suite: &ModulesSuite, id: &str) -> Result<bool, nola_store::StoreError> {
+    if !id.is_empty() && sanitize_plugin_dir_name(id) == id {
+        let workspace = suite.workspace_root.canonicalize()?;
+        let directory = workspace.join(".nola/plugins").join(id);
+        if let Some(record) = suite.get_record::<PluginRecord>(KIND_PLUGIN, id)? {
+            if record.capabilities.iter().any(|cap| cap.starts_with("sha256:"))
+                && Path::new(&record.entry_path).starts_with(&directory)
+                && path_within_workspace(&workspace, &directory)
+                && fs::symlink_metadata(&directory).is_ok_and(|meta| meta.is_dir())
+            {
+                fs::remove_dir_all(directory)?;
+            }
+        }
+    }
+    suite.delete_record(KIND_PLUGIN, id)
 }
 
 fn parse_plugin_mcp_server(plugin_id: &str, raw: &Value) -> Result<McpServerConfig, String> {
@@ -2365,6 +2416,116 @@ fn parse_plugin_mcp_server(plugin_id: &str, raw: &Value) -> Result<McpServerConf
     })
 }
 
+fn collect_plugin_tools(manifest: &Value, id: &str, dir: &Path, summary: &mut PluginRuntimeSummary) {
+    // Declared MCP servers (`mcp_servers` or `mcpServers`)
+    if let Some(mcp_val) = manifest
+        .get("mcp_servers")
+        .or_else(|| manifest.get("mcpServers"))
+    {
+        match mcp_val {
+            Value::Array(arr) => {
+                for entry in arr {
+                    match parse_plugin_mcp_server(id, entry) {
+                        Ok(cfg) if cfg.enabled => summary.mcp_servers.push(cfg),
+                        Ok(_) => {}
+                        Err(e) => summary.errors.push(e),
+                    }
+                }
+            }
+            Value::Object(map) => {
+                for (key, val) in map {
+                    let mut merged = val.clone();
+                    if let Some(obj) = merged.as_object_mut() {
+                        obj.entry("name").or_insert_with(|| json!(key));
+                    }
+                    match parse_plugin_mcp_server(id, &merged) {
+                        Ok(cfg) if cfg.enabled => summary.mcp_servers.push(cfg),
+                        Ok(_) => {}
+                        Err(e) => summary.errors.push(e),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Declared skill directories (`skill_dirs` / `skills`) or implicit `skills/`
+    let mut declared_skill_paths: Vec<String> = manifest
+        .get("skill_dirs")
+        .or_else(|| manifest.get("skills"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if declared_skill_paths.is_empty() && dir.join("skills").is_dir() {
+        declared_skill_paths.push("skills".into());
+    }
+    for rel in declared_skill_paths {
+        let candidate = dir.join(&rel);
+        if candidate.is_dir()
+            && path_within_workspace(dir, &candidate)
+            && !summary.skill_dirs.contains(&candidate)
+        {
+            summary.skill_dirs.push(candidate);
+        }
+    }
+
+}
+
+pub(crate) const KIND_PLUGIN_TOOLS: &str = "installed_plugin_tools";
+
+#[derive(Serialize, Deserialize)]
+struct InstalledPluginTools {
+    workspace: PathBuf,
+    bundle: String,
+    servers: Vec<McpServerConfig>,
+    skill_dirs: Vec<PathBuf>,
+}
+
+// Runtime authority comes from an explicit installation in this workspace.
+// Reading a repository containing a plugin manifest must never launch its MCP command.
+fn active_plugin_tools(store: &Store, workspace: &Path) -> Result<Vec<InstalledPluginTools>, nola_store::StoreError> {
+    let Ok(root) = workspace.canonicalize() else { return Ok(Vec::new()) };
+    let mut active = Vec::new();
+    for record in store.list_module_records::<PluginRecord>(KIND_PLUGIN)? {
+        if !record.enabled {
+            continue;
+        }
+        let Some(mut tools) = store.get_module_record::<InstalledPluginTools>(KIND_PLUGIN_TOOLS, &record.id)? else {
+            continue;
+        };
+        let package = root.join(".nola/plugins").join(&record.id);
+        if tools.workspace != root || !record.capabilities.contains(&tools.bundle)
+            || !package.is_dir() || !path_within_workspace(&root, &package) {
+            continue;
+        }
+        tools.skill_dirs.retain(|dir| dir.is_dir() && path_within_workspace(&package, dir));
+        active.push(tools);
+    }
+    Ok(active)
+}
+
+pub fn effective_mcp_servers(store: &Store, workspace: &Path) -> Result<Vec<McpServerConfig>, nola_store::StoreError> {
+    let mut servers = store.list_mcp_servers()?;
+    for plugin in active_plugin_tools(store, workspace)? {
+        for server in plugin.servers {
+            if !servers.iter().any(|existing| existing.id == server.id) {
+                servers.push(server);
+            }
+        }
+    }
+    Ok(servers)
+}
+
+pub(crate) fn installed_skill_dirs(store: &Store, workspace: &Path) -> Vec<PathBuf> {
+    active_plugin_tools(store, workspace).unwrap_or_default().into_iter()
+        .flat_map(|plugin| plugin.skill_dirs)
+        .collect()
+}
+
 /// Reconcile enabled plugins from `<workspace>/.nola/plugins/*/nola-plugin.json` and `Store`,
 /// loading their declared MCP server configs, skill directories, and custom page entries.
 pub fn reconcile_enabled_plugins(store: &Store, workspace_root: &Path) -> PluginRuntimeSummary {
@@ -2439,120 +2600,10 @@ pub fn reconcile_enabled_plugins(store: &Store, workspace_root: &Path) -> Plugin
             "directory": dir.display().to_string()
         }));
 
-        // 1. Declared MCP servers (`mcp_servers` or `mcpServers`)
-        if let Some(mcp_val) = manifest
-            .get("mcp_servers")
-            .or_else(|| manifest.get("mcpServers"))
-        {
-            match mcp_val {
-                Value::Array(arr) => {
-                    for entry in arr {
-                        match parse_plugin_mcp_server(&id, entry) {
-                            Ok(cfg) if cfg.enabled => summary.mcp_servers.push(cfg),
-                            Ok(_) => {}
-                            Err(e) => summary.errors.push(e),
-                        }
-                    }
-                }
-                Value::Object(map) => {
-                    for (key, val) in map {
-                        let mut merged = val.clone();
-                        if let Some(obj) = merged.as_object_mut() {
-                            obj.entry("name").or_insert_with(|| json!(key));
-                        }
-                        match parse_plugin_mcp_server(&id, &merged) {
-                            Ok(cfg) if cfg.enabled => summary.mcp_servers.push(cfg),
-                            Ok(_) => {}
-                            Err(e) => summary.errors.push(e),
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        collect_plugin_tools(&manifest, &id, &dir, &mut summary);
 
-        // 2. Declared skill directories (`skill_dirs` / `skills`) or implicit `skills/`
-        let mut declared_skill_paths: Vec<String> = manifest
-            .get("skill_dirs")
-            .or_else(|| manifest.get("skills"))
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(ToString::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if declared_skill_paths.is_empty() && dir.join("skills").is_dir() {
-            declared_skill_paths.push("skills".into());
-        }
-        for rel in declared_skill_paths {
-            let candidate = dir.join(&rel);
-            if candidate.is_dir()
-                && path_within_workspace(&dir, &candidate)
-                && !summary.skill_dirs.contains(&candidate)
-            {
-                summary.skill_dirs.push(candidate);
-            }
-        }
+        summary.pages.extend(plugin_page_documents(&dir, &folder_name, &id, &manifest));
 
-        // 3. Custom pages (`pages.json` or manifest `pages`)
-        let raw_pages: Vec<Value> = if let Ok(raw_p) = fs::read_to_string(dir.join("pages.json")) {
-            match serde_json::from_str::<Value>(&raw_p) {
-                Ok(Value::Array(arr)) => arr,
-                Ok(Value::Object(map)) => map
-                    .get("pages")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            }
-        } else {
-            manifest
-                .get("pages")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default()
-        };
-        for item in raw_pages {
-            let Some(pid) = item
-                .get("id")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-            else {
-                continue;
-            };
-            let title = item
-                .get("title")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(pid);
-            let html = if let Some(inline) = item.get("html").and_then(|v| v.as_str()) {
-                inline.to_string()
-            } else if let Some(rel_file) = item
-                .get("html_path")
-                .or_else(|| item.get("file"))
-                .and_then(|v| v.as_str())
-            {
-                let candidate = dir.join(rel_file);
-                if path_within_workspace(&dir, &candidate) {
-                    fs::read_to_string(&candidate)
-                        .ok()
-                        .filter(|s| s.len() <= MAX_PLUGIN_HTML_BYTES)
-                        .unwrap_or_default()
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            };
-            summary.pages.push(json!({
-                "id": pid,
-                "title": title,
-                "plugin_id": id,
-                "package": folder_name,
-                "html": html
-            }));
-        }
     }
 
     summary
@@ -2565,6 +2616,9 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
     let pi_available = find_binary_on_path("pi").is_some();
     let dsh_available = find_binary_on_path("dsh").is_some();
 
+    let records = store
+        .and_then(|s| s.list_module_records::<PluginRecord>(KIND_PLUGIN).ok())
+        .unwrap_or_default();
     let mut discovered_plugins: Vec<Value> = Vec::new();
     let mut pi_packages: Vec<Value> = Vec::new();
     let mut dsh_web_packages: Vec<Value> = Vec::new();
@@ -2647,10 +2701,16 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
                 })
                 .unwrap_or_default();
 
+            let enabled = records
+                .iter()
+                .find(|record| record.id == id || record.id == folder_name)
+                .map(|record| record.enabled)
+                .or(manifest["enabled"].as_bool())
+                .unwrap_or(true);
             let pkg_entry = json!({
                 "source": source,
-                "pages": pages,
-                "links": links
+                "pages": if enabled { pages } else { Vec::new() },
+                "links": if enabled { links } else { Vec::new() }
             });
             match (runtime, profile) {
                 ("pi", _) => pi_packages.push(pkg_entry),
@@ -2664,55 +2724,44 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
                 "version": version,
                 "entry_path": manifest.get("entry_path").and_then(|v| v.as_str()).unwrap_or(""),
                 "manifest_path": manifest_path.display().to_string(),
-                "enabled": manifest.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+                "enabled": enabled,
                 "capabilities": manifest.get("capabilities").cloned().unwrap_or_else(|| json!([])),
                 "source": "manifest"
             }));
         }
     }
 
-    if let Some(st) = store {
-        for rec in st.list_module_records::<PluginRecord>(KIND_PLUGIN).unwrap_or_default() {
-            if let Some(existing) = discovered_plugins
-                .iter_mut()
-                .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(rec.id.as_str()))
-            {
-                if let Some(obj) = existing.as_object_mut() {
-                    obj.insert("enabled".into(), Value::Bool(rec.enabled));
-                }
-            } else {
-                let src = format!("{}@{}", rec.name, rec.version);
-                let pkg_entry = json!({
-                    "source": src,
-                    "pages": [],
-                    "links": []
-                });
-                let has_cap = |needle: &str| {
-                    rec.capabilities
-                        .iter()
-                        .any(|c| c.trim().eq_ignore_ascii_case(needle))
-                };
-                if has_cap("pi") || has_cap("runtime:pi") {
-                    pi_packages.push(pkg_entry);
-                } else if has_cap("terminal")
-                    || has_cap("dsh_terminal")
-                    || has_cap("profile:terminal")
-                {
-                    dsh_term_packages.push(pkg_entry);
-                } else {
-                    dsh_web_packages.push(pkg_entry);
-                }
-                discovered_plugins.push(json!({
-                    "id": rec.id,
-                    "name": rec.name,
-                    "version": rec.version,
-                    "entry_path": rec.entry_path,
-                    "enabled": rec.enabled,
-                    "capabilities": rec.capabilities,
-                    "source": "store"
-                }));
-            }
+    for rec in records {
+        if discovered_plugins.iter().any(|p| p["id"] == rec.id) {
+            continue;
         }
+        let src = format!("{}@{}", rec.name, rec.version);
+        let pkg_entry = json!({
+            "source": src,
+            "pages": [],
+            "links": []
+        });
+        let has_cap = |needle: &str| {
+            rec.capabilities
+                .iter()
+                .any(|c| c.trim().eq_ignore_ascii_case(needle))
+        };
+        if has_cap("pi") || has_cap("runtime:pi") {
+            pi_packages.push(pkg_entry);
+        } else if has_cap("terminal") || has_cap("dsh_terminal") || has_cap("profile:terminal") {
+            dsh_term_packages.push(pkg_entry);
+        } else {
+            dsh_web_packages.push(pkg_entry);
+        }
+        discovered_plugins.push(json!({
+            "id": rec.id,
+            "name": rec.name,
+            "version": rec.version,
+            "entry_path": rec.entry_path,
+            "enabled": rec.enabled,
+            "capabilities": rec.capabilities,
+            "source": "store"
+        }));
     }
 
     json!({
@@ -2743,89 +2792,112 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
 /// Scan `<workspace>/.nola/plugins/*/pages.json` (and `nola-plugin.json` `pages`) to build
 /// the structured desktop plugin page catalog matching `DesktopPlugin.svelte`.
 pub fn list_desktop_plugin_pages(workspace_root: &Path) -> Vec<Value> {
+    active_desktop_plugin_pages(workspace_root, &[])
+}
+
+/// Resolve the owning package's persisted state before reading its page documents.
+pub fn active_desktop_plugin_pages(workspace_root: &Path, records: &[PluginRecord]) -> Vec<Value> {
     let mut pages = Vec::new();
-    let plugins_dir = workspace_root.join(".nola/plugins");
-    let Ok(entries) = fs::read_dir(&plugins_dir) else {
+    let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) else {
         return pages;
     };
-
     for entry in entries.flatten() {
         let dir = entry.path();
+        let folder = entry.file_name();
+        let Some(package) = folder.to_str() else {
+            continue;
+        };
         if !dir.is_dir() {
             continue;
         }
-        let pkg_name = dir
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("plugin")
-            .to_string();
-
-        let raw_pages: Vec<Value> = if let Ok(raw) = fs::read_to_string(dir.join("pages.json")) {
-            match serde_json::from_str::<Value>(&raw) {
-                Ok(Value::Array(arr)) => arr,
-                Ok(Value::Object(map)) => map
-                    .get("pages")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            }
-        } else if let Ok(raw) = fs::read_to_string(dir.join("nola-plugin.json")) {
-            serde_json::from_str::<Value>(&raw)
-                .ok()
-                .and_then(|v| v.get("pages").and_then(|p| p.as_array()).cloned())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-
-        for item in raw_pages {
-            let Some(id) = item
-                .get("id")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-            else {
-                continue;
-            };
-            let title = item
-                .get("title")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(id);
-            let html = if let Some(inline) = item.get("html").and_then(|v| v.as_str()) {
-                inline.to_string()
-            } else if let Some(rel_file) = item
-                .get("html_path")
-                .or_else(|| item.get("file"))
-                .and_then(|v| v.as_str())
-            {
-                let candidate = dir.join(rel_file);
-                if path_within_workspace(&dir, &candidate) {
-                    fs::read_to_string(&candidate)
-                        .ok()
-                        .filter(|s| s.len() <= MAX_PLUGIN_HTML_BYTES)
-                        .unwrap_or_default()
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            };
-
-            pages.push(json!({
-                "id": id,
-                "title": title,
-                "package": item.get("package").and_then(|v| v.as_str()).unwrap_or(&pkg_name),
-                "html": html
-            }));
+        let manifest = fs::read(dir.join("nola-plugin.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .unwrap_or(Value::Null);
+        let id = manifest["id"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or(package);
+        let enabled = records
+            .iter()
+            .find(|record| record.id == id || record.id == package)
+            .map(|record| record.enabled)
+            .or(manifest["enabled"].as_bool())
+            .unwrap_or(true);
+        if enabled {
+            pages.extend(plugin_page_documents(&dir, package, id, &manifest));
         }
     }
+    pages.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    pages
+}
 
-    pages.sort_by(|a, b| {
-        a.get("id")
+fn plugin_page_documents(
+    dir: &Path,
+    pkg_name: &str,
+    plugin_id: &str,
+    manifest: &Value,
+) -> Vec<Value> {
+    let mut pages = Vec::new();
+    let raw_pages: Vec<Value> = if let Ok(raw) = fs::read_to_string(dir.join("pages.json")) {
+        match serde_json::from_str::<Value>(&raw) {
+            Ok(Value::Array(arr)) => arr,
+            Ok(Value::Object(map)) => map
+                .get("pages")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    } else {
+        manifest
+            .get("pages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    for item in raw_pages {
+        let Some(id) = item
+            .get("id")
             .and_then(|v| v.as_str())
-            .cmp(&b.get("id").and_then(|v| v.as_str()))
-    });
+            .filter(|s| !s.trim().is_empty())
+        else {
+            continue;
+        };
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(id);
+        let html = if let Some(inline) = item.get("html").and_then(|v| v.as_str()) {
+            inline.to_string()
+        } else if let Some(rel_file) = item
+            .get("html_path")
+            .or_else(|| item.get("file"))
+            .and_then(|v| v.as_str())
+        {
+            let candidate = dir.join(rel_file);
+            if path_within_workspace(dir, &candidate) {
+                fs::read_to_string(&candidate)
+                    .ok()
+                    .filter(|s| s.len() <= MAX_PLUGIN_HTML_BYTES)
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+
+        pages.push(json!({
+            "id": id,
+            "title": title,
+            "package": item.get("package").and_then(|v| v.as_str()).unwrap_or(pkg_name),
+            "plugin_id": plugin_id,
+            "html": html
+        }));
+    }
     pages
 }
 
@@ -3323,7 +3395,11 @@ impl ToolHandler for PluginManageTool {
                 ToolExecutionResult::ok_structured(catalog, "Loaded harness plugin catalog")
             }
             "pages" => {
-                let pages = list_desktop_plugin_pages(&self.suite.workspace_root);
+                let records = match self.suite.list_records::<PluginRecord>(KIND_PLUGIN) {
+                    Ok(records) => records,
+                    Err(err) => return ToolExecutionResult::err_structured("plugin_error", err.to_string(), None),
+                };
+                let pages = active_desktop_plugin_pages(&self.suite.workspace_root, &records);
                 let count = pages.len();
                 ToolExecutionResult::ok_structured(
                     json!({"count": count, "pages": pages}),
@@ -3334,7 +3410,7 @@ impl ToolHandler for PluginManageTool {
                 let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
                     return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
                 };
-                match self.suite.delete_record(KIND_PLUGIN, id) {
+                match remove_plugin_package(&self.suite, id) {
                     Ok(deleted) => ToolExecutionResult::ok_structured(
                         json!({"id": id, "deleted": deleted}),
                         format!("Deleted plugin '{id}'"),
@@ -3642,6 +3718,20 @@ mod tests {
         assert_eq!(reconciled.skill_dirs.len(), 1);
         assert_eq!(reconciled.pages.len(), 1);
         assert_eq!(reconciled.pages[0]["id"], "acme-dash");
+        let active = effective_mcp_servers(&store, dir.path()).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, "plugin:acme-kit:acme-mcp");
+        assert!(effective_mcp_servers(&store, &src_plugin).unwrap().is_empty());
+        let installed_manifest = dir.path().join(".nola/plugins/acme-kit/nola-plugin.json");
+        let mut edited: Value = serde_json::from_slice(&fs::read(&installed_manifest).unwrap()).unwrap();
+        edited["mcp_servers"][0]["command"] = json!("other-command");
+        fs::write(installed_manifest, edited.to_string()).unwrap();
+        assert_eq!(effective_mcp_servers(&store, dir.path()).unwrap()[0].command.as_deref(), Some("echo"));
+        let mut disabled = installed;
+        disabled.enabled = false;
+        store.put_module_record(KIND_PLUGIN, &disabled.id, &disabled).unwrap();
+        assert!(effective_mcp_servers(&store, dir.path()).unwrap().is_empty());
+        assert!(installed_skill_dirs(&store, dir.path()).is_empty());
     }
 
     #[test]

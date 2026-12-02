@@ -984,6 +984,119 @@ pub fn resolve_fallback_routes(cfg: &AppliedConfig) -> Vec<ModelRouteConfig> {
     routes
 }
 
+pub(crate) fn resolve_requested_model_selection(
+    store: &Store,
+    cfg: &crate::config::AppliedConfig,
+    mid: &str,
+) -> Option<(String, String)> {
+    // 1. Check `web_model_profiles` (handles user-created remote model UUIDs!)
+    if let Ok(Some(Value::Array(profiles))) = store.get_kv("web_model_profiles") {
+        if let Some(prof) = profiles.iter().find(|p| {
+            p.get("id").and_then(|v| v.as_str()) == Some(mid)
+                || p.get("profile_id").and_then(|v| v.as_str()) == Some(mid)
+        }) {
+            if prof["enabled"] == false || prof.pointer("/endpoint/enabled") == Some(&Value::Bool(false)) {
+                return None;
+            }
+            let ep_id = prof
+                .pointer("/endpoint/id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let model_name = prof
+                .get("modelName")
+                .or_else(|| prof.get("model_name"))
+                .or_else(|| prof.get("modelId"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let (Some(cid), Some(mname)) = (ep_id, model_name) {
+                if cfg.llm.connections.iter().any(|c| c.id == cid) {
+                    return Some((cid.to_string(), mname.to_string()));
+                }
+            }
+        }
+    }
+    // 2. Check `conn_id:model_id` ONLY when `conn_id` matches a real `connection.id`
+    //    (so model names like `llama3:8b` are NEVER split incorrectly!)
+    if let Some((conn_id, model_name)) = mid.split_once(':') {
+        if !model_name.is_empty() && cfg.llm.connections.iter().any(|c| c.id == conn_id) {
+            return Some((conn_id.to_string(), model_name.to_string()));
+        }
+    }
+    // 3. Direct match on any connection's model list
+    if let Some(conn) = cfg
+        .llm
+        .connections
+        .iter()
+        .find(|c| c.models.iter().any(|m| m.id == mid))
+    {
+        return Some((conn.id.clone(), mid.to_string()));
+    }
+    // 4. Match running local models in LocalModelProcessManager cleanly
+    let running = nola_modules::LocalModelProcessManager::global().list_running_models();
+    let stripped_local = mid.strip_prefix("local:").unwrap_or(mid);
+    if let Some(rt) = running.iter().find(|r| {
+        let rid = r.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let rmodel = r.get("model").and_then(|v| v.as_str()).unwrap_or("");
+        rid == mid || rid == stripped_local || rmodel == mid
+    }) {
+        if let Some(rid) = rt
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            return Some((format!("local:{rid}"), rid.to_string()));
+        }
+    }
+    None
+}
+
+pub(crate) fn http_model_caller(timeout: u64) -> Result<nola_engine::HttpModelCaller, nola_llm::LlmError> {
+    Ok(nola_engine::HttpModelCaller::new(timeout)?.with_expert_route_resolver(resolve_expert_route))
+}
+
+fn resolve_expert_route(store: &Store, parent: &ModelRouteConfig, selection: &str) -> Result<ModelRouteConfig, String> {
+    if selection == parent.model {
+        return Ok(parent.clone());
+    }
+    let mut cfg = load_active_config(store);
+    let (connection, model) = resolve_requested_model_selection(store, &cfg, selection)
+        .ok_or_else(|| format!("unknown expert model: {selection}"))?;
+    if let Some(local) = connection.strip_prefix("local:") {
+        let running = nola_modules::LocalModelProcessManager::global().list_running_models();
+        let runtime = running.iter().find(|item| item["id"] == local)
+            .ok_or_else(|| format!("local model is not running: {local}"))?;
+        let endpoint = runtime["endpoint"].as_str().ok_or_else(|| format!("missing local model endpoint: {local}"))?;
+        return Ok(ModelRouteConfig {
+            connection_id: connection.clone(),
+            endpoint: format!("{}/v1", endpoint.trim_end_matches('/')),
+            protocol: ModelProtocol::OpenAiChat,
+            model: runtime["model"].as_str().unwrap_or(&model).into(),
+            api_key: String::new(),
+            context_window: runtime["context_window"].as_u64().unwrap_or(32768) as usize,
+            max_output_tokens: None, temperature: None, top_p: None, capabilities: ModelCapabilities::default(),
+            reasoning_effort: None, prompt_cache_key: None,
+        });
+    }
+    let config = cfg.llm.connections.iter()
+        .find(|c| c.id == connection && c.models.iter().any(|m| m.id == model))
+        .ok_or_else(|| format!("unavailable expert model: {selection}"))?;
+    if connection == parent.connection_id && model == parent.model {
+        return Ok(parent.clone());
+    }
+    let has_binding = connection_has_api_key(config);
+    let official = reqwest::Url::parse(&config.endpoint).is_ok_and(|url|
+        url.scheme() == "https" && url.host_str() == Some("api.openai.com") && url.port_or_known_default() == Some(443)
+    );
+    cfg.llm.default_model = Some(DefaultModelSelection { connection, model });
+    let mut route = resolve_model_route(&cfg)?;
+    if !has_binding && !official && route.connection_id != parent.connection_id {
+        route.api_key.clear();
+    }
+    Ok(route)
+}
+
 /// Resolve the active `ModelRouteConfig` from `AppliedConfig` + environment fallbacks.
 pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, String> {
     if let Some(sel) = &cfg.llm.default_model {
@@ -1170,6 +1283,28 @@ mod tests {
         assert_eq!(redacted["connections"][0]["api_key"], "");
         assert_eq!(redacted["connections"][0]["hasApiKey"], true);
         assert_eq!(redacted["connections"][0]["apiKeyConfigured"], true);
+
+        let parent = resolve_model_route(&loaded).unwrap();
+        let mut multi = loaded.clone();
+        let mut peer = multi.llm.connections[0].clone();
+        peer.id = "review".into();
+        peer.endpoint = "https://example.invalid/v1".into();
+        peer.protocol = Some("responses".into());
+        peer.api_key = Some("fixture-review-token".into());
+        peer.models[0].id = "review-model".into();
+        multi.llm.connections.push(peer);
+        save_applied_config(&store, &multi).unwrap();
+        store.set_kv("web_model_profiles", &serde_json::json!([
+            {"id":"review-profile","endpoint":{"id":"review"},"modelName":"review-model"},
+            {"id":"disabled-profile","enabled":false,"endpoint":{"id":"review"},"modelName":"review-model"}
+        ])).unwrap();
+        let route = resolve_expert_route(&store, &parent, "review-profile").unwrap();
+        assert_eq!((route.connection_id.as_str(), route.model.as_str()), ("review", "review-model"));
+        assert_eq!(route.endpoint, "https://example.invalid/v1");
+        assert_eq!(route.protocol, ModelProtocol::parse("responses").unwrap());
+        assert_eq!(route.api_key, "fixture-review-token");
+        assert!(resolve_expert_route(&store, &parent, "disabled-profile").is_err());
+        assert!(resolve_expert_route(&store, &parent, "review:retired").is_err());
 
         // Clearing api_key deletes from Vault
         let cleared = sample_config_with_key(None);

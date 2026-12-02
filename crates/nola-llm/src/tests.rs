@@ -353,6 +353,30 @@ fn continuation_roundtrip_and_streaming_reasoning_parity() {
         .unwrap();
     assert_eq!(last_assistant["content"][0]["signature"], "sig_abc");
 
+    // A resumed Responses call pruned by older compaction must still match the
+    // local tool result without referencing an orphaned provider item.
+    let protocol = ModelProtocol::OpenAiResponses;
+    let route = sample_route(protocol);
+    let adapter = adapter_for(protocol);
+    let call = json!({"type":"function_call","id":"fc_original","call_id":"call_local","name":"read_file","arguments":"{}"});
+    for paired in [true, false] {
+        let mut items = Vec::new();
+        if paired {
+            items.push(json!({"type":"reasoning","id":"rs_original","summary":[]}));
+        }
+        items.push(call.clone());
+        let mut req = sample_request(false);
+        req.history.push(HistoryMessage::Assistant {
+            content: String::new(), reasoning: None, tool_calls: vec![],
+            continuation: Some(ProviderContinuation { protocol, model: route.model.clone(), response_id: None, items }),
+        });
+        let body = adapter.build_request(&route, &req, false).unwrap().body;
+        assert_eq!(body["tools"][0]["strict"], false);
+        let item = body["input"].as_array().unwrap().iter().find(|v| v["call_id"] == "call_local").unwrap();
+        assert_eq!(item["name"], "read_file");
+        assert_eq!(item.get("id").is_some(), paired);
+    }
+
     // Privacy redaction bypasses LAN/localhost and redacts cloud
     assert!(is_local_or_lan_endpoint("http://127.0.0.1:8081"));
     assert!(is_local_or_lan_endpoint("http://192.168.1.50:8080"));
@@ -494,6 +518,29 @@ fn openai_responses_chat_siwc_gemini_and_loopback_proxy_contracts() {
     let b_chat = chat_ad
         .build_request_with_params(&chat_route, &sample_request(false), &params, false)
         .unwrap();
+    for (endpoint, field) in [
+        ("https://api.openai.com/v1", "max_completion_tokens"),
+        ("http://127.0.0.1:8080/v1", "max_tokens"),
+    ] {
+        let mut route = chat_route.clone();
+        route.endpoint = endpoint.into();
+        let request = sample_request(false);
+        let built = chat_ad.build_request_with_params(&route, &request, &params, true).unwrap();
+        assert_eq!(built.body[field], request.max_output_tokens);
+        assert_ne!(built.body.get("max_tokens").is_some(), built.body.get("max_completion_tokens").is_some());
+        route.model = "gpt-6-luna".into();
+        route.reasoning_effort = None;
+        let built = chat_ad.build_request_with_params(&route, &request, &params, true).unwrap();
+        let official = field == "max_completion_tokens";
+        assert_eq!(built.body["reasoning_effort"].as_str(), official.then_some("none"));
+        let mut no_tools = request.clone();
+        no_tools.prefix_stable_tools.clear();
+        let built = chat_ad.build_request_with_params(&route, &no_tools, &params, true).unwrap();
+        assert!(built.body.get("reasoning_effort").is_none());
+        route.reasoning_effort = Some("high".into());
+        let built = chat_ad.build_request_with_params(&route, &request, &params, true).unwrap();
+        assert_eq!(built.body["reasoning_effort"], "high");
+    }
     assert_eq!(b_chat.body["seed"], 123);
     assert_eq!(b_chat.body["stop"], json!(["STOP"]));
     assert_eq!(b_chat.body["top_k"], 32);

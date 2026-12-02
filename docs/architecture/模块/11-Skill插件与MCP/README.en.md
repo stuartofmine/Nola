@@ -6,7 +6,9 @@ Application stores versioned extension declarations. The Skill Host resolves and
 
 ## Runtime behavior
 
-Choose the resource and the installation Host first. GitHub Skills pin a repository commit. MCP connections use a transport supported by their Host. Desktop plugin page entries come from the installed package declaration. Pi and DSH render runtime-specific interfaces. A phone and a paired Host maintain separate capabilities.
+Choose the resource and the installation Host first. A GitHub Skill URL can specify a commit SHA for reproducible installs. A branch or the default `HEAD` can change between downloads. MCP connections use a transport supported by their Host. Desktop plugin page entries come from the installed package declaration. Pi and DSH render runtime-specific interfaces. A phone and a paired Host maintain separate capabilities.
+
+The Rust installer fetches `SKILL.md` and the optional sibling `NOLA_MANIFEST.json`. Its `files` array can declare up to 16 supporting files using relative paths. Each file is limited to 256 KiB. The installer fetches every declared file before writing to the workspace’s `.nola/skills/` directory. The CLI’s `skills find` searches the local catalog. The model’s `github_skill` tool can search public repositories.
 
 ## Failure and verification
 
@@ -14,11 +16,9 @@ Test a repository containing multiple Skills, refusal of installation, disconnec
 
 ## Implementation
 
-- [nola-application/src/skill.rs](../../../../crates/nola-modules/src/skills.rs)
-- [nola-application/src/mcp.rs](../../../../crates/nola-mcp/src/lib.rs)
-- [nola-mcp-host/src/lib.rs](../../../../crates/nola-mcp/src/lib.rs)
-- [nola-skill-host/src/lib.rs](../../../../crates/nola-modules/src/skills.rs)
-- [cli/src/harness_plugin.rs](../../../../crates/nola-modules/src/local_models_plugins.rs)
+- [Skill catalog and GitHub installer](../../../../crates/nola-modules/src/skills.rs)
+- [MCP client](../../../../crates/nola-mcp/src/lib.rs)
+- [Plugin packages and runtime integration](../../../../crates/nola-modules/src/local_models_plugins.rs)
 
 ## Detailed references
 

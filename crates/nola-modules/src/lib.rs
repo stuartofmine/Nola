@@ -41,7 +41,7 @@ pub use goals_sops::{
     SopStepProgress,
 };
 pub use local_models_plugins::{
-    install_plugin_package, list_desktop_plugin_pages, list_harness_plugins, probe_engine_status,
+    active_desktop_plugin_pages, effective_mcp_servers, install_plugin_package, list_desktop_plugin_pages, list_harness_plugins, probe_engine_status,
     probe_hardware, recommend_local_models, reconcile_enabled_plugins, run_engine_setup,
     run_engine_setup_with_opt_in, search_hub_models, LocalModelProcessManager,
     ModelDownloadManager, ModelDownloadPlan, ModelDownloadState, PluginRuntimeSummary,
@@ -112,6 +112,12 @@ impl ModulesSuite {
     }
 
     pub fn delete_record(&self, kind: &str, id: &str) -> Result<bool, StoreError> {
+        if kind == local_models_plugins::KIND_PLUGIN {
+            return self.store.with_write_tx(|tx| {
+                tx.delete_module_record(local_models_plugins::KIND_PLUGIN_TOOLS, id)?;
+                tx.delete_module_record(kind, id)
+            });
+        }
         self.store.delete_module_record(kind, id)
     }
 
@@ -206,6 +212,42 @@ mod tests {
             json!({"action": "create_expert", "name": "Rust Auditor", "role": "Security", "system_prompt": "Audit rust"}),
         );
         assert!(!peer.is_error);
+        let id = peer.payload.to_model_value()["id"].as_str().unwrap().to_string();
+        let configured = suite.save_expert(&id, &json!({
+            "availability": "disabled", "color": "violet",
+            "defaults": {"allowedTools": ["read_file"], "expertReasoningEffort": "high", "modelSelectionID": "first"}
+        }), "specialist").unwrap();
+        let updated = reg.execute("room_manage", &ctx, json!({"action":"create_expert","id":id,"name":"Renamed"}));
+        assert!(!updated.is_error);
+        assert!(updated.payload.to_model_value().get("defaults").is_none());
+        let saved = suite.get_record::<serde_json::Value>("expert_peer", &id).unwrap().unwrap();
+        assert_eq!(saved["availability"], "disabled");
+        assert_eq!(saved["color"], "violet");
+        assert_eq!(saved["allowed_tools"], json!(["read_file"]));
+        assert_eq!(saved["defaults"], configured["defaults"]);
+        assert_eq!(saved["revision"], configured["revision"].as_i64().unwrap() + 1);
+        for key in ["expected_agent_revision", "expected_directory_revision"] {
+            let stale = suite.save_expert(&id, &json!({key:0,"availability":"active"}), "specialist");
+            assert_eq!(stale.unwrap_err().0, "revision_conflict");
+            assert_eq!(suite.get_record::<serde_json::Value>("expert_peer", &id).unwrap().unwrap(), saved);
+        }
+        let changed = suite.save_expert(&id, &json!({
+            "defaults":{"modelSelectionID":"second","allowedTools":["grep"]}
+        }), "specialist").unwrap();
+        assert_eq!(changed["model_override"], "second");
+        assert_eq!(changed["allowed_tools"], json!(["grep"]));
+        let cleared = suite.save_expert(&id, &json!({"model_override":null,"allowed_tools":[]}), "specialist").unwrap();
+        assert!(cleared["model_override"].is_null() && cleared["defaults"].get("modelSelectionID").is_none());
+        assert_eq!(cleared["defaults"]["allowedTools"], json!([]));
+        suite.save_expert(&id, &json!({
+            "description":"Keep this display text",
+            "defaults":{"systemPrompt":"Temporary prompt","allowedTools":["read_file"]}
+        }), "specialist").unwrap();
+        let native_clear = suite.save_expert(&id, &json!({"defaults":{}}), "specialist").unwrap();
+        assert_eq!(native_clear["system_prompt"], "");
+        assert_eq!(native_clear["allowed_tools"], json!([]));
+        assert_eq!(native_clear["defaults"], json!({}));
+        assert_eq!(native_clear["description"], "Keep this display text");
         let room = reg.execute(
             "room_manage",
             &ctx,

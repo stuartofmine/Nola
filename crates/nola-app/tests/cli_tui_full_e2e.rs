@@ -1204,6 +1204,20 @@ fn cli_run_json_tools_reasoning_profiles_and_sessions_e2e() {
     )
     .unwrap();
     assert_eq!(last["stop_reason"], "max_steps");
+
+    for index in 0..7 {
+        mock.push_turn(MockSseTurn::ToolCall {
+            call_id: format!("repeated_read_{index}"),
+            name: "read_file".into(),
+            arguments: json!({"path": "notes.txt"}),
+        });
+    }
+    let stalled = env.run(&["run", "--json", "--lang", "zh-Hans", "Read notes again"]);
+    assert!(!stalled.status.success());
+    let last = String::from_utf8(stalled.stdout).unwrap();
+    let terminal: Value = serde_json::from_str(last.lines().last().unwrap()).unwrap();
+    assert_eq!(terminal["stop_reason"], "no_progress");
+    assert!(String::from_utf8_lossy(&stalled.stderr).contains("无进展"));
 }
 
 // ============================================================================

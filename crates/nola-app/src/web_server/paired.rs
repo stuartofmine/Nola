@@ -1223,6 +1223,11 @@ pub(super) fn build_paired_tool_plan(
 }
 
 pub(super) fn parse_permission_resolution(body: &Value) -> Option<(bool, &'static str)> {
+    if ["instruction", "intervention"].iter().any(|key| {
+        body.get(*key).is_some() || body.get("resolution").and_then(|r| r.get(*key)).is_some()
+    }) || body.pointer("/resolution/type").and_then(Value::as_str) == Some("intervention") {
+        return None;
+    }
     if let Some(decision) = body
         .pointer("/resolution/decision")
         .or_else(|| body.get("decision"))
@@ -1246,7 +1251,8 @@ pub(super) fn parse_permission_resolution(body: &Value) -> Option<(bool, &'stati
         .as_deref()
     {
         Some("session") | Some("conversation") | Some("always") => "session",
-        _ => "once",
+        Some("once") | None => "once",
+        _ => return None,
     };
     Some((allow, scope))
 }

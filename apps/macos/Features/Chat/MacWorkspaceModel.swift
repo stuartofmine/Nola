@@ -5069,7 +5069,7 @@ final class MacWorkspaceModel {
         loadingDraftIDs.insert(conversationID)
         defer { loadingDraftIDs.remove(conversationID) }
         do {
-            let record = try await draftRepository.load(conversationID)
+            let (record, mirrorFailed) = try await draftRepository.load(conversationID)
             guard conversations.contains(where: { $0.id == conversationID }) else { return }
             if let record {
                 if !editedBrowserSnapshotIDs.contains(conversationID), var browser = record.browserSnapshot,
@@ -5095,7 +5095,8 @@ final class MacWorkspaceModel {
             if editedDraftTextIDs.contains(conversationID) || editedDraftAttachmentIDs.contains(conversationID)
                 || editedBrowserSnapshotIDs.contains(conversationID) {
                 persistDraft(conversationID: conversationID, textChanged: false)
-            } else { draftPersistenceFailures.remove(conversationID) }
+            } else if mirrorFailed { draftPersistenceFailures.insert(conversationID) }
+            else { draftPersistenceFailures.remove(conversationID) }
         } catch { draftPersistenceFailures.insert(conversationID) }
     }
 

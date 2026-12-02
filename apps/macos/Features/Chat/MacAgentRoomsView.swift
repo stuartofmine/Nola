@@ -123,6 +123,22 @@ private struct MacRoomOwnerControls: View {
 }
 
 
+private struct MacExpertSearchClearButton: View {
+    let clear: () -> Void
+
+    var body: some View {
+        Button(action: clear) {
+            Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(String(localized: "Clear search"))
+        .help(String(localized: "Clear search"))
+    }
+}
+
 struct MacChatExpertPicker: View {
     let agents: [MacPersistentAgent]
     @Binding var selection: Set<String>
@@ -132,9 +148,10 @@ struct MacChatExpertPicker: View {
     var selected: ((MacPersistentAgent) -> Void)? = nil
 
     private var visibleAgents: [MacPersistentAgent] {
-        agents.filter { $0.availability == "active" &&
-            (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
-             $0.description.localizedCaseInsensitiveContains(query)) }
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return agents.filter { $0.availability == "active" &&
+            (needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) ||
+             $0.description.localizedCaseInsensitiveContains(needle)) }
     }
 
     var body: some View {
@@ -159,11 +176,7 @@ struct MacChatExpertPicker: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                 if !query.isEmpty {
-                    Button { query = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.tertiary)
-                    }
-                    .buttonStyle(.plain)
+                    MacExpertSearchClearButton { query = "" }
                 }
             }
             .padding(.horizontal, 10)
@@ -171,32 +184,43 @@ struct MacChatExpertPicker: View {
             .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
             if visibleAgents.isEmpty {
-                Text("chat.experts.empty")
+                Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                     ? String(localized: "chat.experts.empty")
+                     : String(localized: "No matching experts", table: "ExpertLibrary"))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             } else {
-                List(visibleAgents, id: \.id) { agent in
-                    Button {
-                        if let selected { selected(agent) }
-                        else if selection.contains(agent.id) { selection.remove(agent.id) }
-                        else { selection.insert(agent.id) }
-                    } label: {
-                        HStack(spacing: 10) {
-                            AppleExpertAvatar(name: agent.name, size: 32)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(agent.name).font(.body.weight(.medium))
-                                if !agent.description.isEmpty {
-                                    Text(agent.description).font(.caption).foregroundStyle(.secondary)
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(visibleAgents, id: \.id) { agent in
+                            Button {
+                                if let selected { selected(agent) }
+                                else if selection.contains(agent.id) { selection.remove(agent.id) }
+                                else { selection.insert(agent.id) }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    AppleExpertAvatar(name: agent.name, size: 32)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(agent.name).font(.body.weight(.medium))
+                                        if !agent.description.isEmpty {
+                                            Text(agent.description).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    Image(systemName: selection.contains(agent.id) ? "checkmark.circle.fill" : "circle")
                                 }
-                            }
-                            Spacer()
-                            Image(systemName: selection.contains(agent.id) ? "checkmark.circle.fill" : "circle")
-                        }.frame(minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                        .accessibilityLabel(agent.name)
-                        .accessibilityValue(selection.contains(agent.id) ? String(localized: "chat.experts.selected") : String(localized: "chat.experts.not_selected"))
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 48)
+                                .macSelectionHighlight(isSelected: selection.contains(agent.id))
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .accessibilityIdentifier("mac-expert-picker-" + agent.id)
+                                .accessibilityLabel(agent.name)
+                                .accessibilityValue(selection.contains(agent.id) ? String(localized: "chat.experts.selected") : String(localized: "chat.experts.not_selected"))
+                        }
+                    }
+                    .padding(.vertical, 6)
                 }
-                .scrollContentBackground(.hidden)
             }
         }
         .padding(16)
@@ -555,11 +579,7 @@ struct MacExpertDirectoryManagementView: View {
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5))
                         if !sidebarQuery.isEmpty {
-                            Button { sidebarQuery = "" } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .buttonStyle(.plain)
+                            MacExpertSearchClearButton { sidebarQuery = "" }
                         }
                     }
                     .padding(.horizontal, 8)

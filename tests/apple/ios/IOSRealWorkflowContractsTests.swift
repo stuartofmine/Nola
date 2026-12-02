@@ -6,6 +6,7 @@
 
 import Foundation
 import SQLite3
+import SwiftUI
 import XCTest
 @testable import Nola
 
@@ -809,11 +810,29 @@ final class IOSRealWorkflowContractsTests: XCTestCase {
 
     // MARK: - 5. ExpertPeer, AgentRoom, Memory, Automation & Draft DataSource Overrides
 
+    @MainActor
     func testExpertPeerAndAgentRoomLifecycleWithSubmissionsAcrossColdReopen() throws {
         let root = try makeTempDirectory("expert-room")
         let db = root.appendingPathComponent("expert-room.db")
         let roomID = "room-ios-review"
         let submissionID: String
+
+        let locale = Locale(identifier: "ko")
+        let korean = try XCTUnwrap(Bundle.main.path(forResource: "ko", ofType: "lproj").flatMap { Bundle(path: $0) })
+        XCTAssertEqual(korean.localizedString(forKey: "room.retry", value: nil, table: nil), "다시 시도")
+        XCTAssertEqual(korean.localizedString(forKey: "room.status_unknown", value: nil, table: nil), "상태 미확인")
+        let pending = IOSRoomSubmissionWorkspace.Pending(
+            input: .init(roomID: roomID, submissionID: "pending", expectedRoomRevision: 1,
+                         text: "검토를 부탁합니다.", participantID: nil, atMs: 1),
+            draftRevision: 1, failure: "네트워크 연결이 끊어졌습니다.", sending: false)
+        let rows = IOSRoomSubmissionRows(room: nil, submissions: [], pending: [pending], onRetry: { _ in }, onCancelPending: { _ in })
+            .padding().frame(width: 370).background(Color.white).environment(\.locale, locale)
+        let renderer = ImageRenderer(content: rows)
+        renderer.scale = 2
+        let attachment = XCTAttachment(image: try XCTUnwrap(renderer.uiImage))
+        attachment.name = "ios-room-retry-ko"
+        attachment.lifetime = .keepAlways
+        add(attachment)
 
         do {
             let runtime = try IOSApplicationRuntime(databaseURL: db)

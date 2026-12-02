@@ -1,4 +1,5 @@
 import { expertColorMessages } from './locales/expertColors.ts';
+import toolNames from '../../../../../shared/localization/tool-names.json' with { type: 'json' };
 import { get, writable } from 'svelte/store';
 import { shellMessages } from './locales/shell.ts';
 import { agentRoomMessages } from './locales/agentRooms.ts';
@@ -38,6 +39,13 @@ import { memoryCenterMessages } from './locales/memoryCenter.ts';
 import { workspaceWorkflowMessages } from './locales/workspaceWorkflow.ts';
 
 export type Locale = 'zh-Hans' | 'zh-Hant' | 'en' | 'ja' | 'ko' | 'de' | 'es' | 'fr' | 'ru';
+const toolAliases = new Map(Object.entries<string>(toolNames.aliases));
+const toolLabels = new Map(Object.entries<Record<Locale, string>>(toolNames.labels));
+
+export function localizedToolName(language: Locale, name: string): string {
+    return toolLabels.get(toolAliases.get(name) ?? name)?.[language] ?? name;
+}
+
 export const supportedLocales: readonly Locale[] = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru'];
 const preferenceKey = 'nola.web.locale';
 const preferenceCookie = 'nola_ui_locale';

@@ -20,7 +20,7 @@ use nola_modules::a2ui::{
     MAX_ACTIVE_SURFACES_PER_CONVERSATION,
 };
 use nola_modules::scheduler::{spawn_background_scheduler_dynamic, SchedulerRouteResolver};
-use nola_modules::ModulesSuite;
+use nola_modules::{effective_mcp_servers, ModulesSuite};
 use nola_store::{
     default_socket_path, EventPage, HistoryBoundary, ServiceLock, Store, SyncChangeRecord,
     PROTOCOL_VERSION,
@@ -1361,7 +1361,7 @@ pub fn dispatch_command(
         "list_root_conversations" => {
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
             let sessions = store
-                .list_sessions(limit.clamp(1, 500))
+                .list_root_sessions(limit.clamp(1, 500))
                 .map_err(|e| ("storage_error", e.to_string()))?;
             let root_sessions: Vec<&Session> =
                 sessions.iter().filter(|s| !s.id.contains(':')).collect();
@@ -3628,9 +3628,7 @@ pub fn dispatch_command(
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             crate::runtime_state::cleanup_conversation_durable_tasks(store, id);
             let rt = crate::shared_conversation_runtime();
-            crate::runtime_state::delete_conversation_control_state(store, &rt, id);
-            store
-                .delete_session(id)
+            crate::runtime_state::delete_conversation_control_state(store, &rt, id)
                 .map_err(|e| ("storage_error", e.to_string()))?;
             Ok(json!({"deleted": id, "ok": true}))
         }
@@ -7302,7 +7300,7 @@ pub fn dispatch_command(
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
-            let mcp_servers = store.list_mcp_servers().unwrap_or_default();
+            let mcp_servers = effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default();
             let data_sources: Vec<Value> = suite
                 .list_records::<Value>("data_source")
                 .unwrap_or_default()

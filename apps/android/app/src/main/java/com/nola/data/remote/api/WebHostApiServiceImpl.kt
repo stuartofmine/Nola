@@ -259,6 +259,7 @@ class WebHostApiServiceImpl @Inject constructor(
         deviceBridge: JsonObject?,
     ): Flow<SseEvent> {
         val payload = buildJsonObject {
+            put("expert_dispatch", "main_agent")
             put("content", content)
             if (attachments != null && attachments.isNotEmpty()) put("attachments", attachments)
             if (!modelId.isNullOrBlank()) put("modelId", modelId)
@@ -611,7 +612,9 @@ class WebHostApiServiceImpl @Inject constructor(
         val reqId = payload["request_id"]?.toString()
             ?: payload["id"]?.toString()
             ?: ""
-        val resolutionDecision = (payload["resolution"] as? Map<*, *>)?.get("decision")?.toString()?.lowercase()
+        val resolution = payload["resolution"] as? Map<*, *>
+        if (resolution?.get("type") == "intervention") throw WebHostStatusException(422, "unsupported_intervention")
+        val resolutionDecision = resolution?.get("decision")?.toString()?.lowercase()
         val decisionStr = payload["decision"]?.toString()?.lowercase() ?: resolutionDecision
         val allow = (payload["allow"] as? Boolean)
             ?: (payload["approved"] as? Boolean)

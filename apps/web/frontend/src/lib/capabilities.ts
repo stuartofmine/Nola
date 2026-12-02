@@ -64,7 +64,7 @@ export function updatedCapability(original: Capability, draft: ReturnType<typeof
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new CapabilityValidationError('capability.invalidEndpoint');
     }
     return { ...original, name: draft.name.trim(), description: draft.description.trim(), enabled: draft.enabled,
-        ...(mode === 'skills' ? { content: draft.primary } : { display_name: draft.name.trim(), endpoint: draft.primary.trim() }) };
+        ...(mode === 'skills' ? { content: draft.primary } : { display_name: draft.name.trim(), url: draft.primary.trim(), endpoint: draft.primary.trim() }) };
 }
 export function capabilityCatalog(item: Capability) {
     return ['tools', 'resources', 'resource_templates', 'prompts'].map(key => {

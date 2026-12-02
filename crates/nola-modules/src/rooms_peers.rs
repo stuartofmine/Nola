@@ -28,6 +28,105 @@ pub const KIND_ROOM: &str = "agent_room";
 pub const KIND_ROOM_PARTICIPANTS: &str = "room_participant_state";
 const MAX_REMOTE_PEER_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
+impl ModulesSuite {
+    /// Apply one expert edit and advance its directory revision in the same transaction.
+    pub fn save_expert(&self, id: &str, payload: &Value, default_role: &str) -> Result<Value, (&'static str, String)> {
+        let input = payload.get("input").unwrap_or(payload);
+        let field = |key: &str| input.get(key).or_else(|| payload.get(key));
+        self.store.with_write_tx(|tx| {
+            let previous: Option<Value> = tx.get_module_record(KIND_EXPERT, id)?;
+            let directory = tx.get_kv("agent_directory_revision")?.and_then(|v| v.as_i64()).unwrap_or(0);
+            let revision = previous.as_ref().map_or(0, |row| row["revision"].as_i64().unwrap_or(1));
+            for (key, actual) in [("expected_directory_revision", directory), ("expected_agent_revision", revision)] {
+                if let Some(value) = field(key).filter(|value| !value.is_null()) {
+                    let Some(expected) = value.as_u64() else {
+                        return Ok(Err(("invalid_argument", format!("{key} must be a nonnegative integer"))));
+                    };
+                    if i64::try_from(expected) != Ok(actual) {
+                        return Ok(Err(("revision_conflict", format!("{key}: expected {expected}, actual {actual}"))));
+                    }
+                }
+            }
+            let mut record = previous.unwrap_or_else(|| json!({
+                "id": id, "name": "Expert", "role": default_role, "system_prompt": "",
+                "model_override": null, "allowed_tools": [], "availability": "active", "updated_at_ms": 0
+            }));
+            // A malformed saved record must surface an error before any change is written.
+            let _: ExpertPeer = serde_json::from_value(record.clone())?;
+            let object = record.as_object_mut().ok_or_else(|| {
+                nola_store::StoreError::Other(format!("expert record '{id}' must be an object"))
+            })?;
+            for key in ["name", "role", "availability"] {
+                if let Some(value) = field(key).and_then(Value::as_str) {
+                    object.insert(key.into(), json!(value));
+                }
+            }
+            for key in ["description", "color"] {
+                if let Some(value) = field(key) {
+                    if let Some(text) = value.as_str() {
+                        object.insert(key.into(), json!(text));
+                    } else if value.is_null() {
+                        object.remove(key);
+                    }
+                }
+            }
+
+            let old_defaults = object.remove("defaults").unwrap_or_else(|| json!({}));
+            let incoming = field("defaults").and_then(Value::as_object);
+            let mut defaults = incoming.cloned().or_else(|| old_defaults.as_object().cloned()).unwrap_or_default();
+            let explicit_model = field("model_override").or_else(|| field("modelOverride"));
+            let model = if let Some(value) = explicit_model {
+                value.as_str()
+            } else if incoming.is_some() && (defaults.contains_key("modelSelectionID") || old_defaults.get("modelSelectionID").is_some()) {
+                defaults.get("modelSelectionID").and_then(Value::as_str)
+            } else {
+                object.get("model_override").and_then(Value::as_str)
+                    .or_else(|| defaults.get("modelSelectionID").and_then(Value::as_str))
+            };
+            let model = model.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+            object.insert("model_override".into(), json!(model));
+            if let Some(model) = model {
+                defaults.insert("modelSelectionID".into(), json!(model));
+            } else {
+                defaults.remove("modelSelectionID");
+            }
+
+            // A native editor submits a complete defaults object. Removing a previously
+            // mirrored field clears both representations; a top-level patch still wins.
+            let mirrored = |key: &str, default_key: &str| {
+                field(key)
+                    .or_else(|| incoming.and_then(|values| values.get(default_key)))
+                    .or_else(|| {
+                        if incoming.is_some() && old_defaults.get(default_key).is_some() {
+                            None
+                        } else {
+                            old_defaults.get(default_key).or_else(|| object.get(key))
+                        }
+                    })
+            };
+            let prompt = mirrored("system_prompt", "systemPrompt")
+                .and_then(Value::as_str).unwrap_or("").to_owned();
+            let tools = mirrored("allowed_tools", "allowedTools").and_then(Value::as_array)
+                .into_iter().flatten().filter_map(Value::as_str).map(str::trim)
+                .filter(|s| !s.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+            if field("system_prompt").is_some() || !prompt.is_empty() {
+                defaults.insert("systemPrompt".into(), json!(prompt));
+            }
+            if field("allowed_tools").is_some() || !tools.is_empty() {
+                defaults.insert("allowedTools".into(), json!(tools));
+            }
+            object.insert("system_prompt".into(), json!(prompt));
+            object.insert("allowed_tools".into(), json!(tools));
+            object.insert("defaults".into(), Value::Object(defaults));
+            object.insert("revision".into(), json!(revision + 1));
+            object.insert("updated_at_ms".into(), json!(now_ms()));
+            tx.put_module_record(KIND_EXPERT, id, &record)?;
+            tx.set_kv("agent_directory_revision", &json!(directory + 1))?;
+            Ok(Ok(record))
+        }).map_err(|error| ("storage_error", error.to_string()))?
+    }
+}
+
 /// Seven built-in expert role templates (`architect`, `reviewer`, `debugger`,
 /// `researcher`, `writer`, `planner`, `security`) for AgentRoom / CLI / Web UI.
 pub fn built_in_role_templates() -> Vec<Value> {
@@ -379,11 +478,20 @@ pub fn normalize_expert_tool_alias(name: &str) -> &str {
 fn execute_single_expert_turn(
     turn_ctx: &ExpertTurnContext<'_>,
     expert: &ExpertPeer,
+    settings: &Value,
     user_message: &str,
 ) -> Value {
     let mut route = turn_ctx.base_route.clone();
     if let Some(m) = expert.model_override.clone().filter(|s| !s.trim().is_empty()) {
-        route.model = m;
+        route = match turn_ctx.caller.expert_route(&turn_ctx.suite.store, &route, &m) {
+            Ok(route) => route,
+            Err(error) => return json!({"room_id":turn_ctx.room.id, "expert_id":expert.id,
+                "expert_name":expert.name, "role":expert.role, "status":"failed", "error":error, "content":""}),
+        };
+    }
+    if let Some(effort) = nola_engine::subagents::expert_reasoning_effort(settings) {
+        route.reasoning_effort = Some(effort.to_owned());
+        route.capabilities.reasoning = true;
     }
     let mut registry = ToolRegistry::with_builtin_tools();
     turn_ctx.suite.register_tools(&mut registry);
@@ -438,17 +546,19 @@ fn execute_single_expert_turn(
         auto_recall_memory: true,
         inbox: None,
     };
-    let answer = engine
-        .run(&ctx, user_message, cfg, |_| {})
-        .map(|r| r.final_text)
-        .unwrap_or_else(|e| format!("(expert error: {e})"));
-    json!({
-        "room_id": turn_ctx.room.id,
-        "expert_id": expert.id,
-        "expert_name": expert.name,
-        "role": expert.role,
-        "content": answer
-    })
+    let mut reply = json!({"room_id":turn_ctx.room.id, "expert_id":expert.id,
+        "expert_name":expert.name, "role":expert.role, "content":""});
+    match engine.run(&ctx, user_message, cfg, |_| {}) {
+        Ok(result) => {
+            reply["status"] = json!(if result.cancelled { "cancelled" } else if result.stop_reason.is_some() || result.final_text.is_empty() { "incomplete" } else { "completed" });
+            reply["content"] = json!(result.final_text);
+        }
+        Err(error) => {
+            reply["status"] = json!("failed");
+            reply["error"] = json!(error.user_friendly_message());
+        }
+    }
+    reply
 }
 
 /// Real multi-expert AgentRoom router & turn executor.
@@ -593,6 +703,11 @@ impl RoomRuntime {
         let selected = select_room_experts(scoped_experts, user_message, target_recipient)
             .map_err(|e| format!("room '{}': {e}", room.name))?;
 
+        let selected = selected.iter().map(|expert| {
+            nola_engine::subagents::find_callable_expert(&suite.store, &expert.id)?
+                .ok_or_else(|| format!("expert '{}' no longer exists", expert.id))
+        }).collect::<Result<Vec<_>, String>>()?;
+
         let _ = suite.store.append_event(
             &room.session_id,
             "room_user_message",
@@ -627,9 +742,9 @@ impl RoomRuntime {
                 let turn_ctx_ref = &turn_ctx;
                 let handles: Vec<_> = selected
                     .iter()
-                    .map(|expert| {
+                    .map(|(expert, settings)| {
                         s.spawn(move || {
-                            execute_single_expert_turn(turn_ctx_ref, expert, user_message)
+                            execute_single_expert_turn(turn_ctx_ref, expert, settings, user_message)
                         })
                     })
                     .collect();
@@ -639,7 +754,7 @@ impl RoomRuntime {
                         h.join().unwrap_or_else(|_| {
                             json!({
                                 "room_id": room.id,
-                                "content": "(expert thread panicked)"
+                                "status": "failed", "error": "expert_worker_failed", "content": ""
                             })
                         })
                     })
@@ -648,7 +763,7 @@ impl RoomRuntime {
         } else {
             selected
                 .iter()
-                .map(|expert| execute_single_expert_turn(&turn_ctx, expert, user_message))
+                .map(|(expert, settings)| execute_single_expert_turn(&turn_ctx, expert, settings, user_message))
                 .collect()
         };
 
@@ -659,6 +774,9 @@ impl RoomRuntime {
                 entry.clone(),
                 DEFAULT_MAX_EVENTS_PER_SCOPE,
             );
+        }
+        if replies.iter().all(|entry| entry["status"] == "failed") {
+            return Err(replies.iter().filter_map(|entry| entry["error"].as_str()).collect::<Vec<_>>().join("\n"));
         }
         Ok(replies)
     }
@@ -679,7 +797,7 @@ impl ToolHandler for RoomManageTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "room_manage".into(),
-                description: "Create, list, attach conversations, manage participant lifecycle (join/rejoin/deactivate), and inspect Expert Peers and Collaboration Rooms.".into(),
+                description: "Create, list, attach conversations, manage participant lifecycle (join/rejoin/deactivate), and inspect Expert Peers and Collaboration Rooms. Its list_experts action lists stored management records. For delegation, the standalone list_experts tool lists callable experts and their tool suites.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -705,6 +823,7 @@ impl ToolHandler for RoomManageTool {
                         "name": { "type": "string" },
                         "role": { "type": "string" },
                         "system_prompt": { "type": "string" },
+                        "model_override": { "type": "string" },
                         "participant_expert_ids": { "type": "array", "items": { "type": "string" } }
                     },
                     "required": ["action"]
@@ -727,40 +846,24 @@ impl ToolHandler for RoomManageTool {
                 )
             }
             "create_expert" => {
-                let peer = ExpertPeer {
-                    id: args
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(new_id),
-                    name: args
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Expert")
-                        .to_string(),
-                    role: args
-                        .get("role")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Specialist")
-                        .to_string(),
-                    system_prompt: args
-                        .get("system_prompt")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    model_override: args
-                        .get("model_override")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string),
-                    allowed_tools: Vec::new(),
-                    updated_at_ms: now_ms(),
-                };
-                match self.suite.upsert_record(KIND_EXPERT, &peer.id, &peer) {
-                    Ok(()) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&peer).unwrap_or(json!({})),
-                        format!("Saved expert peer '{}'", peer.name),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("room_error", e.to_string(), None),
+                let id = args["id"].as_str().map(str::to_owned).unwrap_or_else(new_id);
+                // This tool edits only the fields advertised in its schema.
+                let mut edit = json!({});
+                for key in ["name", "role", "system_prompt", "model_override"] {
+                    if let Some(value) = args.get(key).filter(|value| value.is_string()) {
+                        edit[key] = value.clone();
+                    }
+                }
+                match self.suite.save_expert(&id, &edit, "Specialist") {
+                    Ok(mut peer) => {
+                        let summary = format!("Saved expert peer '{}'", peer["name"].as_str().unwrap_or("Expert"));
+                        if let Some(fields) = peer.as_object_mut() {
+                            fields.retain(|key, _| matches!(key.as_str(),
+                                "id" | "name" | "role" | "system_prompt" | "model_override" | "allowed_tools" | "updated_at_ms"));
+                        }
+                        ToolExecutionResult::ok_structured(peer, summary)
+                    }
+                    Err((code, message)) => ToolExecutionResult::err_structured(code, message, None),
                 }
             }
             "list_experts" => match self.suite.list_records::<ExpertPeer>(KIND_EXPERT) {
@@ -941,11 +1044,14 @@ mod tests {
     impl ModelCaller for CountingParallelCaller {
         fn call(
             &self,
-            _route: &ModelRouteConfig,
+            route: &ModelRouteConfig,
             req: &StructuredModelRequest,
             _stream: bool,
             _on_delta: &mut dyn FnMut(ModelStreamDelta),
         ) -> Result<NormalizedModelResponse, LlmError> {
+            if route.model == "unavailable" {
+                return Err(LlmError::Status { status: 400, body: "unavailable".into() });
+            }
             let cur = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_concurrent.fetch_max(cur, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(60));
@@ -957,6 +1063,8 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ");
             let label = if sys.contains("Rust Auditor") {
+                assert_eq!(route.reasoning_effort.as_deref(), Some("low"));
+                assert!(route.capabilities.reasoning);
                 "audit-ok"
             } else {
                 "arch-ok"
@@ -1085,6 +1193,7 @@ mod tests {
             .unwrap();
         assert_eq!(list_active_room_experts(&store, &room_rejoined).len(), 2);
 
+        suite.save_expert("exp-sec", &json!({"defaults":{"expertReasoningEffort":"low"}}), "security").unwrap();
         let caller = Arc::new(CountingParallelCaller {
             in_flight: AtomicUsize::new(0),
             max_concurrent: AtomicUsize::new(0),
@@ -1106,7 +1215,7 @@ mod tests {
         let replies = RoomRuntime::send_message_with_parallel(
             &suite,
             caller.clone(),
-            route,
+            route.clone(),
             EffectivePolicy::default(),
             "room-1",
             "@Rust_Auditor @UI_Architect review this design",
@@ -1115,7 +1224,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(replies.len(), 2);
+        assert!(replies.iter().any(|reply| reply["content"] == "audit-ok"));
+        assert!(replies.iter().any(|reply| reply["content"] == "arch-ok"));
         assert!(caller.max_concurrent.load(Ordering::SeqCst) >= 2);
+
+        assert!(replies.iter().all(|r| r["status"] == "completed"));
+        suite.save_expert("exp-sec", &json!({"model_override":"unavailable"}), "security").unwrap();
+        let send = |target| RoomRuntime::send_message_with_parallel(
+            &suite, caller.clone(), route.clone(), EffectivePolicy::default(),
+            "room-1", "Review the design", target, true,
+        );
+        let mixed = send(None).unwrap();
+        assert!(mixed.iter().any(|r| r["status"] == "completed" && r["content"] == "arch-ok"));
+        assert!(mixed.iter().any(|r| r["status"] == "failed" && r["error"].is_string()));
+        assert!(send(Some("exp-sec")).is_err());
 
         // Remote peer SSRF protection rejects private loopback addresses
         let ssrf = delegate_remote_expert_peer(

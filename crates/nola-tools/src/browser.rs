@@ -824,6 +824,12 @@ impl BrowserManager {
             cmd.arg("--no-sandbox");
         }
         if headless {
+            // A disposable macOS profile can stall on its first navigation waiting
+            // for Keychain access. Keep named profiles on the system credential store.
+            #[cfg(target_os = "macos")]
+            if !persistent_profile {
+                cmd.arg("--use-mock-keychain");
+            }
             cmd.arg("--headless=new");
         }
         cmd.arg("about:blank")
@@ -1758,7 +1764,7 @@ impl ToolHandler for BrowserTool {
                         },
                         "url": { "type": "string" },
                         "wait_until": { "type": "string", "enum": ["load", "domcontentloaded", "none"], "description": "Navigation readiness wait for action=navigate (default 'load')" },
-                        "profile": { "type": "string", "description": "Optional persistent named profile for action=start (preserves login cookies across sessions)" },
+                        "profile": { "type": "string", "description": "Optional persistent profile for action=start. Omit or leave empty for a disposable session." },
                         "ref": { "type": "string", "description": "Stable interactive element ref from snapshot (e.g. 'e1', 'e12') — preferred over CSS selector" },
                         "selector": { "type": "string", "description": "Optional CSS selector fallback when 'ref' is not used" },
                         "x": { "type": "number", "description": "Optional viewport X coordinate for action=click" },
@@ -1913,7 +1919,7 @@ impl ToolHandler for BrowserTool {
                     .get("headless")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
-                let profile = args.get("profile").and_then(|v| v.as_str());
+                let profile = args.get("profile").and_then(Value::as_str).filter(|name| !name.trim().is_empty());
                 match ctx.browser.start(headless, profile) {
                     Ok(v) => ToolExecutionResult::ok_structured(
                         v,

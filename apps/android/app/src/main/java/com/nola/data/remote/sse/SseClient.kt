@@ -91,7 +91,8 @@ sealed class SseEvent {
         val reason: String,
         val arguments: kotlinx.serialization.json.JsonElement? = null,
         val safeReviewText: String? = null,
-        val supportsIntervention: Boolean = true,
+        val supportsIntervention: Boolean = false,
+        val allowSessionGrant: Boolean = false,
     ) : SseEvent()
     data class V2UserQuestion(
         val requestId: String,
@@ -310,7 +311,7 @@ private fun decodeV2AgentEvent(envelope: kotlinx.serialization.json.JsonObject):
             reason = envelope["reason"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             arguments = envelope["arguments"],
             safeReviewText = envelope["safe_review_text"]?.jsonPrimitive?.contentOrNull,
-            supportsIntervention = envelope["supports_intervention"]?.jsonPrimitive?.contentOrNull != "false",
+            allowSessionGrant = envelope["allow_session_grant"]?.jsonPrimitive?.contentOrNull == "true",
         )
         "user_question" -> SseEvent.V2UserQuestion(
             requestId = envelope["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),

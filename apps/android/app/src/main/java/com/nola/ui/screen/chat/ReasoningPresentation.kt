@@ -25,7 +25,7 @@ internal fun visibleReasoningPlaceholderId(parts: List<ConversationProjectionV1.
     } as? ConversationProjectionV1.Part.Reasoning)
         ?.takeUnless { reasoningIsFinished(it.state, isLive) }?.partId
 
-/** A process/thinking card stops spinning once body text follows it or its steps have settled. */
+/** A tool result can precede the next model step; the trailing group follows turn liveness. */
 internal fun isActivityBlockLive(
     block: CanonicalMessageBlock.Activity,
     blocks: List<CanonicalMessageBlock>,
@@ -36,12 +36,7 @@ internal fun isActivityBlockLive(
     return block.parts.any { part ->
         when (part) {
             is ConversationProjectionV1.Part.Reasoning -> !reasoningIsFinished(part.state, isLive = true)
-            is ConversationProjectionV1.Part.Tool -> part.state in setOf(
-                ConversationProjectionV1.ActivityState.Running,
-                ConversationProjectionV1.ActivityState.Pending,
-                ConversationProjectionV1.ActivityState.WaitingForPermission,
-                ConversationProjectionV1.ActivityState.WaitingForInput,
-            )
+            is ConversationProjectionV1.Part.Tool -> true
             else -> false
         }
     }

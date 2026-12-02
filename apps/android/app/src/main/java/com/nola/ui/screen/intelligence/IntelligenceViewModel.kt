@@ -181,12 +181,11 @@ class IntelligenceViewModel @Inject constructor(
         }
     }
 
-    fun setSkillEnabled(index: Int, enabled: Boolean) {
-        val skill = _uiState.value.profile.uploadedSkills.getOrNull(index) ?: return
+    fun setSkillEnabled(skill: UploadedContent, enabled: Boolean) {
         mutateMcp { principalId ->
             requireAccess(skill, principalId, AgentCoreResourcePermission.EditContent)
             memoryProfileDataStore.setSkillEnabled(
-                memoryProfileDataStore.skillEditor(requireNotNull(skill.resourceId)), enabled
+                memoryProfileDataStore.skillEditor(skill), enabled
             )
         }
     }
@@ -215,8 +214,7 @@ class IntelligenceViewModel @Inject constructor(
         }
     }
 
-    fun setMcpEnabled(index: Int, enabled: Boolean) {
-        val original = _uiState.value.profile.mcpServers.getOrNull(index) ?: return
+    fun setMcpEnabled(original: McpServerConfig, enabled: Boolean) {
         mutateMcp { principalId ->
             requireAccess(original, principalId, AgentCoreResourcePermission.EditContent)
             memoryProfileDataStore.saveMcpServer(original, original.copy(
@@ -250,13 +248,22 @@ class IntelligenceViewModel @Inject constructor(
                     committed = true
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
-                    _uiState.update { it.copy(errorMessage = error.localizedMessage ?: error.javaClass.simpleName) }
+                    if (error is AndroidApplicationRuntime.RejectedMutation && error.code == "mcp_revision_conflict") {
+                        reportStaleEditor()
+                        reloadProfile()
+                    } else {
+                        _uiState.update { it.copy(errorMessage = error.localizedMessage ?: error.javaClass.simpleName) }
+                    }
                 } finally {
                     _uiState.update { it.copy(isSaving = false) }
                 }
                 if (committed) onCommitted()
             }
         }
+    }
+
+    fun reportStaleEditor() {
+        _uiState.update { it.copy(errorMessage = context.getString(R.string.ui_edit_review_version)) }
     }
 
     fun clearError() {

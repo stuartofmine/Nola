@@ -431,7 +431,7 @@ fun NolaPage(
                 .verticalScroll(scrollState)
                 .displayCutoutPadding()
                 .padding(horizontal = nolaPageGutter())
-                .padding(top = topPadding, bottom = 104.dp),
+                .padding(top = topPadding, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(NolaSpacing.xl),
             content = content
         )

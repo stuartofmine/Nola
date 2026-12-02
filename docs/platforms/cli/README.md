@@ -72,16 +72,18 @@ Pi 也可传 `npm:@scope/package@version`，DSH 可传 `@scope/package@version`�
 
 ## 从 GitHub 安装 Skill
 
-在对话中输入“帮我找到 Nature Skills 里做论文精读卡的 Skill，安装并启用”。也可以直接粘贴公开仓库、Skill 子目录或 `SKILL.md` 的 GitHub 链接。遇到含多个 Skill 的合集，可以指定用途或选择其中一个。安装完成后，新会话可以直接调用该 Skill，Web 设置里的 Skill 列表可以查看和切换启用状态。
-
-终端也支持以下操作。
+对话中的 `github_skill` 工具可以按关键词搜索公开仓库。合集需要指定要安装的 Skill 子目录。已知地址时，可直接运行 `nola skills install`，传入 `owner/repo`、GitHub 子目录链接或 `SKILL.md` 链接。下例中的尖括号表示需要替换的参数。
 
 ```shell
-nola skills find "nature skills"
-nola skills find https://github.com/Yuan1z0825/nature-skills
-nola skills install https://github.com/Yuan1z0825/nature-skills/tree/main/skills/nature-paper-card
-nola skills disable nature-paper-card
-nola skills enable nature-paper-card
+nola skills install 'https://github.com/<owner>/<repo>/tree/<commit>/skills/<directory>'
+nola skills list
+nola skills find '<关键词>'
+nola skills disable '<Skill 名称>'
+nola skills enable '<Skill 名称>'
 ```
 
-安装器把选定目录和清单 `manifest.yaml` 的 `always_load` 引用文件固定到同一次 Git 提交，保留仓库里的相对位置。禁用后保留包内的脚本、模板和资料，再次启用即可恢复。安装发生在执行工具的 Nola Host 上。涉及额外软件依赖、凭据或 MCP 服务的 Skill，仍需分别配置这些资源。
+`list` 和 `find` 查询本地目录。启用和禁用使用列表中的 `name`，开关由当前数据库保存。下载文件位于当前项目的 `.nola/skills/<directory>/`。
+
+**安装内容。** 安装器下载 `SKILL.md`。如果同一目录有 `NOLA_MANIFEST.json`，还会下载其中 `files` 数组声明的相对路径，最多 16 项，每个文件上限 256 KiB。下载或校验任一声明文件失败会终止本次安装。使用提交 SHA 的链接可以复现同一份内容，分支链接会读取该分支当时的文件。
+
+例如，附带检查脚本的 Skill 可以在清单中写入 `{"files":["scripts/check.sh"]}`。对于使用 `manifest.yaml`、跨目录引用或其他布局的仓库，应先获取完整资源，将 Skill 放到本地项目的 `.nola/skills/` 并保留它依赖的相对目录结构，再用 `nola skills list` 检查。脚本所需的软件、凭据和 MCP 服务需另外配置。

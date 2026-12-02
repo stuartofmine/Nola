@@ -67,6 +67,7 @@ struct MacConversationInspectorButtons: View {
         }
         .help(group.title)
         .accessibilityLabel(group.title)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("mac-inspector-group-\(group.id)")
     }
 
