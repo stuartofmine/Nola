@@ -366,6 +366,16 @@ struct ExpertTurnContext<'a> {
     cancel: &'a Arc<AtomicBool>,
 }
 
+/// Normalize legacy tool aliases so saved expert configs keep working against v2 `ToolRegistry`.
+pub fn normalize_expert_tool_alias(name: &str) -> &str {
+    match name.trim() {
+        "run_shell" => "bash",
+        "git_diff" => "git",
+        "skill_invoke" => "skill_load",
+        other => other,
+    }
+}
+
 fn execute_single_expert_turn(
     turn_ctx: &ExpertTurnContext<'_>,
     expert: &ExpertPeer,
@@ -380,11 +390,10 @@ fn execute_single_expert_turn(
     if !expert.allowed_tools.is_empty() {
         let mut filtered = ToolRegistry::default();
         for spec in registry.all_specs() {
-            if expert
-                .allowed_tools
-                .iter()
-                .any(|a| a == "*" || a == &spec.schema.name)
-            {
+            if expert.allowed_tools.iter().any(|a| {
+                let norm = normalize_expert_tool_alias(a);
+                norm == "*" || norm == spec.schema.name
+            }) {
                 if let Some(h) = registry.get(&spec.schema.name) {
                     filtered.register(h);
                 }
@@ -1170,5 +1179,14 @@ mod tests {
             std::os::unix::fs::symlink(outside_dir.path(), &link_path).unwrap();
             assert!(resolve_room_workspace(&suite, &mk_room(link_path.display().to_string())).is_err());
         }
+    }
+
+    #[test]
+    fn expert_tool_alias_normalization_maps_legacy_names() {
+        assert_eq!(normalize_expert_tool_alias("run_shell"), "bash");
+        assert_eq!(normalize_expert_tool_alias("git_diff"), "git");
+        assert_eq!(normalize_expert_tool_alias("skill_invoke"), "skill_load");
+        assert_eq!(normalize_expert_tool_alias("read_file"), "read_file");
+        assert_eq!(normalize_expert_tool_alias("  run_shell  "), "bash");
     }
 }

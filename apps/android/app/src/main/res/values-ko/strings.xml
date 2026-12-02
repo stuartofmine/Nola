@@ -1532,4 +1532,20 @@
     <string name="chat_prompt_template_add">새 템플릿</string>
     <string name="chat_prompt_template_name">템플릿 이름</string>
     <string name="chat_prompt_template_content">시스템 프롬프트 내용</string>
+    <string name="expert_plain_text_only">전문가 전용 메시지는 현재 일반 텍스트만 지원합니다. 첨부 파일을 제거한 후 다시 시도하세요.</string>
+    <string name="expert_retrying_original_selection">원래 선택한 전문가로 이 메시지를 다시 시도합니다.</string>
+    <string name="expert_messages_unconfirmed">전문가 메시지를 확인할 수 없습니다</string>
+    <string name="expert_message_awaiting_confirmation_retry">확인을 기다리는 전문가 메시지가 있습니다. 원래 텍스트를 복원하고 해당 전문가를 선택하여 다시 시도하세요.</string>
+    <string name="chat_save_failed_detail">저장 실패: %1$s</string>
+    <string name="common_open_link_failed">링크 또는 파일을 열 수 없습니다.</string>
+    <string name="settings_system_language">시스템 언어 설정</string>
+    <string name="settings_system_language_failed">시스템 언어 설정을 열 수 없습니다.</string>
+    <string name="models_custom_url_publisher">사용자 지정 URL</string>
+    <string name="software_update_error_missing_version">업데이트 메타데이터에 릴리스 버전이 없습니다</string>
+    <string name="software_update_error_missing_build">업데이트 메타데이터에 릴리스 빌드가 없습니다</string>
+    <string name="software_update_error_missing_artifact">업데이트 메타데이터에 릴리스 아티팩트가 없습니다</string>
+    <string name="software_update_error_missing_artifact_kind">업데이트 메타데이터에 아티팩트 종류가 없습니다</string>
+    <string name="software_update_error_missing_store_url">업데이트 메타데이터에 스토어 URL이 없습니다</string>
+    <string name="software_update_error_missing_release_id">업데이트 메타데이터에 릴리스 ID가 없습니다</string>
+    <string name="software_update_error_unsupported_url_scheme">지원되지 않는 URL 스키마</string>
 </resources>

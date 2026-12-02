@@ -789,6 +789,27 @@ impl LocalModelProcessManager {
         }
     }
 
+    pub fn stop_other_models_on_port(&self, port: u16, except_id: &str) -> Vec<String> {
+        let effective_port = if port == 0 { 8081 } else { port };
+        let Ok(mut guard) = self.processes.lock() else {
+            return Vec::new();
+        };
+        let to_stop: Vec<String> = guard
+            .iter()
+            .filter(|(id, entry)| id.as_str() != except_id && entry.port == effective_port)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut stopped = Vec::new();
+        for id in to_stop {
+            if let Some(mut proc_entry) = guard.remove(&id) {
+                let _ = proc_entry.child.kill();
+                let _ = proc_entry.child.wait();
+                stopped.push(id);
+            }
+        }
+        stopped
+    }
+
     pub fn stop_local_model(&self, id: &str) -> Result<Value, String> {
         let mut guard = self
             .processes
@@ -2652,10 +2673,14 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
 
     if let Some(st) = store {
         for rec in st.list_module_records::<PluginRecord>(KIND_PLUGIN).unwrap_or_default() {
-            if !discovered_plugins
-                .iter()
-                .any(|p| p.get("id").and_then(|v| v.as_str()) == Some(rec.id.as_str()))
+            if let Some(existing) = discovered_plugins
+                .iter_mut()
+                .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(rec.id.as_str()))
             {
+                if let Some(obj) = existing.as_object_mut() {
+                    obj.insert("enabled".into(), Value::Bool(rec.enabled));
+                }
+            } else {
                 let src = format!("{}@{}", rec.name, rec.version);
                 let pkg_entry = json!({
                     "source": src,
@@ -3438,6 +3463,31 @@ mod tests {
         let profiles = cat2["profiles"].as_array().unwrap();
         assert_eq!(profiles[0]["packages"].as_array().unwrap().len(), 1);
         assert_eq!(profiles[2]["packages"].as_array().unwrap().len(), 1);
+
+        // SQLite PluginRecord `enabled = false` overrides manifest default `enabled = true`.
+        store
+            .put_module_record(
+                KIND_PLUGIN,
+                "metrics-ui",
+                &PluginRecord {
+                    id: "metrics-ui".into(),
+                    name: "Metrics UI".into(),
+                    version: "1.2.0".into(),
+                    entry_path: "".into(),
+                    enabled: false,
+                    capabilities: vec![],
+                },
+            )
+            .unwrap();
+        let cat3 = list_harness_plugins(Some(&store), dir.path());
+        let metrics = cat3["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "metrics-ui")
+            .expect("manifest plugin present");
+        assert_eq!(metrics["enabled"], json!(false));
+        assert_eq!(metrics["source"], json!("manifest"));
     }
 
     #[test]

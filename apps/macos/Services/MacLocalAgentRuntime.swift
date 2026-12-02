@@ -552,6 +552,8 @@ nonisolated enum MacV2StreamEvent: Sendable, Equatable {
     case permissionRequested(requestID: String, tool: String, reason: String, argumentsJSON: String)
     case userQuestion(requestID: String, question: String, options: [String])
     case turnCompleted(sessionID: String, finalText: String)
+    case turnFailed(message: String)
+    case turnCancelled(reason: String?)
 }
 
 nonisolated struct MacLocalAgentEvent: Sendable {
@@ -3312,6 +3314,30 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 isError: false,
                 v2Event: .turnCompleted(sessionID: sessionID, finalText: finalText)
             )
+        case "error" where object["protocol_version"] == nil,
+             "turn_failed" where object["protocol_version"] == nil:
+            let message = optionalString(in: object, keys: ["message", "error", "detail", "reason"])
+                ?? String(localized: "Response failed", table: "Chat")
+            return MacLocalAgentEvent(
+                kind: .failed,
+                text: message,
+                title: type,
+                detail: message,
+                isError: true,
+                terminalReason: message,
+                v2Event: .turnFailed(message: message)
+            )
+        case "turn_cancelled" where object["protocol_version"] == nil:
+            let reason = optionalString(in: object, keys: ["reason", "message", "detail"])
+            return MacLocalAgentEvent(
+                kind: .cancelled,
+                text: "",
+                title: "turn_cancelled",
+                detail: reason,
+                isError: false,
+                terminalReason: reason,
+                v2Event: .turnCancelled(reason: reason)
+            )
         default:
             return nil
         }
@@ -3344,7 +3370,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         let nested = object["event"] as? [String: Any]
         let type = optionalString(in: nested ?? object, keys: ["type"])
             ?? optionalString(in: object, keys: ["type"]) ?? "unknown"
-        if type == "turn_completed" && object["protocol_version"] == nil {
+        if (type == "turn_completed" || type == "turn_failed" || type == "turn_cancelled" || type == "error")
+            && object["protocol_version"] == nil {
             return false
         }
         return requiresCoreSessionWitness(type: type) || requiresControlSessionWitness(type: type)

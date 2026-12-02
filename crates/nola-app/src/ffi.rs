@@ -3421,8 +3421,17 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                             let mut ctx =
                                 ToolContext::new(&workspace_root).with_session_id(conv_id.clone());
                             ctx.permission_profile = perm_profile;
+                            let runtime = crate::shared_conversation_runtime();
+                            runtime.set_control_state(&conv_id, control_state);
+                            runtime.begin_turn(
+                                &conv_id,
+                                run_id.clone(),
+                                run_cfg.route.model.clone(),
+                                Arc::clone(&cancel_worker),
+                            );
                             let ev_tx_stream = ev_tx_worker.clone();
                             match engine.run(&ctx, &user_prompt, run_cfg, |agent_ev| {
+                                runtime.apply_event(&conv_id, &agent_ev);
                                 let kind = match &agent_ev {
                                     AgentEvent::SessionStarted { .. } => "session_started",
                                     AgentEvent::TextDelta { .. } => "text_delta",
@@ -3441,8 +3450,20 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                     error: None,
                                 });
                             }) {
-                                Ok(_) => Ok(()),
-                                Err(e) => Err(e.user_friendly_message()),
+                                Ok(res) => {
+                                    runtime.finish_turn_ok(
+                                        &conv_id,
+                                        &res.final_text,
+                                        res.usage.clone(),
+                                        cancel_worker.load(Ordering::Relaxed),
+                                    );
+                                    Ok(())
+                                }
+                                Err(e) => {
+                                    let msg = e.user_friendly_message();
+                                    runtime.finish_turn_error(&conv_id, msg.clone());
+                                    Err(msg)
+                                }
                             }
                         }
                         Err(e) => Err(format!("failed initializing model caller: {e}")),

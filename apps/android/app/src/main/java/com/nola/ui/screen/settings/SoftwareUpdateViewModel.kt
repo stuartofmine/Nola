@@ -50,7 +50,7 @@ internal class SoftwareUpdateViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 cleanupCache()
-                val snapshot = parseSoftwareUpdateSnapshot(updateCall(context, "check"))
+                val snapshot = parseSoftwareUpdateSnapshot(updateCall(context, "check"), context)
                 state.update { it.copy(snapshot = snapshot) }
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {

@@ -50,6 +50,14 @@ impl ApprovalResolution {
     }
 }
 
+fn default_risk_level() -> String {
+    "normal".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Serializable, client-agnostic view of a pending human-in-the-loop interaction.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -57,16 +65,26 @@ pub enum PendingInteractionView {
     Approval {
         request_id: String,
         conversation_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
         tool_name: String,
         target_key: String,
         reason: String,
         arguments: Value,
+        #[serde(default = "default_risk_level")]
+        risk_level: String,
+        #[serde(default = "default_true")]
+        allow_session_grant: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_preview: Option<String>,
         created_at_ms: i64,
         expires_at_ms: i64,
     },
     UserQuestion {
         request_id: String,
         conversation_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
         question: String,
         options: Vec<String>,
         created_at_ms: i64,
@@ -75,6 +93,8 @@ pub enum PendingInteractionView {
     DeviceTool {
         request_id: String,
         conversation_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
         tool_name: String,
         capability: String,
         arguments: Value,
@@ -105,6 +125,14 @@ impl PendingInteractionView {
             | Self::DeviceTool {
                 conversation_id, ..
             } => conversation_id,
+        }
+    }
+
+    pub fn run_id(&self) -> Option<&str> {
+        match self {
+            Self::Approval { run_id, .. }
+            | Self::UserQuestion { run_id, .. }
+            | Self::DeviceTool { run_id, .. } => run_id.as_deref(),
         }
     }
 
@@ -210,6 +238,7 @@ impl InteractionHub {
         ));
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn register_approval(
         &self,
         request_id: String,
@@ -220,16 +249,45 @@ impl InteractionHub {
         arguments: Value,
         expires_at_ms: i64,
     ) -> mpsc::Receiver<bool> {
+        self.register_approval_for_run(
+            request_id,
+            conversation_id,
+            None,
+            tool_name,
+            target_key,
+            reason,
+            arguments,
+            expires_at_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_approval_for_run(
+        &self,
+        request_id: String,
+        conversation_id: String,
+        run_id: Option<String>,
+        tool_name: String,
+        target_key: String,
+        reason: String,
+        arguments: Value,
+        expires_at_ms: i64,
+    ) -> mpsc::Receiver<bool> {
         let (tx, rx) = mpsc::channel();
         let now = now_ms();
+        let meta = crate::policy::classify_approval_metadata(&tool_name, &arguments, &reason);
         let rec = PendingInteractionRecord {
             view: PendingInteractionView::Approval {
                 request_id,
                 conversation_id: conversation_id.clone(),
+                run_id,
                 tool_name: tool_name.clone(),
                 target_key: target_key.clone(),
                 reason,
                 arguments,
+                risk_level: meta.risk_level,
+                allow_session_grant: meta.allow_session_grant,
+                target_preview: meta.target_preview,
                 created_at_ms: now,
                 expires_at_ms,
             },
@@ -253,16 +311,37 @@ impl InteractionHub {
         options: Vec<String>,
         expires_at_ms: Option<i64>,
     ) -> mpsc::Receiver<Option<String>> {
+        self.register_question_for_run(
+            request_id,
+            conversation_id,
+            None,
+            question,
+            options,
+            expires_at_ms,
+        )
+    }
+
+    pub fn register_question_for_run(
+        &self,
+        request_id: String,
+        conversation_id: String,
+        run_id: Option<String>,
+        question: String,
+        options: Vec<String>,
+        expires_at_ms: Option<i64>,
+    ) -> mpsc::Receiver<Option<String>> {
         let (tx, rx) = mpsc::channel();
         let now = now_ms();
         let rec = PendingInteractionRecord {
             view: PendingInteractionView::UserQuestion {
                 request_id,
                 conversation_id: conversation_id.clone(),
+                run_id,
                 question,
                 options,
                 created_at_ms: now,
-                expires_at_ms: expires_at_ms.unwrap_or_else(|| now.saturating_add(DEFAULT_INTERACTION_TTL_MS)),
+                expires_at_ms: expires_at_ms
+                    .unwrap_or_else(|| now.saturating_add(DEFAULT_INTERACTION_TTL_MS)),
             },
             responder: InteractionResponder::UserQuestion { tx },
         };
@@ -272,10 +351,35 @@ impl InteractionHub {
         rx
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn register_device_tool(
         &self,
         request_id: String,
         conversation_id: String,
+        tool_name: String,
+        capability: String,
+        arguments: Value,
+        client_id: Option<String>,
+        expires_at_ms: Option<i64>,
+    ) -> mpsc::Receiver<Value> {
+        self.register_device_tool_for_run(
+            request_id,
+            conversation_id,
+            None,
+            tool_name,
+            capability,
+            arguments,
+            client_id,
+            expires_at_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_device_tool_for_run(
+        &self,
+        request_id: String,
+        conversation_id: String,
+        run_id: Option<String>,
         tool_name: String,
         capability: String,
         arguments: Value,
@@ -288,12 +392,14 @@ impl InteractionHub {
             view: PendingInteractionView::DeviceTool {
                 request_id,
                 conversation_id: conversation_id.clone(),
+                run_id,
                 tool_name,
                 capability,
                 arguments,
                 client_id,
                 created_at_ms: now,
-                expires_at_ms: expires_at_ms.unwrap_or_else(|| now.saturating_add(DEFAULT_INTERACTION_TTL_MS)),
+                expires_at_ms: expires_at_ms
+                    .unwrap_or_else(|| now.saturating_add(DEFAULT_INTERACTION_TTL_MS)),
             },
             responder: InteractionResponder::DeviceTool { tx },
         };
@@ -457,20 +563,54 @@ impl InteractionHub {
         tx.send(payload).is_ok()
     }
 
-    /// Cancel & unblock ALL pending interactions for `conversation_id` (e.g. on Stop or Delete).
-    pub fn cancel_conversation(&self, conversation_id: &str, clear_grants: bool) -> usize {
+    /// Cancel & unblock pending interactions for `conversation_id`.
+    /// When `run_id` is `Some(target)`, ONLY interactions whose `run_id` matches `Some(target)`
+    /// are cancelled (preserving pending interactions belonging to still-running background
+    /// subagents whose `run_id` is `None` or a different child run ID).
+    /// When `run_id` is `None`, ALL pending interactions for `conversation_id` are cancelled.
+    pub fn cancel_conversation_for_run(
+        &self,
+        conversation_id: &str,
+        run_id: Option<&str>,
+        clear_grants: bool,
+    ) -> usize {
         let drained = {
             let mut st = self.state.lock().unwrap();
             if clear_grants {
                 st.session_grants.retain(|(cid, _, _)| cid != conversation_id);
             }
-            st.queues.remove(conversation_id).unwrap_or_default()
+            match run_id {
+                None => st.queues.remove(conversation_id).unwrap_or_default(),
+                Some(target_run_id) => {
+                    let mut cancelled = VecDeque::new();
+                    if let Some(queue) = st.queues.get_mut(conversation_id) {
+                        let mut kept = VecDeque::with_capacity(queue.len());
+                        while let Some(rec) = queue.pop_front() {
+                            if rec.view.run_id() == Some(target_run_id) {
+                                cancelled.push_back(rec);
+                            } else {
+                                kept.push_back(rec);
+                            }
+                        }
+                        *queue = kept;
+                        if queue.is_empty() {
+                            st.queues.remove(conversation_id);
+                        }
+                    }
+                    cancelled
+                }
+            }
         };
         let count = drained.len();
         for rec in drained {
             Self::notify_cancelled(rec.responder, "conversation_cancelled");
         }
         count
+    }
+
+    /// Cancel & unblock ALL pending interactions for `conversation_id` (e.g. on Stop or Delete).
+    pub fn cancel_conversation(&self, conversation_id: &str, clear_grants: bool) -> usize {
+        self.cancel_conversation_for_run(conversation_id, None, clear_grants)
     }
 
     /// Ordered FIFO snapshot of all active pending interactions for `conversation_id`.
@@ -607,6 +747,33 @@ impl Default for ConversationControlState {
     }
 }
 
+/// Compact, client-agnostic summary of a background task (subagent, shell job, or PTY)
+/// attached to a conversation snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundTaskSummary {
+    pub id: String,
+    pub title: String,
+    pub role: String,
+    pub status: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tool: Option<String>,
+    #[serde(default)]
+    pub steps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
 /// Complete, client-agnostic snapshot of a conversation's live execution state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConversationSnapshot {
@@ -621,6 +788,8 @@ pub struct ConversationSnapshot {
     pub pending_interactions: Vec<PendingInteractionView>,
     #[serde(default)]
     pub control: ConversationControlState,
+    #[serde(default)]
+    pub background_tasks: Vec<BackgroundTaskSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     pub updated_at_ms: i64,
@@ -940,25 +1109,27 @@ impl ConversationRuntime {
     pub fn request_cancel(&self, conversation_id: &str) -> bool {
         let flag = {
             let mut map = self.conversations.lock().unwrap();
-            let Some(entry) = map.get_mut(conversation_id) else {
-                return false;
-            };
-            if matches!(
-                entry.phase,
-                ConversationPhase::Running | ConversationPhase::WaitingInteraction
-            ) {
-                entry.phase = ConversationPhase::Cancelling;
-                entry.touch();
+            if let Some(entry) = map.get_mut(conversation_id) {
+                if matches!(
+                    entry.phase,
+                    ConversationPhase::Running | ConversationPhase::WaitingInteraction
+                ) {
+                    entry.phase = ConversationPhase::Cancelling;
+                    entry.touch();
+                }
+                entry.cancel_flag.clone()
+            } else {
+                None
             }
-            entry.cancel_flag.clone()
         };
-        self.interactions.cancel_conversation(conversation_id, false);
-        if let Some(f) = flag {
+        let unblocked = self.interactions.cancel_conversation(conversation_id, false);
+        let flag_set = if let Some(f) = flag {
             f.store(true, Ordering::SeqCst);
             true
         } else {
             false
-        }
+        };
+        flag_set || unblocked > 0
     }
 
     /// Finalize a completed turn cleanly, preserving reasoning + tool calls in `CompletedTurnArtifact`
@@ -970,43 +1141,49 @@ impl ConversationRuntime {
         usage: TokenUsage,
         cancelled: bool,
     ) -> Option<CompletedTurnArtifact> {
-        self.interactions.cancel_conversation(conversation_id, false);
         let now = now_ms();
-        let mut map = self.conversations.lock().unwrap();
-        let entry = map.get_mut(conversation_id)?;
-        let mut turn = entry.live_turn.take()?;
-        for tc in &mut turn.tool_calls {
-            if tc.status == ToolCallStatus::Running {
-                tc.status = if cancelled {
-                    ToolCallStatus::Failed
-                } else {
-                    ToolCallStatus::Completed
-                };
-                tc.is_error = cancelled;
-                tc.finished_at_ms = Some(now);
+        let artifact = {
+            let mut map = self.conversations.lock().unwrap();
+            let entry = map.get_mut(conversation_id)?;
+            let mut turn = entry.live_turn.take()?;
+            for tc in &mut turn.tool_calls {
+                if tc.status == ToolCallStatus::Running {
+                    tc.status = if cancelled {
+                        ToolCallStatus::Failed
+                    } else {
+                        ToolCallStatus::Completed
+                    };
+                    tc.is_error = cancelled;
+                    tc.finished_at_ms = Some(now);
+                }
             }
-        }
-        let text = if !final_text.is_empty() {
-            final_text.to_string()
-        } else {
-            turn.text
+            let text = if !final_text.is_empty() {
+                final_text.to_string()
+            } else {
+                turn.text
+            };
+            entry.phase = ConversationPhase::Idle;
+            entry.active_run_id = None;
+            entry.cancel_flag = None;
+            entry.last_error = None;
+            entry.touch();
+            CompletedTurnArtifact {
+                run_id: turn.run_id,
+                text,
+                reasoning: turn.reasoning,
+                tool_calls: turn.tool_calls,
+                ui_surfaces: turn.ui_surfaces,
+                expert_replies: turn.expert_replies,
+                usage,
+                cancelled,
+                error: None,
+            }
         };
-        entry.phase = ConversationPhase::Idle;
-        entry.active_run_id = None;
-        entry.cancel_flag = None;
-        entry.last_error = None;
-        entry.touch();
-        Some(CompletedTurnArtifact {
-            run_id: turn.run_id,
-            text,
-            reasoning: turn.reasoning,
-            tool_calls: turn.tool_calls,
-            ui_surfaces: turn.ui_surfaces,
-            expert_replies: turn.expert_replies,
-            usage,
-            cancelled,
-            error: None,
-        })
+        // Only cancel pending interactions belonging to the finishing turn's `run_id`,
+        // preserving pending approvals from still-running background subagents.
+        self.interactions
+            .cancel_conversation_for_run(conversation_id, Some(&artifact.run_id), false);
+        Some(artifact)
     }
 
     /// Finalize a failed turn while preserving all already-streamed partial text/reasoning
@@ -1016,37 +1193,43 @@ impl ConversationRuntime {
         conversation_id: &str,
         error_message: String,
     ) -> Option<CompletedTurnArtifact> {
-        self.interactions.cancel_conversation(conversation_id, false);
         let now = now_ms();
-        let mut map = self.conversations.lock().unwrap();
-        let entry = map.get_mut(conversation_id)?;
-        let mut turn = entry.live_turn.take()?;
-        for tc in &mut turn.tool_calls {
-            if tc.status == ToolCallStatus::Running {
-                tc.status = ToolCallStatus::Failed;
-                tc.is_error = true;
-                if tc.summary.is_empty() {
-                    tc.summary = "interrupted by turn error".into();
+        let artifact = {
+            let mut map = self.conversations.lock().unwrap();
+            let entry = map.get_mut(conversation_id)?;
+            let mut turn = entry.live_turn.take()?;
+            for tc in &mut turn.tool_calls {
+                if tc.status == ToolCallStatus::Running {
+                    tc.status = ToolCallStatus::Failed;
+                    tc.is_error = true;
+                    if tc.summary.is_empty() {
+                        tc.summary = "interrupted by turn error".into();
+                    }
+                    tc.finished_at_ms = Some(now);
                 }
-                tc.finished_at_ms = Some(now);
             }
-        }
-        entry.phase = ConversationPhase::Failed;
-        entry.active_run_id = None;
-        entry.cancel_flag = None;
-        entry.last_error = Some(error_message.clone());
-        entry.touch();
-        Some(CompletedTurnArtifact {
-            run_id: turn.run_id,
-            text: turn.text,
-            reasoning: turn.reasoning,
-            tool_calls: turn.tool_calls,
-            ui_surfaces: turn.ui_surfaces,
-            expert_replies: turn.expert_replies,
-            usage: turn.usage,
-            cancelled: false,
-            error: Some(error_message),
-        })
+            entry.phase = ConversationPhase::Failed;
+            entry.active_run_id = None;
+            entry.cancel_flag = None;
+            entry.last_error = Some(error_message.clone());
+            entry.touch();
+            CompletedTurnArtifact {
+                run_id: turn.run_id,
+                text: turn.text,
+                reasoning: turn.reasoning,
+                tool_calls: turn.tool_calls,
+                ui_surfaces: turn.ui_surfaces,
+                expert_replies: turn.expert_replies,
+                usage: turn.usage,
+                cancelled: false,
+                error: Some(error_message),
+            }
+        };
+        // Only cancel pending interactions belonging to the failing turn's `run_id`,
+        // preserving pending approvals from still-running background subagents.
+        self.interactions
+            .cancel_conversation_for_run(conversation_id, Some(&artifact.run_id), false);
+        Some(artifact)
     }
 
     /// Delete all runtime state, cancel any active run, and drain/unblock all pending
@@ -1132,6 +1315,7 @@ impl ConversationRuntime {
                 live_turn: entry.live_turn.clone(),
                 pending_interactions: pending,
                 control: entry.control.clone(),
+                background_tasks: Vec::new(),
                 last_error: entry.last_error.clone(),
                 updated_at_ms: entry.updated_at_ms,
             }
@@ -1149,6 +1333,7 @@ impl ConversationRuntime {
                 live_turn: None,
                 pending_interactions: pending,
                 control: ConversationControlState::default(),
+                background_tasks: Vec::new(),
                 last_error: None,
                 updated_at_ms: now_ms(),
             }
@@ -1266,10 +1451,11 @@ mod tests {
             },
         );
 
-        // Registering an approval automatically reflects WaitingInteraction in snapshot!
-        let rx = rt.interactions().register_approval(
+        // Registering an approval for this foreground turn automatically reflects WaitingInteraction!
+        let rx = rt.interactions().register_approval_for_run(
             "req-1".into(),
             "conv-1".into(),
+            Some("run-1".into()),
             "bash".into(),
             "cargo test".into(),
             "cautious".into(),
@@ -1376,5 +1562,128 @@ mod tests {
         let live = snap.live_turn.as_ref().unwrap();
         assert_eq!(live.text, "Step 1 intro.");
         assert_eq!(live.reasoning, "Step 1 thought.");
+    }
+
+    #[test]
+    fn request_cancel_unblocks_pending_interactions_without_active_conversation_entry() {
+        let rt = ConversationRuntime::new();
+        let rx = rt.interactions().register_question(
+            "req-1".into(),
+            "conv-orphan".into(),
+            "Continue?".into(),
+            vec!["yes".into()],
+            None,
+        );
+        assert!(rt.request_cancel("conv-orphan"));
+        assert_eq!(rx.recv().unwrap(), None);
+        assert!(!rt.request_cancel("conv-orphan"));
+    }
+
+    #[test]
+    fn conversation_snapshot_serializes_and_defaults_background_tasks() {
+        let rt = ConversationRuntime::new();
+        let mut snap = rt.snapshot("conv-bg");
+        assert!(snap.background_tasks.is_empty());
+
+        snap.background_tasks.push(BackgroundTaskSummary {
+            id: "task_123456789abc".into(),
+            title: "Audit core".into(),
+            role: "Code Researcher".into(),
+            status: "running".into(),
+            kind: "subagent".into(),
+            summary: Some("Running grep".into()),
+            active_tool: Some("grep".into()),
+            steps: 3,
+            parent_task_id: None,
+            child_session_id: Some("sub_task_123456789abc".into()),
+            worktree_path: Some("/tmp/wt".into()),
+            branch: Some("nola-task-123".into()),
+            updated_at_ms: 1_700_000_000_000,
+        });
+
+        let json_val = serde_json::to_value(&snap).unwrap();
+        assert_eq!(json_val["schema_version"], json!(1));
+        assert_eq!(json_val["background_tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(json_val["background_tasks"][0]["id"], json!("task_123456789abc"));
+        assert_eq!(json_val["background_tasks"][0]["active_tool"], json!("grep"));
+        assert_eq!(json_val["background_tasks"][0]["steps"], json!(3));
+
+        let roundtrip: ConversationSnapshot = serde_json::from_value(json_val.clone()).unwrap();
+        assert_eq!(roundtrip.background_tasks, snap.background_tasks);
+
+        // Older snapshots lacking `background_tasks` deserialize cleanly with an empty vec.
+        let mut legacy = json_val;
+        legacy.as_object_mut().unwrap().remove("background_tasks");
+        let parsed_legacy: ConversationSnapshot = serde_json::from_value(legacy).unwrap();
+        assert!(parsed_legacy.background_tasks.is_empty());
+    }
+
+    #[test]
+    fn finish_turn_ok_preserves_background_subagent_approvals_while_request_cancel_cancels_all() {
+        let rt = ConversationRuntime::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        rt.begin_turn("conv-bg-ap", "run_1".into(), "gpt-5".into(), cancel);
+
+        let exp = now_ms() + 60_000;
+        // Parent turn's own approval (bound to run_1)
+        let rx_parent = rt.interactions().register_approval_for_run(
+            "req_parent".into(),
+            "conv-bg-ap".into(),
+            Some("run_1".into()),
+            "bash".into(),
+            "ls".into(),
+            "parent".into(),
+            json!({"command": "ls"}),
+            exp,
+        );
+        // Background subagent approval with run_id: None
+        let rx_sub_none = rt.interactions().register_approval(
+            "req_sub_none".into(),
+            "conv-bg-ap".into(),
+            "bash".into(),
+            "cargo test".into(),
+            "subagent".into(),
+            json!({"command": "cargo test"}),
+            exp,
+        );
+        // Background subagent approval with distinct child run_id
+        let rx_sub_id = rt.interactions().register_approval_for_run(
+            "req_sub_id".into(),
+            "conv-bg-ap".into(),
+            Some("sub_run".into()),
+            "write_file".into(),
+            "a.rs".into(),
+            "subagent".into(),
+            json!({"path": "a.rs"}),
+            exp,
+        );
+
+        let art = rt
+            .finish_turn_ok("conv-bg-ap", "parent done", TokenUsage::default(), false)
+            .expect("artifact");
+        assert_eq!(art.run_id, "run_1");
+
+        // Parent's own run_1 interaction MUST be cancelled.
+        assert_eq!(rx_parent.try_recv().unwrap(), false);
+
+        // Background subagent approvals MUST still be pending (NOT auto-denied)!
+        assert!(matches!(
+            rx_sub_none.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        assert!(matches!(
+            rx_sub_id.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        let remaining = rt.interactions().pending_for_conversation("conv-bg-ap");
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].request_id(), "req_sub_none");
+        assert_eq!(remaining[1].request_id(), "req_sub_id");
+
+        // Explicit request_cancel MUST still cancel ALL remaining interactions.
+        assert!(rt.request_cancel("conv-bg-ap"));
+        assert_eq!(rx_sub_none.try_recv().unwrap(), false);
+        assert_eq!(rx_sub_id.try_recv().unwrap(), false);
+        assert!(rt.interactions().pending_for_conversation("conv-bg-ap").is_empty());
     }
 }

@@ -139,9 +139,17 @@
 {#if narrow && !overview}<div class="settings-back"><button type="button" onclick={showOverview}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.settings')}</button></div>{/if}
 <header class="page-header" class:mobile-overview={showMobileOverview}><div><h1 id="settings-mobile-title">{t($locale, narrow && !overview ? `settings.category.${selected}` : 'shell.settings')}</h1></div></header>
 <div class="content management-content settings-layout" class:mobile-overview={showMobileOverview} class:overview={showMobileOverview}>
-    {#if showMobileOverview}<nav class="settings-overview" aria-label={t($locale, 'settings.sections')}>
-        {#each categories as category}<a href={`/settings?section=${category}`} onclick={event => openCategory(event, category)}><span><strong>{t($locale, `settings.category.${category}`)}</strong></span></a>{/each}
-    </nav>{/if}
+    {#if showMobileOverview}
+    <div class="settings-overview-groups">
+        <nav class="settings-overview" aria-label={t($locale, 'settings.sections')}>
+            {#each categories as category}<a href={`/settings?section=${category}`} onclick={event => openCategory(event, category)}><span><strong>{t($locale, `settings.category.${category}`)}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>{/each}
+        </nav>
+        <nav class="settings-overview" aria-label={t($locale, 'settings.workspace')}>
+            <a href="/capabilities"><span><strong>{t($locale, 'shell.nav.capabilities')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
+            <a href="/scheduled-actions"><span><strong>{t($locale, 'shell.nav.automation')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
+        </nav>
+    </div>
+    {/if}
     <aside class="settings-sidebar" hidden={showMobileOverview}>
         <div role="tablist" aria-label={t($locale, 'settings.sections')} aria-orientation={narrow ? 'horizontal' : 'vertical'}>
             {#each categories as category}
@@ -212,24 +220,27 @@
     .settings-sidebar[hidden]{display:none}
     .settings-layout{display:grid;grid-template-columns:180px minmax(0,1fr);gap:32px;align-items:start}
     .settings-sidebar{position:sticky;top:20px;min-width:0}.settings-sidebar [role=tablist],.settings-links{display:flex;flex-direction:column;gap:6px}
-    .settings-sidebar button{border-color:transparent;background:transparent;box-shadow:none;color:var(--muted)}
+    .settings-sidebar button{border-color:transparent;background:transparent;box-shadow:none;color:var(--muted);border-radius:999px}
     .settings-sidebar button:hover:not(:disabled){background:var(--composer-pill-hover-bg);border-color:transparent;color:var(--content)}
-    .settings-sidebar button,.settings-links a{min-height:var(--control-hit-size);text-align:start;white-space:normal;overflow-wrap:anywhere;padding:10px 12px}
-    .settings-sidebar button[aria-selected=true]{background:var(--glass-pill-bg);color:var(--content);border-color:var(--glass-pill-border);box-shadow:var(--glass-pill-shadow)}
-    .settings-links{margin-top:18px;border-top:1px solid var(--border);padding-top:12px}.settings-links a{color:var(--muted);text-decoration:none;border-radius:8px}
+    .settings-sidebar button,.settings-links a{min-height:var(--control-hit-size);text-align:start;white-space:normal;overflow-wrap:anywhere;padding:10px 14px}
+    .settings-sidebar button[aria-selected=true]{background:var(--glass-pill-bg);color:var(--content);border-color:var(--glass-pill-border);box-shadow:var(--glass-pill-shadow);font-weight:600;border-radius:999px}
+    .settings-links{margin-top:18px;border-top:1px solid var(--border);padding-top:12px}.settings-links a{color:var(--muted);text-decoration:none;border-radius:999px}
     .settings-links a:hover{background:var(--composer-pill-hover-bg);color:var(--content)}.settings-panels{min-width:0}.settings-panels [role=tabpanel]{outline-offset:4px}.settings-panels > div:not([hidden]){display:grid;gap:24px}.settings-panels[hidden],.settings-panels > div[hidden]{display:none}
     .settings-child-links { display: flex; flex-wrap: wrap; gap: 12px; }
-    .settings-overview { display: grid; gap: 0; border-top: 1px solid var(--border); }
-    .settings-overview a { display: flex; align-items: center; gap: 16px; padding: 12px; min-height: 56px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
+    .settings-overview-groups { display: grid; gap: 16px; }
+    .settings-overview { display: grid; gap: 0; background: var(--surface); border: 1px solid var(--hairline); border-radius: 20px; overflow: hidden; }
+    .settings-overview a { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 18px; min-height: 54px; border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; transition: background-color var(--motion-fast) ease; }
+    .settings-overview a:last-child { border-bottom: 0; }
     .settings-overview a > span:first-child { flex: 1; min-width: 0; display: grid; gap: 4px; }
     .settings-overview a:hover { background: var(--accent-subtle); }
-    .settings-overview strong { font-size: 17px; line-height: 24px; font-weight: 600; }
+    .settings-overview strong { font-size: 16px; line-height: 22px; font-weight: 550; }
+    .settings-chevron { flex: none; color: var(--ink-muted, var(--muted)); font-size: 20px; line-height: 1; font-weight: 400; }
     .settings-back { padding: 4px 16px 0; }
     .settings-back button { min-height: 44px; padding: 4px; background: transparent; box-shadow: none; border: 0; display: flex; gap: 8px; align-items: center; }
     @container settings (max-width: 720px) {
         .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
         .settings-sidebar { position: static; }
-        .settings-sidebar [role=tablist] { display: flex; flex-direction: row; overflow-x: auto; scrollbar-width: thin; gap: 4px; padding: 4px; scroll-padding-inline: 4px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: var(--radius); }
+        .settings-sidebar [role=tablist] { display: flex; flex-direction: row; overflow-x: auto; scrollbar-width: thin; gap: 4px; padding: 4px; scroll-padding-inline: 4px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 999px; }
         .settings-sidebar button { flex: 0 0 auto; text-align: center; padding: 8px 12px; white-space: nowrap; }
         .settings-links { flex-direction: row; flex-wrap: wrap; margin-top: 10px; padding-top: 8px; gap: 4px; }
         .settings-links a { padding: 6px 10px; }

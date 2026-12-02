@@ -21,6 +21,7 @@ use chrono::Utc;
 use nola_engine::{
     compact_session_now, is_plan_mode, load_session_plan, load_session_todos, AgentEngine,
     AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner, HttpModelCaller, ModelCaller,
+    SubagentManager,
 };
 use nola_llm::LlmClient;
 use nola_mcp::McpManager;
@@ -40,7 +41,9 @@ use nola_modules::{
     ModelDownloadPlan, ModulesSuite, RoomRuntime,
 };
 use nola_store::{EventPage, Store, Vault};
-use nola_tools::{NativeBrowserBridge, ToolContext, ToolRegistry};
+use nola_tools::{
+    NativeBrowserBridge, PtyManager, ShellExecutionPipeline, ToolContext, ToolRegistry,
+};
 use nola_types::{
     new_id, now_ms, sha256_hex, HostCapabilities, MemoryItem, ModelCapabilities, PermissionProfile,
     PluginRecord, Session,
@@ -60,7 +63,8 @@ use crate::web_api::{
     conversation_knowledge_key, ensure_host_id, ensure_source_store_epoch,
     infer_model_capabilities, load_conversation_knowledge, memory_item_to_record_with_store,
     memory_meta_key, ms_to_rfc3339, normalize_automation_record, normalize_data_source_record,
-    project_skill_descriptor, reconstruct_v2_messages, session_meta_key,
+    persist_memory_v2_metadata, project_skill_descriptor, reconstruct_v2_messages,
+    session_meta_key,
     session_to_conversation_json, session_usage_json, sync_agent_settings_mcp_servers,
     sync_web_model_profiles_cache,
 };
@@ -100,6 +104,9 @@ struct WebServerState {
     native_browser: Arc<NativeBrowserBridge>,
     tool_plans: Arc<Mutex<BTreeMap<String, Value>>>,
     mcp_manager: Arc<McpManager>,
+    pty_manager: Arc<PtyManager>,
+    shell_pipeline: Arc<ShellExecutionPipeline>,
+    subagent_manager: Arc<Mutex<Option<Arc<SubagentManager>>>>,
     tailcat: TailcatConfig,
     tailcat_leases: Arc<TailcatLeaseManager>,
     messaging_worker: Arc<Mutex<Option<Arc<AtomicBool>>>>,
@@ -391,6 +398,20 @@ pub fn run_web_server(
         .ok()
         .map(Arc::new);
     let mcp_manager = Arc::new(McpManager::new(vault_arc));
+    let pty_manager = Arc::new(PtyManager::default());
+    let shell_pipeline = Arc::new(ShellExecutionPipeline::default());
+    let initial_subagents = HttpModelCaller::new(300).ok().map(|caller| {
+        let caller: Arc<dyn ModelCaller> = Arc::new(
+            caller.with_local_runtime_verifier(
+                nola_modules::LocalModelProcessManager::verifies_local_route,
+            ),
+        );
+        let mgr = Arc::new(SubagentManager::new(store.clone(), caller));
+        let _ = mgr.reconcile_orphaned_tasks();
+        mgr
+    });
+    let subagent_manager: Arc<Mutex<Option<Arc<SubagentManager>>>> =
+        Arc::new(Mutex::new(initial_subagents));
 
     // Spawn background automation scheduler so Web-created automations execute on schedule.
     let scheduler_llm = LlmClient::new(300).ok().map(Arc::new);
@@ -444,6 +465,9 @@ pub fn run_web_server(
         native_browser,
         tool_plans,
         mcp_manager,
+        pty_manager,
+        shell_pipeline,
+        subagent_manager,
         tailcat,
         tailcat_leases: Arc::clone(&tailcat_leases),
         messaging_worker: Arc::clone(&messaging_worker),
@@ -497,6 +521,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     let native_browser = &state.native_browser;
     let tool_plans = &state.tool_plans;
     let mcp_manager = &state.mcp_manager;
+    let pty_manager = &state.pty_manager;
+    let shell_pipeline = &state.shell_pipeline;
+    let subagent_manager = &state.subagent_manager;
     let tailcat = &state.tailcat;
     let tailcat_leases = &state.tailcat_leases;
     let messaging_worker = &state.messaging_worker;
@@ -1631,6 +1658,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .and_then(|v| v.as_str())
                         .map(str::trim)
                         .unwrap_or("");
+                    let mut match_keys: std::collections::BTreeSet<String> =
+                        std::collections::BTreeSet::new();
+                    for key in ["id", "source", "name"] {
+                        if let Some(v) = body
+                            .get(key)
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            match_keys.insert(v.to_string());
+                        }
+                    }
                     if !target.is_empty() {
                         let existing = suite
                             .list_records::<PluginRecord>("plugin")
@@ -1638,17 +1677,91 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         let mut removed = false;
                         for rec in existing {
                             let formatted = format!("{}@{}", rec.name, rec.version);
-                            if rec.id == target
-                                || rec.name == target
-                                || rec.entry_path == target
-                                || formatted == target
+                            if match_keys.contains(&rec.id)
+                                || match_keys.contains(&rec.name)
+                                || match_keys.contains(&rec.entry_path)
+                                || match_keys.contains(&formatted)
                             {
+                                match_keys.insert(rec.id.clone());
+                                match_keys.insert(rec.name.clone());
                                 let _ = suite.delete_record("plugin", &rec.id);
                                 removed = true;
                             }
                         }
                         if !removed {
                             let _ = suite.delete_record("plugin", target);
+                        }
+                        // Also remove any manifest-backed plugin directory strictly under
+                        // `<workspace_root>/.nola/plugins/` so `reconcile_enabled_plugins`
+                        // and `list_harness_plugins` do not resurrect the removed plugin.
+                        let plugins_root = suite.workspace_root.join(".nola/plugins");
+                        if let Ok(canonical_plugins_root) = std::fs::canonicalize(&plugins_root) {
+                            if let Ok(entries) = std::fs::read_dir(&canonical_plugins_root) {
+                                for entry in entries.flatten() {
+                                    let entry_path = entry.path();
+                                    let Ok(meta) = std::fs::symlink_metadata(&entry_path) else {
+                                        continue;
+                                    };
+                                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                                        continue;
+                                    }
+                                    let Ok(canonical_dir) = std::fs::canonicalize(&entry_path)
+                                    else {
+                                        continue;
+                                    };
+                                    if !canonical_dir.starts_with(&canonical_plugins_root)
+                                        || canonical_dir == canonical_plugins_root
+                                    {
+                                        continue;
+                                    }
+                                    let folder_name = canonical_dir
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("");
+                                    let mut is_match = match_keys.contains(folder_name);
+                                    if !is_match {
+                                        let manifest_path = canonical_dir.join("nola-plugin.json");
+                                        if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+                                            if let Ok(manifest) = serde_json::from_str::<Value>(&raw)
+                                            {
+                                                let m_id = manifest
+                                                    .get("id")
+                                                    .and_then(|v| v.as_str())
+                                                    .map(str::trim)
+                                                    .filter(|s| !s.is_empty())
+                                                    .unwrap_or(folder_name);
+                                                let m_name = manifest
+                                                    .get("name")
+                                                    .and_then(|v| v.as_str())
+                                                    .map(str::trim)
+                                                    .filter(|s| !s.is_empty())
+                                                    .unwrap_or(m_id);
+                                                let m_version = manifest
+                                                    .get("version")
+                                                    .and_then(|v| v.as_str())
+                                                    .unwrap_or("0.1.0");
+                                                let m_source = manifest
+                                                    .get("source")
+                                                    .and_then(|v| v.as_str())
+                                                    .map(str::trim)
+                                                    .unwrap_or("");
+                                                let formatted = format!("{m_name}@{m_version}");
+                                                if match_keys.contains(m_id)
+                                                    || match_keys.contains(m_name)
+                                                    || (!m_source.is_empty()
+                                                        && match_keys.contains(m_source))
+                                                    || match_keys.contains(&formatted)
+                                                {
+                                                    is_match = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if is_match {
+                                        let _ = std::fs::remove_dir_all(&canonical_dir);
+                                    }
+                                }
+                            }
                         }
                     }
                     let reconciled = reconcile_enabled_plugins(&store, &suite.workspace_root);
@@ -1865,7 +1978,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
         }
         (Method::Get, p) | (Method::Post, p)
-            if p.starts_with("/api/chat/conversations/") && p.ends_with("/events") =>
+            if p.starts_with("/api/chat/conversations/")
+                && p.ends_with("/events")
+                && !p.ends_with("/tasks/events") =>
         {
             let id = percent_decode_path(
                 p.trim_start_matches("/api/chat/conversations/")
@@ -1940,14 +2055,42 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/export"),
             );
-            let title = store
-                .get_session(&id)
-                .ok()
-                .flatten()
-                .map(|s| s.title)
-                .unwrap_or_else(|| id.clone());
+            let sess = match store.get_session(&id) {
+                Ok(Some(s)) => s,
+                Ok(None) => {
+                    let _ = respond_api_json(
+                        req,
+                        404,
+                        &json!({"error": "not_found", "message": format!("conversation '{id}' not found")}),
+                        crypto_tok,
+                    );
+                    return;
+                }
+                Err(e) => {
+                    let _ =
+                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    return;
+                }
+            };
+            let title = sess.title;
             let (messages, _) = reconstruct_v2_messages(&store, &id);
-            let is_json = query.contains("format=json");
+            let is_json = parse_query_str(query, "format")
+                .is_some_and(|f| f.trim().eq_ignore_ascii_case("json"));
+            let sanitized_id: String = id
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let safe_id = if sanitized_id.is_empty() {
+                "conversation"
+            } else {
+                sanitized_id.as_str()
+            };
             if is_json {
                 let payload = json!({
                     "conversationId": id,
@@ -1958,7 +2101,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     req,
                     200,
                     &json!({
-                        "filename": format!("nola-{id}.json"),
+                        "filename": format!("nola-{safe_id}.json"),
                         "mimeType": "application/json; charset=utf-8",
                         "content": serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
                     }),
@@ -1975,7 +2118,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     req,
                     200,
                     &json!({
-                        "filename": format!("nola-{id}.md"),
+                        "filename": format!("nola-{safe_id}.md"),
                         "mimeType": "text/markdown; charset=utf-8",
                         "content": md
                     }),
@@ -2554,9 +2697,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if p.starts_with("/api/chat/conversations/")
                 && p.ends_with("/workspace/checkpoints") =>
         {
-            let checkpoints: Vec<Value> = suite
-                .list_records("workspace_checkpoint")
-                .unwrap_or_default();
+            let id = percent_decode_path(
+                p.trim_start_matches("/api/chat/conversations/")
+                    .trim_end_matches("/workspace/checkpoints"),
+            );
+            let ws_root = store
+                .get_session(&id)
+                .ok()
+                .flatten()
+                .map(|s| PathBuf::from(s.workspace_root))
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| suite.workspace_root.clone());
+            let checkpoints = list_workspace_checkpoints(&suite, &ws_root);
             let _ = respond_api_json(req, 200, &json!({"checkpoints": checkpoints}), crypto_tok);
         }
         (Method::Post, p)
@@ -2618,32 +2770,20 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .map(|s| PathBuf::from(s.workspace_root))
                 .filter(|p| p.is_dir())
                 .unwrap_or_else(|| suite.workspace_root.clone());
-            let out = Command::new("git")
-                .args(["stash", "pop"])
-                .current_dir(&ws_root)
-                .output();
-            match out {
-                Ok(o) if o.status.success() => {
+            match safe_git_stash_pop_nola_undo(&ws_root) {
+                Ok(stdout) => {
                     let _ = respond_api_json(
                         req,
                         200,
-                        &json!({"ok": true, "stdout": String::from_utf8_lossy(&o.stdout)}),
+                        &json!({"ok": true, "stdout": stdout}),
                         crypto_tok,
                     );
                 }
-                Ok(o) => {
+                Err((status, err)) => {
                     let _ = respond_api_json(
                         req,
-                        400,
-                        &json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr)}),
-                        crypto_tok,
-                    );
-                }
-                Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        500,
-                        &json!({"ok": false, "error": e.to_string()}),
+                        status,
+                        &json!({"ok": false, "error": err}),
                         crypto_tok,
                     );
                 }
@@ -2689,6 +2829,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     &store,
                     &suite,
                     active_cancels,
+                    pending_interactions,
+                    Some(subagent_manager),
                     host_id,
                     &id,
                     None,
@@ -2713,10 +2855,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let _ = respond_api_json(req,409,&json!({"error":"submission_identity_mismatch"}),crypto_tok);
                     return;
                 }
-                let flag = workers.get(&id).filter(|_| current.as_ref().and_then(Value::as_str) == Some(run));
+                let is_current = current.as_ref().and_then(Value::as_str) == Some(run);
+                let flag = workers.get(&id).filter(|_| is_current);
                 if let Some(flag) = flag { flag.store(true,Ordering::Release); }
-                let cancelled = flag.is_some();
+                let worker_cancelled = flag.is_some();
                 drop(workers);
+                let runtime_cancelled = if is_current {
+                    pending_interactions.runtime.request_cancel(&id)
+                } else {
+                    false
+                };
+                let cancelled = worker_cancelled || runtime_cancelled;
                 let _ = respond_api_json(req,200,&json!({"cancelled":cancelled}),crypto_tok);
                 return;
             }
@@ -2836,8 +2985,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 pending_interactions.resolve_question(&conversation_id, req_id, answer);
             let _ = respond_api_json(
                 req,
-                200,
-                &json!({"ok": true, "resolved": resolved}),
+                if resolved { 200 } else { 409 },
+                &json!({"ok": resolved, "resolved": resolved}),
                 crypto_tok,
             );
         }
@@ -3329,12 +3478,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     &store,
                     &suite,
                     active_cancels,
+                    pending_interactions,
+                    Some(subagent_manager),
                     host_id,
                     &conv_id,
                     Some(&task_id),
                     &body,
                 );
-                let payload = if paired || status != 200 {
+                let payload = if paired
+                    || status != 200
+                    || receipt.get("status").and_then(Value::as_str) == Some("stopped")
+                {
                     receipt
                 } else {
                     json!({"ok": true, "stopped": receipt["terminal"], "cancelled": receipt["state"] == "cancelled",
@@ -3874,6 +4028,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let pending_c = Arc::clone(pending_interactions);
             let browser_c = Arc::clone(native_browser);
             let mcp_c = Arc::clone(mcp_manager);
+            let pty_c = Arc::clone(pty_manager);
+            let shell_c = Arc::clone(shell_pipeline);
+            let subagent_c = Arc::clone(subagent_manager);
             let host_id_c = host_id.clone();
             let crypto_tok_owned = crypto_tok.map(ToString::to_string);
             let paired_mobile = is_mobile
@@ -3887,6 +4044,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 pending_c,
                 browser_c,
                 mcp_c,
+                pty_c,
+                shell_c,
+                subagent_c,
                 host_id_c,
                 conv_id,
                 body,
@@ -4058,6 +4218,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .contains('/') =>
         {
             let id = percent_decode_path(p.trim_start_matches("/api/chat/conversations/"));
+            if let Some(flag) = active_cancels.lock().unwrap().get(&id) {
+                flag.store(true, Ordering::SeqCst);
+            }
+            let maybe_mgr = subagent_manager.lock().unwrap().as_ref().cloned();
+            if let Some(mgr) = maybe_mgr {
+                mgr.cleanup_parent_session(&id);
+                mgr.clear_parent_for(&id);
+            }
+            crate::runtime_state::cleanup_conversation_durable_tasks(&store, &id);
             crate::runtime_state::delete_conversation_control_state(
                 &store,
                 &pending_interactions.runtime,
@@ -5105,6 +5274,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     extra_args.extend(param_args);
                 }
             }
+            LocalModelProcessManager::global().stop_other_models_on_port(port_num, &id);
             match LocalModelProcessManager::global().start_local_model(
                 &id,
                 engine,
@@ -5219,44 +5389,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/local-models/")
                     .trim_end_matches("/configuration"),
             );
-            let mut existing = suite
-                .get_record::<Value>("local_model", &id)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| {
-                    json!({
-                        "id": id,
-                        "name": id,
-                        "engine": "llama.cpp",
-                        "installed": true
-                    })
-                });
-            if let (Some(dst), Some(src)) = (existing.as_object_mut(), body.as_object()) {
-                let prev_rev = dst
-                    .get("configurationRevision")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(1);
-                for (k, v) in src {
-                    if k != "expectedRevision" && k != "configurationRevision" {
-                        dst.insert(k.clone(), v.clone());
-                    }
-                }
-                dst.insert("id".into(), json!(id));
-                dst.insert("configurationRevision".into(), json!(prev_rev + 1));
-                dst.insert("updated_at_ms".into(), json!(now_ms()));
-            }
-            match suite.upsert_record("local_model", &id, &existing) {
-                Ok(()) => {
+            match update_local_model_configuration(&suite, &id, &body) {
+                Ok(updated) => {
                     let _ = respond_api_json(
                         req,
                         200,
-                        &json!({"ok": true, "model": existing}),
+                        &json!({"ok": true, "model": updated}),
                         crypto_tok,
                     );
                 }
-                Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                Err((status, payload)) => {
+                    let _ = respond_api_json(req, status, &payload, crypto_tok);
                 }
             }
         }
@@ -5267,8 +5410,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/local-models/")
                     .trim_end_matches("/installation"),
             );
-            let _ = LocalModelProcessManager::global().stop_local_model(&id);
-            let deleted = suite.delete_record("local_model", &id).unwrap_or(false);
+            let deleted = delete_local_model_installation(
+                &store,
+                &suite,
+                &id,
+                &managed_local_models_dir(),
+            );
             let _ = respond_api_json(
                 req,
                 200,
@@ -6404,15 +6551,29 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     return;
                 }
             }
-            if let Some(perm) = body.get("permission_profile").and_then(|v| v.as_str()) {
-                if let Err(err) = PermissionProfile::parse_strict(perm) {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "invalid_permission_profile", "message": err}),
-                        crypto_tok,
-                    );
-                    return;
+            for key in ["permission_profile", "permissionProfile"] {
+                if let Some(raw_val) = body.get(key) {
+                    let Some(perm) = raw_val.as_str() else {
+                        let _ = respond_api_json(
+                            req,
+                            400,
+                            &json!({
+                                "error": "invalid_permission_profile",
+                                "message": format!("{key} must be a string ('cautious' or 'allow_all')")
+                            }),
+                            crypto_tok,
+                        );
+                        return;
+                    };
+                    if let Err(err) = PermissionProfile::parse_strict(perm) {
+                        let _ = respond_api_json(
+                            req,
+                            400,
+                            &json!({"error": "invalid_permission_profile", "message": err}),
+                            crypto_tok,
+                        );
+                        return;
+                    }
                 }
             }
             if let Some(mcp_arr) = body.get("mcp_servers").and_then(|v| v.as_array()) {
@@ -6465,7 +6626,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let mut merged = build_agent_settings_snapshot(&store, &suite);
             if let (Some(dst), Some(src)) = (merged.as_object_mut(), body.as_object()) {
                 for (k, v) in src {
-                    if !k.ends_with("_baseline") {
+                    if !k.ends_with("_baseline")
+                        && !matches!(k.as_str(), "mcp_servers" | "skills" | "expected_host_id")
+                    {
                         dst.insert(k.clone(), v.clone());
                     }
                 }
@@ -6783,6 +6946,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         "source": source
                     });
                     let _ = store.set_kv(&memory_meta_key(&new_rec_id), &meta);
+                    persist_memory_v2_metadata(&store, &new_rec_id, scope, kind, &meta);
                     let record = memory_item_to_record_with_store(&store, &item);
                     if let (Some("revise"), Some(ref pid)) = (op, &prev_id) {
                         let _ = respond_api_json(
@@ -6819,7 +6983,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Delete, p) if p.starts_with("/api/memory/") => {
             let id = percent_decode_path(p.trim_start_matches("/api/memory/"));
-            let _ = store.set_kv(&memory_meta_key(&id), &Value::Null);
+            let _ = store.delete_kv(&memory_meta_key(&id));
+            let _ = store.delete_module_record(nola_modules::memory::KIND_MEMORY_META, &id);
             match store.delete_memory(&id) {
                 Ok(deleted) => {
                     let _ = respond_api_json(
@@ -6995,7 +7160,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or_default()
                 .into_iter()
                 .find(|v| v.get("id").and_then(|s| s.as_str()) == Some(id.as_str()));
-            let mut existing = existing_opt.unwrap_or_else(|| json!({"id": id, "revision": 1}));
+            let Some(mut existing) = existing_opt else {
+                let _ = respond_api_json(
+                    req,
+                    404,
+                    &json!({"error": "not_found", "message": format!("scheduled action '{id}' not found")}),
+                    crypto_tok,
+                );
+                return;
+            };
             let current_rev = existing
                 .get("revision")
                 .and_then(|v| v.as_i64())
@@ -7040,7 +7213,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .and_then(|v| v.as_str())
                 .unwrap_or(&prev_freq)
                 .to_string();
-            let script_updated = patch_src.get("script").and_then(|v| v.as_str()).is_some()
+            let script_updated = patch_src.get("script").is_some()
+                || patch_src.get("cwd").is_some()
+                || patch_src.get("scriptCwd").is_some()
                 || (next_format == "script" && prev_format != "script");
             if let (Some(dst), Some(src)) = (existing.as_object_mut(), patch_src.as_object()) {
                 // Clear incompatible fields when `format` or `frequency` changes!
@@ -7057,7 +7232,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     dst.insert("weekday".into(), Value::Null);
                 }
                 for (k, v) in src {
-                    if k != "expectedRevision" && k != "expected_revision" && k != "revision" {
+                    if !matches!(
+                        k.as_str(),
+                        "expectedRevision"
+                            | "expected_revision"
+                            | "revision"
+                            | "scriptApproved"
+                            | "script_approved"
+                    ) {
                         dst.insert(k.clone(), v.clone());
                     }
                 }
@@ -7070,7 +7252,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     dst.remove("cwd");
                 } else if next_format == "script" {
                     dst.insert("url".into(), json!(""));
-                    if script_updated && !src.contains_key("scriptApproved") {
+                    if script_updated {
                         dst.insert("scriptApproved".into(), json!(false));
                     }
                 } else {
@@ -7110,6 +7292,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         {
             let id = percent_decode_path(p.trim_start_matches("/api/scheduled-actions/"));
             let deleted = suite.delete_record("automation", &id).unwrap_or(false);
+            let _ =
+                store.delete_module_record(nola_modules::scheduler::KIND_AUTOMATION_STATS, &id);
             let _ = respond_api_json(
                 req,
                 200,
@@ -7671,6 +7855,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         {
             let id = percent_decode_path(p.trim_start_matches("/api/data-sources/"));
             let deleted = suite.delete_record("data_source", &id).unwrap_or(false);
+            let _ = store.delete_source_chunks(&id);
             let _ = respond_api_json(req, 200, &json!({"deleted": deleted, "id": id}), crypto_tok);
         }
         (Method::Post, p) if p.starts_with("/api/data-sources/") && p.ends_with("/index") => {
@@ -8198,7 +8383,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .contains('/') =>
         {
             let id = percent_decode_path(p.trim_start_matches("/api/agent-rooms/experts/"));
-            let deleted = suite.delete_record("expert_peer", &id).unwrap_or(false);
+            let deleted = crate::daemon::rooms::delete_expert_and_prune_rooms(&store, &suite, &id)
+                .unwrap_or(false);
             let _ = respond_api_json(
                 req,
                 200,

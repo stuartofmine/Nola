@@ -12,7 +12,17 @@
 
     type Plugin = {id?: string; source: string; enabled?: boolean; pages: {id:string; title:string}[]; links: {title:string; url:string}[]};
     type ListedPlugin = {id: string; name?: string; version?: string; entry_path?: string; enabled?: boolean};
-    type Profile = {runtime:'pi'|'dsh'; profile:string; available:boolean; packages:Plugin[]; error?:string};
+    type Profile = {runtime:string; profile:string; available:boolean; packages:Plugin[]; error?:string};
+    const RUNTIME_LABELS: Record<string, string> = {
+        pi: 'Pi',
+        dsh: 'DeepSeek Harness',
+    };
+    function profileKey(profile: Pick<Profile, 'runtime' | 'profile'>): string {
+        return `${profile.runtime}::${profile.profile}`;
+    }
+    function runtimeLabel(runtime: string): string {
+        return RUNTIME_LABELS[runtime] ?? runtime;
+    }
     const api = workspacePageApi(base);
     const host = window.location.host;
     let profiles = $state<Profile[]>();
@@ -28,13 +38,20 @@
     let field = $state<HTMLInputElement>();
     let addButton = $state<HTMLButtonElement>();
     let list = $state<HTMLUListElement>();
-    const selected = $derived(profiles?.find(profile => profile.profile === chosen));
+    const selected = $derived(profiles?.find(profile => profileKey(profile) === chosen));
     const entries = $derived(profiles?.flatMap(profile => profile.packages.map(plugin => ({profile,plugin}))) ?? []);
     const usable = $derived(profiles?.some(profile => profile.available));
     const profileErrors = $derived(profiles?.filter(profile => profile.error) ?? []);
 
     function label(profile: Profile) {
-        return profile.runtime === 'pi' ? 'Pi' : 'DeepSeek Harness · ' + (profile.profile === 'web' ? 'Web' : t($locale,'plugin.terminal'));
+        const baseLabel = runtimeLabel(profile.runtime);
+        if (profile.runtime === 'pi') return baseLabel;
+        const suffix = profile.profile === 'web'
+            ? 'Web'
+            : profile.profile === 'terminal'
+              ? t($locale, 'plugin.terminal')
+              : profile.profile;
+        return suffix ? `${baseLabel} · ${suffix}` : baseLabel;
     }
     function linkHost(url: string) {
         try { return new URL(url).host; }
@@ -119,7 +136,8 @@
     }
     async function begin() {
         if (disposed || busy || !!readError || !usable) return;
-        chosen = profiles?.find(p => p.available)?.profile ?? '';
+        const firstAvailable = profiles?.find(p => p.available);
+        chosen = firstAvailable ? profileKey(firstAvailable) : '';
         draft = ''; error = ''; adding = true;
         await tick(); if (!disposed) field?.focus();
     }
@@ -156,7 +174,7 @@
                     await tick();
                     if (!disposed) {
                         const added = Array.from(list?.children ?? []).find(row => row instanceof HTMLElement &&
-                            row.dataset.profile === profile.profile && !previous.has(row.dataset.source ?? ''));
+                            row.dataset.runtime === profile.runtime && row.dataset.profile === profile.profile && !previous.has(row.dataset.source ?? ''));
                         if (added instanceof HTMLElement) (added.querySelector('a') ?? added).focus();
                         else addButton?.focus();
                     }
@@ -181,17 +199,17 @@
         <form onsubmit={e => {e.preventDefault(); if(selected) void change('install',selected,draft.trim());}}>
             <label>{t($locale,'plugin.source')}<input bind:this={field} bind:value={draft} placeholder="@scope/package@1.0.0" required maxlength="214" disabled={busy} autocapitalize="off" spellcheck="false"/></label>
             <label>{t($locale,'plugin.destination')}<select bind:value={chosen} disabled={busy}>
-                {#each profiles ?? [] as profile}<option value={profile.profile} disabled={!profile.available}>{label(profile)}{profile.available ? '' : ' · '+t($locale,'plugin.runtimeMissing')}</option>{/each}
+                {#each profiles ?? [] as profile (profileKey(profile))}<option value={profileKey(profile)} disabled={!profile.available}>{label(profile)}{profile.available ? '' : ' · '+t($locale,'plugin.runtimeMissing')}</option>{/each}
             </select></label>
             <div class="form-actions"><button type="button" disabled={busy} onclick={end}>{t($locale,'shell.cancel')}</button><button class="primary" disabled={busy || !!readError || !selected?.available || !!selected.error || !draft.trim()}>{t($locale,'plugin.install')}</button></div>
         </form>
     {:else}
         {#if entries.length}
             <ul class="collection" bind:this={list} aria-label={t($locale,'plugin.title')}>
-                {#each entries as {profile,plugin} (JSON.stringify([profile.profile,plugin.source]))}
+                {#each entries as {profile,plugin} (JSON.stringify([profile.runtime, profile.profile, plugin.source]))}
                     {@const info = packageInfo(plugin.source)}
                     {@const enabled = pluginEnabled(plugin)}
-                    <li tabindex="-1" data-source={plugin.source} data-profile={profile.profile}>
+                    <li tabindex="-1" data-source={plugin.source} data-runtime={profile.runtime} data-profile={profile.profile}>
                         <div class="resource">
                             {#each plugin.pages as page (page.id)}<a class="page-link" href={desktopPluginPath(page.id)}>{page.title}</a>{/each}
                             {#each plugin.links as link}

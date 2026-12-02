@@ -845,6 +845,7 @@ fn tui_hardening_inbox_persistence_approval_isolation_resume_policy_and_turn_jum
         network_allowed: true,
         workspace_trusted: true,
         session_id: "sess-active".into(),
+        active_turn_session_id: Arc::new(Mutex::new("sess-active".into())),
         first_turn: true,
         cancel: Arc::new(AtomicBool::new(false)),
         session_grants: Arc::new(Mutex::new(BTreeSet::new())),
@@ -1146,6 +1147,7 @@ fn p0_4_5_9_and_model_key_leak_fixes_work_in_tui() {
         network_allowed: true,
         workspace_trusted: false,
         session_id: "sess-p0-tui".into(),
+        active_turn_session_id: Arc::new(Mutex::new("sess-p0-tui".into())),
         first_turn: true,
         cancel: Arc::new(AtomicBool::new(false)),
         session_grants: Arc::new(Mutex::new(BTreeSet::new())),
@@ -1381,6 +1383,7 @@ fn p1_1_multiline_composer_paste_shift_enter_backslash_and_layout() {
         network_allowed: true,
         workspace_trusted: false,
         session_id: "sess-ml".into(),
+        active_turn_session_id: Arc::new(Mutex::new("sess-ml".into())),
         first_turn: true,
         cancel: Arc::new(AtomicBool::new(false)),
         session_grants: Arc::new(Mutex::new(BTreeSet::new())),
@@ -1539,6 +1542,7 @@ fn p1_2_approval_and_ask_user_modals_wrap_long_fields_and_allow_transcript_scrol
         network_allowed: true,
         workspace_trusted: false,
         session_id: "sess-modal".into(),
+        active_turn_session_id: Arc::new(Mutex::new("sess-modal".into())),
         first_turn: true,
         cancel: Arc::new(AtomicBool::new(false)),
         session_grants: Arc::new(Mutex::new(BTreeSet::new())),
@@ -1701,6 +1705,7 @@ fn p1_3_scroll_anchor_holds_viewport_steady_during_streaming() {
         network_allowed: true,
         workspace_trusted: false,
         session_id: "sess-scroll".into(),
+        active_turn_session_id: Arc::new(Mutex::new("sess-scroll".into())),
         first_turn: true,
         cancel: Arc::new(AtomicBool::new(false)),
         session_grants: Arc::new(Mutex::new(BTreeSet::new())),
@@ -2065,6 +2070,7 @@ fn p1_8_and_p1_9_tui_preserves_streamed_text_on_error_and_clears_on_stream_reset
         network_allowed: true,
         workspace_trusted: false,
         session_id: "sess-err-preserve".into(),
+        active_turn_session_id: Arc::new(Mutex::new("sess-err-preserve".into())),
         first_turn: true,
         cancel: Arc::new(AtomicBool::new(false)),
         session_grants: Arc::new(Mutex::new(BTreeSet::new())),
@@ -2145,4 +2151,38 @@ fn p1_8_and_p1_9_tui_preserves_streamed_text_on_error_and_clears_on_stream_reset
     assert_eq!(app.transcript[0].body, "fresh partial before drop");
     assert!(matches!(app.transcript[1].kind, TranscriptKind::Error));
     assert!(app.transcript[1].body.contains("HTTP 503"));
+}
+
+#[test]
+fn readonly_safe_shell_command_rejects_write_and_exec_bypasses() {
+    // Dangerous commands must NOT be auto-approved
+    assert!(!is_readonly_safe_shell_command("sort -o /tmp/out file.txt"));
+    assert!(!is_readonly_safe_shell_command("sort --output=/tmp/out file.txt"));
+    assert!(!is_readonly_safe_shell_command("sort -uo /tmp/out file.txt"));
+    assert!(!is_readonly_safe_shell_command("git remote add origin https://example.com"));
+    assert!(!is_readonly_safe_shell_command("git branch new-branch"));
+    assert!(!is_readonly_safe_shell_command("git tag v1.0.0"));
+    assert!(!is_readonly_safe_shell_command("find . -fprint0 /tmp/out"));
+    assert!(!is_readonly_safe_shell_command("awk 'BEGIN{print \"x\" > \"/tmp/out\"}'"));
+    assert!(!is_readonly_safe_shell_command("sed '1w /tmp/out' file.txt"));
+    assert!(!is_readonly_safe_shell_command("sed 's/.*/id/e' file.txt"));
+
+    // Strictly read-only commands remain auto-approved
+    assert!(is_readonly_safe_shell_command("sort -u file.txt"));
+    assert!(is_readonly_safe_shell_command("git remote -v"));
+    assert!(is_readonly_safe_shell_command("git branch --show-current"));
+    assert!(is_readonly_safe_shell_command("git tag -l"));
+    assert!(is_readonly_safe_shell_command("find . -maxdepth 2 -name '*.rs'"));
+}
+
+#[test]
+fn composer_kill_to_end_respects_multiline_boundaries() {
+    let mut c = ComposerState::default();
+    c.buffer = "first line\nsecond line\nthird".into();
+    c.cursor = 5;
+    c.kill_to_end();
+    assert_eq!(c.buffer, "first\nsecond line\nthird");
+    // At newline, kill_to_end joins with next line
+    c.kill_to_end();
+    assert_eq!(c.buffer, "firstsecond line\nthird");
 }

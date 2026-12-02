@@ -286,6 +286,11 @@ struct BackgroundJob {
 
 impl BackgroundJob {
     fn observed_exit_code(&self) -> Option<i32> {
+        // If explicitly stopped (exit_code already recorded), report non-running immediately
+        // without waiting for pipe reader threads to finish draining.
+        if let Some(code) = *self.exit_code.lock().unwrap() {
+            return Some(code);
+        }
         // A process may have exited while its last bytes are still in an OS pipe.
         if !self.readers.iter().all(thread::JoinHandle::is_finished) {
             return None;
@@ -872,5 +877,22 @@ impl ToolHandler for BashControlTool {
             }
             Err(e) => ToolExecutionResult::err_structured("job_error", e, None),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bash_control_stop_reports_not_running_immediately() {
+        let pipeline = ShellExecutionPipeline::default();
+        let mut cmd = std::process::Command::new("/bin/bash");
+        cmd.args(["-lc", "sleep 30"]);
+        let job_id = pipeline.spawn_background(cmd, "sleep 30").unwrap();
+        let stopped = pipeline.poll_job(&job_id, 0, true, None).unwrap();
+        assert_eq!(stopped["running"], json!(false));
+        assert_eq!(stopped["exit_code"], json!(-1));
+        assert_eq!(stopped["local_stop"], json!(true));
     }
 }

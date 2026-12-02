@@ -523,7 +523,7 @@ struct ChatMoreSettingsSheet: View {
         if status.connected == true {
             return tr("chat.more_settings.computer_use.connected", "Connected", comment: "Computer-use connected status")
         }
-        return tr("chat.more_settings.computer_use.disconnected", "未连接桌面宿主机", comment: "Computer-use disconnected status")
+        return tr("chat.more_settings.computer_use.disconnected", "Desktop host not connected", comment: "Computer-use disconnected status")
     }
 
     private func nativeBrowserStatusText(_ status: WebAgentProvider.HostNativeBrowserStatus) -> String {
@@ -651,6 +651,16 @@ private struct IOSConversationGenerationSettingsView: View {
                         .keyboardType(.numberPad)
                         .focused($limitField, equals: .output)
                         .accessibilityIdentifier("conversation-output-limit")
+                }
+                if hasChanges && editor.value == nil {
+                    Text(NSLocalizedString(
+                        "chat.more_settings.conversation_model_limits.invalid",
+                        value: "Enter valid token limits within the allowed range (context: 512–4,000,000, output: 64–1,000,000).",
+                        comment: "Inline validation error for per-conversation model limits"
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(DesignTokens.dangerColor)
+                    .accessibilityIdentifier("conversation-model-limits-validation-error")
                 }
             } footer: {
                 Text(NSLocalizedString("chat.more_settings.conversation_model_limits_footer", value: "Unset limits inherit this model's defaults. These values affect only this conversation and model.", comment: "Per-conversation model limits scope"))

@@ -29,11 +29,11 @@ struct MacSidebarNavigationButtonBody<Label: View>: View {
             .frame(minWidth: MacDesignTokens.Control.iconButton, minHeight: MacDesignTokens.Control.iconButton)
             .background(
                 isEnabled && !isSelected ? (isPressed ? MacDesignColor.pressed : isHovering ? MacDesignColor.hover : .clear) : .clear,
-                in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
+                in: Capsule(style: .continuous)
             )
-            .macSelectionHighlight(isSelected: isSelected)
+            .macSelectionHighlight(isSelected: isSelected, useCapsule: true)
             .opacity(isEnabled ? 1 : 0.45)
-            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Capsule(style: .continuous))
             .onHover { isHovering = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovering = false } }
             .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: isSelected)
@@ -89,9 +89,11 @@ struct MacWorkspaceSettingsRow: View {
     var body: some View {
         Button(action: action) {
             Label(String(localized: "Settings"), systemImage: "gearshape")
-                .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+                .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
+                .padding(.horizontal, 13)
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: isSelected))
         .accessibilityIdentifier("workspace.settings")
@@ -143,11 +145,11 @@ struct MacConversationRow: View {
                     .help(participantNames.joined(separator: " · "))
             }
         }
-        .padding(.horizontal, 11)
+        .padding(.horizontal, 13)
         .padding(.vertical, 8)
         .frame(minHeight: 44)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(Capsule(style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(MacConversationTitlePolicy.displayTitle(
             conversation.title,

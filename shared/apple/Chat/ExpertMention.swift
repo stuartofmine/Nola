@@ -211,11 +211,12 @@ extension EnvironmentValues {
 struct ExpertMentionText: View {
     let text: String
     let mentions: AppleExpertMentions?
+    var mentionTint: Color = .accentColor
     @Environment(\.expertMentionProfile) private var profile
     @State private var detail: Int?
     var body: some View {
         if let mentions, mentions.runs(in: text) != nil {
-            Text(attributed(mentions)).tint(.accentColor)
+            Text(attributed(mentions)).tint(mentionTint)
                 .environment(\.openURL, OpenURLAction { url in
                     guard url.scheme == "nola-mention", let key = url.host, let index = Int(key),
                           mentions.segments.indices.contains(index), mentions.segments[index].agentID != nil else { return .discarded }

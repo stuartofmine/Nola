@@ -873,11 +873,16 @@ impl McpConnection {
 
         match &self.backend {
             TransportBackend::Stdio(s) => {
-                if s.closed.load(Ordering::SeqCst) {
-                    return Err(McpError::Transport("mcp stdio process already exited".into()));
-                }
                 let (tx, rx) = mpsc::channel();
-                s.pending.lock().unwrap().insert(id, tx);
+                {
+                    let mut pending = s.pending.lock().unwrap();
+                    if s.closed.load(Ordering::SeqCst) {
+                        return Err(McpError::Transport(
+                            "mcp stdio process already exited".into(),
+                        ));
+                    }
+                    pending.insert(id, tx);
+                }
                 {
                     let mut g = s.stdin.lock().unwrap();
                     let Some(stdin) = g.as_mut() else {
@@ -978,7 +983,13 @@ impl McpConnection {
                 }
                 let bearer = resolve_bearer(&sse.oauth, &sse.server_id)?;
                 let (tx, rx) = mpsc::channel();
-                sse.pending.lock().unwrap().insert(id, tx);
+                {
+                    let mut pending = sse.pending.lock().unwrap();
+                    if sse.closed.load(Ordering::SeqCst) {
+                        return Err(McpError::Transport("mcp sse stream already closed".into()));
+                    }
+                    pending.insert(id, tx);
+                }
                 let target = sse.post_url.lock().unwrap().clone();
                 let hmap = build_headers(
                     &[("content-type", "application/json")],
@@ -1946,5 +1957,57 @@ done
             vec![(1.0, Some(4.0), Some("streaming".into()))]
         );
         server.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdio_closed_check_under_pending_lock_never_hangs_on_exit_race() {
+        let script = r#"
+IFS= read -r line
+id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}\n' "$id"
+exit 0
+"#;
+        let cfg = McpServerConfig {
+            id: "race-exit".into(),
+            name: "RaceExit".into(),
+            transport: McpTransport::Stdio,
+            enabled: true,
+            command: Some("/bin/sh".into()),
+            args: vec!["-c".into(), script.into()],
+            env: BTreeMap::new(),
+            url: None,
+            headers: BTreeMap::new(),
+            oauth_client_id: None,
+            oauth_scopes: vec![],
+        };
+        let conn = Arc::new(McpConnection::open(&cfg, None).unwrap());
+        conn.initialize().unwrap();
+
+        // Race multiple concurrent requests right as the child exits; none may hang for RPC_TIMEOUT.
+        let started = Instant::now();
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let c = Arc::clone(&conn);
+            handles.push(thread::spawn(move || {
+                let res = c.request("tools/list", json!({}));
+                assert!(res.is_err(), "request to exited stdio process must fail");
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "closed/pending race hung for {:?}",
+            started.elapsed()
+        );
+        if let TransportBackend::Stdio(ref s) = conn.backend {
+            assert!(s.closed.load(Ordering::SeqCst));
+            assert!(
+                s.pending.lock().unwrap().is_empty(),
+                "no orphaned pending entries may remain after stdio close"
+            );
+        }
     }
 }

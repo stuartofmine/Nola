@@ -2250,7 +2250,7 @@ class ChatViewModel @Inject constructor(
                     } catch (failure: Exception) {
                         // Offline history stays usable; a later window refresh retries exact cursors.
                         Log.w("ChatViewModel", "Visible journal refresh unavailable")
-                        if (currentWindow()) _uiState.update { it.copy(processingState = ProcessingState.AwaitingRecovery,
+                        if (currentWindow()) _uiState.update { it.copy(processingState = ProcessingState.Error,
                             error = failure.message ?: context.getString(R.string.chat_agent_error)) }
                     }
                 }
@@ -3170,7 +3170,7 @@ class ChatViewModel @Inject constructor(
             _uiState.update {
                 if (it.conversationId == conversationId) {
                     it.copy(
-                        permissionMode = previousMode,
+                        permissionMode = com.nola.core.AndroidAgentPermissionMode.Cautious,
                         permissionSaving = false,
                         permissionSaveFailed = true,
                     )
@@ -4263,7 +4263,7 @@ class ChatViewModel @Inject constructor(
         val owner = runRegistry.find(composerDrafts.ownerKey(conversationId))
         if (state.conversationId != conversationId ||
             state.currentModel?.source == ModelInfo.ModelSource.WebHost ||
-            state.processingState.blocksInput || state.permissionSaving || state.permissionSaveFailed ||
+            state.processingState.blocksInput || state.permissionSaving ||
             state.unknownEffectRecovery != null || owner?.successorCancellationRequested == true ||
             owner?.runtime?.hasOutstandingGeneration() == true) return
         val next = withContext(Dispatchers.IO) {
@@ -4302,7 +4302,7 @@ class ChatViewModel @Inject constructor(
     private suspend fun dispatchQueuedUiInput(conversationId: String, commandId: String) {
         val state = _uiState.value
         if (state.conversationId != conversationId || state.currentModel?.source == ModelInfo.ModelSource.WebHost ||
-            state.processingState.blocksInput || state.permissionSaving || state.permissionSaveFailed ||
+            state.processingState.blocksInput || state.permissionSaving ||
             runRegistry.find(composerDrafts.ownerKey(conversationId))?.runtime?.hasOutstandingGeneration() == true) return
         var claimedOwner: String? = null
         try {
@@ -4703,14 +4703,14 @@ class ChatViewModel @Inject constructor(
         require((remoteQueuedCommandId == null) == (remoteQueuedConfiguration == null))
         require(remoteQueuedCommandId == null || (remoteQueuedCommandId == submissionIdentity &&
             state.currentModel?.source == ModelInfo.ModelSource.WebHost && queuedAdmission == null && attachments.isEmpty()))
-        if (preparingExpertPicker.value || state.processingState.blocksInput || state.permissionSaving || state.permissionSaveFailed) return false
+        if (preparingExpertPicker.value || state.processingState.blocksInput || state.permissionSaving) return false
         val draftOwner = if (submissionIdentity == null) composerDrafts.ownerKey(state.conversationId) else null
         val pendingExpertAdmission = draftOwner?.let { pendingExpertAdmissionByDraft.find(it, state.conversationId) }
         val selectedExpertIds = if (submissionIdentity == null) pendingExpertAdmission?.selectedAgentIds ?: expertParticipantAgentIds else emptySet()
         // Only reconcile already-persisted historical expert-only intents. New inputs always enter Main.
         if (selectedExpertIds.isNotEmpty() && pendingExpertAdmission != null) {
             if (attachments.isNotEmpty() || !messageMeta.isNullOrEmpty()) {
-                _uiState.update { it.copy(error = "Expert-only messages currently support plain text only. Remove attachments and try again.") }
+                _uiState.update { it.copy(error = context.getString(R.string.expert_plain_text_only)) }
                 return false
             }
             val owner = requireNotNull(draftOwner)
@@ -4718,7 +4718,7 @@ class ChatViewModel @Inject constructor(
             val selectionChanged = pendingExpertAdmission != null && expertParticipantAgentIds != pendingExpertAdmission.selectedAgentIds
             if (pendingExpertAdmission != null) selectedConversationAgentIds.value = pendingExpertAdmission.selectedAgentIds
             _uiState.update { it.copy(processingState = ProcessingState.BuildingContext,
-                error = if (selectionChanged) "Retrying this message with its original expert selection." else null) }
+                error = if (selectionChanged) context.getString(R.string.expert_retrying_original_selection) else null) }
             viewModelScope.launch {
                 try { admitAndFanOutExpertOnly(text, messageMeta, state, selectedExpertIds, owner) }
                 catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -4737,7 +4737,7 @@ class ChatViewModel @Inject constructor(
                 catch (failure: Exception) {
                     _uiState.update { current -> if (current.conversationId == state.conversationId || current.conversationId == null)
                         current.copy(processingState = ProcessingState.Error, error = if (failure is ExpertSelectionChanged)
-                            context.getString(R.string.expert_profile_changed) else failure.message ?: "Expert messages could not be confirmed") else current }
+                            context.getString(R.string.expert_profile_changed) else failure.message ?: context.getString(R.string.expert_messages_unconfirmed)) else current }
                 } finally { activeExpertAdmissionDrafts.remove(owner) }
             }
             return true
@@ -4760,7 +4760,7 @@ class ChatViewModel @Inject constructor(
         val existingExpertAdmission = pendingExpertAdmissionByDraft.find(
             composerDrafts.ownerKey(state.conversationId), state.conversationId)
         if (existingExpertAdmission != null) {
-            _uiState.update { it.copy(error = "An expert message is still awaiting confirmation. Restore its original text and select its experts to retry.") }
+            _uiState.update { it.copy(error = context.getString(R.string.expert_message_awaiting_confirmation_retry)) }
             return false
         }
         val targetGoalConversationId = state.conversationId
@@ -5031,7 +5031,19 @@ class ChatViewModel @Inject constructor(
                     (mainExpertRequiresTools(e.code) || mainExpertRequiresTools(e.message)))
                     context.getString(R.string.expert_main_requires_tools) else e.message
                 if (e is com.nola.core.HostEffectCancellationUncertain) {
-                    _uiState.update { it.copy(processingState = ProcessingState.AwaitingRecovery, error = failureMessage) }
+                    _uiState.update { it.copy(
+                        processingState = ProcessingState.AwaitingRecovery,
+                        error = failureMessage,
+                        activeResponseId = null,
+                        activeResponseStartedAt = null,
+                        thinkingFinished = true,
+                        permissionRequest = null,
+                        pendingPermissionRequests = emptyList(),
+                        agentPermissionRequest = null,
+                        pendingUserQuestion = null,
+                        pendingUserQuestions = emptyList(),
+                        submittingUserQuestionId = null,
+                    ) }
                     return@start
                 }
                 if (!session.dispatchStarted && remoteSubmissionIntent == null) {
@@ -5042,7 +5054,19 @@ class ChatViewModel @Inject constructor(
                     return@start
                 }
                 if (state.currentModel?.source == ModelInfo.ModelSource.WebHost && remoteSubmissionIntent != null) {
-                    _uiState.update { it.copy(processingState = ProcessingState.BuildingContext, error = failureMessage) }
+                    _uiState.update { it.copy(
+                        processingState = ProcessingState.AwaitingRecovery,
+                        error = failureMessage,
+                        activeResponseId = null,
+                        activeResponseStartedAt = null,
+                        thinkingFinished = true,
+                        permissionRequest = null,
+                        pendingPermissionRequests = emptyList(),
+                        agentPermissionRequest = null,
+                        pendingUserQuestion = null,
+                        pendingUserQuestions = emptyList(),
+                        submittingUserQuestionId = null,
+                    ) }
                     _uiState.value.conversationId?.let(::startRemoteConversationObservation)
                     return@start
                 }
@@ -5051,6 +5075,15 @@ class ChatViewModel @Inject constructor(
                         ProcessingState.AwaitingRecovery else ProcessingState.Error,
                     error = failureMessage ?: context.getString(R.string.common_unknown_error),
                     pendingCommandId = (e as? com.nola.data.local.AndroidApplicationRuntime.PendingMutation)?.requestId,
+                    activeResponseId = null,
+                    activeResponseStartedAt = null,
+                    thinkingFinished = true,
+                    permissionRequest = null,
+                    pendingPermissionRequests = emptyList(),
+                    agentPermissionRequest = null,
+                    pendingUserQuestion = null,
+                    pendingUserQuestions = emptyList(),
+                    submittingUserQuestionId = null,
                 )}
             } finally {
                 if (queuedAdmission != null && submittedState.conversationId != null) {

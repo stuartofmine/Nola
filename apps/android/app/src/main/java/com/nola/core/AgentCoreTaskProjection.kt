@@ -7,6 +7,7 @@ package com.nola.core
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -23,8 +24,13 @@ enum class AgentCoreTaskKind(val wireValue: String) {
     DataRefresh("data_refresh");
 
     companion object {
-        fun fromWireValue(value: String?): AgentCoreTaskKind? = entries.firstOrNull {
-            it.wireValue == value
+        fun fromWireValue(value: String?): AgentCoreTaskKind? {
+            val normalized = value?.trim()?.lowercase() ?: return null
+            entries.firstOrNull { it.wireValue == normalized }?.let { return it }
+            return when (normalized) {
+                "subagent" -> Agent
+                else -> null
+            }
         }
     }
 }
@@ -53,8 +59,19 @@ enum class AgentCoreTaskState(val wireValue: String) {
     }
 
     companion object {
-        fun fromWireValue(value: String?): AgentCoreTaskState? = entries.firstOrNull {
-            it.wireValue == value
+        fun fromWireValue(value: String?): AgentCoreTaskState? {
+            val normalized = value?.trim()?.lowercase() ?: return null
+            entries.firstOrNull { it.wireValue == normalized }?.let { return it }
+            return when (normalized) {
+                "stopped", "canceled" -> Cancelled
+                "interrupted" -> Failed
+                "in_progress", "executing" -> Running
+                "waiting", "waiting_input", "waiting_permission", "needs_user" -> Waiting
+                "paused" -> Suspended
+                "pending" -> Queued
+                "succeeded", "done" -> Completed
+                else -> null
+            }
         }
     }
 }
@@ -96,7 +113,15 @@ data class AgentCoreTaskHandle(
     val cancelRequested: Boolean = false,
     val lineage: AgentCoreTaskLineage = AgentCoreTaskLineage(),
     val durability: AgentCoreTaskDurability = AgentCoreTaskDurability(),
+    val title: String? = null,
+    val expertName: String? = null,
 ) {
+    val displayTitle: String?
+        get() = title?.takeIf { it.isNotBlank() }
+            ?: lineage.title?.takeIf { it.isNotBlank() }
+            ?: expertName?.takeIf { it.isNotBlank() }
+            ?: currentStep?.takeIf { it.isNotBlank() }
+
     val isStallWarning: Boolean
         get() = currentStep.equals("stall_warning", ignoreCase = true)
 
@@ -109,8 +134,11 @@ data class AgentCoreTaskHandle(
     /** Shape/owner check only. Core and Store remain responsible for receipt authenticity. */
     val hasValidResultShape: Boolean get() {
         if (state != AgentCoreTaskState.Sealed) {
-            return !(kind == AgentCoreTaskKind.Agent && state == AgentCoreTaskState.Completed) &&
-                durability.runResult == null && durability.resultDigest == null
+            val runResult = durability.runResult
+            if (runResult != null && !runResult.hasValidRunResultStructure()) return false
+            val digest = durability.resultDigest
+            if (digest != null && !digest.matches(Regex("[0-9a-f]{64}"))) return false
+            return true
         }
         val result = durability.runResult ?: return false
         val child = lineage.childSessionId ?: return false
@@ -290,30 +318,68 @@ internal fun decodeAgentCoreTaskProjection(
 ): AgentCoreTaskProjection? {
     val source = value as? JsonObject ?: return null
     val revision = source.longValue("revision") ?: 0L
-    val taskObjects = source.objectValue("tasks") ?: JsonObject(emptyMap())
-    val tasks = taskObjects.mapValues { (_, element) ->
-        (element as? JsonObject)?.toAgentCoreTaskHandle() ?: return null
+    val projectionSessionId = source.stringValue("session_id")?.takeIf { it.isNotBlank() }
+        ?: source.stringValue("conversation_id")?.takeIf { it.isNotBlank() }
+    val allowedOwners = buildSet {
+        if (expectedSessionId.isNotBlank()) add(expectedSessionId)
+        if (projectionSessionId != null) add(projectionSessionId)
     }
-    if (tasks.values.any { it.ownerSessionId != expectedSessionId }) return null
-    if (tasks.any { (id, task) -> id != task.id }) return null
-    val guidanceObjects = source.objectValue("guidance") ?: JsonObject(emptyMap())
-    val guidance = guidanceObjects.mapValues { (taskId, element) ->
-        val task = tasks[taskId] ?: return null
-        val queue = (element as? JsonObject)?.toAgentCoreTaskGuidanceQueue() ?: return null
-        if (queue.pending.any {
-                it.parentSessionId != expectedSessionId || it.parentTurnId != task.ownerTurnId
+
+    val tasks = LinkedHashMap<String, AgentCoreTaskHandle>()
+    val decodedOrder = mutableListOf<String>()
+    when (val rawTasks = source["tasks"]) {
+        null, is JsonNull -> Unit
+        is JsonObject -> {
+            for ((key, element) in rawTasks) {
+                val handle = (element as? JsonObject)
+                    ?.toAgentCoreTaskHandle(defaultOwnerSessionId = expectedSessionId)
+                    ?: continue
+                if (handle.id != key) continue
+                if (handle.ownerSessionId.isNotBlank() && allowedOwners.isNotEmpty() && handle.ownerSessionId !in allowedOwners) {
+                    continue
+                }
+                tasks[handle.id] = handle
+                decodedOrder.add(handle.id)
             }
-        ) return null
-        queue
+        }
+        is JsonArray -> {
+            for (element in rawTasks) {
+                val handle = (element as? JsonObject)
+                    ?.toAgentCoreTaskHandle(defaultOwnerSessionId = expectedSessionId)
+                    ?: continue
+                if (handle.ownerSessionId.isNotBlank() && allowedOwners.isNotEmpty() && handle.ownerSessionId !in allowedOwners) {
+                    continue
+                }
+                if (handle.id !in tasks) {
+                    decodedOrder.add(handle.id)
+                }
+                tasks[handle.id] = handle
+            }
+        }
+        else -> return null
     }
+
+    val guidanceObjects = source.objectValue("guidance") ?: JsonObject(emptyMap())
+    val guidance = LinkedHashMap<String, AgentCoreTaskGuidanceQueue>()
+    for ((taskId, element) in guidanceObjects) {
+        val task = tasks[taskId] ?: continue
+        val queue = (element as? JsonObject)?.toAgentCoreTaskGuidanceQueue() ?: continue
+        val invalidPending = queue.pending.any { msg ->
+            (msg.parentSessionId.isNotBlank() && allowedOwners.isNotEmpty() && msg.parentSessionId !in allowedOwners) ||
+                (task.ownerTurnId.isNotBlank() && msg.parentTurnId != task.ownerTurnId)
+        }
+        if (invalidPending) continue
+        guidance[taskId] = queue
+    }
+
     val declaredOrder = (source["order"] as? JsonArray)
         ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        ?.distinct()
+        ?.filter { it in tasks }
         .orEmpty()
-    if (declaredOrder.distinct().size != declaredOrder.size) return null
-    if (declaredOrder.any { it !in tasks }) return null
-    val completeOrder = declaredOrder + tasks.keys.filterNot(declaredOrder::contains)
+    val completeOrder = declaredOrder + decodedOrder.filterNot(declaredOrder::contains)
     return AgentCoreTaskProjection(
-        sessionId = expectedSessionId,
+        sessionId = expectedSessionId.takeIf { it.isNotBlank() } ?: projectionSessionId,
         revision = revision,
         order = completeOrder,
         tasks = tasks,
@@ -341,12 +407,28 @@ internal fun agentCoreTaskGuidanceSubmission(
     put("enqueued_at_epoch_ms", enqueuedAtEpochMs)
 }
 
-private fun JsonObject.toAgentCoreTaskHandle(): AgentCoreTaskHandle? {
-    val id = stringValue("id") ?: return null
-    val ownerSessionId = stringValue("owner_session_id") ?: return null
-    val ownerTurnId = stringValue("owner_turn_id") ?: return null
-    val kind = AgentCoreTaskKind.fromWireValue(stringValue("kind")) ?: return null
-    val state = AgentCoreTaskState.fromWireValue(stringValue("state")) ?: return null
+private fun JsonObject.toAgentCoreTaskHandle(defaultOwnerSessionId: String = ""): AgentCoreTaskHandle? {
+    val id = (stringValue("id") ?: stringValue("task_id"))?.takeIf { it.isNotBlank() } ?: return null
+    val ownerSessionId = stringValue("owner_session_id")
+        ?: stringValue("parent_session_id")
+        ?: stringValue("conversation_id")
+        ?: stringValue("session_id")
+        ?: defaultOwnerSessionId
+    val ownerTurnId = stringValue("owner_turn_id")
+        ?: stringValue("parent_run_id")
+        ?: ""
+    val kind = stringValue("kind")?.let(AgentCoreTaskKind::fromWireValue)
+        ?: if (this["kind"] == null || this["kind"] is JsonNull) AgentCoreTaskKind.Agent else return null
+    val state = AgentCoreTaskState.fromWireValue(stringValue("state") ?: stringValue("status")) ?: return null
+    val lineage = objectValue("lineage")?.toAgentCoreTaskLineage()
+        ?: AgentCoreTaskLineage(
+            parentTaskId = stringValue("parent_task_id"),
+            childSessionId = stringValue("child_session_id"),
+            title = stringValue("title"),
+        )
+    val topTitle = stringValue("title")?.takeIf { it.isNotBlank() }
+        ?: lineage.title?.takeIf { it.isNotBlank() }
+    val expertName = (stringValue("expert_name") ?: stringValue("role"))?.takeIf { it.isNotBlank() }
     return AgentCoreTaskHandle(
         id = id,
         ownerSessionId = ownerSessionId,
@@ -354,14 +436,15 @@ private fun JsonObject.toAgentCoreTaskHandle(): AgentCoreTaskHandle? {
         kind = kind,
         state = state,
         progress = (this["progress"] as? JsonPrimitive)?.doubleOrNull,
-        currentStep = stringValue("current_step"),
+        currentStep = stringValue("current_step")?.takeIf { it.isNotBlank() },
         statusMessage = stringValue("status_message")?.takeIf { it.isNotBlank() },
-        resultRef = stringValue("result_ref"),
+        resultRef = stringValue("result_ref")?.takeIf { it.isNotBlank() },
         cancelRequested = (this["cancel_requested"] as? JsonPrimitive)?.booleanOrNull ?: false,
-        lineage = objectValue("lineage")?.toAgentCoreTaskLineage()
-            ?: AgentCoreTaskLineage(),
+        lineage = lineage,
         durability = objectValue("durability")?.toAgentCoreTaskDurability()
             ?: AgentCoreTaskDurability(),
+        title = topTitle,
+        expertName = expertName,
     ).takeIf { it.hasValidResultShape }
 }
 

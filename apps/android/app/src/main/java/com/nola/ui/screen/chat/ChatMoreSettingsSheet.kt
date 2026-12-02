@@ -3,6 +3,7 @@ package com.nola.ui.screen.chat
 import com.nola.ui.components.dismissImeOnBlankTap
 import com.nola.ui.components.ForgetHostPairingDialog
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.Role
 
 import androidx.compose.animation.AnimatedContent
@@ -215,43 +216,44 @@ fun ChatMoreSettingsScreen(
     dismissAttemptTick: Int = 0,
     onBack: () -> Unit
 ) {
-    var showModelParameters by remember(selectedModel?.selectionId) { mutableStateOf(false) }
-    var showConversationLimits by remember(conversationId, selectedModel?.selectionId) { mutableStateOf(false) }
+    var showModelParameters by rememberSaveable(selectedModel?.selectionId) { mutableStateOf(false) }
+    var showConversationLimits by rememberSaveable(conversationId, selectedModel?.selectionId) { mutableStateOf(false) }
     var conversationLimitsSaving by remember(conversationId, selectedModel?.selectionId) { mutableStateOf(false) }
-    var conversationLimitsError by remember(conversationId, selectedModel?.selectionId) { mutableStateOf<String?>(null) }
-    var contextLimitText by remember(conversationId, selectedModel?.selectionId, generationOverride) {
+    var conversationLimitsError by rememberSaveable(conversationId, selectedModel?.selectionId) { mutableStateOf<String?>(null) }
+    var contextLimitText by rememberSaveable(conversationId, selectedModel?.selectionId, generationOverride.maxContextLength) {
         mutableStateOf(generationOverride.maxContextLength?.toString().orEmpty())
     }
-    var outputLimitText by remember(conversationId, selectedModel?.selectionId, generationOverride) {
+    var outputLimitText by rememberSaveable(conversationId, selectedModel?.selectionId, generationOverride.maxOutputTokens) {
         mutableStateOf(generationOverride.maxOutputTokens?.toString().orEmpty())
     }
     var parameterSaving by remember(selectedModel?.selectionId) { mutableStateOf(false) }
-    var parameterDirty by remember(selectedModel?.selectionId) { mutableStateOf(false) }
-    var parameterError by remember(selectedModel?.selectionId) { mutableStateOf<String?>(null) }
-    var parameterDraftVersion by remember(selectedModel?.selectionId) { mutableStateOf(0L) }
+    var parameterDirty by rememberSaveable(selectedModel?.selectionId) { mutableStateOf(false) }
+    var parameterError by rememberSaveable(selectedModel?.selectionId) { mutableStateOf<String?>(null) }
+    var parameterDraftVersion by rememberSaveable(selectedModel?.selectionId) { mutableStateOf(0L) }
     LaunchedEffect(showModelParameters) {
         if (!showModelParameters) parameterDirty = false
     }
     val currentModelId by rememberUpdatedState(selectedModel?.selectionId)
-    var localResponseStyle by remember(responseStyleOverride) { mutableStateOf(responseStyleOverride) }
-    var localAgentMode by remember(agentModeEnabled) { mutableStateOf(agentModeEnabled) }
-    var localPermissionMode by remember(permissionMode) { mutableStateOf(permissionMode) }
+    var localResponseStyle by rememberSaveable(responseStyleOverride) { mutableStateOf(responseStyleOverride) }
+    var localAgentMode by rememberSaveable(agentModeEnabled) { mutableStateOf(agentModeEnabled) }
+    var localPermissionMode by rememberSaveable(permissionMode) { mutableStateOf(permissionMode) }
     var permissionSaving by remember { mutableStateOf(false) }
-    var localHybridDeviceTools by remember(hybridDeviceToolsEnabled) { mutableStateOf(hybridDeviceToolsEnabled) }
+    var localHybridDeviceTools by rememberSaveable(hybridDeviceToolsEnabled) { mutableStateOf(hybridDeviceToolsEnabled) }
     var localHybridCapabilities by remember(hybridDeviceCapabilities) { mutableStateOf(hybridDeviceCapabilities) }
-    var localAutoCompactPercent by remember(autoCompactTriggerPercent) { mutableIntStateOf(autoCompactTriggerPercent) }
-    var localSessionMemory by remember(sessionMemory) { mutableStateOf(sessionMemory) }
-    var localLongTermMemory by remember(longTermMemory) { mutableStateOf(longTermMemory) }
-    var localUserPreferences by remember(userPreferences) { mutableStateOf(userPreferences) }
+    var localAutoCompactPercent by rememberSaveable(autoCompactTriggerPercent) { mutableIntStateOf(autoCompactTriggerPercent) }
+    var localSessionMemory by rememberSaveable(sessionMemory) { mutableStateOf(sessionMemory) }
+    var localLongTermMemory by rememberSaveable(longTermMemory) { mutableStateOf(longTermMemory) }
+    var localUserPreferences by rememberSaveable(userPreferences) { mutableStateOf(userPreferences) }
 
     var isSaving by remember { mutableStateOf(false) }
     var pendingDiscardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var showForgetPairingConfirmation by remember { mutableStateOf(false) }
-    var showPersonalIntelligence by remember { mutableStateOf(false) }
+    var statusMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var showForgetPairingConfirmation by rememberSaveable { mutableStateOf(false) }
+    var showPersonalIntelligence by rememberSaveable { mutableStateOf(false) }
     val hasUnsavedChanges = localResponseStyle != responseStyleOverride ||
         localAgentMode != agentModeEnabled ||
+        localHybridDeviceTools != hybridDeviceToolsEnabled ||
         localAutoCompactPercent != autoCompactTriggerPercent ||
         localSessionMemory != sessionMemory ||
         localLongTermMemory != longTermMemory ||
@@ -628,7 +630,6 @@ fun ChatMoreSettingsScreen(
                     currentInstructions = localUserPreferences,
                     onApply = { content ->
                         localUserPreferences = content
-                        onUserPreferencesChange(content)
                     },
                 )
 
@@ -706,7 +707,6 @@ fun ChatMoreSettingsScreen(
                     NolaDivider()
                     ToggleRow(stringResource(R.string.chat_hybrid_device_tools), localHybridDeviceTools) {
                         localHybridDeviceTools = it
-                        onHybridDeviceToolsChange(it)
                     }
                     Text(
                         text = stringResource(R.string.chat_hybrid_device_tools_hint),
@@ -774,13 +774,11 @@ fun ChatMoreSettingsScreen(
                     onIncrement = {
                         if (localAutoCompactPercent < 95) {
                             localAutoCompactPercent = (localAutoCompactPercent + 5).coerceAtMost(95)
-                            onAutoCompactPercentChange(localAutoCompactPercent)
                         }
                     },
                     onDecrement = {
                         if (localAutoCompactPercent > 50) {
                             localAutoCompactPercent = (localAutoCompactPercent - 5).coerceAtLeast(50)
-                            onAutoCompactPercentChange(localAutoCompactPercent)
                         }
                     }
                 )

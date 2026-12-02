@@ -2,12 +2,13 @@
 //! 5-field Cron Expression Evaluator, Unified Web+Core Automation Parser,
 //! Execution Stats Persistence, and Background Automation Scheduler.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, Local, TimeZone, Timelike, Utc};
 use nola_engine::{
     AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
 };
@@ -42,8 +43,8 @@ pub struct AutomationRunStats {
     pub updated_at_ms: i64,
 }
 
-/// Evaluate a standard 5-field cron expression (`min hour dom month dow`) against `dt`.
-pub fn cron_matches(expr: &str, dt: DateTime<Utc>) -> bool {
+/// Evaluate a standard 5-field cron expression (`min hour dom month dow`) against `dt` in any timezone.
+pub fn cron_matches_tz<Tz: TimeZone>(expr: &str, dt: DateTime<Tz>) -> bool {
     let fields: Vec<&str> = expr.split_whitespace().collect();
     if fields.len() != 5 {
         return false;
@@ -53,6 +54,11 @@ pub fn cron_matches(expr: &str, dt: DateTime<Utc>) -> bool {
         && field_matches(fields[2], dt.day(), 1, 31, false)
         && field_matches(fields[3], dt.month(), 1, 12, false)
         && field_matches(fields[4], dt.weekday().num_days_from_sunday(), 0, 7, true)
+}
+
+/// Evaluate a standard 5-field cron expression (`min hour dom month dow`) against UTC `dt`.
+pub fn cron_matches(expr: &str, dt: DateTime<Utc>) -> bool {
+    cron_matches_tz(expr, dt)
 }
 
 fn field_matches(spec: &str, value: u32, min: u32, max: u32, is_dow: bool) -> bool {
@@ -165,17 +171,22 @@ fn parse_hh_mm(raw: &str) -> (u32, u32) {
 fn parse_weekday(raw: Option<&Value>) -> Option<u32> {
     let v = raw?;
     if let Some(n) = v.as_u64() {
-        return (n <= 7).then_some(if n == 7 { 0 } else { n as u32 });
+        // Web weekly weekday uses 1..=7 (Sun=1..Sat=7); map to cron 0..=6 (Sun=0..Sat=6).
+        return match n {
+            0 => Some(0),
+            1..=7 => Some(((n - 1) % 7) as u32),
+            _ => None,
+        };
     }
     let s = v.as_str()?.trim().to_ascii_lowercase();
     match s.as_str() {
-        "0" | "7" | "sun" | "sunday" => Some(0),
-        "1" | "mon" | "monday" => Some(1),
-        "2" | "tue" | "tuesday" => Some(2),
-        "3" | "wed" | "wednesday" => Some(3),
-        "4" | "thu" | "thursday" => Some(4),
-        "5" | "fri" | "friday" => Some(5),
-        "6" | "sat" | "saturday" => Some(6),
+        "0" | "1" | "sun" | "sunday" => Some(0),
+        "2" | "mon" | "monday" => Some(1),
+        "3" | "tue" | "tuesday" => Some(2),
+        "4" | "wed" | "wednesday" => Some(3),
+        "5" | "thu" | "thursday" => Some(4),
+        "6" | "fri" | "friday" => Some(5),
+        "7" | "sat" | "saturday" => Some(6),
         _ => None,
     }
 }
@@ -264,19 +275,21 @@ pub fn parse_automation_value(raw: &Value, default_workspace: &Path) -> Option<A
     })
 }
 
-/// Compute the next UTC timestamp (in ms) matching a 5-field cron expression after `after`
-/// (scanning up to 366 days using day/hour stepping when month/day/hour do not match).
-pub fn next_scheduled_at_ms(cron_expr: &str, after: DateTime<Utc>) -> Option<i64> {
+/// Compute the next timestamp (in ms) matching a 5-field cron expression after `after`
+/// evaluated in `after`'s timezone (scanning up to 366 days using day/hour stepping when
+/// month/day/hour do not match).
+pub fn next_scheduled_at_ms_tz<Tz: TimeZone>(cron_expr: &str, after: DateTime<Tz>) -> Option<i64> {
     let fields: Vec<&str> = cron_expr.split_whitespace().collect();
     if fields.len() != 5 {
         return None;
     }
     let start = after
+        .clone()
         .with_second(0)
         .and_then(|d| d.with_nanosecond(0))
         .unwrap_or(after)
         + ChronoDuration::minutes(1);
-    let end = start + ChronoDuration::days(366);
+    let end = start.clone() + ChronoDuration::days(366);
     let mut candidate = start;
     while candidate < end {
         if !field_matches(fields[3], candidate.month(), 1, 12, false)
@@ -289,26 +302,47 @@ pub fn next_scheduled_at_ms(cron_expr: &str, after: DateTime<Utc>) -> Option<i64
                 true,
             )
         {
-            candidate = (candidate + ChronoDuration::days(1))
+            let next_day = candidate.clone() + ChronoDuration::days(1);
+            candidate = next_day
+                .clone()
                 .with_hour(0)
                 .and_then(|d| d.with_minute(0))
                 .and_then(|d| d.with_second(0))
                 .and_then(|d| d.with_nanosecond(0))
-                .unwrap_or(candidate + ChronoDuration::days(1));
+                .unwrap_or(next_day);
             continue;
         }
         if !field_matches(fields[1], candidate.hour(), 0, 23, false) {
-            candidate = (candidate + ChronoDuration::hours(1))
-                .with_minute(0)
-                .unwrap_or(candidate + ChronoDuration::hours(1));
+            let next_hour = candidate.clone() + ChronoDuration::hours(1);
+            candidate = next_hour.clone().with_minute(0).unwrap_or(next_hour);
             continue;
         }
         if field_matches(fields[0], candidate.minute(), 0, 59, false) {
             return Some(candidate.timestamp_millis());
         }
-        candidate += ChronoDuration::minutes(1);
+        candidate = candidate + ChronoDuration::minutes(1);
     }
     None
+}
+
+/// Compute the next UTC timestamp (in ms) matching a 5-field cron expression after `after`
+/// (scanning up to 366 days using day/hour stepping when month/day/hour do not match).
+pub fn next_scheduled_at_ms(cron_expr: &str, after: DateTime<Utc>) -> Option<i64> {
+    next_scheduled_at_ms_tz(cron_expr, after)
+}
+
+/// Compute the next timestamp (in ms) respecting `should_use_local_timezone(&raw)` when a raw
+/// automation record is available.
+pub fn next_scheduled_at_ms_for_raw(
+    cron_expr: &str,
+    after: DateTime<Utc>,
+    raw: Option<&Value>,
+) -> Option<i64> {
+    if raw.is_some_and(should_use_local_timezone) {
+        next_scheduled_at_ms_tz(cron_expr, after.with_timezone(&Local))
+    } else {
+        next_scheduled_at_ms(cron_expr, after)
+    }
 }
 
 /// Persist run outcome stats into `module_records(kind = "automation_stats")`.
@@ -344,7 +378,12 @@ pub fn record_automation_run_stats(
         stats.failed_count = stats.failed_count.saturating_add(1);
         stats.last_error = error.map(|s| s.chars().take(500).collect());
     }
-    stats.next_scheduled_at_ms = next_scheduled_at_ms(schedule, run_at);
+    let raw_automation = store
+        .get_module_record::<Value>(KIND_AUTOMATION, id)
+        .ok()
+        .flatten();
+    stats.next_scheduled_at_ms =
+        next_scheduled_at_ms_for_raw(schedule, run_at, raw_automation.as_ref());
     stats.updated_at_ms = now_ms();
 
     store
@@ -388,6 +427,24 @@ impl ModelCaller for LlmClientCaller {
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
         self.client.complete(route, req, stream, on_delta)
+    }
+
+    fn call_cancellable(
+        &self,
+        route: &ModelRouteConfig,
+        req: &StructuredModelRequest,
+        call_params: &nola_llm::CallParams,
+        stream: bool,
+        on_delta: &mut dyn FnMut(ModelStreamDelta),
+    ) -> Result<NormalizedModelResponse, LlmError> {
+        self.client.complete_cancellable(
+            route,
+            req,
+            &call_params.generation,
+            call_params.cancel.clone(),
+            stream,
+            on_delta,
+        )
     }
 }
 
@@ -477,6 +534,70 @@ pub fn spawn_background_scheduler_dynamic(
 /// and executes those due at `at`.
 pub struct AutomationScheduler;
 
+struct InFlightGuard {
+    running_ids: Arc<Mutex<HashSet<String>>>,
+    key: String,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut guard = self.running_ids.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&self.key);
+    }
+}
+
+fn in_flight_registry() -> &'static Arc<Mutex<HashSet<String>>> {
+    static RUNNING_IDS: OnceLock<Arc<Mutex<HashSet<String>>>> = OnceLock::new();
+    RUNNING_IDS.get_or_init(|| Arc::new(Mutex::new(HashSet::new())))
+}
+
+fn try_acquire_in_flight(
+    running_ids: &Arc<Mutex<HashSet<String>>>,
+    key: String,
+) -> Option<InFlightGuard> {
+    let mut guard = running_ids.lock().unwrap_or_else(|e| e.into_inner());
+    if !guard.insert(key.clone()) {
+        return None;
+    }
+    Some(InFlightGuard {
+        running_ids: Arc::clone(running_ids),
+        key,
+    })
+}
+
+fn in_flight_key(suite: &ModulesSuite, automation_id: &str) -> String {
+    format!("{}::{automation_id}", suite.workspace_root.display())
+}
+
+pub fn should_use_local_timezone(raw: &Value) -> bool {
+    if let Some(tz) = raw.get("timezone").and_then(|v| v.as_str()).map(str::trim) {
+        if !tz.is_empty() {
+            return tz.eq_ignore_ascii_case("local");
+        }
+    }
+    raw.get("frequency").is_some()
+        || raw.get("time").is_some()
+        || raw.get("userPrompt").is_some()
+        || raw.get("actionKind").is_some()
+}
+
+fn is_unapproved_script_automation(raw: &Value) -> bool {
+    let is_script = raw
+        .get("actionKind")
+        .or_else(|| raw.get("action_kind"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|k| k.eq_ignore_ascii_case("script"));
+    if !is_script {
+        return false;
+    }
+    let approved = raw
+        .get("scriptApproved")
+        .or_else(|| raw.get("script_approved"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    !approved
+}
+
 impl AutomationScheduler {
     pub fn find_due(suite: &ModulesSuite, at: DateTime<Utc>) -> Vec<AutomationRecord> {
         let now = at.timestamp_millis();
@@ -484,9 +605,24 @@ impl AutomationScheduler {
             .list_records::<Value>(KIND_AUTOMATION)
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|raw| parse_automation_value(&raw, &suite.workspace_root))
-            .filter(|rec| {
-                if !rec.enabled || !cron_matches(&rec.schedule, at) {
+            .filter_map(|raw| {
+                if is_unapproved_script_automation(&raw) {
+                    return None;
+                }
+                let use_local = should_use_local_timezone(&raw);
+                let rec = parse_automation_value(&raw, &suite.workspace_root)?;
+                Some((rec, use_local))
+            })
+            .filter(|(rec, use_local)| {
+                if !rec.enabled {
+                    return false;
+                }
+                let matched = if *use_local {
+                    cron_matches_tz(&rec.schedule, at.with_timezone(&Local))
+                } else {
+                    cron_matches(&rec.schedule, at)
+                };
+                if !matched {
                     return false;
                 }
                 // Check both record.last_run_ms and persisted automation_stats.last_run_ms
@@ -506,6 +642,7 @@ impl AutomationScheduler {
                     .map(|last| last.div_euclid(60_000) < now.div_euclid(60_000))
                     .unwrap_or(true)
             })
+            .map(|(rec, _)| rec)
             .collect()
     }
 
@@ -536,6 +673,8 @@ impl AutomationScheduler {
     ) -> Vec<(String, Result<String, String>)> {
         let due = Self::find_due(suite, at);
         let mut results = Vec::new();
+        let mut runnable: Vec<(AutomationRecord, InFlightGuard)> = Vec::new();
+        let running_ids = in_flight_registry();
         for rec in due {
             if cancel.load(Ordering::Relaxed) {
                 break;
@@ -557,20 +696,49 @@ impl AutomationScheduler {
                 results.push((rec.id.clone(), Err(err)));
                 continue;
             }
+            let Some(guard) = try_acquire_in_flight(running_ids, in_flight_key(suite, &rec.id))
+            else {
+                continue;
+            };
             // Stamp last_run_ms BEFORE execution by patching only timestamp fields on the raw
             // stored JSON so Web-normalized fields (`userPrompt`, `frequency`, `time`, etc.) are preserved!
             patch_automation_timestamps(suite, &rec, Some(at.timestamp_millis()), now_ms());
+            runnable.push((rec, guard));
+        }
 
-            let outcome = execute_automation_turn(
-                suite,
-                &caller,
-                &route,
-                &policy,
-                &rec,
-                at,
-                Arc::clone(&cancel),
-            );
-            results.push((rec.id, outcome));
+        if !runnable.is_empty() {
+            let parallel_results: Mutex<Vec<(usize, String, Result<String, String>)>> =
+                Mutex::new(Vec::with_capacity(runnable.len()));
+            std::thread::scope(|scope| {
+                for (idx, (rec, guard)) in runnable.into_iter().enumerate() {
+                    let caller_c = Arc::clone(&caller);
+                    let route_c = route.clone();
+                    let policy_c = policy.clone();
+                    let cancel_c = Arc::clone(&cancel);
+                    let parallel_results_ref = &parallel_results;
+                    scope.spawn(move || {
+                        let _in_flight = guard;
+                        let outcome = execute_automation_turn(
+                            suite,
+                            &caller_c,
+                            &route_c,
+                            &policy_c,
+                            &rec,
+                            at,
+                            cancel_c,
+                        );
+                        parallel_results_ref
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((idx, rec.id, outcome));
+                    });
+                }
+            });
+            let mut completed = parallel_results
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner());
+            completed.sort_by_key(|(idx, _, _)| *idx);
+            results.extend(completed.into_iter().map(|(_, id, outcome)| (id, outcome)));
         }
         results
     }
@@ -588,6 +756,7 @@ impl AutomationScheduler {
     ) -> Vec<std::thread::JoinHandle<()>> {
         let due = Self::find_due(suite, at);
         let mut handles = Vec::new();
+        let running_ids = in_flight_registry();
         for rec in due {
             if cancel.load(Ordering::Relaxed) {
                 break;
@@ -608,6 +777,10 @@ impl AutomationScheduler {
                 );
                 continue;
             }
+            let Some(guard) = try_acquire_in_flight(running_ids, in_flight_key(suite, &rec.id))
+            else {
+                continue;
+            };
             patch_automation_timestamps(suite, &rec, Some(at.timestamp_millis()), now_ms());
 
             let suite_c = Arc::clone(suite);
@@ -618,6 +791,7 @@ impl AutomationScheduler {
             if let Ok(handle) = std::thread::Builder::new()
                 .name(format!("nola-automation-{}", rec.id))
                 .spawn(move || {
+                    let _in_flight = guard;
                     let _ = execute_automation_turn(
                         &suite_c,
                         &caller_c,
@@ -883,5 +1057,329 @@ mod tests {
         // Without an LLM client the resolver is not consulted.
         scheduler_tick(&suite, &None, &resolver);
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn scheduler_web_weekly_weekday_local_tz_and_unapproved_script_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+
+        // Web sends Sun=1..Sat=7 -> must map to cron Sun=0..Sat=6
+        assert_eq!(
+            derive_cron_from_frequency("weekly", Some("08:15"), Some(&json!(1))),
+            "15 8 * * 0"
+        );
+        assert_eq!(
+            derive_cron_from_frequency("weekly", Some("08:15"), Some(&json!(2))),
+            "15 8 * * 1"
+        );
+        assert_eq!(
+            derive_cron_from_frequency("weekly", Some("08:15"), Some(&json!(7))),
+            "15 8 * * 6"
+        );
+
+        // Local timezone evaluation for Web automations with timezone="local" or omitted
+        let at_utc = DateTime::parse_from_rfc3339("2026-11-29T12:34:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let at_local = at_utc.with_timezone(&Local);
+        let local_hhmm = format!("{:02}:{:02}", at_local.hour(), at_local.minute());
+        let local_web_weekday = at_local.weekday().num_days_from_sunday() + 1; // Sun=1..Sat=7
+
+        store
+            .put_module_record(
+                KIND_AUTOMATION,
+                "web-local-weekly",
+                &json!({
+                    "id": "web-local-weekly",
+                    "name": "Local Weekly",
+                    "userPrompt": "Weekly local check",
+                    "frequency": "weekly",
+                    "time": local_hhmm,
+                    "weekday": local_web_weekday,
+                    "timezone": "local",
+                    "enabled": true
+                }),
+            )
+            .unwrap();
+
+        // Unapproved script automation MUST be skipped even when schedule matches
+        store
+            .put_module_record(
+                KIND_AUTOMATION,
+                "web-script-unapproved",
+                &json!({
+                    "id": "web-script-unapproved",
+                    "name": "Unapproved Script",
+                    "actionKind": "script",
+                    "scriptApproved": false,
+                    "schedule": "* * * * *",
+                    "timezone": "UTC",
+                    "enabled": true
+                }),
+            )
+            .unwrap();
+
+        // Approved script automation IS eligible
+        store
+            .put_module_record(
+                KIND_AUTOMATION,
+                "web-script-approved",
+                &json!({
+                    "id": "web-script-approved",
+                    "name": "Approved Script",
+                    "actionKind": "script",
+                    "scriptApproved": true,
+                    "schedule": "* * * * *",
+                    "timezone": "UTC",
+                    "enabled": true
+                }),
+            )
+            .unwrap();
+
+        let due = AutomationScheduler::find_due(&suite, at_utc);
+        let due_ids: Vec<&str> = due.iter().map(|r| r.id.as_str()).collect();
+        assert!(due_ids.contains(&"web-local-weekly"), "local weekly should be due: {due_ids:?}");
+        assert!(!due_ids.contains(&"web-script-unapproved"), "unapproved script must be skipped");
+        assert!(due_ids.contains(&"web-script-approved"), "approved script should be due");
+    }
+
+    #[test]
+    fn scheduler_runs_due_concurrently_and_deduplicates_in_flight_automations() {
+        use nola_types::{ModelCapabilities, ModelProtocol, ModelStopReason, TokenUsage};
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Condvar;
+
+        fn test_route() -> ModelRouteConfig {
+            ModelRouteConfig {
+                connection_id: "mock".into(),
+                endpoint: "http://127.0.0.1:8081".into(),
+                protocol: ModelProtocol::OpenAiChat,
+                model: "mock-model".into(),
+                api_key: String::new(),
+                context_window: 128_000,
+                max_output_tokens: Some(4_096),
+                temperature: Some(0.1),
+                top_p: None,
+                capabilities: ModelCapabilities::default(),
+                reasoning_effort: None,
+                prompt_cache_key: None,
+            }
+        }
+
+        struct GateModelCaller {
+            calls: AtomicUsize,
+            arrived: Mutex<usize>,
+            arrived_cv: Condvar,
+            release: Mutex<bool>,
+            release_cv: Condvar,
+            require_concurrent: usize,
+        }
+
+        impl GateModelCaller {
+            fn new(require_concurrent: usize) -> Self {
+                Self {
+                    calls: AtomicUsize::new(0),
+                    arrived: Mutex::new(0),
+                    arrived_cv: Condvar::new(),
+                    release: Mutex::new(false),
+                    release_cv: Condvar::new(),
+                    require_concurrent,
+                }
+            }
+
+            fn wait_until_arrived(&self, target: usize, timeout: Duration) -> bool {
+                let mut g = self.arrived.lock().unwrap();
+                let deadline = std::time::Instant::now() + timeout;
+                while *g < target {
+                    let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                    if rem.is_zero() {
+                        return false;
+                    }
+                    let (ng, _) = self.arrived_cv.wait_timeout(g, rem).unwrap();
+                    g = ng;
+                }
+                true
+            }
+
+            fn release_all(&self) {
+                let mut g = self.release.lock().unwrap();
+                *g = true;
+                self.release_cv.notify_all();
+            }
+        }
+
+        impl ModelCaller for GateModelCaller {
+            fn call(
+                &self,
+                _route: &ModelRouteConfig,
+                _req: &StructuredModelRequest,
+                _stream: bool,
+                _on_delta: &mut dyn FnMut(ModelStreamDelta),
+            ) -> Result<NormalizedModelResponse, LlmError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                {
+                    let mut g = self.arrived.lock().unwrap();
+                    *g += 1;
+                    self.arrived_cv.notify_all();
+                    if self.require_concurrent > 1 {
+                        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+                        while *g < self.require_concurrent {
+                            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                            if rem.is_zero() {
+                                return Err(LlmError::Status {
+                                    status: 500,
+                                    body: "head-of-line blocked: second automation did not start concurrently".into(),
+                                });
+                            }
+                            let (ng, _) = self.arrived_cv.wait_timeout(g, rem).unwrap();
+                            g = ng;
+                        }
+                    }
+                }
+                if self.require_concurrent == 0 {
+                    let mut rel = self.release.lock().unwrap();
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    while !*rel {
+                        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        let (ng, _) = self.release_cv.wait_timeout(rel, rem).unwrap();
+                        rel = ng;
+                    }
+                }
+                Ok(NormalizedModelResponse {
+                    response_id: Some("r_mock".into()),
+                    response_model: Some("mock-model".into()),
+                    content: "ok".into(),
+                    reasoning: None,
+                    tool_calls: vec![],
+                    usage: TokenUsage::default(),
+                    stop_reason: ModelStopReason::Stop,
+                    continuation: None,
+                })
+            }
+        }
+
+        // Part 1: run_due_with_cancel executes multiple due automations concurrently (non-HOL)
+        let dir1 = tempfile::tempdir().unwrap();
+        let store1 = Store::open_in_memory().unwrap();
+        let suite1 = Arc::new(ModulesSuite::new(store1.clone(), dir1.path().to_path_buf(), None));
+        for id in ["auto-par-1", "auto-par-2"] {
+            store1
+                .put_module_record(
+                    KIND_AUTOMATION,
+                    id,
+                    &json!({
+                        "id": id,
+                        "name": id,
+                        "prompt": "ping",
+                        "schedule": "* * * * *",
+                        "workspace_root": dir1.path().display().to_string(),
+                        "enabled": true,
+                        "created_at_ms": 1,
+                        "updated_at_ms": 1
+                    }),
+                )
+                .unwrap();
+        }
+        let par_caller = Arc::new(GateModelCaller::new(2));
+        let t0 = DateTime::parse_from_rfc3339("2026-12-01T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let par_results = AutomationScheduler::run_due_with_cancel(
+            &suite1,
+            par_caller.clone(),
+            test_route(),
+            EffectivePolicy::default(),
+            t0,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(par_results.len(), 2);
+        for (id, outcome) in &par_results {
+            assert!(outcome.is_ok(), "automation {id} failed: {outcome:?}");
+        }
+        assert_eq!(par_caller.calls.load(Ordering::SeqCst), 2);
+
+        // Part 2: spawn_due_with_cancel and run_due_with_cancel skip in-flight automation IDs
+        let dir2 = tempfile::tempdir().unwrap();
+        let store2 = Store::open_in_memory().unwrap();
+        let suite2 = Arc::new(ModulesSuite::new(store2.clone(), dir2.path().to_path_buf(), None));
+        store2
+            .put_module_record(
+                KIND_AUTOMATION,
+                "auto-slow",
+                &json!({
+                    "id": "auto-slow",
+                    "name": "Slow Job",
+                    "prompt": "run slow",
+                    "schedule": "* * * * *",
+                    "workspace_root": dir2.path().display().to_string(),
+                    "enabled": true,
+                    "created_at_ms": 1,
+                    "updated_at_ms": 1
+                }),
+            )
+            .unwrap();
+        let slow_caller = Arc::new(GateModelCaller::new(0));
+        let t1 = t0 + ChronoDuration::minutes(1);
+        let t2 = t0 + ChronoDuration::minutes(2);
+        let t3 = t0 + ChronoDuration::minutes(3);
+        let t4 = t0 + ChronoDuration::minutes(4);
+
+        let handles = AutomationScheduler::spawn_due_with_cancel(
+            &suite2,
+            slow_caller.clone(),
+            test_route(),
+            EffectivePolicy::default(),
+            t1,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(handles.len(), 1);
+        assert!(
+            slow_caller.wait_until_arrived(1, Duration::from_secs(3)),
+            "slow automation did not enter ModelCaller"
+        );
+
+        // Overlapping tick in next minute must be skipped by both spawn_due_with_cancel and run_due_with_cancel
+        let dup_handles = AutomationScheduler::spawn_due_with_cancel(
+            &suite2,
+            slow_caller.clone(),
+            test_route(),
+            EffectivePolicy::default(),
+            t2,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(dup_handles.is_empty(), "in-flight automation must not be spawned twice");
+
+        let dup_results = AutomationScheduler::run_due_with_cancel(
+            &suite2,
+            slow_caller.clone(),
+            test_route(),
+            EffectivePolicy::default(),
+            t3,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(dup_results.is_empty(), "in-flight automation must be skipped by run_due_with_cancel");
+        assert_eq!(slow_caller.calls.load(Ordering::SeqCst), 1);
+
+        // Release in-flight job and join; RAII guard must clear the ID so next minute runs cleanly
+        slow_caller.release_all();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let after_results = AutomationScheduler::run_due_with_cancel(
+            &suite2,
+            slow_caller.clone(),
+            test_route(),
+            EffectivePolicy::default(),
+            t4,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(after_results.len(), 1);
+        assert!(after_results[0].1.is_ok());
+        assert_eq!(slow_caller.calls.load(Ordering::SeqCst), 2);
     }
 }

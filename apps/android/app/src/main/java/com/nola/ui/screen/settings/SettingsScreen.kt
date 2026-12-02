@@ -39,6 +39,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -224,8 +226,8 @@ internal fun SettingsContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var showDeleteDialog by remember { mutableStateOf(false) }
-    var showExportDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
+    var showExportDialog by rememberSaveable { mutableStateOf(false) }
     var detailSection by detailState
     BackHandler(enabled = detailSection != null) { detailSection = null }
     var isClearingData by remember { mutableStateOf(false) }
@@ -389,27 +391,6 @@ internal fun SettingsContent(
         label = "settings-detail-section"
     ) { activeDetail ->
     SettingsPage(activeDetail, settingsScrollOffsets, onBack = { detailSection = null }) {
-        if (activeDetail == null) {
-            NolaRootPageTitle(stringResource(R.string.settings_title))
-            MobileSettingsGroup(R.string.settings_group_preferences) {
-                IMSettingsRow(R.drawable.nola_settings, R.string.settings_general) { detailSection = "general" }
-            }
-            MobileSettingsGroup(R.string.settings_group_connections) {
-                IMSettingsRow(R.drawable.nola_models, R.string.models_title, onOpenModels)
-                HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
-                IMSettingsRow(R.drawable.nola_person, R.string.chat_experts, onOpenExperts)
-                HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
-                IMSettingsRow(R.drawable.nola_execution, R.string.settings_capabilities, onOpenIntelligence)
-            }
-            MobileSettingsGroup(R.string.settings_group_security) {
-                IMSettingsRow(Icons.Outlined.Shield, R.string.settings_privacy) { detailSection = "privacy" }
-            }
-            MobileSettingsGroup(R.string.settings_automation) {
-                IMSettingsRow(R.drawable.nola_calendar, R.string.scheduled_title, onScheduledActions)
-            }
-            return@SettingsPage
-        }
-
         if (state.loadFailed) {
             NolaCard(plain = true) {
                 Text(
@@ -436,6 +417,27 @@ internal fun SettingsContent(
             )
         }
 
+        if (activeDetail == null) {
+            NolaRootPageTitle(stringResource(R.string.settings_title))
+            MobileSettingsGroup(R.string.settings_group_preferences) {
+                IMSettingsRow(R.drawable.nola_settings, R.string.settings_general) { detailSection = "general" }
+            }
+            MobileSettingsGroup(R.string.settings_group_connections) {
+                IMSettingsRow(R.drawable.nola_models, R.string.models_title, onOpenModels)
+                HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
+                IMSettingsRow(R.drawable.nola_person, R.string.chat_experts, onOpenExperts)
+                HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
+                IMSettingsRow(R.drawable.nola_execution, R.string.settings_capabilities, onOpenIntelligence)
+            }
+            MobileSettingsGroup(R.string.settings_group_security) {
+                IMSettingsRow(Icons.Outlined.Shield, R.string.settings_privacy) { detailSection = "privacy" }
+            }
+            MobileSettingsGroup(R.string.settings_automation) {
+                IMSettingsRow(R.drawable.nola_calendar, R.string.scheduled_title, onScheduledActions)
+            }
+            return@SettingsPage
+        }
+
         if (activeDetail == "general" || activeDetail == "appearance") {
         NolaCard(plain = true) {
             NolaSectionTitle(title = stringResource(R.string.appearance_title))
@@ -456,7 +458,7 @@ internal fun SettingsContent(
             }
             SettingsInfoRow(stringResource(R.string.settings_version), versionName)
             SoftwareUpdateControls()
-            var showLogsDialog by remember { mutableStateOf(false) }
+            var showLogsDialog by rememberSaveable { mutableStateOf(false) }
             SettingsNavRow(
                 label = stringResource(R.string.settings_diagnostic_logs),
                 icon = Icons.Filled.Description,
@@ -552,6 +554,7 @@ internal fun SettingsContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsLanguageCard() {
     val context = LocalContext.current
@@ -570,42 +573,74 @@ private fun SettingsLanguageCard() {
             "ru" to "Русский",
         )
     }
+    val lifecycleOwner = LocalLifecycleOwner.current
     var selectedTag by remember {
-        val current = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.getSystemService(LocaleManager::class.java)?.applicationLocales?.toLanguageTags().orEmpty()
-        } else ""
-        mutableStateOf(current.substringBefore(","))
+        mutableStateOf(currentAppLanguageTag(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                selectedTag = currentAppLanguageTag(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
     NolaCard(plain = true) {
         NolaSectionTitle(icon = Icons.Filled.Language, title = stringResource(R.string.settings_language))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            options.forEach { (tag, label) ->
-                val isSelected = if (tag.isEmpty()) selectedTag.isBlank()
-                    else selectedTag.equals(tag, ignoreCase = true) || selectedTag.startsWith("$tag-", ignoreCase = true)
-                FilterChip(
-                    selected = isSelected,
-                    onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                options.forEach { (tag, label) ->
+                    val isSelected = if (tag.isEmpty()) selectedTag.isBlank()
+                        else selectedTag.equals(tag, ignoreCase = true) || selectedTag.startsWith("$tag-", ignoreCase = true)
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
                             selectedTag = tag
                             val mgr = context.getSystemService(LocaleManager::class.java)
                             mgr?.applicationLocales = if (tag.isEmpty()) LocaleList.getEmptyLocaleList()
                                 else LocaleList.forLanguageTags(tag)
-                        } else {
-                            runCatching {
-                                context.startActivity(Intent(Settings.ACTION_LOCALE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            }
-                        }
-                    },
-                    shape = CircleShape,
-                    label = { Text(label, maxLines = 1) },
-                )
+                        },
+                        shape = CircleShape,
+                        label = { Text(label, maxLines = 1) },
+                    )
+                }
             }
+        } else {
+            SettingsNavRow(
+                label = stringResource(R.string.settings_system_language),
+                icon = Icons.Filled.Language,
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_LOCALE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.onFailure {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.settings_system_language_failed),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
+            )
         }
+    }
+}
+
+private fun currentAppLanguageTag(context: Context): String {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.getSystemService(LocaleManager::class.java)
+            ?.applicationLocales
+            ?.toLanguageTags()
+            .orEmpty()
+            .substringBefore(",")
+    } else {
+        ""
     }
 }
 
@@ -690,7 +725,7 @@ private fun AppearanceChoices(selected: AppearancePreference, onSelect: (Appeara
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val isDark = NolaColors.isDark
-    val trackShape = NolaContinuousShape(10.dp)
+    val trackShape = CircleShape
     BoxWithConstraints(
         Modifier.fillMaxWidth()
             .background(NolaColors.segmentTrack, trackShape)
@@ -708,7 +743,7 @@ private fun AppearanceChoices(selected: AppearancePreference, onSelect: (Appeara
         val option: @Composable (AppearancePreference, String, Modifier) -> Unit = { choice, label, modifier ->
             val isSelected = selected == choice
             Box(modifier.heightIn(min = 48.dp)
-                .clip(NolaContinuousShape(8.dp))
+                .clip(CircleShape)
                 .background(if (isSelected) NolaColors.segmentSelected else Color.Transparent)
                 .selectable(selected = isSelected, role = Role.RadioButton, onClick = {
                     if (!isSelected) haptics.selection()

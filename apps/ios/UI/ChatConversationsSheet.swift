@@ -192,25 +192,32 @@ struct ChatConversationsList: View {
                 Section {
                     Text(loadError).foregroundStyle(.secondary)
                     Button(String(localized: "common.retry")) { Task { await refresh() } }
-                }.accessibilityIdentifier("chat.history.error")
+                }
+                .listRowBackground(DesignTokens.backgroundColor)
+                .listRowSeparatorTint(DesignTokens.borderColor)
+                .accessibilityIdentifier("chat.history.error")
             }
             if directorySnapshot == nil && loadError == nil {
-                ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(DesignTokens.backgroundColor)
             } else if conversations.isEmpty && query.isEmpty && !needsResponseOnly && loadError == nil {
-                VStack(alignment: .leading, spacing: 10) {
-                    Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.title3.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 40, height: 40)
-                        .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    Text(String(localized: "chat.history.empty.title")).font(.headline)
-                    Text(String(localized: "chat.history.empty.message")).font(.subheadline).foregroundStyle(.secondary)
-                }.padding(.vertical, 24).listRowSeparator(.hidden).listRowBackground(DesignTokens.backgroundColor)
+                emptyConversationsView
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(DesignTokens.backgroundColor)
             } else if loadError == nil && visibleConversations.isEmpty {
                 if !query.isEmpty && !IOSConversationListPreview.missing(in: conversations, cache: previews, visit: previewRefreshRevision).isEmpty {
-                    ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(DesignTokens.backgroundColor)
                 } else {
-                    Text(String(localized: "chat.history.no_results")).foregroundStyle(.secondary).padding(.vertical, 20).listRowBackground(DesignTokens.backgroundColor)
+                    Text(String(localized: "chat.history.no_results"))
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 20)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(DesignTokens.backgroundColor)
                 }
             }
             Section {
@@ -278,7 +285,8 @@ struct ChatConversationsList: View {
     }
 
     private func conversationRow(_ conversation: IOSConversationDirectoryEntry) -> some View {
-                    VStack(alignment: .leading, spacing: 0) {
+                    let isActive = container.chatManager.currentConversationId == conversation.id
+                    return VStack(alignment: .leading, spacing: 0) {
                         HStack(alignment: .center, spacing: 4) {
                             Button {
                                 dismissSearchKeyboard()
@@ -297,7 +305,7 @@ struct ChatConversationsList: View {
                                                     .frame(width: 7, height: 7)
                                                     .accessibilityHidden(true)
                                             }
-                                            Text(title(conversation)).font(.body.weight(.medium))
+                                            Text(title(conversation)).font(.body.weight(isActive ? .semibold : .medium))
                                                 .foregroundStyle(DesignTokens.contentColor).lineLimit(1)
                                                 .layoutPriority(1)
                                             if let experts = previews[conversation.id]?.experts, !experts.isEmpty {
@@ -334,9 +342,21 @@ struct ChatConversationsList: View {
 
                                     }
                                 }.frame(maxWidth: .infinity, minHeight: 55, alignment: .leading)
+                                    .padding(.horizontal, isActive ? 14 : 4)
+                                    .padding(.vertical, isActive ? 10 : 4)
+                                    .background {
+                                        if isActive {
+                                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                                .fill(DesignTokens.activePillColor)
+                                                .overlay {
+                                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                                        .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                                                }
+                                        }
+                                    }
                                     .contentShape(Rectangle())
                             }
-                            .buttonStyle(NolaPressableButtonStyle())
+                            .buttonStyle(.nolaTactileCard)
                             .accessibilityIdentifier("chat.conversation.\(conversation.id.uuidString.lowercased())")
                             .task(id: PreviewLoadIdentity(lastActiveAt: conversation.lastActiveAt, refreshRevision: previewRefreshRevision, searching: !query.isEmpty)) {
                                 if query.isEmpty { await loadPreview(conversation) }
@@ -374,10 +394,10 @@ struct ChatConversationsList: View {
                                 .padding(.leading, 20)
                         }
                     }
-                    .listRowSeparator(.visible, edges: .bottom)
+                    .listRowSeparator(isActive ? .hidden : .visible, edges: .bottom)
                     .listRowSeparatorTint(DesignTokens.hairlineBorderColor(for: colorScheme))
                     .listRowBackground(DesignTokens.backgroundColor)
-                    .listRowInsets(EdgeInsets(top: 12, leading: pageInset, bottom: 12, trailing: pageInset))
+                    .listRowInsets(EdgeInsets(top: 6, leading: pageInset - 4, bottom: 6, trailing: pageInset - 4))
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         if conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame {
                             let isRunning = container.chatManager.executionForConversation(conversation.id)?.processingState.blocksInput == true
@@ -400,6 +420,42 @@ struct ChatConversationsList: View {
                     }
     }
 
+    private var emptyConversationsView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.title2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 52, height: 52)
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            Text(String(localized: "chat.history.empty.title"))
+                .font(.headline)
+            Text(String(localized: "chat.history.empty.message"))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button {
+                dismissSearchKeyboard()
+                if let id = container.chatManager.startConversation(title: nil, language: nil) {
+                    onSelect(id)
+                } else {
+                    loadError = String(localized: "chat.history.create_failed")
+                }
+            } label: {
+                Label(String(localized: "chat.history.empty.action"), systemImage: "square.and.pencil")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DesignTokens.onActionColor)
+                    .padding(.horizontal, 20)
+                    .frame(minHeight: 44)
+                    .background(DesignTokens.actionColor, in: Capsule(style: .continuous))
+            }
+            .buttonStyle(.nolaTactileControl)
+            .padding(.top, 6)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
+        .padding(.horizontal, 24)
+    }
+
     private var listHeader: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -414,14 +470,13 @@ struct ChatConversationsList: View {
                         Image("nola-edit").renderingMode(.template).resizable().scaledToFit()
                             .frame(width: 17, height: 17)
                             .foregroundStyle(DesignTokens.contentColor)
-                            .frame(width: 36, height: 36)
-                            .background(
-                                Circle()
-                                    .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                            )
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }.accessibilityLabel(Text(String(localized: "chat.history.empty.action")))
-                        .accessibilityIdentifier("chat.conversations.new")
+                            .frame(width: 44, height: 44)
+                            .glassSurface(in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.nolaTactileControl)
+                    .accessibilityLabel(Text(String(localized: "chat.history.empty.action")))
+                    .accessibilityIdentifier("chat.conversations.new")
                 }
             }.frame(minHeight: 56)
             HStack(spacing: 9) {
@@ -445,43 +500,32 @@ struct ChatConversationsList: View {
                     .accessibilityIdentifier("chat.conversations.search.clear")
                 }
             }
-            .padding(.leading, 14).padding(.trailing, search.isEmpty ? 14 : 2)
-            .frame(minHeight: 42)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+            .padding(.leading, 16).padding(.trailing, search.isEmpty ? 16 : 2)
+            .frame(minHeight: 44)
+            .glassSurface(
+                in: Capsule(style: .continuous),
+                showShadow: false,
+                borderColor: searchFocused
+                    ? DesignTokens.focusBorderColor(for: colorScheme)
+                    : DesignTokens.glassRimColor(for: colorScheme),
+                borderWidth: 1
             )
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        searchFocused ? Color.primary.opacity(colorScheme == .dark ? 0.24 : 0.18) : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
-                        lineWidth: searchFocused ? 1.0 : 0.5
-                    )
-            }
-            .contentShape(Rectangle())
+            .contentShape(Capsule(style: .continuous))
             .onTapGesture { searchFocused = true }
             HStack(spacing: 3) {
                 filterButton("activity.all", waitingOnly: false)
                 filterButton("workspace.today.needsResponse", waitingOnly: true)
             }
             .padding(3)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(DesignTokens.rowFillColor)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
-                    }
-            )
             .backgroundPreferenceValue(ConversationFilterBounds.self) { anchors in
                 GeometryReader { proxy in
                     if let anchor = anchors[needsResponseOnly] {
                         let target = proxy[anchor]
-                        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                            .fill(colorScheme == .dark ? Color.white.opacity(0.11) : DesignTokens.surfaceColor)
+                        Capsule(style: .continuous)
+                            .fill(DesignTokens.activePillColor)
                             .overlay {
-                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                    .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : DesignTokens.borderColor, lineWidth: 0.5)
+                                Capsule(style: .continuous)
+                                    .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5)
                             }
                             .frame(width: target.width, height: target.height)
                             .position(x: target.midX, y: target.midY)
@@ -491,6 +535,14 @@ struct ChatConversationsList: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
+            .background(
+                Capsule(style: .continuous)
+                    .fill(DesignTokens.rowFillColor)
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                    }
+            )
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.plain)
@@ -518,6 +570,7 @@ struct ChatConversationsList: View {
                 .anchorPreference(key: ConversationFilterBounds.self, value: .bounds) { [waitingOnly: $0] }
                 .contentShape(Rectangle())
         }
+        .buttonStyle(.nolaTactileControl)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

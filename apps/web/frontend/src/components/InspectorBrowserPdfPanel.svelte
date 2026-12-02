@@ -106,6 +106,13 @@
         return list;
     });
 
+    function isAbortError(reason: unknown): boolean {
+        return (
+            (reason instanceof DOMException && reason.name === 'AbortError') ||
+            (reason instanceof Error && reason.name === 'AbortError')
+        );
+    }
+
     async function load(id: string) {
         controller?.abort();
         controller = new AbortController();
@@ -131,9 +138,23 @@
                 }),
             ]);
             if (disposed || signal.aborted || conversationId !== id || loadToken !== token) return;
-            if (browserRes.status === 'fulfilled') browserState = browserRes.value;
-            if (pdfRes.status === 'fulfilled') pdfResources = pdfRes.value;
-            else pdfResources = [];
+            const errors: string[] = [];
+            if (browserRes.status === 'fulfilled') {
+                browserState = browserRes.value;
+            } else if (!isAbortError(browserRes.reason)) {
+                errors.push(errorMessage(browserRes.reason));
+            }
+            if (pdfRes.status === 'fulfilled') {
+                pdfResources = pdfRes.value;
+            } else {
+                pdfResources = [];
+                if (!isAbortError(pdfRes.reason)) {
+                    errors.push(errorMessage(pdfRes.reason));
+                }
+            }
+            if (errors.length > 0) {
+                error = errors[0];
+            }
         } catch (cause) {
             if (!disposed && !signal.aborted && conversationId === id && loadToken === token) {
                 error = errorMessage(cause);

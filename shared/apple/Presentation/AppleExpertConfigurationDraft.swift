@@ -91,10 +91,10 @@ nonisolated enum AppleExpertToolCatalog {
         .init(id: "edit_file", fallbackLabel: "Edit File", systemImage: "pencil.line"),
         .init(id: "grep", fallbackLabel: "Text Search", systemImage: "magnifyingglass"),
         .init(id: "codebase_search", fallbackLabel: "Code Search", systemImage: "chevron.left.forwardslash.chevron.right"),
-        .init(id: "git_diff", fallbackLabel: "Git Diff", systemImage: "arrow.triangle.branch"),
-        .init(id: "run_shell", fallbackLabel: "Run Shell", systemImage: "terminal"),
+        .init(id: "git", fallbackLabel: "Git", systemImage: "arrow.triangle.branch"),
+        .init(id: "bash", fallbackLabel: "Run Shell", systemImage: "terminal"),
         .init(id: "memory_search", fallbackLabel: "Memory Search", systemImage: "brain"),
-        .init(id: "skill_invoke", fallbackLabel: "Invoke Skill", systemImage: "sparkles"),
+        .init(id: "skill_load", fallbackLabel: "Load Skill", systemImage: "sparkles"),
     ]
 
     static func mergedOptions(including extras: [String]) -> [AppleExpertToolOption] {

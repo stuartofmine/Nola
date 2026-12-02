@@ -21,7 +21,7 @@ struct MacThinkingProcessRow: View {
     let traces: [MacAssistantTrace]
     let isStreaming: Bool
     @State private var isExpanded: Bool
-    @State private var hasExplicitDisclosureChoice = false
+    @State private var hasExplicitDisclosureChoice: Bool
     @State private var historyEndID: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -33,6 +33,7 @@ struct MacThinkingProcessRow: View {
         self.traces = traces
         self.isStreaming = isStreaming
         _isExpanded = State(initialValue: initiallyExpanded)
+        _hasExplicitDisclosureChoice = State(initialValue: initiallyExpanded)
     }
 
     private var visibleTraces: [MacAssistantTrace] {
@@ -73,7 +74,7 @@ struct MacThinkingProcessRow: View {
             if !trimmed.isEmpty {
                 return trimmed
             }
-            return String(localized: "正在处理中…", table: "Chat")
+            return String(localized: "Processing…", table: "Chat")
         }
         return String(localized: "Execution process", table: "Chat")
     }

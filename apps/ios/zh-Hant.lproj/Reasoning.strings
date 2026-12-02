@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+"reasoning.effort.title" = "思考強度";
+"reasoning.effort.automatic" = "使用服務商預設值";
+"reasoning.effort.none" = "無";
+"reasoning.effort.minimal" = "極低";
+"reasoning.effort.low" = "低";
+"reasoning.effort.medium" = "中";
+"reasoning.effort.high" = "高";
+"reasoning.effort.xhigh" = "極高";
+"reasoning.effort.max" = "最高";
+"reasoning.effort.fast" = "快速";
+"reasoning.effort.balanced" = "均衡";
+"reasoning.effort.detailed" = "深度";

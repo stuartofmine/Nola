@@ -10,19 +10,19 @@ struct MacConversationInspectorButtons: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var trackFill: Color {
-        colorScheme == .dark ? Color.white.opacity(0.045) : MacDesignColor.subtleFill.opacity(0.75)
+        MacDesignColor.glassSurface
     }
 
     private var trackBorder: Color {
-        colorScheme == .dark ? Color.white.opacity(0.08) : MacDesignColor.borderSubtle
+        MacDesignColor.glassRim
     }
 
     private var activeFill: Color {
-        colorScheme == .dark ? Color.white.opacity(0.13) : Color.white
+        colorScheme == .dark ? MacDesignColor.selected : Color.white
     }
 
     private var activeBorder: Color {
-        colorScheme == .dark ? Color.white.opacity(0.16) : MacDesignColor.borderSubtle
+        MacDesignColor.glassRim
     }
 
     @State private var hoveredGroup: MacChatInspector.InspectorArea?
@@ -31,7 +31,7 @@ struct MacConversationInspectorButtons: View {
     private func tabButton(for group: MacChatInspector.InspectorArea) -> some View {
         let active = isVisible && selection.area == group
         let hovered = !active && hoveredGroup == group
-        let pillShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let pillShape = Capsule(style: .continuous)
         Button {
             withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection)) {
                 select(selection.area == group ? selection : group.sections[0])
@@ -47,8 +47,8 @@ struct MacConversationInspectorButtons: View {
                 }
             }
             .foregroundStyle(active || hovered ? Color.primary : Color.secondary)
-            .padding(.horizontal, showsLabels ? 9 : 0)
-            .frame(minWidth: showsLabels ? nil : 28, minHeight: 28)
+            .padding(.horizontal, showsLabels ? 11 : 0)
+            .frame(minWidth: showsLabels ? nil : 30, minHeight: 30)
             .background {
                 if active {
                     pillShape
@@ -56,7 +56,7 @@ struct MacConversationInspectorButtons: View {
                         .overlay(pillShape.strokeBorder(activeBorder, lineWidth: 0.75))
                 } else if hovered {
                     pillShape
-                        .fill(Color.primary.opacity(0.055))
+                        .fill(MacDesignColor.hover)
                 }
             }
             .contentShape(pillShape)
@@ -71,17 +71,17 @@ struct MacConversationInspectorButtons: View {
     }
 
     var body: some View {
-        let trackShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let trackShape = Capsule(style: .continuous)
         HStack(spacing: 2) {
             ForEach(MacChatInspector.InspectorArea.allCases) { group in
                 tabButton(for: group)
             }
         }
-        .padding(2)
+        .padding(3)
         .background(
             trackShape
                 .fill(trackFill)
-                .overlay(trackShape.strokeBorder(trackBorder, lineWidth: 0.75))
+                .overlay(trackShape.strokeBorder(trackBorder, lineWidth: 1))
         )
         .fixedSize(horizontal: true, vertical: false)
     }

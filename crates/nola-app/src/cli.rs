@@ -8603,9 +8603,11 @@ fn handle_memory_cmd(store: &Store, args: &[String]) -> Result<u8, String> {
             if !supersedes.is_empty() {
                 meta.insert("supersedes".into(), json!(supersedes));
             }
-            if !meta.is_empty() {
-                let _ = store.set_kv(&meta_key, &Value::Object(meta));
+            let meta_val = Value::Object(meta);
+            if meta_val.as_object().is_some_and(|m| !m.is_empty()) {
+                let _ = store.set_kv(&meta_key, &meta_val);
             }
+            crate::web_api::persist_memory_v2_metadata(store, &id, &scope, &kind, &meta_val);
 
             let record = crate::web_api::memory_item_to_record_with_store(store, &item);
             println!(

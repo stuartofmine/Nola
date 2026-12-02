@@ -3672,3 +3672,8 @@
 "model.local.search_hint" = "Search MLX models or paste owner/repo";
 "model.local.search_empty" = "No matching MLX models found.";
 "model.local.device_memory" = "Device memory: %.1f GB";
+
+"model.local.downloads_count" = "%@ downloads";
+"chat.more_settings.select_conversation_first" = "Select a conversation before editing parameters";
+"chat.context.reload_memory_before_saving" = "Reload the memory profile before saving";
+"chat.more_settings.conversation_model_limits.invalid" = "Enter valid token limits within the allowed range (context: 512–4,000,000, output: 64–1,000,000).";

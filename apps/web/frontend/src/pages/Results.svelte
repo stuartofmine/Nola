@@ -30,7 +30,7 @@
     let timer: ReturnType<typeof setTimeout> | undefined;
     let inFlightLoad: Promise<void> | null = null;
     let disposed = false;
-    const sourceId = pageLocation.read().searchParams.get('sourceId');
+    const sourceId = $derived(pageLocation.read().searchParams.get('sourceId'));
     const scopedResults = $derived(sourceResults(results, sourceId));
     const active = $derived(scopedResults.filter(activeResult));
     const history = $derived(filterResults(scopedResults.filter(result => !activeResult(result)), query, filter, $locale));

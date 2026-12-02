@@ -31,7 +31,15 @@ import kotlinx.serialization.json.jsonPrimitive
 
 /** A rendered error may acknowledge only its original immutable snapshot. */
 internal fun ChatUiState.dismissingDisplayedError(expected: ChatUiState): ChatUiState =
-    if (this === expected) copy(error = null) else this
+    if (this === expected) copy(
+        error = null,
+        processingState = if (processingState == ProcessingState.AwaitingRecovery || processingState == ProcessingState.Error) {
+            ProcessingState.Idle
+        } else {
+            processingState
+        },
+        pendingCommandId = if (processingState == ProcessingState.AwaitingRecovery) null else pendingCommandId,
+    ) else this
 
 data class V2UserQuestionPrompt(
     val requestId: String,

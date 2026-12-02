@@ -44,7 +44,7 @@ mod context;
 mod conversation_access;
 mod domain;
 mod projection;
-mod rooms;
+pub(crate) mod rooms;
 pub(crate) use nola_modules::source_access::{conversation_source_allowed, source_validation_ready, SourceAccess};
 mod run_journal;
 #[cfg(test)]
@@ -340,6 +340,126 @@ pub fn reconcile_orphaned_runs_on_startup(store: &Store) -> (usize, usize) {
     (reconciled_runs, reconciled_tasks)
 }
 
+fn durable_task_matches_conversation(task: &Value, conv_id: &str) -> bool {
+    if conv_id.is_empty() {
+        return true;
+    }
+    if task.get("parent_session_id").and_then(|v| v.as_str()) == Some(conv_id) {
+        return true;
+    }
+    let prefix = format!("{conv_id}:");
+    task.get("session_id")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| s == conv_id || s.starts_with(&prefix))
+}
+
+fn build_daemon_task_projection(
+    suite: &ModulesSuite,
+    conv_id: &str,
+    core_session_id: &str,
+) -> Value {
+    let mut proj_tasks = serde_json::Map::new();
+    let mut proj_order: Vec<Value> = Vec::new();
+    let mut raw_tasks: Vec<Value> = Vec::new();
+    if let Ok(rt) = suite.list_records::<Value>("runtime_task") {
+        raw_tasks.extend(rt);
+    }
+    if let Ok(st) = suite.list_records::<Value>("subagent_task") {
+        raw_tasks.extend(st);
+    }
+    if let Ok(dt) = suite.list_records::<Value>("durable_task") {
+        raw_tasks.extend(dt);
+    }
+    raw_tasks.sort_by_key(|t| {
+        t.get("created_at_ms")
+            .or_else(|| t.get("started_at_ms"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+    });
+    for task in raw_tasks {
+        let owner = task
+            .get("owner_session_id")
+            .or_else(|| task.get("parent_session_id"))
+            .or_else(|| task.get("parent_conversation_id"))
+            .or_else(|| task.get("conversation_id"))
+            .or_else(|| task.get("session_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if owner != conv_id && owner != core_session_id {
+            continue;
+        }
+        let tid = task
+            .get("id")
+            .or_else(|| task.get("task_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if tid.is_empty() || proj_tasks.contains_key(&tid) {
+            continue;
+        }
+        let state_str = task
+            .get("state")
+            .or_else(|| task.get("status"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("queued");
+        let title_str = task
+            .get("title")
+            .or_else(|| task.get("expert_name"))
+            .or_else(|| task.get("role"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Subagent Task");
+        let current_step = task
+            .get("current_step")
+            .or_else(|| task.get("last_event_summary"))
+            .or_else(|| task.get("prompt"))
+            .or_else(|| task.get("summary"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.chars().take(180).collect::<String>());
+        let parent_task_id = task
+            .get("parent_task_id")
+            .or_else(|| task.pointer("/lineage/parent_task_id"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let child_session_id = task
+            .get("child_session_id")
+            .or_else(|| task.pointer("/lineage/child_session_id"))
+            .or_else(|| task.get("session_id"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let handle = json!({
+            "id": tid,
+            "owner_session_id": conv_id,
+            "owner_turn_id": task.get("owner_turn_id").or_else(|| task.get("parent_run_id")).cloned().unwrap_or_else(|| json!("")),
+            "kind": task.get("kind").and_then(|v| v.as_str()).unwrap_or("agent"),
+            "state": state_str,
+            "title": title_str,
+            "expert_id": task.get("expert_id").cloned().unwrap_or(Value::Null),
+            "expert_name": task.get("expert_name").or_else(|| task.get("role")).cloned().unwrap_or(Value::Null),
+            "progress": task.get("progress").cloned().unwrap_or(Value::Null),
+            "current_step": current_step,
+            "active_tool": task.get("active_tool").cloned().unwrap_or(Value::Null),
+            "steps": task.get("steps").and_then(|v| v.as_u64()).unwrap_or(0),
+            "worktree_path": task.get("worktree_path").cloned().unwrap_or(Value::Null),
+            "branch": task.get("branch").cloned().unwrap_or(Value::Null),
+            "cancel_requested": task.get("cancel_requested").and_then(|v| v.as_bool()).unwrap_or(false),
+            "lineage": {
+                "parent_task_id": parent_task_id,
+                "child_session_id": child_session_id
+            }
+        });
+        proj_order.push(json!(tid));
+        proj_tasks.insert(tid, handle);
+    }
+    let proj_rev = proj_order.len() as u64;
+    json!({
+        "revision": proj_rev,
+        "tasks": proj_tasks,
+        "guidance": {},
+        "order": proj_order
+    })
+}
+
 fn lookup_active_run(store: &Store, conv_id: &str) -> Option<Value> {
     if conv_id.trim().is_empty() {
         return None;
@@ -359,7 +479,7 @@ fn lookup_active_run(store: &Store, conv_id: &str) -> Option<Value> {
     // Fall back to live running `durable_task` module records for this conversation.
     if let Ok(tasks) = store.list_module_records::<Value>("durable_task") {
         if let Some(t) = tasks.into_iter().find(|t| {
-            t.get("session_id").and_then(|v| v.as_str()) == Some(conv_id)
+            durable_task_matches_conversation(t, conv_id)
                 && t.get("status").and_then(|v| v.as_str()) == Some("running")
         }) {
             return Some(json!({
@@ -1390,8 +1510,31 @@ pub fn dispatch_command(
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing conversation_id".into()))?;
-            if let Ok(Some(stored)) = store.get_kv(&format!("session_projection:{id}")) {
+            let durable_proj = build_daemon_task_projection(suite, id, id);
+            let has_durable_tasks = durable_proj
+                .get("order")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty());
+            if let Ok(Some(mut stored)) = store.get_kv(&format!("session_projection:{id}")) {
+                if has_durable_tasks {
+                    let existing_empty = stored
+                        .get("task_projection")
+                        .and_then(|tp| tp.get("tasks"))
+                        .and_then(|t| t.as_object())
+                        .is_none_or(|m| m.is_empty());
+                    if existing_empty {
+                        if let Some(obj) = stored.as_object_mut() {
+                            obj.insert("task_projection".to_string(), durable_proj);
+                        }
+                    }
+                }
                 return Ok(stored);
+            }
+            if has_durable_tasks {
+                return Ok(json!({
+                    "conversation_id": id,
+                    "task_projection": durable_proj
+                }));
             }
             Ok(Value::Null)
         }
@@ -2504,15 +2647,90 @@ pub fn dispatch_command(
                 .unwrap_or("");
             let wait_id = args
                 .get("wait_id")
+                .or_else(|| args.get("request_id"))
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if !conv_id.is_empty() {
-                let _ = store.set_kv(&format!("open_waits:{conv_id}"), &json!([]));
+            let answer = args
+                .get("answer")
+                .or_else(|| args.get("text"))
+                .or_else(|| args.get("response"))
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            let allow_bool = args
+                .get("allow")
+                .or_else(|| args.get("approved"))
+                .and_then(|v| v.as_bool())
+                .or_else(|| {
+                    args.get("decision").and_then(|v| v.as_str()).map(|d| {
+                        matches!(
+                            d.trim().to_ascii_lowercase().as_str(),
+                            "allow"
+                                | "allow_once"
+                                | "allow_session"
+                                | "approve"
+                                | "approved"
+                                | "yes"
+                                | "true"
+                        )
+                    })
+                });
+            let scope = args
+                .get("scope")
+                .and_then(|v| v.as_str())
+                .unwrap_or_else(|| {
+                    if args
+                        .get("decision")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|d| d.trim().eq_ignore_ascii_case("allow_session"))
+                    {
+                        "session"
+                    } else {
+                        "once"
+                    }
+                });
+            let interactions = crate::shared_conversation_runtime().interactions();
+            let mut resolved = false;
+            if !conv_id.is_empty() && !wait_id.is_empty() {
+                if let Some(allow) = allow_bool {
+                    let resolution = nola_engine::runtime::ApprovalResolution::from_allow_and_scope(
+                        allow, scope,
+                    );
+                    resolved = interactions.resolve_approval(conv_id, wait_id, resolution);
+                }
+                if !resolved {
+                    resolved = interactions.resolve_question(Some(conv_id), wait_id, answer);
+                }
+                if !resolved && allow_bool.is_none() {
+                    resolved = interactions.resolve_approval(
+                        conv_id,
+                        wait_id,
+                        nola_engine::runtime::ApprovalResolution::Deny,
+                    );
+                }
+            }
+            if resolved && !conv_id.is_empty() && !wait_id.is_empty() {
+                let kv_key = format!("open_waits:{conv_id}");
+                if let Ok(Some(Value::Array(items))) = store.get_kv(&kv_key) {
+                    let remaining: Vec<Value> = items
+                        .into_iter()
+                        .filter(|item| {
+                            let item_id = item
+                                .get("wait_id")
+                                .or_else(|| item.get("request_id"))
+                                .or_else(|| item.get("id"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            item_id != wait_id
+                        })
+                        .collect();
+                    let _ = store.set_kv(&kv_key, &Value::Array(remaining));
+                }
             }
             Ok(json!({
-                "ok": true,
-                "accepted": true,
+                "ok": resolved,
+                "accepted": resolved,
+                "resolved": resolved,
                 "conversation_id": conv_id,
                 "wait_id": wait_id
             }))
@@ -2529,6 +2747,7 @@ pub fn dispatch_command(
                     &json!({"requested_at_ms": now_ms()}),
                 );
                 clear_active_run(store, conv_id);
+                crate::shared_conversation_runtime().request_cancel(conv_id);
             }
             Ok(json!({
                 "ok": true,
@@ -3359,6 +3578,10 @@ pub fn dispatch_command(
             let merged_settings_str = serde_json::to_string(&Value::Object(settings_map.clone()))
                 .unwrap_or_else(|_| "{}".into());
             let _ = store.set_kv(&format!("conv_settings:{id}"), &json!(merged_settings_str));
+            crate::shared_conversation_runtime().set_control_state(
+                id,
+                crate::runtime_state::load_conversation_control_state(store, id),
+            );
 
             sess.updated_at_ms = now_ms();
             store
@@ -3403,6 +3626,7 @@ pub fn dispatch_command(
                 .or_else(|| args.get("conversation_id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
+            crate::runtime_state::cleanup_conversation_durable_tasks(store, id);
             let rt = crate::shared_conversation_runtime();
             crate::runtime_state::delete_conversation_control_state(store, &rt, id);
             store
@@ -3571,6 +3795,10 @@ pub fn dispatch_command(
             let merged_settings_str = serde_json::to_string(&Value::Object(settings_map.clone()))
                 .unwrap_or_else(|_| "{}".into());
             let _ = store.set_kv(&format!("conv_settings:{id}"), &json!(merged_settings_str));
+            crate::shared_conversation_runtime().set_control_state(
+                id,
+                crate::runtime_state::load_conversation_control_state(store, id),
+            );
 
             let mut conv_json = crate::web_api::session_to_conversation_json(store, &sess);
             if let Some(obj) = conv_json.as_object_mut() {
@@ -3629,23 +3857,20 @@ pub fn dispatch_command(
                 .or_else(|| args.get("message_seq"))
                 .or_else(|| args.get("boundary_seq"))
                 .and_then(|v| v.as_i64());
-            let parent = store
+            let Some(parent) = store
                 .get_session(id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .map_err(|e| ("storage_error", e.to_string()))?
+            else {
+                return Err(("not_found", format!("conversation '{id}' not found")));
+            };
             let ts = now_ms();
             let new_conv_id = new_id();
             let sess = Session {
                 id: new_conv_id.clone(),
-                title: parent
-                    .as_ref()
-                    .map(|s| format!("{} (copy)", s.title))
-                    .unwrap_or_else(|| "Branched conversation".into()),
-                workspace_root: parent
-                    .as_ref()
-                    .map(|s| s.workspace_root.clone())
-                    .unwrap_or_else(|| suite.workspace_root.display().to_string()),
-                model_connection: parent.as_ref().and_then(|s| s.model_connection.clone()),
-                model_id: parent.as_ref().and_then(|s| s.model_id.clone()),
+                title: format!("{} (copy)", parent.title),
+                workspace_root: parent.workspace_root.clone(),
+                model_connection: parent.model_connection.clone(),
+                model_id: parent.model_id.clone(),
                 created_at_ms: ts,
                 updated_at_ms: ts,
             };
@@ -4916,10 +5141,7 @@ pub fn dispatch_command(
                 .unwrap_or_default();
             if let Ok(durable) = store.list_module_records::<Value>("durable_task") {
                 for t in durable {
-                    let sess_match = conv_id.is_empty()
-                        || t.get("session_id")
-                            .and_then(|v| v.as_str())
-                            .is_some_and(|s| s == conv_id || s.starts_with(&format!("{conv_id}:")));
+                    let sess_match = durable_task_matches_conversation(&t, conv_id);
                     let status = t.get("status").and_then(|v| v.as_str()).unwrap_or("");
                     if sess_match && matches!(status, "running" | "interrupted") {
                         tasks.push(t);
@@ -5228,105 +5450,13 @@ pub fn dispatch_command(
                 .as_ref()
                 .and_then(|r| r.get("checkpoint_event_cursor").and_then(|v| v.as_str()))
                 .unwrap_or("1");
-            let mut proj_tasks = serde_json::Map::new();
-            let mut proj_order: Vec<Value> = Vec::new();
-            let mut raw_tasks: Vec<Value> = Vec::new();
-            if let Ok(rt) = suite.list_records::<Value>("runtime_task") {
-                raw_tasks.extend(rt);
-            }
-            if let Ok(st) = suite.list_records::<Value>("subagent_task") {
-                raw_tasks.extend(st);
-            }
-            if let Ok(dt) = suite.list_records::<Value>("durable_task") {
-                raw_tasks.extend(dt);
-            }
-            raw_tasks.sort_by_key(|t| {
-                t.get("created_at_ms")
-                    .or_else(|| t.get("started_at_ms"))
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0)
-            });
-            for task in raw_tasks {
-                let owner = task
-                    .get("owner_session_id")
-                    .or_else(|| task.get("parent_session_id"))
-                    .or_else(|| task.get("parent_conversation_id"))
-                    .or_else(|| task.get("conversation_id"))
-                    .or_else(|| task.get("session_id"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if owner != conv_id && owner != core_session_id {
-                    continue;
-                }
-                let tid = task
-                    .get("id")
-                    .or_else(|| task.get("task_id"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if tid.is_empty() || proj_tasks.contains_key(&tid) {
-                    continue;
-                }
-                let state_str = task
-                    .get("state")
-                    .or_else(|| task.get("status"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("queued");
-                let title_str = task
-                    .get("title")
-                    .or_else(|| task.get("expert_name"))
-                    .or_else(|| task.get("role"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Subagent Task");
-                let current_step = task
-                    .get("current_step")
-                    .or_else(|| task.get("prompt"))
-                    .or_else(|| task.get("summary"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.chars().take(180).collect::<String>());
-                let parent_task_id = task
-                    .get("parent_task_id")
-                    .or_else(|| task.pointer("/lineage/parent_task_id"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                let child_session_id = task
-                    .get("child_session_id")
-                    .or_else(|| task.pointer("/lineage/child_session_id"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                let handle = json!({
-                    "id": tid,
-                    "owner_session_id": conv_id,
-                    "owner_turn_id": task.get("owner_turn_id").or_else(|| task.get("parent_run_id")).cloned().unwrap_or_else(|| json!("")),
-                    "kind": task.get("kind").and_then(|v| v.as_str()).unwrap_or("agent"),
-                    "state": state_str,
-                    "title": title_str,
-                    "expert_id": task.get("expert_id").cloned().unwrap_or(Value::Null),
-                    "expert_name": task.get("expert_name").or_else(|| task.get("role")).cloned().unwrap_or(Value::Null),
-                    "progress": task.get("progress").cloned().unwrap_or(Value::Null),
-                    "current_step": current_step,
-                    "cancel_requested": task.get("cancel_requested").and_then(|v| v.as_bool()).unwrap_or(false),
-                    "lineage": {
-                        "parent_task_id": parent_task_id,
-                        "child_session_id": child_session_id
-                    }
-                });
-                proj_order.push(json!(tid));
-                proj_tasks.insert(tid, handle);
-            }
-            let proj_rev = proj_order.len() as u64;
+            let task_projection = build_daemon_task_projection(suite, conv_id, core_session_id);
             Ok(json!({
                 "conversation_id": conv_id,
                 "core_session_id": core_session_id,
                 "checkpoint_revision": checkpoint_rev,
                 "checkpoint_event_cursor": checkpoint_cursor,
-                "task_projection": {
-                    "revision": proj_rev,
-                    "tasks": proj_tasks,
-                    "guidance": {},
-                    "order": proj_order
-                },
+                "task_projection": task_projection,
                 "todos": todos,
                 "tasks": todos,
                 "plan": plan,
@@ -5938,10 +6068,7 @@ pub fn dispatch_command(
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|t| {
-                    let match_conv = conv_id.is_empty()
-                        || t.get("session_id")
-                            .and_then(|v| v.as_str())
-                            .is_some_and(|s| s == conv_id || s.starts_with(&format!("{conv_id}:")));
+                    let match_conv = durable_task_matches_conversation(t, conv_id);
                     let match_run = run_id.is_empty()
                         || t.get("task_id").and_then(|v| v.as_str()) == Some(run_id);
                     match_conv && match_run

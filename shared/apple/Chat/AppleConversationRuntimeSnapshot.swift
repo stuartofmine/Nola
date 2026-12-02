@@ -138,6 +138,85 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let role: String
+    public let status: String
+    public let kind: String
+    public let summary: String?
+    public let activeTool: String?
+    public let steps: UInt32
+    public let parentTaskId: String?
+    public let childSessionId: String?
+    public let worktreePath: String?
+    public let branch: String?
+    public let updatedAtMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case role
+        case status
+        case kind
+        case summary
+        case activeTool = "active_tool"
+        case steps
+        case parentTaskId = "parent_task_id"
+        case childSessionId = "child_session_id"
+        case worktreePath = "worktree_path"
+        case branch
+        case updatedAtMs = "updated_at_ms"
+    }
+
+    public init(
+        id: String,
+        title: String,
+        role: String,
+        status: String,
+        kind: String,
+        summary: String? = nil,
+        activeTool: String? = nil,
+        steps: UInt32 = 0,
+        parentTaskId: String? = nil,
+        childSessionId: String? = nil,
+        worktreePath: String? = nil,
+        branch: String? = nil,
+        updatedAtMs: Int64 = 0
+    ) {
+        self.id = id
+        self.title = title
+        self.role = role
+        self.status = status
+        self.kind = kind
+        self.summary = summary
+        self.activeTool = activeTool
+        self.steps = steps
+        self.parentTaskId = parentTaskId
+        self.childSessionId = childSessionId
+        self.worktreePath = worktreePath
+        self.branch = branch
+        self.updatedAtMs = updatedAtMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        self.kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        self.activeTool = try c.decodeIfPresent(String.self, forKey: .activeTool)
+        self.steps = try c.decodeIfPresent(UInt32.self, forKey: .steps) ?? 0
+        self.parentTaskId = try c.decodeIfPresent(String.self, forKey: .parentTaskId)
+        self.childSessionId = try c.decodeIfPresent(String.self, forKey: .childSessionId)
+        self.worktreePath = try c.decodeIfPresent(String.self, forKey: .worktreePath)
+        self.branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+    }
+}
+
 nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendable {
     let schemaVersion: UInt32
     let conversationID: String
@@ -147,6 +226,7 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
     let liveTurn: AppleLiveTurnSnapshot?
     let pendingInteractions: [AppleRuntimePendingInteraction]
     let control: AppleConversationControlState
+    public var backgroundTasks: [AppleBackgroundTaskSummary]
     let lastError: String?
     let updatedAtMs: Int64
 
@@ -159,6 +239,7 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
         case liveTurn = "live_turn"
         case pendingInteractions = "pending_interactions"
         case control
+        case backgroundTasks = "background_tasks"
         case lastError = "last_error"
         case updatedAtMs = "updated_at_ms"
     }
@@ -173,6 +254,7 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
         self.liveTurn = try c.decodeIfPresent(AppleLiveTurnSnapshot.self, forKey: .liveTurn)
         self.pendingInteractions = try c.decodeIfPresent([AppleRuntimePendingInteraction].self, forKey: .pendingInteractions) ?? []
         self.control = try c.decodeIfPresent(AppleConversationControlState.self, forKey: .control) ?? AppleConversationControlState()
+        self.backgroundTasks = try c.decodeIfPresent([AppleBackgroundTaskSummary].self, forKey: .backgroundTasks) ?? []
         self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
     }

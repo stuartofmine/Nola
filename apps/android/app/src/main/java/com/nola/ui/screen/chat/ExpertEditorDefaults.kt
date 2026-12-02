@@ -22,10 +22,10 @@ internal val ANDROID_EXPERT_STANDARD_TOOLS: List<String> = listOf(
     "edit_file",
     "grep",
     "codebase_search",
-    "git_diff",
-    "run_shell",
+    "git",
+    "bash",
     "memory_search",
-    "skill_invoke",
+    "skill_load",
 )
 
 internal fun mergeExpertEditorDefaults(

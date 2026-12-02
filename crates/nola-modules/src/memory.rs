@@ -614,8 +614,8 @@ impl MemoryWorker {
         });
 
         let (source, drafts) = match llm_drafts {
-            Some(list) if !list.is_empty() => ("llm_consolidated", list),
-            _ => (
+            Some(list) => ("llm_consolidated", list),
+            None => (
                 "deterministic_fallback",
                 deterministic_fallback_extract(&clean_prompt, &clean_answer),
             ),

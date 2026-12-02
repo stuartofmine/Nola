@@ -18,8 +18,11 @@ after(async () => { await server.close(); });
 const {
     dispatchV2StreamFrame,
     sleepWithAbort,
+    streamV2ChatMessage,
     streamV2ConversationObserve,
 } = (await server.ssrLoadModule('/src/lib/v2Chat.ts')) as typeof import('./v2Chat.ts');
+const { api, ApiError, extractErrorText } = (await server.ssrLoadModule('/src/lib/api.ts')) as typeof import('./api.ts');
+const { isInlineReferenceLink } = (await server.ssrLoadModule('/src/lib/markdown.ts')) as typeof import('./markdown.ts');
 
 function stubGlobals(overrides: Record<string, unknown>, run: () => Promise<void> | void): Promise<void> {
     const saved = new Map<string, PropertyDescriptor | undefined>();
@@ -449,4 +452,105 @@ test('streamV2ConversationObserve delivers ui_surface, expert_reply, and compact
     assert.equal(replies[0].expertName, 'Planner');
     assert.deepEqual(compacted, ['Context compacted.']);
     assert.equal(completedText, 'Done');
+});
+
+test('extractErrorText, api(), and dispatchV2StreamFrame never produce [object Object] for object errors', async () => {
+    assert.equal(extractErrorText({ message: 'Rate limited', code: 'rate_limit' }, 'fallback'), 'Rate limited');
+    assert.equal(extractErrorText({ error: { message: 'Nested failure' } }, 'fallback'), 'Nested failure');
+    assert.equal(extractErrorText({ reason: 'quota' }, 'fallback'), '{"reason":"quota"}');
+    assert.equal(extractErrorText({}, 'HTTP 500'), 'HTTP 500');
+
+    const seenErrors: string[] = [];
+    dispatchV2StreamFrame(
+        `data: ${JSON.stringify({ type: 'error', error: { message: 'Provider overloaded' } })}`,
+        { onError: msg => seenErrors.push(msg) },
+        false,
+    );
+    assert.deepEqual(seenErrors, ['Provider overloaded']);
+
+    await stubGlobals(
+        {
+            document: { cookie: '' },
+            fetch: async () =>
+                new Response(JSON.stringify({ error: { message: 'Conversation busy', code: 'conversation_busy' } }), {
+                    status: 409,
+                    headers: { 'content-type': 'application/json' },
+                }),
+        },
+        async () => {
+            await assert.rejects(
+                () => api('/api/chat/conversations/c1/messages', { method: 'POST', body: '{}' }),
+                (err: unknown) =>
+                    err instanceof ApiError &&
+                    err.status === 409 &&
+                    err.message === 'Conversation busy' &&
+                    err.code === 'conversation_busy',
+            );
+        },
+    );
+});
+
+test('streamV2ChatMessage reports sawTerminalEvent false on silent EOF and true on turn_completed/error', async () => {
+    const encoder = new TextEncoder();
+    const makeStream = (payload: string) =>
+        new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(encoder.encode(payload));
+                controller.close();
+            },
+        });
+
+    let deltas = '';
+    await stubGlobals(
+        {
+            document: { cookie: '' },
+            fetch: async () =>
+                new Response(makeStream(`data: ${JSON.stringify({ type: 'text_delta', delta: 'partial' })}\n\n`), {
+                    status: 200,
+                    headers: { 'content-type': 'text/event-stream' },
+                }),
+        },
+        async () => {
+            const res = await streamV2ChatMessage('conv-eof', 'hi', {
+                onTextDelta: d => {
+                    deltas += d;
+                },
+            });
+            assert.equal(deltas, 'partial');
+            assert.equal(res.sawTerminalEvent, false);
+        },
+    );
+
+    await stubGlobals(
+        {
+            document: { cookie: '' },
+            fetch: async () =>
+                new Response(
+                    makeStream(
+                        `data: ${JSON.stringify({ type: 'text_delta', delta: 'done' })}\n\n` +
+                            `data: ${JSON.stringify({ type: 'turn_completed', final_text: 'done' })}\n\n`,
+                    ),
+                    {
+                        status: 200,
+                        headers: { 'content-type': 'text/event-stream' },
+                    },
+                ),
+        },
+        async () => {
+            const res = await streamV2ChatMessage('conv-ok', 'hi', {});
+            assert.equal(res.sawTerminalEvent, true);
+        },
+    );
+});
+
+test('isInlineReferenceLink matches only compact citation links, not regular web links', () => {
+    assert.equal(isInlineReferenceLink('https://example.com', [{ kind: 'text', text: '[1]' }]), true);
+    assert.equal(isInlineReferenceLink('https://example.com', [{ kind: 'text', text: '12' }]), true);
+    assert.equal(isInlineReferenceLink('https://example.com', [{ kind: 'text', text: '[source]' }]), true);
+    assert.equal(isInlineReferenceLink('https://example.com', [{ kind: 'text', text: '[ref 2]' }]), true);
+
+    assert.equal(isInlineReferenceLink('https://example.com', [{ kind: 'text', text: 'Example Documentation' }]), false);
+    assert.equal(isInlineReferenceLink('https://example.com/guide', [{ kind: 'text', text: 'https://example.com/guide' }]), false);
+    assert.equal(isInlineReferenceLink('https://example.com', [{ kind: 'text', text: 'Read more' }]), false);
+    assert.equal(isInlineReferenceLink('/local/path', [{ kind: 'text', text: '[1]' }]), false);
 });

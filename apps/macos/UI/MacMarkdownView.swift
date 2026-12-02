@@ -936,7 +936,7 @@ private struct MacMarkdownDocumentView: View {
             }
         }
         .textSelection(.enabled)
-        .tint(.accentColor)
+        .tint(MacDesignColor.info)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -1300,6 +1300,7 @@ private struct MacMathBlockView: View {
     let latex: String
     @State private var copied = false
     @State private var isHovered = false
+    @State private var copyResetTask: Task<Void, Never>?
 
     private var mathContent: some View {
         Group {
@@ -1340,10 +1341,14 @@ private struct MacMathBlockView: View {
             if isHovered || copied {
                 Button {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(latex, forType: .string)
-                    copied = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                        copied = false
+                    if NSPasteboard.general.setString(latex, forType: .string) {
+                        copied = true
+                        copyResetTask?.cancel()
+                        copyResetTask = Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(1.4))
+                            guard !Task.isCancelled else { return }
+                            copied = false
+                        }
                     }
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
@@ -1354,10 +1359,15 @@ private struct MacMathBlockView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(6)
-                .help("Copy LaTeX")
+                .help(String(localized: "Copy LaTeX"))
+                .accessibilityLabel(String(localized: "Copy LaTeX"))
             }
         }
         .onHover { isHovered = $0 }
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
         .padding(.vertical, 2)
     }
 }

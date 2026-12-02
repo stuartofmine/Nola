@@ -460,6 +460,12 @@ private data class MarkwonThemeKey(
     val tableHeaderColor: Int,
 )
 
+internal fun isSafeHttpLinkDestination(destination: String): Boolean {
+    val trimmed = destination.trim()
+    return trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
+}
+
 /**
  * Process-scoped cache of [Markwon] pipelines keyed by `applicationContext` and
  * theme colors so `LazyColumn` blocks and table cells share one pipeline instead
@@ -500,11 +506,37 @@ private object MarkwonCache {
         return Markwon.builder(context)
             .usePlugin(SoftBreakAddsNewLinePlugin.create())
             .usePlugin(object : AbstractMarkwonPlugin() {
+                override fun configureConfiguration(builder: io.noties.markwon.MarkwonConfiguration.Builder) {
+                    builder.linkResolver { view, link ->
+                        val viewContext = view.context
+                        if (!isSafeHttpLinkDestination(link)) {
+                            android.widget.Toast.makeText(
+                                viewContext,
+                                viewContext.getString(R.string.common_open_link_failed),
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                            return@linkResolver
+                        }
+                        runCatching {
+                            val intent = android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse(link),
+                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            viewContext.startActivity(intent)
+                        }.onFailure {
+                            android.widget.Toast.makeText(
+                                viewContext,
+                                viewContext.getString(R.string.common_open_link_failed),
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                }
                 override fun configureSpansFactory(builder: io.noties.markwon.MarkwonSpansFactory.Builder) {
                     builder.setFactory(org.commonmark.node.Link::class.java) { configuration, props ->
                         val destination = io.noties.markwon.core.CoreProps.LINK_DESTINATION.require(props)
-                        val scheme = android.net.Uri.parse(destination).scheme?.lowercase()
-                        if (scheme == "http" || scheme == "https") arrayOf(
+                        if (!isSafeHttpLinkDestination(destination)) return@setFactory null
+                        arrayOf(
                             object : io.noties.markwon.core.spans.LinkSpan(configuration.theme(), destination, configuration.linkResolver()) {
                                 override fun updateDrawState(paint: android.text.TextPaint) {
                                     super.updateDrawState(paint)
@@ -512,7 +544,7 @@ private object MarkwonCache {
                                     paint.isFakeBoldText = false
                                 }
                             }, android.text.style.AbsoluteSizeSpan(key.referenceTextSizePx)
-                        ) else io.noties.markwon.core.spans.LinkSpan(configuration.theme(), destination, configuration.linkResolver())
+                        )
                     }
                 }
                 override fun configureTheme(builder: MarkwonTheme.Builder) {
@@ -746,6 +778,50 @@ private class MeasuredMarkdownTextView(
         super.onDetachedFromWindow()
     }
 
+    private var pressedLinkSpan: android.text.style.ClickableSpan? = null
+
+    private fun findClickableSpanAt(event: android.view.MotionEvent): android.text.style.ClickableSpan? {
+        val spanned = text as? android.text.Spanned ?: return null
+        val textLayout = layout ?: return null
+        val x = event.x - totalPaddingLeft + scrollX
+        val y = event.y - totalPaddingTop + scrollY
+        if (y < 0f || y >= textLayout.height) return null
+        val line = textLayout.getLineForVertical(y.toInt())
+        if (x < textLayout.getLineLeft(line) || x > textLayout.getLineRight(line)) return null
+        val offset = textLayout.getOffsetForHorizontal(line, x)
+        return spanned.getSpans(offset, offset, android.text.style.ClickableSpan::class.java).firstOrNull()
+    }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        val spanned = text as? android.text.Spanned
+        val hasLinks = spanned?.getSpans(0, spanned.length, android.text.style.ClickableSpan::class.java)
+            ?.isNotEmpty() == true
+        if (!hasLinks) return false
+        return when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                val span = findClickableSpanAt(event)
+                pressedLinkSpan = span
+                span != null
+            }
+            android.view.MotionEvent.ACTION_UP -> {
+                val target = pressedLinkSpan
+                pressedLinkSpan = null
+                if (target != null && findClickableSpanAt(event) === target) {
+                    target.onClick(this)
+                    true
+                } else {
+                    false
+                }
+            }
+            android.view.MotionEvent.ACTION_CANCEL -> {
+                pressedLinkSpan = null
+                false
+            }
+            else -> pressedLinkSpan != null
+        }
+    }
+
     fun renderMarkdown(
         markwon: Markwon,
         markdown: String,
@@ -772,14 +848,13 @@ private class MeasuredMarkdownTextView(
         }
         currentRenderKey = renderKey
         markwon.setMarkdown(this, markdown)
-        // Markwon installs link movement even for ordinary prose. Without a
-        // link, let the surrounding message receive its long-press gesture.
-        if ((text as? android.text.Spanned)?.getSpans(0, text.length,
-                android.text.style.ClickableSpan::class.java)?.isEmpty() == true) {
-            movementMethod = null
-            isClickable = false
-            isLongClickable = false
-        }
+        // Markwon installs LinkMovementMethod which consumes all touch events,
+        // blocking Compose long-press on non-link prose. Clear movementMethod
+        // and handle link taps selectively in onTouchEvent.
+        movementMethod = null
+        isClickable = false
+        isLongClickable = false
+        pressedLinkSpan = null
         val next = text.toString()
         if (revealAppendedText && next.startsWith(acceptedText)) {
             ink.removeAll { remaining(it, now) <= 0f }
@@ -1674,6 +1749,7 @@ private fun MarkdownTableCell(text: String, width: Int, header: Boolean) {
 fun MarkdownTable(block: MarkdownBlock.Table) {
     val scrollState = rememberScrollState()
     val widths = remember(block) { markdownTableColumnWidthsDp(block.header, block.rows) }
+    val tableWidth = widths.sum().dp
 
     Column(
         modifier = Modifier
@@ -1692,6 +1768,7 @@ fun MarkdownTable(block: MarkdownBlock.Table) {
             }
         }
         androidx.compose.material3.HorizontalDivider(
+            modifier = Modifier.width(tableWidth),
             thickness = 0.5.dp,
             color = MaterialTheme.colorScheme.outlineVariant
         )
@@ -1711,6 +1788,7 @@ fun MarkdownTable(block: MarkdownBlock.Table) {
             }
             if (i < block.rows.lastIndex) {
                 androidx.compose.material3.HorizontalDivider(
+                    modifier = Modifier.width(tableWidth),
                     thickness = 0.5.dp,
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )

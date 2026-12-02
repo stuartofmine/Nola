@@ -49,7 +49,7 @@ pub use file_pipeline::{
 };
 pub use lsp::{collect_post_edit_diagnostics, LspPool};
 pub use output_store::{OutputStore, DEFAULT_SPILL_THRESHOLD_BYTES};
-pub use pty::PtyManager;
+pub use pty::{PtyManager, PtySessionInfo};
 pub use sandbox::{probe_bwrap_available, probe_seatbelt_available, SandboxMode};
 pub use shell_pipeline::{validation_snapshot, ShellExecutionPipeline};
 

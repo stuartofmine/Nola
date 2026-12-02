@@ -3663,3 +3663,8 @@
 "model.local.search_hint" = "搜索 MLX 模型或粘贴 owner/repo";
 "model.local.search_empty" = "未找到匹配的 MLX 模型。";
 "model.local.device_memory" = "设备内存：%.1f GB";
+
+"model.local.downloads_count" = "%@ 次下载";
+"chat.more_settings.select_conversation_first" = "请先选择对话再编辑参数";
+"chat.context.reload_memory_before_saving" = "保存前请先重新加载记忆配置";
+"chat.more_settings.conversation_model_limits.invalid" = "请输入允许范围内的有效 Token 上限（上下文：512–4,000,000，输出：64–1,000,000）。";

@@ -900,8 +900,17 @@ impl ToolHandler for AutomationManageTool {
                     Err(e) => ToolExecutionResult::err_structured("automation_error", e.to_string(), None),
                 }
             }
-            "list" => match self.suite.list_records::<AutomationRecord>(KIND_AUTOMATION) {
-                Ok(items) => {
+            "list" => match self.suite.list_records::<Value>(KIND_AUTOMATION) {
+                Ok(raw_items) => {
+                    let items: Vec<AutomationRecord> = raw_items
+                        .iter()
+                        .filter_map(|raw| {
+                            crate::scheduler::parse_automation_value(
+                                raw,
+                                &self.suite.workspace_root,
+                            )
+                        })
+                        .collect();
                     let count = items.len();
                     ToolExecutionResult::ok_structured(
                         json!({"count": count, "automations": items}),
@@ -1244,5 +1253,37 @@ mod tests {
         let kv = store.get_kv(WORKER_KV_KEY).unwrap().unwrap();
         assert!(kv["polls"].as_u64().unwrap() >= 1);
         assert_eq!(kv["running"], false);
+    }
+
+    #[test]
+    fn automation_manage_list_includes_web_normalized_automations() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let suite = Arc::new(ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None));
+        store
+            .put_module_record(
+                KIND_AUTOMATION,
+                "web-auto-list-1",
+                &json!({
+                    "id": "web-auto-list-1",
+                    "name": "Web Digest",
+                    "userPrompt": "Summarize news",
+                    "frequency": "weekly",
+                    "time": "09:15",
+                    "weekday": 1,
+                    "enabled": true
+                }),
+            )
+            .unwrap();
+        let mut reg = ToolRegistry::default();
+        register_tools(&suite, &mut reg);
+        let ctx = ToolContext::new(dir.path());
+        let listed = reg.execute("automation_manage", &ctx, json!({"action": "list"}));
+        assert!(!listed.is_error);
+        let val = listed.payload.to_model_value();
+        assert_eq!(val["count"], 1);
+        assert_eq!(val["automations"][0]["id"], "web-auto-list-1");
+        assert_eq!(val["automations"][0]["schedule"], "15 9 * * 0");
+        assert_eq!(val["automations"][0]["prompt"], "Summarize news");
     }
 }

@@ -5,6 +5,7 @@ import UIKit
 struct IOSRoomComposerField: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
+    @Binding var hasMarkedText: Bool
     let label: String
     let mentionsVisible: Bool
     let command: (String) -> Bool
@@ -44,6 +45,10 @@ struct IOSRoomComposerField: UIViewRepresentable {
         var parent: IOSRoomComposerField
         init(_ parent: IOSRoomComposerField) { self.parent = parent }
         func textViewDidChange(_ textView: UITextView) {
+            let marked = textView.markedTextRange != nil
+            if parent.hasMarkedText != marked {
+                parent.hasMarkedText = marked
+            }
             let updated = textView.text ?? ""
             guard parent.text != updated else { return }
             parent.text = updated
@@ -56,6 +61,11 @@ struct IOSRoomComposerField: UIViewRepresentable {
             }
         }
         func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.hasMarkedText {
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.hasMarkedText = false
+                }
+            }
             guard parent.focused else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.parent.focused else { return }

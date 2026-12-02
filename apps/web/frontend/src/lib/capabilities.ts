@@ -17,7 +17,7 @@ export function capabilitySnapshot(value: unknown): CapabilitySettings & { execu
     }
     return value as CapabilitySettings & { execution_backends: ExecutionBackendSummary[] };
 }
-export function builtin(item: Capability) { return item.built_in === true || item.source === 'built_in' || item.builtin === true || item.isBuiltin === true || item.source === 'builtin'; }
+export function builtin(item: Capability) { return item.built_in === true || item.source === 'built_in' || item.source === 'built-in' || item.builtin === true || item.isBuiltin === true || item.isBuiltIn === true || item.source === 'builtin'; }
 export function capabilityName(item: Capability, fallback = '') { return String(item.display_name || item.name || item.title || item.server_id || fallback); }
 export class CapabilityValidationError extends Error {
     readonly key: string;

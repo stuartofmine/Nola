@@ -161,32 +161,81 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                     tool_calls,
                     ..
                 } => {
-                    let mut obj = serde_json::Map::new();
-                    obj.insert("role".into(), Value::String("assistant".into()));
-                    obj.insert("content".into(), Value::String(content.clone()));
                     let in_active_turn = last_user_idx.map(|u| idx > u).unwrap_or(true);
-                    if in_active_turn && route.capabilities.reasoning {
-                        if let Some(r) = reasoning.as_deref().filter(|s| !s.is_empty()) {
+                    let reasoning_str = if in_active_turn && route.capabilities.reasoning {
+                        reasoning.as_deref().filter(|s| !s.is_empty())
+                    } else {
+                        None
+                    };
+                    // Coalesce consecutive text-only assistant messages (without tool_calls)
+                    // so strict alternating-role endpoints (DeepSeek/Mistral/vLLM) never 400.
+                    let coalesced = if tool_calls.is_empty() {
+                        if let Some(prev) = messages.last_mut().and_then(|v| v.as_object_mut()) {
+                            let prev_is_text_only_assistant = prev
+                                .get("role")
+                                .and_then(|v| v.as_str())
+                                == Some("assistant")
+                                && prev.get("tool_calls").is_none();
+                            if prev_is_text_only_assistant {
+                                if !content.is_empty() {
+                                    let prev_content = prev
+                                        .get("content")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let merged = if prev_content.is_empty() {
+                                        content.clone()
+                                    } else {
+                                        format!("{prev_content}\n\n{content}")
+                                    };
+                                    prev.insert("content".into(), Value::String(merged));
+                                }
+                                if let Some(r) = reasoning_str {
+                                    let prev_r = prev
+                                        .get("reasoning_content")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let merged_r = if prev_r.is_empty() {
+                                        r.to_string()
+                                    } else {
+                                        format!("{prev_r}\n\n{r}")
+                                    };
+                                    prev.insert("reasoning_content".into(), Value::String(merged_r));
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if !coalesced {
+                        let mut obj = serde_json::Map::new();
+                        obj.insert("role".into(), Value::String("assistant".into()));
+                        obj.insert("content".into(), Value::String(content.clone()));
+                        if let Some(r) = reasoning_str {
                             obj.insert("reasoning_content".into(), Value::String(r.to_string()));
                         }
-                    }
-                    if !tool_calls.is_empty() {
-                        let calls: Vec<Value> = tool_calls
-                            .iter()
-                            .map(|tc| {
-                                json!({
-                                    "id": tc.call_id,
-                                    "type": "function",
-                                    "function": {
-                                        "name": tc.name,
-                                        "arguments": serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".into())
-                                    }
+                        if !tool_calls.is_empty() {
+                            let calls: Vec<Value> = tool_calls
+                                .iter()
+                                .map(|tc| {
+                                    json!({
+                                        "id": tc.call_id,
+                                        "type": "function",
+                                        "function": {
+                                            "name": tc.name,
+                                            "arguments": serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".into())
+                                        }
+                                    })
                                 })
-                            })
-                            .collect();
-                        obj.insert("tool_calls".into(), Value::Array(calls));
+                                .collect();
+                            obj.insert("tool_calls".into(), Value::Array(calls));
+                        }
+                        messages.push(Value::Object(obj));
                     }
-                    messages.push(Value::Object(obj));
                 }
                 HistoryMessage::Tool {
                     call_id,

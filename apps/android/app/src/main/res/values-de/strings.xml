@@ -1541,4 +1541,20 @@
     <string name="chat_prompt_template_add">Neue Vorlage</string>
     <string name="chat_prompt_template_name">Vorlagenname</string>
     <string name="chat_prompt_template_content">System-Prompt-Inhalt</string>
+    <string name="expert_plain_text_only">Nachrichten nur für Experten unterstützen derzeit nur reinen Text. Entferne Anhänge und versuche es erneut.</string>
+    <string name="expert_retrying_original_selection">Diese Nachricht wird mit der ursprünglichen Expertenauswahl erneut gesendet.</string>
+    <string name="expert_messages_unconfirmed">Expertennachrichten konnten nicht bestätigt werden</string>
+    <string name="expert_message_awaiting_confirmation_retry">Eine Expertennachricht wartet noch auf Bestätigung. Stelle den ursprünglichen Text wieder her und wähle die Experten aus, um es erneut zu versuchen.</string>
+    <string name="chat_save_failed_detail">Speichern fehlgeschlagen: %1$s</string>
+    <string name="common_open_link_failed">Link oder Datei konnte nicht geöffnet werden.</string>
+    <string name="settings_system_language">Systemspracheinstellungen</string>
+    <string name="settings_system_language_failed">Systemspracheinstellungen konnten nicht geöffnet werden.</string>
+    <string name="models_custom_url_publisher">Benutzerdefinierte URL</string>
+    <string name="software_update_error_missing_version">Update-Metadaten enthalten keine Release-Version</string>
+    <string name="software_update_error_missing_build">Update-Metadaten enthalten keine Release-Buildnummer</string>
+    <string name="software_update_error_missing_artifact">Update-Metadaten enthalten kein Release-Artefakt</string>
+    <string name="software_update_error_missing_artifact_kind">Update-Metadaten enthalten keinen Artefakttyp</string>
+    <string name="software_update_error_missing_store_url">Update-Metadaten enthalten keine Store-URL</string>
+    <string name="software_update_error_missing_release_id">Update-Metadaten enthalten keine Release-ID</string>
+    <string name="software_update_error_unsupported_url_scheme">Nicht unterstütztes URL-Schema</string>
 </resources>

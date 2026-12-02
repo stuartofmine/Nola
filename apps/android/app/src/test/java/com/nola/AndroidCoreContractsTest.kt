@@ -626,7 +626,7 @@ class AndroidCoreContractsTest {
         assertEquals(dark.getValue("onAccent"), DarkColors.onPrimary)
         assertEquals(dark.getValue("danger"), DarkColors.error)
 
-        assertNotEquals(Color(0xFF000000), NolaColors.bgDark)
+        assertEquals(Color(0xFF000000), NolaColors.bgDark)
         assertNotEquals(Color(0xFFFFFFFF), NolaColors.bgLight)
 
         listOf(LightColors, DarkColors).forEach { scheme ->

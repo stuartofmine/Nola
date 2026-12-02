@@ -86,11 +86,11 @@ struct MacUserInputCard: View {
         }
         .font(.body)
         .controlSize(.large)
-        .padding(16)
-        .background(MacDesignColor.canvas, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .padding(18)
+        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .stroke(MacDesignColor.borderSubtle, lineWidth: 1)
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
         .accessibilityIdentifier("user-input-card-\(request.id)")
         .onChange(of: request) { oldRequest, newRequest in
@@ -130,17 +130,18 @@ struct MacUserInputCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(10)
-                    .frame(minHeight: 28)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .frame(minHeight: 36)
                     .background(selectedOptions[question.id] == option.id
-                        ? Color.accentColor.opacity(0.12) : MacDesignColor.canvas,
-                        in: RoundedRectangle(cornerRadius: 8))
+                        ? MacDesignColor.surfaceRaised : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(selectedOptions[question.id] == option.id
-                                ? Color.accentColor : MacDesignColor.borderSubtle, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(selectedOptions[question.id] == option.id
+                                ? MacDesignColor.glassRim : MacDesignColor.hairline, lineWidth: 1)
                     }
-                    .contentShape(RoundedRectangle(cornerRadius: 8))
+                    .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                 }
                 // Native bordered buttons constrain their title to a single
                 // line even when AX reports the full multiline description.

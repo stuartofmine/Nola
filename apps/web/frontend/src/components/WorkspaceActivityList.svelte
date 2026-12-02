@@ -84,8 +84,18 @@
         if (!target) return;
         close(); onopen(target);
     }
+    let lastRequestedOwner: ActivityOwner | undefined;
+    $effect(() => {
+        const owner = requestedOwner;
+        if (!owner) {
+            lastRequestedOwner = undefined;
+            return;
+        }
+        if (lastRequestedOwner && sameActivityOwner(lastRequestedOwner, owner)) return;
+        lastRequestedOwner = owner;
+        untrack(() => { void showDetail(owner); });
+    });
     onMount(() => {
-        if (requestedOwner) void showDetail(requestedOwner);
         return () => { disposed = true; clearTimeout(pendingRefresh); controller?.abort(); detailController?.abort(); };
     });
 </script>
@@ -152,8 +162,8 @@
     .execution-facts { display: grid; gap: 16px; }
     .execution-facts dt { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
     .execution-facts dd { margin: 0; overflow-wrap: anywhere; }
-    .activity-list { display: grid; gap: 8px; min-width: 0; }
-    .full { width: 100%; max-width: 960px; margin: 0 auto; }
+    .activity-list { display: grid; gap: 14px; min-width: 0; }
+    .full { width: 100%; }
     .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
     label { display: grid; gap: 6px; }
     .search { flex: 1; min-width: min(220px, 100%); }
@@ -173,7 +183,7 @@
     .execution-details { display: grid; gap: 12px; padding-top: 10px; }
     .activity-row strong, .activity-row span, .activity-row small { min-width: 0; overflow-wrap: anywhere; }
     .activity-row strong { flex: 1; display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .activity-row small, .scope { color: var(--muted); font-size: 12px; }
+    .activity-row small, .scope { color: var(--muted); font-size: 13px; margin: 0; }
     .detail { display: grid; gap: 16px; }
     .detail-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
     .detail-heading h2 { min-width: 0; margin: 0; overflow-wrap: anywhere; }

@@ -145,6 +145,17 @@ struct AppleActivityView: View {
                     }
                     .textFieldStyle(.plain)
                     .accessibilityIdentifier("activity.search")
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("common.clear"))
+                    }
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 36)
@@ -164,6 +175,17 @@ struct AppleActivityView: View {
                     }
                     .textFieldStyle(.plain)
                     .accessibilityIdentifier("activity.search")
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("common.clear"))
+                    }
                 }
                 .padding(.horizontal, 14)
                 .frame(minHeight: 42)
@@ -278,6 +300,9 @@ struct AppleActivityView: View {
             NavigationStack {
                 AppleActivityDetailView(entry: entry, load: { target in try await detail(target) }, openSource: openSource, canOpenSource: canOpenSource)
             }
+            #if os(macOS)
+            .frame(minWidth: 560, idealWidth: 680, minHeight: 460, idealHeight: 620)
+            #endif
         }
         .onDisappear {
             // Also invalidate unstructured refresh tasks queued by a button.
@@ -287,10 +312,10 @@ struct AppleActivityView: View {
     }
     private func statusTint(for status: String) -> Color {
         switch status {
-        case "completed": return Color("NolaSuccess")
+        case "completed", "answered", "action_completed": return Color("NolaSuccess")
         case "failed": return Color("NolaDanger")
         case "running", "in_progress": return Color("AccentColor")
-        case "waiting", "pending": return Color("NolaWarning")
+        case "waiting", "pending", "waiting_input", "waiting_for_input", "blocked", "incomplete": return Color("NolaWarning")
         default: return .secondary
         }
     }
@@ -457,7 +482,12 @@ struct AppleActivityDetailView: View {
         .background(DesignTokens.backgroundColor)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .toolbar { if !embedded { Button("common.close") { dismiss() } } }
+        .toolbar {
+            if !embedded {
+                Button("common.close") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
         .task(id: entry) { await reload() }
     }
     private func reload() async {

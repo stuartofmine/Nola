@@ -12,6 +12,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -53,12 +56,15 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -66,6 +72,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +93,7 @@ import com.nola.ui.screen.settings.SettingsScreen
 import com.nola.ui.components.NolaColors
 import com.nola.ui.components.rememberReduceMotionEnabled
 import com.nola.ui.components.NolaMotion
+import com.nola.ui.components.nolaTactilePress
 import com.nola.ui.components.nolaTween
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -163,44 +171,81 @@ fun NolaScaffold(
         val usesExpandedSideNavigation = navigationLayout == NolaNavigationLayout.ExpandedSide
 
         val showBottomBar = !usesSideNavigation && !(currentRoute == NolaTab.Chat.route && chatDetailVisible || modelsFromChat)
+        val layoutDirection = LocalLayoutDirection.current
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = if (usesSideNavigation) WindowInsets(0) else androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
-            bottomBar = {
-                if (showBottomBar) {
-                    NolaBottomNavigation(
-                        selectedTab = selectedTab,
-                        onSelect = navigateToTab
-                    )
-                }
-            }
         ) { padding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (usesSideNavigation) Modifier
-                        else Modifier.padding(padding).consumeWindowInsets(padding)
-                    )
-            ) {
-                if (usesSideNavigation) {
-                    NolaWideNavigation(
-                        selectedTab = selectedTab,
-                        onSelect = navigateToTab,
-                        expanded = usesExpandedSideNavigation
+            Box(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (usesSideNavigation) Modifier
+                            else if (showBottomBar) {
+                                Modifier.padding(
+                                    top = padding.calculateTopPadding(),
+                                    start = padding.calculateStartPadding(layoutDirection),
+                                    end = padding.calculateEndPadding(layoutDirection),
+                                )
+                            } else {
+                                Modifier.padding(padding).consumeWindowInsets(padding)
+                            }
+                        )
+                ) {
+                    if (usesSideNavigation) {
+                        NolaWideNavigation(
+                            selectedTab = selectedTab,
+                            onSelect = navigateToTab,
+                            expanded = usesExpandedSideNavigation
+                        )
+                    }
+
+                    NolaNavigationHost(
+                        navController = navController,
+                        onChatDetailChanged = { chatDetailVisible = it },
+                        compact = !usesSideNavigation,
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(
+                                if (usesSideNavigation) {
+                                    Modifier
+                                        .statusBarsPadding()
+                                        .navigationBarsPadding()
+                                        .consumeWindowInsets(WindowInsets.navigationBars)
+                                        .displayCutoutPadding()
+                                } else {
+                                    Modifier.displayCutoutPadding()
+                                }
+                            )
                     )
                 }
 
-                NolaNavigationHost(
-                    navController = navController,
-                    onChatDetailChanged = { chatDetailVisible = it },
-                    compact = !usesSideNavigation,
-                    modifier = Modifier
-                        .weight(1f)
-                        .then(if (usesSideNavigation) Modifier.statusBarsPadding().navigationBarsPadding().consumeWindowInsets(WindowInsets.navigationBars).displayCutoutPadding() else Modifier)
-                )
+                if (showBottomBar) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Transparent,
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.88f),
+                                        MaterialTheme.colorScheme.background,
+                                    )
+                                )
+                            )
+                            .padding(top = 24.dp),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        NolaBottomNavigation(
+                            selectedTab = selectedTab,
+                            onSelect = navigateToTab
+                        )
+                    }
+                }
             }
         }
     }
@@ -215,40 +260,57 @@ internal fun NolaBottomNavigation(
     val reduceMotion = rememberReduceMotionEnabled()
     val largeLabels = LocalDensity.current.fontScale > 1.3f
     val isDark = NolaColors.isDark
+    val capsuleShape = RoundedCornerShape(999.dp)
+    val capsuleFill = if (isDark) Color(0xE018181A) else Color(0xE6FFFFFF)
+    val capsuleBorder = NolaColors.glassBorder
+    val activePillColor = if (isDark) Color(0xFF2A2A2D) else Color(0xFFE8E8ED)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(NolaColors.chrome)
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp)
+            .padding(top = 6.dp, bottom = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        HorizontalDivider(
-            thickness = 0.5.dp,
-            color = NolaColors.hairlineBorder.copy(alpha = 0.7f)
-        )
         if (largeLabels) {
             // The full selected destination remains visible without shrinking accessibility text.
             // Each tab already exposes its complete name to accessibility services.
             Text(
                 text = stringResource(selectedTab.labelRes),
                 style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-                    .testTag("navigation.currentDestination").clearAndSetSemantics {},
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("navigation.currentDestination")
+                    .clearAndSetSemantics {},
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
         }
         Row(
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding()
-                .padding(horizontal = if (LocalConfiguration.current.screenWidthDp < 360) 8.dp else 10.dp, vertical = 6.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .shadow(
+                    elevation = if (isDark) 12.dp else 8.dp,
+                    shape = capsuleShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.55f else 0.10f),
+                    spotColor = Color.Black.copy(alpha = if (isDark) 0.55f else 0.10f),
+                )
+                .background(capsuleFill, capsuleShape)
+                .border(1.dp, capsuleBorder, capsuleShape)
+                .clip(capsuleShape)
+                .padding(5.dp)
                 .testTag("navigation.bottom"),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             listOf(NolaTab.Chat, NolaTab.Activity, NolaTab.Information, NolaTab.Settings).forEach { tab ->
                 val tabLabel = stringResource(tab.labelRes)
-                val compactLabel = tabLabel
                 val selected = selectedTab == tab
                 val containerColor by animateColorAsState(
-                    targetValue = if (selected) {
-                        if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f)
-                    } else Color.Transparent,
+                    targetValue = if (selected) activePillColor else Color.Transparent,
                     animationSpec = nolaTween(NolaMotion.fast, reduceMotion),
                     label = "bottom-nav-container",
                 )
@@ -258,22 +320,41 @@ internal fun NolaBottomNavigation(
                     label = "bottom-nav-tint",
                 )
                 val tabShape = RoundedCornerShape(999.dp)
+                val interactionSource = remember { MutableInteractionSource() }
                 Column(
-                    modifier = Modifier.weight(1f).heightIn(min = 50.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .nolaTactilePress(
+                            interactionSource = interactionSource,
+                            pressedScale = 0.93f,
+                        )
                         .clip(tabShape)
                         .background(containerColor, tabShape)
-                        .selectable(selected = selected, role = Role.Tab, onClick = {
-                            if (!selected) haptics.selection()
-                            onSelect(tab)
-                        }).semantics { contentDescription = tabLabel }
-                        .padding(horizontal = 2.dp, vertical = 4.dp),
+                        .selectable(
+                            selected = selected,
+                            interactionSource = interactionSource,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = {
+                                if (!selected) haptics.selection()
+                                onSelect(tab)
+                            }
+                        )
+                        .semantics { contentDescription = tabLabel }
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
                 ) {
-                    NolaTabIcon(tab, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-                    if (!largeLabels) Text(compactLabel, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp), color = tint,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+                    NolaTabIcon(tab, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+                    if (!largeLabels) Text(
+                        tabLabel,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 13.sp),
+                        color = tint,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    )
                 }
             }
         }
@@ -297,12 +378,13 @@ private fun NolaWideNavigation(
         label = "sideNavigationWidth"
     )
     Row(modifier = Modifier.fillMaxHeight()) {
+        val isDark = NolaColors.isDark
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(navigationWidth)
                 .testTag(if (expanded) "navigation.side.expanded" else "navigation.side.compact"),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+            color = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surface,
             tonalElevation = 0.dp
         ) {
             Column(
@@ -402,13 +484,25 @@ private fun NolaSideNavigationItem(
         label = "sideNavigationBackground"
     )
     val contentColor = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+    val pillShape = RoundedCornerShape(999.dp)
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(selectionBackground, RoundedCornerShape(12.dp))
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .nolaTactilePress(
+                interactionSource = interactionSource,
+                pressedScale = 0.93f,
+            )
+            .clip(pillShape)
+            .background(selectionBackground, pillShape)
+            .selectable(
+                selected = selected,
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick
+            )
             .heightIn(min = 48.dp)
             .padding(horizontal = if (expanded) 14.dp else 0.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

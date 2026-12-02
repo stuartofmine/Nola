@@ -35,6 +35,7 @@ struct ModelDownloadView: View {
     private struct OnlineMLXModelResult: Identifiable {
         let id: String
         let downloads: Int
+        let source: ModelDownloader.ModelSource
     }
     
     private var downloader: ModelDownloader {
@@ -45,7 +46,24 @@ struct ModelDownloadView: View {
         List {
             Group {
             if let operationError {
-                Section { Label(operationError, systemImage: "exclamationmark.triangle").foregroundStyle(DesignTokens.dangerColor) }
+                Section {
+                    HStack(spacing: 10) {
+                        Label(operationError, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(DesignTokens.dangerColor)
+                        Spacer(minLength: 8)
+                        Button {
+                            self.operationError = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.close)
+                    }
+                }
             }
             Section {
                 VStack(alignment: .leading, spacing: 12) {
@@ -63,27 +81,39 @@ struct ModelDownloadView: View {
                     
                     statusCard
 
-                    HStack(spacing: 10) {
-                        Label(
-                            NSLocalizedString("model.download.source.label", value: "Download Source", comment: "Local model download source label"),
-                            systemImage: "globe"
-                        )
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "globe")
+                            Text(NSLocalizedString("model.download.source.label", value: "Download Source", comment: "Local model download source label"))
+                        }
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
-                        Spacer(minLength: 8)
-                        Picker(
-                            NSLocalizedString("model.download.source.label", value: "Download Source", comment: "Local model download source label"),
-                            selection: Binding(
-                                get: { downloader.preferredSource },
-                                set: { downloader.preferredSource = $0 }
-                            )
-                        ) {
-                            ForEach(ModelDownloader.ModelSource.allCases) { source in
-                                Text(source.displayName).tag(source)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 6)
+                        Menu {
+                            Picker(
+                                NSLocalizedString("model.download.source.label", value: "Download Source", comment: "Local model download source label"),
+                                selection: Binding(
+                                    get: { downloader.preferredSource },
+                                    set: { downloader.preferredSource = $0 }
+                                )
+                            ) {
+                                ForEach(ModelDownloader.ModelSource.allCases) { source in
+                                    Text(source.displayName).tag(source)
+                                }
                             }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(downloader.preferredSource.displayName)
+                                    .font(.subheadline)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(DesignTokens.primaryColor)
                         }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
                         .disabled(downloader.isDownloading)
                         .accessibilityIdentifier("model.download.source.picker")
                     }
@@ -137,13 +167,17 @@ struct ModelDownloadView: View {
                                 .foregroundStyle(.primary)
                                 .lineLimit(2)
                             if item.downloads > 0 {
-                                Text("\(item.downloads.formatted()) downloads")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                Text(String(
+                                    format: NSLocalizedString("model.local.downloads_count", value: "%@ downloads", comment: "Model download count"),
+                                    item.downloads.formatted()
+                                ))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                             }
                         }
                         Spacer(minLength: 8)
-                        if let url = URL(string: "https://huggingface.co/\(item.id)") {
+                        let baseURL = item.source == .modelscope ? "https://modelscope.cn/models/" : "https://huggingface.co/"
+                        if let url = URL(string: "\(baseURL)\(item.id)") {
                             Link(destination: url) {
                                 Image(systemName: "arrow.up.right.square")
                                     .font(.subheadline)
@@ -172,7 +206,7 @@ struct ModelDownloadView: View {
             }
             
             // Comment in English.
-            if downloader.isModelDownloaded(.qwen3_5_4b) {
+            if !downloader.downloadedModels.isEmpty {
                 localModelTestSection
             }
             
@@ -228,27 +262,71 @@ struct ModelDownloadView: View {
         searchingOnline = true
         searchError = nil
         defer { searchingOnline = false }
+        let source = downloader.preferredSource
         let normalizedRepo = q
             .replacingOccurrences(of: "https://huggingface.co/", with: "")
             .replacingOccurrences(of: "https://modelscope.cn/models/", with: "")
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if normalizedRepo.contains("/") && !normalizedRepo.contains(" ") {
-            onlineResults = [OnlineMLXModelResult(id: normalizedRepo, downloads: 0)]
-            return
-        }
-        guard let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://huggingface.co/api/models?search=\(encoded)&filter=mlx&sort=downloads&direction=-1&limit=10") else {
+            let repoSource: ModelDownloader.ModelSource = q.contains("modelscope.cn")
+                ? .modelscope
+                : (q.contains("huggingface.co") ? .huggingface : source)
+            onlineResults = [OnlineMLXModelResult(id: normalizedRepo, downloads: 0, source: repoSource)]
             return
         }
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                searchError = NSLocalizedString("model.local.search_empty", value: "No matching MLX models found.", comment: "Empty MLX search")
-                return
+            if source == .modelscope {
+                guard let url = URL(string: "https://modelscope.cn/api/v1/dolphin/models") else { return }
+                var request = URLRequest(url: url)
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                let body: [String: Any] = [
+                    "Name": q,
+                    "PageSize": 10,
+                    "PageNumber": 1,
+                    "SortBy": "Default"
+                ]
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    searchError = NSLocalizedString("model.local.search_empty", value: "No matching MLX models found.", comment: "Empty MLX search")
+                    return
+                }
+                struct MSEntry: Decodable {
+                    let Path: String?
+                    let Name: String?
+                    let Downloads: Int?
+                }
+                struct MSModelContainer: Decodable {
+                    let Models: [MSEntry]?
+                }
+                struct MSData: Decodable {
+                    let Model: MSModelContainer?
+                    let Models: [MSEntry]?
+                }
+                struct MSResponse: Decodable {
+                    let Data: MSData?
+                }
+                let decoded = try JSONDecoder().decode(MSResponse.self, from: data)
+                let entries = decoded.Data?.Model?.Models ?? decoded.Data?.Models ?? []
+                onlineResults = entries.compactMap { entry in
+                    guard let path = entry.Path, !path.isEmpty, let name = entry.Name, !name.isEmpty else { return nil }
+                    return OnlineMLXModelResult(id: "\(path)/\(name)", downloads: entry.Downloads ?? 0, source: .modelscope)
+                }
+            } else {
+                guard let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                      let url = URL(string: "https://huggingface.co/api/models?search=\(encoded)&filter=mlx&sort=downloads&direction=-1&limit=10") else {
+                    return
+                }
+                let (data, response) = try await URLSession.shared.data(from: url)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    searchError = NSLocalizedString("model.local.search_empty", value: "No matching MLX models found.", comment: "Empty MLX search")
+                    return
+                }
+                struct HFEntry: Decodable { let id: String; let downloads: Int? }
+                let decoded = try JSONDecoder().decode([HFEntry].self, from: data)
+                onlineResults = decoded.map { OnlineMLXModelResult(id: $0.id, downloads: $0.downloads ?? 0, source: .huggingface) }
             }
-            struct HFEntry: Decodable { let id: String; let downloads: Int? }
-            let decoded = try JSONDecoder().decode([HFEntry].self, from: data)
-            onlineResults = decoded.map { OnlineMLXModelResult(id: $0.id, downloads: $0.downloads ?? 0) }
             if onlineResults.isEmpty {
                 searchError = NSLocalizedString("model.local.search_empty", value: "No matching MLX models found.", comment: "Empty MLX search")
             }

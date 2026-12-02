@@ -1532,4 +1532,20 @@
     <string name="chat_prompt_template_add">新增預設</string>
     <string name="chat_prompt_template_name">預設名稱</string>
     <string name="chat_prompt_template_content">系統提示詞內容</string>
+    <string name="expert_plain_text_only">僅傳送給專家的訊息目前僅支援純文字。請移除附件後再試一次。</string>
+    <string name="expert_retrying_original_selection">正在使用原始專家選擇重試此訊息。</string>
+    <string name="expert_messages_unconfirmed">無法確認專家訊息</string>
+    <string name="expert_message_awaiting_confirmation_retry">仍有一則專家訊息等待確認。請還原其原始文字並選擇對應專家後再試一次。</string>
+    <string name="chat_save_failed_detail">儲存失敗：%1$s</string>
+    <string name="common_open_link_failed">無法開啟連結或檔案。</string>
+    <string name="settings_system_language">系統語言設定</string>
+    <string name="settings_system_language_failed">無法開啟系統語言設定。</string>
+    <string name="models_custom_url_publisher">自訂連結</string>
+    <string name="software_update_error_missing_version">更新中繼資料缺少版本號</string>
+    <string name="software_update_error_missing_build">更新中繼資料缺少組建編號</string>
+    <string name="software_update_error_missing_artifact">更新中繼資料缺少發行套件資訊</string>
+    <string name="software_update_error_missing_artifact_kind">更新中繼資料缺少發行套件類型</string>
+    <string name="software_update_error_missing_store_url">更新中繼資料缺少商店連結</string>
+    <string name="software_update_error_missing_release_id">更新中繼資料缺少發行 ID</string>
+    <string name="software_update_error_unsupported_url_scheme">不支援的 URL 通訊協定</string>
 </resources>

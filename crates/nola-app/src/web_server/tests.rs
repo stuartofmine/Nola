@@ -1693,11 +1693,16 @@ fn web_server_pdf_resources_and_remote_host_contracts_work() {
         (conv_id.to_owned(), parent.clone()),
         ("child-1".into(), child.clone()),
     ]);
+    let pending = PendingInteractions::with_runtime(Arc::new(
+        nola_engine::runtime::ConversationRuntime::new(),
+    ));
     assert_eq!(
         handle_paired_task_cancellation(
             &store,
             &suite,
             &cancels,
+            &pending,
+            None,
             "host-a",
             conv_id,
             None,
@@ -1718,6 +1723,8 @@ fn web_server_pdf_resources_and_remote_host_contracts_work() {
         &store,
         &suite,
         &cancels,
+        &pending,
+        None,
         "host-a",
         conv_id,
         None,
@@ -2224,6 +2231,9 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
         native_browser: Arc::new(NativeBrowserBridge::default()),
         tool_plans: Arc::new(Mutex::new(BTreeMap::new())),
         mcp_manager: Arc::new(McpManager::new(None)),
+        pty_manager: Arc::new(PtyManager::default()),
+        shell_pipeline: Arc::new(ShellExecutionPipeline::default()),
+        subagent_manager: Arc::new(Mutex::new(None)),
         tailcat: TailcatConfig {
             ingress: false,
             helper_path: None,
@@ -2623,6 +2633,9 @@ fn p1_7_and_p1_8_webserver_opens_sse_immediately_and_persists_partial_and_turn_f
                 pending,
                 native_browser,
                 mcp_manager,
+                Arc::new(PtyManager::default()),
+                Arc::new(ShellExecutionPipeline::default()),
+                Arc::new(Mutex::new(None)),
                 host_id,
                 conv_id.to_string(),
                 body,
@@ -2682,4 +2695,1533 @@ fn p1_7_and_p1_8_webserver_opens_sse_immediately_and_persists_partial_and_turn_f
         !failed.payload["message"].as_str().unwrap_or("").is_empty(),
         "turn_failed must record error message"
     );
+}
+
+#[test]
+fn local_models_cas_404_409_and_clean_installation_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let models_dir = dir.path().join("models");
+    let outside_dir = dir.path().join("outside");
+    std::fs::create_dir_all(&models_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let store = Store::open_in_memory().unwrap();
+    crate::config::bind_store_vault_path(&store, &dir.path().join("vault.json")).unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+
+    // 1. Missing model returns 404 (never resurrects deleted models)
+    let (status, err) = update_local_model_configuration(&suite, "missing-m", &json!({"name": "X"}))
+        .unwrap_err();
+    assert_eq!(status, 404);
+    assert_eq!(err["error"], "not_found");
+    assert!(suite
+        .get_record::<Value>("local_model", "missing-m")
+        .unwrap()
+        .is_none());
+
+    // 2. Seed model + weight + .part files + active connection/default_model
+    let weight_path = models_dir.join("qwen.gguf");
+    let part_path = models_dir.join("qwen.gguf.part");
+    std::fs::write(&weight_path, b"gguf-bytes").unwrap();
+    std::fs::write(&part_path, b"partial").unwrap();
+    suite
+        .upsert_record(
+            "local_model",
+            "m-qwen",
+            &json!({
+                "id": "m-qwen",
+                "name": "Qwen",
+                "engine": "llama.cpp",
+                "path": weight_path.display().to_string(),
+                "configurationRevision": 3
+            }),
+        )
+        .unwrap();
+
+    // 3. CAS mismatch returns 409 conflict without mutating
+    let (status_409, conflict) = update_local_model_configuration(
+        &suite,
+        "m-qwen",
+        &json!({"expectedRevision": 2, "name": "Stale"}),
+    )
+    .unwrap_err();
+    assert_eq!(status_409, 409);
+    assert_eq!(conflict["error"], "revision_conflict");
+    assert_eq!(conflict["actualRevision"], 3);
+
+    // 4. Matching expectedRevision succeeds and increments revision
+    let updated = update_local_model_configuration(
+        &suite,
+        "m-qwen",
+        &json!({"expectedRevision": 3, "name": "Qwen-Updated"}),
+    )
+    .unwrap();
+    assert_eq!(updated["name"], "Qwen-Updated");
+    assert_eq!(updated["configurationRevision"], 4);
+
+    // 5. Delete installation removes weight + .part, removes local:m-qwen connection, clears default_model
+    let mut cfg = load_active_config(&store);
+    cfg.llm.connections.push(ConnectionConfig {
+        id: "local:m-qwen".into(),
+        endpoint: "http://127.0.0.1:8081/v1".into(),
+        protocol: Some("chat_completions".into()),
+        provider: Some("local".into()),
+        api_key: None,
+        api_key_env: None,
+        models: vec![],
+    });
+    cfg.llm.default_model = Some(DefaultModelSelection {
+        connection: "local:m-qwen".into(),
+        model: "Qwen".into(),
+    });
+    save_applied_config(&store, &cfg).unwrap();
+
+    let deleted = delete_local_model_installation(&store, &suite, "m-qwen", &models_dir);
+    assert!(deleted);
+    assert!(!weight_path.exists());
+    assert!(!part_path.exists());
+    let cfg_after = load_active_config(&store);
+    assert!(!cfg_after.llm.connections.iter().any(|c| c.id == "local:m-qwen"));
+    assert!(cfg_after.llm.default_model.is_none());
+
+    // 6. Never delete files outside models_dir
+    let outside_file = outside_dir.join("keep.gguf");
+    std::fs::write(&outside_file, b"keep").unwrap();
+    remove_managed_local_model_files(&outside_file.display().to_string(), &models_dir);
+    assert!(outside_file.exists());
+}
+
+#[test]
+fn rooms_detach_delete_prune_configure_defaults_and_canonical_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+
+    // 1. Canonical tool names in role template catalog (no legacy run_shell/git_diff/skill_invoke)
+    let catalog = crate::daemon::rooms::dispatch_agent_room_command(
+        &store,
+        &suite,
+        &json!({"operation": "role_templates"}),
+    )
+    .unwrap();
+    let avail: Vec<&str> = catalog["available_tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(avail.contains(&"bash"));
+    assert!(avail.contains(&"git"));
+    assert!(avail.contains(&"skill_load"));
+    assert!(!avail.contains(&"run_shell"));
+    assert!(!avail.contains(&"git_diff"));
+    assert!(!avail.contains(&"skill_invoke"));
+
+    // 2. configure_agent updates & clears defaults.systemPrompt and defaults.allowedTools unconditionally
+    let created = crate::daemon::rooms::dispatch_agent_room_command(
+        &store,
+        &suite,
+        &json!({
+            "operation": "configure_agent",
+            "id": "exp-1",
+            "name": "Reviewer",
+            "system_prompt": "Initial prompt",
+            "allowed_tools": ["read_file", "git"]
+        }),
+    )
+    .unwrap();
+    assert_eq!(created["expert"]["defaults"]["systemPrompt"], "Initial prompt");
+    assert_eq!(
+        created["expert"]["defaults"]["allowedTools"],
+        json!(["read_file", "git"])
+    );
+
+    let edited = crate::daemon::rooms::dispatch_agent_room_command(
+        &store,
+        &suite,
+        &json!({
+            "operation": "configure_agent",
+            "id": "exp-1",
+            "system_prompt": "",
+            "allowed_tools": []
+        }),
+    )
+    .unwrap();
+    assert_eq!(edited["expert"]["defaults"]["systemPrompt"], "");
+    assert_eq!(edited["expert"]["defaults"]["allowedTools"], json!([]));
+
+    // 3. Create room bound to conv-1, add exp-1, then detach conv-1 and verify conv_room KV deleted
+    let ensured = crate::daemon::rooms::dispatch_agent_room_command(
+        &store,
+        &suite,
+        &json!({"operation": "ensure_for_conversation", "conversation_id": "conv-1"}),
+    )
+    .unwrap();
+    let room_id = ensured["room_id"].as_str().unwrap().to_string();
+    assert!(store.get_kv("conv_room:conv-1").unwrap().is_some());
+
+    let _ = crate::daemon::rooms::dispatch_agent_room_command(
+        &store,
+        &suite,
+        &json!({
+            "operation": "update_room",
+            "id": room_id,
+            "participant_expert_ids": ["exp-1", "exp-2"],
+            "detach": true
+        }),
+    )
+    .unwrap();
+    assert!(store.get_kv("conv_room:conv-1").unwrap().is_none());
+
+    // 4. delete_agent bumps agent_directory_revision and prunes exp-1 from rooms
+    let rev_before = store
+        .get_kv("agent_directory_revision")
+        .unwrap()
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let _ = crate::daemon::rooms::dispatch_agent_room_command(
+        &store,
+        &suite,
+        &json!({"operation": "delete_agent", "id": "exp-1"}),
+    )
+    .unwrap();
+    let rev_after = store
+        .get_kv("agent_directory_revision")
+        .unwrap()
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    assert!(rev_after > rev_before);
+    let room_after: nola_types::AgentRoom =
+        suite.get_record("agent_room", &room_id).unwrap().unwrap();
+    assert_eq!(room_after.participant_expert_ids, vec!["exp-2".to_string()]);
+}
+
+#[test]
+fn memory_v2_metadata_roundtrips_between_agent_store_and_web_ui() {
+    let store = Store::open_in_memory().unwrap();
+    let item = MemoryItem {
+        id: "mem-v2-conv".into(),
+        namespace: "global:fact".into(),
+        title: "Deploy rule".into(),
+        content: "Always run cargo test before release".into(),
+        tags: vec!["ci".into()],
+        created_at_ms: 1000,
+        updated_at_ms: 2000,
+    };
+    let meta = nola_modules::MemoryMetadata {
+        owner: nola_modules::MemoryOwner::Assistant,
+        scope: nola_modules::MemoryScope::Workspace("repo-1".into()),
+        kind: nola_modules::MemoryKind::Procedure,
+        confidence: 0.92,
+        importance: 0.88,
+        sensitivity: nola_modules::MemorySensitivity::Sensitive,
+        provenance: nola_modules::MemoryProvenance {
+            source: "agent_extraction".into(),
+            session_id: Some("sess-9".into()),
+            turn_id: Some("turn-3".into()),
+            supersedes: vec!["mem-old".into()],
+        },
+    };
+    nola_modules::save_memory_v2(&store, item.clone(), meta).unwrap();
+
+    // Web UI projection reads canonical module_records("memory_meta")
+    let rec = memory_item_to_record_with_store(&store, &item);
+    assert_eq!(rec["scope"], "workspace:repo-1");
+    assert_eq!(rec["kind"], "procedure");
+    assert_eq!(rec["confidence"], 0.92);
+    assert_eq!(rec["importance"], 0.88);
+    assert_eq!(rec["sensitivity"], "sensitive");
+    assert_eq!(rec["source"], "agent_extraction");
+    assert_eq!(rec["provenance"]["session_id"], "sess-9");
+    assert_eq!(rec["supersedes"], json!(["mem-old"]));
+
+    // Web/CLI write path updates canonical module_records("memory_meta") so memory_search sees edits
+    persist_memory_v2_metadata(
+        &store,
+        "mem-v2-conv",
+        "global",
+        "decision",
+        &json!({"confidence": 0.95, "importance": 0.75, "sensitivity": "normal", "source": "user"}),
+    );
+    let hits = nola_modules::search_memory_v2(
+        &store,
+        "cargo test",
+        &nola_modules::MemorySearchFilter {
+            scope: Some(nola_modules::MemoryScope::Global),
+            kind: Some(nola_modules::MemoryKind::Decision),
+            ..Default::default()
+        },
+        10,
+    )
+    .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].item.id, "mem-v2-conv");
+}
+
+#[test]
+fn workspace_checkpoints_reads_disk_and_redo_never_pops_unrelated_stash() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), ws.to_path_buf(), None);
+
+    // 1. CheckpointManager persisted checkpoint on disk is returned by list_workspace_checkpoints
+    std::fs::write(ws.join("hello.txt"), "v1").unwrap();
+    let mgr = nola_tools::CheckpointManager::default();
+    let (cp_id, _) = mgr.create(ws, "before-edit").unwrap();
+    let listed = list_workspace_checkpoints(&suite, ws);
+    assert!(
+        listed.iter().any(|c| c.get("id").and_then(|v| v.as_str()) == Some(cp_id.as_str())),
+        "expected persisted CheckpointManager entry '{cp_id}' in {listed:?}"
+    );
+
+    // 2. Init git repo with an unrelated user stash -> safe_git_stash_pop_nola_undo MUST reject it!
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(ws)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    run_git(&["init"]);
+    run_git(&["add", "hello.txt"]);
+    run_git(&["commit", "-m", "initial"]);
+
+    // Create unrelated user stash
+    std::fs::write(ws.join("hello.txt"), "user-wip").unwrap();
+    run_git(&["stash", "push", "-m", "user-personal-stash"]);
+
+    let err = safe_git_stash_pop_nola_undo(ws).unwrap_err();
+    assert_eq!(err.0, 400);
+    assert!(err.1.contains("nola-v2-undo"));
+    // Unrelated user stash is still untouched in git stash list!
+    assert_eq!(std::fs::read_to_string(ws.join("hello.txt")).unwrap(), "v1");
+
+    // Push a nola-v2-undo stash on top -> safe_git_stash_pop_nola_undo succeeds and restores it!
+    std::fs::write(ws.join("hello.txt"), "nola-undo-wip").unwrap();
+    run_git(&["stash", "push", "-u", "-m", "nola-v2-undo"]);
+    let popped = safe_git_stash_pop_nola_undo(ws);
+    assert!(popped.is_ok(), "expected pop to succeed: {popped:?}");
+    assert_eq!(std::fs::read_to_string(ws.join("hello.txt")).unwrap(), "nola-undo-wip");
+}
+
+#[test]
+fn durable_task_stop_enforces_ownership_and_marks_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
+    let cancels: Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
+    let pending = PendingInteractions::with_runtime(Arc::new(
+        nola_engine::runtime::ConversationRuntime::new(),
+    ));
+
+    let conv_a = "conv-stop-a";
+    let conv_b = "conv-stop-b";
+    let task_id = "subagent-durable-42";
+    store
+        .put_module_record(
+            "durable_task",
+            task_id,
+            &json!({
+                "task_id": task_id,
+                "role": "coder",
+                "session_id": "subagent:subagent-durable-42",
+                "parent_session_id": conv_a,
+                "status": "running",
+                "cancelling": false,
+                "output": "",
+                "error": null,
+                "steps": 3,
+                "started_at_ms": 1_000,
+                "ended_at_ms": null,
+                "active_tool": "bash"
+            }),
+        )
+        .unwrap();
+
+    // Cross-conversation stop MUST be rejected with 409 task_owner_mismatch
+    let (bad_status, bad_body) = handle_paired_task_cancellation(
+        &store,
+        &suite,
+        &cancels,
+        &pending,
+        None,
+        "host-1",
+        conv_b,
+        Some(task_id),
+        &json!({}),
+    );
+    assert_eq!(bad_status, 409);
+    assert_eq!(bad_body["error"], "task_owner_mismatch");
+
+    // Still running in SQLite
+    let untouched: Value = store
+        .get_module_record("durable_task", task_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(untouched["status"], "running");
+
+    // Owning conversation stop succeeds with 200 and marks durable_task stopped
+    let (ok_status, ok_body) = handle_paired_task_cancellation(
+        &store,
+        &suite,
+        &cancels,
+        &pending,
+        None,
+        "host-1",
+        conv_a,
+        Some(task_id),
+        &json!({}),
+    );
+    assert_eq!(ok_status, 200);
+    assert_eq!(ok_body["ok"], true);
+    assert_eq!(ok_body["task_id"], task_id);
+    assert_eq!(ok_body["status"], "stopped");
+
+    let updated: Value = store
+        .get_module_record("durable_task", task_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated["status"], "stopped");
+    assert_eq!(updated["cancelling"], false);
+    assert!(updated["active_tool"].is_null());
+}
+
+#[test]
+fn build_conversation_task_projection_items_preserves_durable_subagent_metadata_and_todos() {
+    let store = Store::open_in_memory().unwrap();
+    let conv_id = "conv-proj-meta";
+
+    store
+        .put_module_record(
+            "durable_task",
+            "sub-1",
+            &json!({
+                "task_id": "sub-1",
+                "role": "codex-worker",
+                "session_id": "subagent:sub-1",
+                "parent_session_id": conv_id,
+                "parent_task_id": "parent-root",
+                "status": "running",
+                "active_tool": "pty_exec",
+                "last_event_summary": "Running cargo test",
+                "steps": 5,
+                "started_at_ms": 10_000,
+                "worktree_path": "/repo/.nola/worktrees/sub-1",
+                "branch": "nola-task-sub-1"
+            }),
+        )
+        .unwrap();
+    store
+        .put_module_record(
+            "durable_task",
+            "sub-other",
+            &json!({
+                "task_id": "sub-other",
+                "role": "other",
+                "session_id": "subagent:sub-other",
+                "parent_session_id": "different-conv",
+                "status": "running",
+                "started_at_ms": 20_000
+            }),
+        )
+        .unwrap();
+    store
+        .set_kv(
+            &format!("todos:{conv_id}"),
+            &json!([
+                {"id": "todo-1", "content": "Review diff", "status": "pending"}
+            ]),
+        )
+        .unwrap();
+
+    let items = build_conversation_task_projection_items(&store, conv_id);
+    assert_eq!(items.len(), 2);
+
+    let sub = &items[0];
+    assert_eq!(sub["id"], "sub-1");
+    assert_eq!(sub["kind"], "subagent");
+    assert_eq!(sub["role"], "codex-worker");
+    assert_eq!(sub["agent"], "codex-worker");
+    assert_eq!(sub["status"], "running");
+    assert_eq!(sub["active_tool"], "pty_exec");
+    assert_eq!(sub["steps"], 5);
+    assert_eq!(sub["parent_task_id"], "parent-root");
+    assert_eq!(sub["child_session_id"], "subagent:sub-1");
+    assert_eq!(sub["worktree_path"], "/repo/.nola/worktrees/sub-1");
+    assert_eq!(sub["branch"], "nola-task-sub-1");
+    assert_eq!(sub["summary"], "Running cargo test");
+    assert_eq!(sub["updated_at_ms"], 10_000);
+
+    let todo = &items[1];
+    assert_eq!(todo["id"], "todo-1");
+    assert_eq!(todo["kind"], "todo");
+    assert_eq!(todo["title"], "Review diff");
+    assert_eq!(todo["status"], "pending");
+}
+
+#[test]
+fn stress_seven_subsystems_simultaneous_goals_scheduler_skills_mcp_plugins_subagents_pty() {
+    use std::collections::{BTreeMap, HashSet};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, Mutex};
+    use std::time::{Duration, Instant};
+
+    use nola_engine::{
+        ConversationRuntime, EffectivePolicy, ModelCaller, SubagentManager, SubagentToolFactory,
+        TaskStatus, WaitMode,
+    };
+    use nola_llm::{LlmClient, LlmError};
+    use nola_modules::automations_messaging::KIND_AUTOMATION;
+    use nola_modules::goals_sops::{GoalRecord as ExtendedGoalRecord, KIND_GOAL};
+    use nola_modules::local_models_plugins::KIND_PLUGIN;
+    use nola_modules::scheduler::{AutomationRunStats, KIND_AUTOMATION_STATS};
+    use nola_modules::skills::{discover_skills, is_skill_enabled, set_skill_enabled};
+    use nola_modules::{
+        list_harness_plugins, reconcile_enabled_plugins, spawn_background_goal_worker,
+        spawn_background_scheduler_dynamic,
+    };
+    use nola_tools::pty::PtyExecTool;
+    use nola_tools::shell_pipeline::{BashControlTool, BashTool};
+    use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
+    use nola_types::{
+        new_id, now_ms, AutomationRecord, CapabilityDomain, GoalStatus, HistoryMessage,
+        McpServerConfig, McpTransport, ModelCapabilities, ModelProtocol, ModelRouteConfig,
+        ModelStopReason, ModelStreamDelta, ModelToolCall, NormalizedModelResponse, PluginRecord,
+        StructuredModelRequest, TokenUsage, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier,
+    };
+
+    // One shared real workspace and one shared file-backed SQLite WAL Store.
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = std::fs::canonicalize(dir.path()).unwrap();
+    let db_path = workspace.join("seven-subsystems-stress.db");
+    let store = Store::open(&db_path).unwrap();
+
+    // Start a real local OpenAI Chat Completions mock HTTP server so GoalWorker and
+    // AutomationScheduler execute full end-to-end HTTP LLM turns concurrently.
+    let http_server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+    let server_addr = http_server.server_addr().to_ip().unwrap();
+    let mock_endpoint = format!("http://{server_addr}/v1");
+    let http_stop = Arc::new(AtomicBool::new(false));
+    let scheduler_llm_hits = Arc::new(AtomicUsize::new(0));
+    let goal_llm_hits = Arc::new(AtomicUsize::new(0));
+
+    let http_thread = {
+        let server = Arc::clone(&http_server);
+        let stop = Arc::clone(&http_stop);
+        let sched_hits = Arc::clone(&scheduler_llm_hits);
+        let g_hits = Arc::clone(&goal_llm_hits);
+        std::thread::Builder::new()
+            .name("stress-mock-openai".into())
+            .spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let Ok(Some(mut req)) = server.recv_timeout(Duration::from_millis(25)) else {
+                        continue;
+                    };
+                    let sched_hits = Arc::clone(&sched_hits);
+                    let g_hits = Arc::clone(&g_hits);
+                    std::thread::spawn(move || {
+                        let mut raw_body = String::new();
+                        let _ = req.as_reader().read_to_string(&mut raw_body);
+                        let body: Value =
+                            serde_json::from_str(&raw_body).unwrap_or_else(|_| json!({}));
+                        let messages = body
+                            .get("messages")
+                            .and_then(|v| v.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+                        let is_goal = raw_body.contains("goal_stress_1");
+                        let tool_msg_count = messages
+                            .iter()
+                            .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("tool"))
+                            .count();
+
+                        let resp_json = if is_goal {
+                            g_hits.fetch_add(1, Ordering::SeqCst);
+                            if tool_msg_count == 0 {
+                                json!({
+                                    "id": "chatcmpl-goal-step1",
+                                    "object": "chat.completion",
+                                    "model": "mock-stress-model",
+                                    "choices": [{
+                                        "index": 0,
+                                        "finish_reason": "tool_calls",
+                                        "message": {
+                                            "role": "assistant",
+                                            "content": null,
+                                            "tool_calls": [{
+                                                "id": "call_goal_step1",
+                                                "type": "function",
+                                                "function": {
+                                                    "name": "goal_manage",
+                                                    "arguments": json!({
+                                                        "action": "update",
+                                                        "id": "goal_stress_1",
+                                                        "note": "step-1 progressed under 7-subsystem load"
+                                                    }).to_string()
+                                                }
+                                            }]
+                                        }
+                                    }],
+                                    "usage": {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20}
+                                })
+                            } else if tool_msg_count == 1 {
+                                json!({
+                                    "id": "chatcmpl-goal-step2",
+                                    "object": "chat.completion",
+                                    "model": "mock-stress-model",
+                                    "choices": [{
+                                        "index": 0,
+                                        "finish_reason": "tool_calls",
+                                        "message": {
+                                            "role": "assistant",
+                                            "content": null,
+                                            "tool_calls": [{
+                                                "id": "call_goal_complete",
+                                                "type": "function",
+                                                "function": {
+                                                    "name": "goal_complete",
+                                                    "arguments": json!({
+                                                        "goal_id": "goal_stress_1",
+                                                        "summary": "all stress criteria met",
+                                                        "criteria_results": [{
+                                                            "criterion": "zero sqlite busy",
+                                                            "passed": true,
+                                                            "evidence": "completed concurrently with 6 other subsystems"
+                                                        }],
+                                                        "accepted": true
+                                                    }).to_string()
+                                                }
+                                            }]
+                                        }
+                                    }],
+                                    "usage": {"prompt_tokens": 18, "completion_tokens": 12, "total_tokens": 30}
+                                })
+                            } else {
+                                json!({
+                                    "id": "chatcmpl-goal-done",
+                                    "object": "chat.completion",
+                                    "model": "mock-stress-model",
+                                    "choices": [{
+                                        "index": 0,
+                                        "finish_reason": "stop",
+                                        "message": {
+                                            "role": "assistant",
+                                            "content": "Goal goal_stress_1 completed cleanly."
+                                        }
+                                    }],
+                                    "usage": {"prompt_tokens": 20, "completion_tokens": 6, "total_tokens": 26}
+                                })
+                            }
+                        } else {
+                            sched_hits.fetch_add(1, Ordering::SeqCst);
+                            json!({
+                                "id": "chatcmpl-sched-run",
+                                "object": "chat.completion",
+                                "model": "mock-stress-model",
+                                "choices": [{
+                                    "index": 0,
+                                    "finish_reason": "stop",
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "Scheduled automation executed cleanly under stress."
+                                    }
+                                }],
+                                "usage": {"prompt_tokens": 10, "completion_tokens": 8, "total_tokens": 18}
+                            })
+                        };
+
+                        let payload = serde_json::to_string(&resp_json).unwrap();
+                        let header = tiny_http::Header::from_bytes(
+                            &b"Content-Type"[..],
+                            &b"application/json"[..],
+                        )
+                        .unwrap();
+                        let _ = req.respond(
+                            tiny_http::Response::from_string(payload)
+                                .with_status_code(200)
+                                .with_header(header),
+                        );
+                    });
+                }
+            })
+            .unwrap()
+    };
+
+    let shared_route = ModelRouteConfig {
+        connection_id: "stress-mock".into(),
+        endpoint: mock_endpoint.clone(),
+        protocol: ModelProtocol::OpenAiChat,
+        model: "mock-stress-model".into(),
+        api_key: "sk-stress-mock".into(),
+        context_window: 32_768,
+        max_output_tokens: Some(1024),
+        temperature: Some(0.0),
+        top_p: None,
+        capabilities: ModelCapabilities::default(),
+        reasoning_effort: None,
+        prompt_cache_key: None,
+    };
+
+    // Pre-seed durable Goal (Subsystem 1) and due Scheduled Automation (Subsystem 2) in shared SQLite.
+    let ts = now_ms();
+    let goal = ExtendedGoalRecord {
+        id: "goal_stress_1".into(),
+        title: "Seven-Subsystem Durable Goal".into(),
+        objective: "Advance goal_stress_1 and verify acceptance criteria under concurrent load".into(),
+        workspace_root: workspace.display().to_string(),
+        status: GoalStatus::Pending,
+        progress_notes: Vec::new(),
+        created_at_ms: ts,
+        updated_at_ms: ts,
+        lease_until_ms: None,
+        retry_count: 0,
+        next_retry_at_ms: None,
+        needs_user_question: None,
+        acceptance_criteria: vec!["zero sqlite busy".into()],
+        accepted: false,
+    };
+    store.put_module_record(KIND_GOAL, &goal.id, &goal).unwrap();
+
+    let automation = AutomationRecord {
+        id: "auto_stress_1".into(),
+        name: "stress-scheduled-automation".into(),
+        schedule: "* * * * *".into(),
+        prompt: "Report status for stress-scheduled-automation".into(),
+        workspace_root: workspace.display().to_string(),
+        enabled: true,
+        last_run_ms: None,
+        updated_at_ms: ts,
+    };
+    store
+        .put_module_record(KIND_AUTOMATION, &automation.id, &automation)
+        .unwrap();
+
+    // Synchronize all 7 subsystem driver threads to launch simultaneously!
+    let start_barrier = Arc::new(Barrier::new(7));
+
+    // -------------------------------------------------------------------------
+    // Subsystem 1: Long-running Goal (`goals_sops` + `spawn_background_goal_worker`)
+    // -------------------------------------------------------------------------
+    let h_goal = {
+        let store = store.clone();
+        let workspace = workspace.clone();
+        let route = shared_route.clone();
+        let barrier = Arc::clone(&start_barrier);
+        let goal_hits = Arc::clone(&goal_llm_hits);
+        std::thread::Builder::new()
+            .name("stress-subsys-1-goal".into())
+            .spawn(move || {
+                barrier.wait();
+                let shutdown = Arc::new(AtomicBool::new(false));
+                let worker = spawn_background_goal_worker(
+                    store.clone(),
+                    move || Some(route.clone()),
+                    workspace,
+                    Arc::clone(&shutdown),
+                );
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let completed = loop {
+                    let rec = store
+                        .get_module_record::<ExtendedGoalRecord>(KIND_GOAL, "goal_stress_1")
+                        .expect("SQLite read for goal_stress_1 must not fail with SQLITE_BUSY")
+                        .expect("goal_stress_1 must exist");
+                    if rec.status == GoalStatus::Completed && rec.accepted {
+                        break rec;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for goal_stress_1 to complete; latest state: {:?}",
+                        rec
+                    );
+                    std::thread::sleep(Duration::from_millis(25));
+                };
+                shutdown.store(true, Ordering::SeqCst);
+                worker.join().expect("goal worker thread must join cleanly");
+
+                assert_eq!(completed.status, GoalStatus::Completed);
+                assert!(completed.accepted);
+                assert_eq!(completed.retry_count, 0);
+                assert!(completed.lease_until_ms.is_none());
+                assert!(
+                    completed
+                        .progress_notes
+                        .iter()
+                        .any(|n| n.contains("step-1 progressed")),
+                    "expected step-1 progress note, got {:?}",
+                    completed.progress_notes
+                );
+                assert!(goal_hits.load(Ordering::SeqCst) >= 2);
+            })
+            .unwrap()
+    };
+
+    // -------------------------------------------------------------------------
+    // Subsystem 2: Scheduled Automation (`automations_messaging` + `scheduler`)
+    // -------------------------------------------------------------------------
+    let h_scheduler = {
+        let store = store.clone();
+        let workspace = workspace.clone();
+        let route = shared_route.clone();
+        let barrier = Arc::clone(&start_barrier);
+        let sched_hits = Arc::clone(&scheduler_llm_hits);
+        std::thread::Builder::new()
+            .name("stress-subsys-2-scheduler".into())
+            .spawn(move || {
+                barrier.wait();
+                let llm = Arc::new(LlmClient::new(30).unwrap());
+                let resolver: nola_modules::scheduler::SchedulerRouteResolver =
+                    Arc::new(move || Some(route.clone()));
+                let stop_flag = spawn_background_scheduler_dynamic(
+                    store.clone(),
+                    workspace,
+                    Some(llm),
+                    resolver,
+                );
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let stats = loop {
+                    if let Some(st) = store
+                        .get_module_record::<AutomationRunStats>(
+                            KIND_AUTOMATION_STATS,
+                            "auto_stress_1",
+                        )
+                        .expect("SQLite read for automation stats must succeed")
+                    {
+                        if st.success_count >= 1 {
+                            break st;
+                        }
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for auto_stress_1 to fire and record execution stats"
+                    );
+                    std::thread::sleep(Duration::from_millis(25));
+                };
+                stop_flag.store(true, Ordering::SeqCst);
+
+                assert_eq!(stats.last_status, "success");
+                assert!(stats.success_count >= 1);
+                assert_eq!(stats.failed_count, 0);
+                assert!(stats.last_run_ms.is_some());
+                assert!(stats.next_scheduled_at_ms.is_some());
+                assert!(sched_hits.load(Ordering::SeqCst) >= 1);
+            })
+            .unwrap()
+    };
+
+    // -------------------------------------------------------------------------
+    // Subsystem 3: Skills (`nola_modules::skills`)
+    // -------------------------------------------------------------------------
+    let h_skills = {
+        let store = store.clone();
+        let workspace = workspace.clone();
+        let barrier = Arc::clone(&start_barrier);
+        std::thread::Builder::new()
+            .name("stress-subsys-3-skills".into())
+            .spawn(move || {
+                barrier.wait();
+                let skills_root = workspace.join(".nola/skills");
+                let alpha_dir = skills_root.join("stress-alpha");
+                let beta_dir = skills_root.join("stress-beta");
+                std::fs::create_dir_all(&alpha_dir).unwrap();
+                std::fs::create_dir_all(&beta_dir).unwrap();
+                std::fs::write(
+                    alpha_dir.join("SKILL.md"),
+                    "---\nname: stress-alpha\ndescription: Alpha stress skill\n---\nRun alpha checks.\n",
+                )
+                .unwrap();
+                std::fs::write(
+                    beta_dir.join("SKILL.md"),
+                    "---\nname: stress-beta\ndescription: Beta stress skill\n---\nRun beta checks.\n",
+                )
+                .unwrap();
+
+                for round in 0..8 {
+                    let discovered = discover_skills(&workspace, None);
+                    let alpha = discovered
+                        .iter()
+                        .find(|s| s.name == "stress-alpha")
+                        .expect("stress-alpha skill must be discovered");
+                    let beta = discovered
+                        .iter()
+                        .find(|s| s.name == "stress-beta")
+                        .expect("stress-beta skill must be discovered");
+                    assert_eq!(alpha.description, "Alpha stress skill");
+                    assert!(alpha.body.contains("Run alpha checks."));
+                    assert_eq!(beta.description, "Beta stress skill");
+                    assert!(beta.body.contains("Run beta checks."));
+
+                    let toggle = round % 2 == 0;
+                    set_skill_enabled(&store, "stress-beta", !toggle).unwrap();
+                    assert_eq!(is_skill_enabled(&store, "stress-beta"), !toggle);
+                    assert!(is_skill_enabled(&store, "stress-alpha"));
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                set_skill_enabled(&store, "stress-beta", true).unwrap();
+                assert!(is_skill_enabled(&store, "stress-alpha"));
+                assert!(is_skill_enabled(&store, "stress-beta"));
+            })
+            .unwrap()
+    };
+
+    // -------------------------------------------------------------------------
+    // Subsystem 4: MCP Server Config & Sync (`nola-store` / `agent_settings`)
+    // -------------------------------------------------------------------------
+    let h_mcp = {
+        let store = store.clone();
+        let barrier = Arc::clone(&start_barrier);
+        std::thread::Builder::new()
+            .name("stress-subsys-4-mcp".into())
+            .spawn(move || {
+                barrier.wait();
+                let stdio_cfg = McpServerConfig {
+                    id: "mcp-stress-stdio".into(),
+                    name: "Stress Stdio MCP".into(),
+                    transport: McpTransport::Stdio,
+                    enabled: true,
+                    command: Some("echo".into()),
+                    args: vec!["mcp-ok".into()],
+                    env: BTreeMap::from([("NOLA_STRESS".into(), "1".into())]),
+                    url: None,
+                    headers: BTreeMap::new(),
+                    oauth_client_id: None,
+                    oauth_scopes: Vec::new(),
+                };
+                let mut http_cfg = McpServerConfig {
+                    id: "mcp-stress-http".into(),
+                    name: "Stress HTTP MCP".into(),
+                    transport: McpTransport::StreamableHttp,
+                    enabled: true,
+                    command: None,
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                    url: Some("https://mcp.example.invalid/v1".into()),
+                    headers: BTreeMap::from([("X-Stress-Rev".into(), "0".into())]),
+                    oauth_client_id: None,
+                    oauth_scopes: Vec::new(),
+                };
+
+                store.upsert_mcp_server(&stdio_cfg).unwrap();
+                store.upsert_mcp_server(&http_cfg).unwrap();
+
+                for rev in 1..=10 {
+                    http_cfg
+                        .headers
+                        .insert("X-Stress-Rev".into(), rev.to_string());
+                    store.upsert_mcp_server(&http_cfg).unwrap();
+                    store
+                        .set_kv(
+                            "agent_settings",
+                            &json!({
+                                "mcp_sync_rev": rev,
+                                "preferred_mcp": "mcp-stress-http"
+                            }),
+                        )
+                        .unwrap();
+
+                    let servers = store.list_mcp_servers().unwrap();
+                    let found_stdio = servers
+                        .iter()
+                        .find(|s| s.id == "mcp-stress-stdio")
+                        .expect("mcp-stress-stdio must never be overwritten or dropped");
+                    let found_http = servers
+                        .iter()
+                        .find(|s| s.id == "mcp-stress-http")
+                        .expect("mcp-stress-http must exist");
+                    assert_eq!(found_stdio.command.as_deref(), Some("echo"));
+                    assert_eq!(
+                        found_stdio.env.get("NOLA_STRESS").map(String::as_str),
+                        Some("1")
+                    );
+                    assert_eq!(
+                        found_http.headers.get("X-Stress-Rev").map(String::as_str),
+                        Some(rev.to_string().as_str())
+                    );
+                    let settings = store.get_kv("agent_settings").unwrap().unwrap();
+                    assert_eq!(settings["mcp_sync_rev"], json!(rev));
+                    std::thread::sleep(Duration::from_millis(8));
+                }
+            })
+            .unwrap()
+    };
+
+    // -------------------------------------------------------------------------
+    // Subsystem 5: Harness Plugins (`nola_modules::local_models_plugins`)
+    // -------------------------------------------------------------------------
+    let h_plugins = {
+        let store = store.clone();
+        let workspace = workspace.clone();
+        let barrier = Arc::clone(&start_barrier);
+        std::thread::Builder::new()
+            .name("stress-subsys-5-plugins".into())
+            .spawn(move || {
+                barrier.wait();
+                let plugin_dir = workspace.join(".nola/plugins/stress-harness");
+                std::fs::create_dir_all(&plugin_dir).unwrap();
+                std::fs::write(
+                    plugin_dir.join("nola-plugin.json"),
+                    r#"{"id":"stress-harness","name":"Stress Harness","version":"1.0.0","enabled":true}"#,
+                )
+                .unwrap();
+
+                let initial_catalog = list_harness_plugins(Some(&store), &workspace);
+                let initial_entry = initial_catalog["plugins"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["id"] == "stress-harness")
+                    .expect("manifest plugin stress-harness must be discovered");
+                assert_eq!(initial_entry["enabled"], json!(true));
+                assert_eq!(initial_entry["source"], json!("manifest"));
+
+                // Toggle disabled via SQLite PluginRecord override under concurrent load.
+                store
+                    .put_module_record(
+                        KIND_PLUGIN,
+                        "stress-harness",
+                        &PluginRecord {
+                            id: "stress-harness".into(),
+                            name: "Stress Harness".into(),
+                            version: "1.0.0".into(),
+                            entry_path: String::new(),
+                            enabled: false,
+                            capabilities: Vec::new(),
+                        },
+                    )
+                    .unwrap();
+
+                for _ in 0..5 {
+                    let catalog = list_harness_plugins(Some(&store), &workspace);
+                    let entry = catalog["plugins"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|p| p["id"] == "stress-harness")
+                        .expect("stress-harness must remain listed");
+                    assert_eq!(
+                        entry["enabled"],
+                        json!(false),
+                        "SQLite PluginRecord enabled=false override must be honored"
+                    );
+                    let reconciled = reconcile_enabled_plugins(&store, &workspace);
+                    assert!(
+                        !reconciled
+                            .enabled_plugins
+                            .iter()
+                            .any(|p| p["id"] == "stress-harness"),
+                        "disabled stress-harness plugin must NOT appear in reconciled enabled_plugins"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+            .unwrap()
+    };
+
+    // -------------------------------------------------------------------------
+    // Subsystem 6: Subagent (`nola_engine::SubagentManager` + `hydrated_conversation_snapshot`)
+    // -------------------------------------------------------------------------
+    let h_subagents = {
+        let store = store.clone();
+        let workspace = workspace.clone();
+        let route = shared_route.clone();
+        let barrier = Arc::clone(&start_barrier);
+        std::thread::Builder::new()
+            .name("stress-subsys-6-subagents".into())
+            .spawn(move || {
+                struct StressEchoTool {
+                    gate: Arc<AtomicBool>,
+                    in_step2: Arc<AtomicUsize>,
+                }
+
+                impl ToolHandler for StressEchoTool {
+                    fn spec(&self) -> ToolSpec {
+                        ToolSpec {
+                            schema: ToolSchema {
+                                name: "stress_echo_tool".into(),
+                                description: "Deterministic multi-step stress tool".into(),
+                                parameters: json!({
+                                    "type": "object",
+                                    "properties": {
+                                        "text": { "type": "string" },
+                                        "hold": { "type": "boolean" }
+                                    },
+                                    "required": ["text"]
+                                }),
+                            },
+                            tier: ToolTier::Core,
+                            domain: CapabilityDomain::System,
+                            read_only: true,
+                        }
+                    }
+
+                    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+                        let text = args
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("ok")
+                            .to_string();
+                        if args.get("hold").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            self.in_step2.fetch_add(1, Ordering::SeqCst);
+                            let deadline = Instant::now() + Duration::from_secs(15);
+                            while !self.gate.load(Ordering::SeqCst) {
+                                if ctx
+                                    .cancel
+                                    .as_ref()
+                                    .is_some_and(|c| c.load(Ordering::Relaxed))
+                                {
+                                    return ToolExecutionResult::err_structured(
+                                        "cancelled",
+                                        "subagent cancelled during stress gate",
+                                        None,
+                                    );
+                                }
+                                if Instant::now() >= deadline {
+                                    return ToolExecutionResult::err_structured(
+                                        "timeout",
+                                        "timed out waiting on stress gate",
+                                        None,
+                                    );
+                                }
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                        }
+                        ToolExecutionResult::ok_structured(json!({ "echo": text }), text)
+                    }
+                }
+
+                struct MultiStepSubagentCaller;
+
+                impl ModelCaller for MultiStepSubagentCaller {
+                    fn call(
+                        &self,
+                        _route: &ModelRouteConfig,
+                        req: &StructuredModelRequest,
+                        _stream: bool,
+                        _on_delta: &mut dyn FnMut(ModelStreamDelta),
+                    ) -> Result<NormalizedModelResponse, LlmError> {
+                        let tool_results = req
+                            .history
+                            .iter()
+                            .filter(|m| matches!(m, HistoryMessage::Tool { .. }))
+                            .count();
+                        let label = req
+                            .history
+                            .iter()
+                            .find_map(|m| match m {
+                                HistoryMessage::User { content, .. } => Some(content.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "task".into());
+                        if tool_results < 2 {
+                            let step = tool_results + 1;
+                            Ok(NormalizedModelResponse {
+                                response_id: Some(format!("sub-resp-{step}")),
+                                response_model: Some("mock-subagent-model".into()),
+                                content: String::new(),
+                                reasoning: None,
+                                tool_calls: vec![ModelToolCall {
+                                    call_id: format!("sub_call_{step}_{}", new_id()),
+                                    name: "stress_echo_tool".into(),
+                                    arguments: json!({
+                                        "text": format!("{label}:step-{step}"),
+                                        "hold": step == 2
+                                    }),
+                                }],
+                                stop_reason: ModelStopReason::ToolCalls,
+                                usage: TokenUsage::default(),
+                                continuation: None,
+                            })
+                        } else {
+                            Ok(NormalizedModelResponse {
+                                response_id: Some("sub-resp-final".into()),
+                                response_model: Some("mock-subagent-model".into()),
+                                content: format!("done:{label}:{tool_results}"),
+                                reasoning: None,
+                                tool_calls: Vec::new(),
+                                stop_reason: ModelStopReason::Stop,
+                                usage: TokenUsage::default(),
+                                continuation: None,
+                            })
+                        }
+                    }
+                }
+
+                barrier.wait();
+
+                let gate = Arc::new(AtomicBool::new(false));
+                let in_step2 = Arc::new(AtomicUsize::new(0));
+                let f_gate = Arc::clone(&gate);
+                let f_step2 = Arc::clone(&in_step2);
+                let factory: SubagentToolFactory = Arc::new(move |_ws: &Path| {
+                    let mut reg = ToolRegistry::default();
+                    reg.register(Arc::new(StressEchoTool {
+                        gate: Arc::clone(&f_gate),
+                        in_step2: Arc::clone(&f_step2),
+                    }));
+                    reg
+                });
+
+                let mgr = Arc::new(
+                    SubagentManager::new(store.clone(), Arc::new(MultiStepSubagentCaller))
+                        .with_tool_factory(factory),
+                );
+                mgr.configure_parent(route, EffectivePolicy::default());
+
+                for cid in ["conv-stress-alpha", "conv-stress-beta"] {
+                    store
+                        .upsert_session(&Session {
+                            id: cid.to_string(),
+                            title: cid.to_string(),
+                            workspace_root: workspace.display().to_string(),
+                            model_connection: None,
+                            model_id: None,
+                            created_at_ms: 1_000,
+                            updated_at_ms: 1_000,
+                        })
+                        .unwrap();
+                }
+
+                let alpha_inbox = Arc::new(Mutex::new(Vec::new()));
+                let beta_inbox = Arc::new(Mutex::new(Vec::new()));
+                let fallback_inbox = Arc::new(Mutex::new(Vec::new()));
+                mgr.set_parent_inbox_for("conv-stress-alpha", Arc::clone(&alpha_inbox));
+                mgr.set_parent_inbox_for("conv-stress-beta", Arc::clone(&beta_inbox));
+                mgr.set_parent_inbox(Some(Arc::clone(&fallback_inbox)));
+
+                // Spawn 4 background subagents concurrently across 2 parent conversations.
+                let spawn_barrier = Arc::new(Barrier::new(4));
+                let mut spawn_handles = Vec::with_capacity(4);
+                for i in 0..4 {
+                    let m = Arc::clone(&mgr);
+                    let sb = Arc::clone(&spawn_barrier);
+                    let ws = workspace.clone();
+                    let parent = if i < 2 {
+                        "conv-stress-alpha"
+                    } else {
+                        "conv-stress-beta"
+                    };
+                    spawn_handles.push(std::thread::spawn(move || {
+                        let ctx = ToolContext::new(&ws).with_session_id(parent);
+                        sb.wait();
+                        let snap = m
+                            .spawn(
+                                &ctx,
+                                format!("worker-{i}"),
+                                String::new(),
+                                format!("subtask-{parent}-{i}"),
+                                true,
+                                8,
+                            )
+                            .expect("subagent spawn must succeed");
+                        (parent.to_string(), snap.task_id)
+                    }));
+                }
+
+                let mut alpha_ids = Vec::new();
+                let mut beta_ids = Vec::new();
+                for h in spawn_handles {
+                    let (parent, tid) = h.join().unwrap();
+                    if parent == "conv-stress-alpha" {
+                        alpha_ids.push(tid);
+                    } else {
+                        beta_ids.push(tid);
+                    }
+                }
+                assert_eq!(alpha_ids.len(), 2);
+                assert_eq!(beta_ids.len(), 2);
+
+                // Wait until all 4 subagents reach step 2 in-flight.
+                let deadline = Instant::now() + Duration::from_secs(15);
+                while in_step2.load(Ordering::SeqCst) < 4 {
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for 4 subagents to reach step 2 (reached {})",
+                        in_step2.load(Ordering::SeqCst)
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+
+                // Verify live hydrated_conversation_snapshot shows strictly isolated background_tasks.
+                let runtime = ConversationRuntime::new();
+                let snap_alpha = crate::runtime_state::hydrated_conversation_snapshot(
+                    &store,
+                    &runtime,
+                    "conv-stress-alpha",
+                );
+                let snap_beta = crate::runtime_state::hydrated_conversation_snapshot(
+                    &store,
+                    &runtime,
+                    "conv-stress-beta",
+                );
+                let alpha_set: HashSet<&str> = alpha_ids.iter().map(String::as_str).collect();
+                let beta_set: HashSet<&str> = beta_ids.iter().map(String::as_str).collect();
+                assert_eq!(snap_alpha.background_tasks.len(), 2);
+                assert_eq!(snap_beta.background_tasks.len(), 2);
+                for t in &snap_alpha.background_tasks {
+                    assert!(
+                        alpha_set.contains(t.id.as_str()),
+                        "conv-stress-alpha leaked foreign task {}",
+                        t.id
+                    );
+                }
+                for t in &snap_beta.background_tasks {
+                    assert!(
+                        beta_set.contains(t.id.as_str()),
+                        "conv-stress-beta leaked foreign task {}",
+                        t.id
+                    );
+                }
+
+                // Stop 1 subagent mid-flight via stop_or_mark_cancelled.
+                let victim_id = alpha_ids[0].clone();
+                let stopped = mgr
+                    .stop_or_mark_cancelled(&victim_id)
+                    .expect("stop_or_mark_cancelled must succeed");
+                assert_eq!(stopped.status, TaskStatus::Stopped);
+
+                // Release gate and wait for the remaining 3 subagents to complete.
+                gate.store(true, Ordering::SeqCst);
+                let surviving = vec![alpha_ids[1].clone(), beta_ids[0].clone(), beta_ids[1].clone()];
+                let done_snaps = mgr
+                    .wait_many(&surviving, WaitMode::All, 15_000)
+                    .expect("wait_many on 3 surviving subagents must succeed");
+                assert_eq!(done_snaps.len(), 3);
+                for snap in &done_snaps {
+                    assert_eq!(
+                        snap.status,
+                        TaskStatus::Completed,
+                        "surviving subagent {} failed: {:?}",
+                        snap.task_id,
+                        snap.error
+                    );
+                }
+
+                // Verify strict per-parent inbox isolation.
+                let alpha_msgs = alpha_inbox.lock().unwrap().clone();
+                let beta_msgs = beta_inbox.lock().unwrap().clone();
+                let fallback_msgs = fallback_inbox.lock().unwrap().clone();
+                assert_eq!(alpha_msgs.len(), 2);
+                assert_eq!(beta_msgs.len(), 2);
+                assert!(fallback_msgs.is_empty());
+                for msg in &alpha_msgs {
+                    assert!(
+                        alpha_ids.iter().any(|id| msg.contains(id)),
+                        "conv-stress-alpha inbox received unexpected message: {msg}"
+                    );
+                    assert!(
+                        !beta_ids.iter().any(|id| msg.contains(id)),
+                        "conv-stress-alpha inbox leaked beta task: {msg}"
+                    );
+                }
+                for msg in &beta_msgs {
+                    assert!(
+                        beta_ids.iter().any(|id| msg.contains(id)),
+                        "conv-stress-beta inbox received unexpected message: {msg}"
+                    );
+                    assert!(
+                        !alpha_ids.iter().any(|id| msg.contains(id)),
+                        "conv-stress-beta inbox leaked alpha task: {msg}"
+                    );
+                }
+            })
+            .unwrap()
+    };
+
+    // -------------------------------------------------------------------------
+    // Subsystem 7: Coding Harness (`PtyManager` + `ShellExecutionPipeline`)
+    // -------------------------------------------------------------------------
+    let h_pty = {
+        let workspace = workspace.clone();
+        let barrier = Arc::clone(&start_barrier);
+        std::thread::Builder::new()
+            .name("stress-subsys-7-pty-shell".into())
+            .spawn(move || {
+                barrier.wait();
+                let base_ctx = ToolContext::new(&workspace);
+
+                // Spawn 3 real OS PTY processes + 2 real background bash jobs concurrently!
+                let proc_barrier = Arc::new(Barrier::new(5));
+                let mut pty_handles = Vec::with_capacity(3);
+                for i in 0..3 {
+                    let ctx = base_ctx
+                        .clone()
+                        .with_session_id(format!("conv-pty-stress-{i}"));
+                    let pb = Arc::clone(&proc_barrier);
+                    pty_handles.push(std::thread::spawn(move || {
+                        let tool = PtyExecTool;
+                        let cmd = format!("sh -c 'echo PTY_STRESS_{i}; sleep 20'");
+                        pb.wait();
+                        let res = tool.execute(
+                            &ctx,
+                            json!({
+                                "action": "exec",
+                                "command": cmd,
+                                "yield_ms": 200
+                            }),
+                        );
+                        assert!(!res.is_error, "PTY #{i} failed: {:?}", res.payload);
+                        let sid = res
+                            .payload
+                            .to_model_value()
+                            .get("session_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap()
+                            .to_string();
+                        (i, sid)
+                    }));
+                }
+
+                let mut bash_handles = Vec::with_capacity(2);
+                for i in 0..2 {
+                    let ctx = base_ctx
+                        .clone()
+                        .with_session_id(format!("conv-bash-stress-{i}"));
+                    let pb = Arc::clone(&proc_barrier);
+                    bash_handles.push(std::thread::spawn(move || {
+                        let tool = BashTool;
+                        let cmd = format!("echo BASH_STRESS_{i}; sleep 20");
+                        pb.wait();
+                        let res = tool.execute(
+                            &ctx,
+                            json!({
+                                "command": cmd,
+                                "background": true
+                            }),
+                        );
+                        assert!(!res.is_error, "bash bg #{i} failed: {:?}", res.payload);
+                        let jid = res
+                            .payload
+                            .to_model_value()
+                            .get("job_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap()
+                            .to_string();
+                        (i, jid)
+                    }));
+                }
+
+                let mut pty_ids: Vec<(usize, String)> =
+                    pty_handles.into_iter().map(|h| h.join().unwrap()).collect();
+                pty_ids.sort_by_key(|(i, _)| *i);
+                let mut bash_ids: Vec<(usize, String)> = bash_handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap())
+                    .collect();
+                bash_ids.sort_by_key(|(i, _)| *i);
+
+                // Verify list_session_infos() exposes all 3 PTYs with distinct command/started_at_ms/owner_session_id.
+                let pty_infos = base_ctx.pty.list_session_infos();
+                assert_eq!(pty_infos.len(), 3);
+                let mut commands = HashSet::new();
+                let mut owners = HashSet::new();
+                for info in &pty_infos {
+                    assert!(info.running);
+                    assert!(info.started_at_ms > 0);
+                    assert!(commands.insert(info.command.clone()));
+                    let owner = info
+                        .owner_session_id
+                        .clone()
+                        .expect("owner_session_id must be present");
+                    assert!(owners.insert(owner));
+                }
+                assert_eq!(commands.len(), 3);
+                assert_eq!(owners.len(), 3);
+
+                // Verify both background bash jobs are running.
+                let jobs = base_ctx.shell.list_jobs();
+                assert_eq!(jobs.len(), 2);
+                for job in &jobs {
+                    assert_eq!(job["running"], json!(true));
+                }
+
+                // Close 1 PTY mid-flight and verify it disappears immediately while 2 remain running.
+                let pty_tool = PtyExecTool;
+                let victim_pty = &pty_ids[0].1;
+                let close_res = pty_tool.execute(
+                    &base_ctx,
+                    json!({
+                        "action": "close",
+                        "session_id": victim_pty
+                    }),
+                );
+                assert!(!close_res.is_error);
+                let after_close_infos = base_ctx.pty.list_session_infos();
+                assert_eq!(after_close_infos.len(), 2);
+                assert!(after_close_infos
+                    .iter()
+                    .all(|info| info.session_id != *victim_pty && info.running));
+
+                // Stop 1 background bash job mid-flight and verify running == false immediately.
+                let bash_ctrl = BashControlTool;
+                let victim_job = &bash_ids[0].1;
+                let stop_res = bash_ctrl.execute(
+                    &base_ctx,
+                    json!({
+                        "job_id": victim_job,
+                        "action": "stop"
+                    }),
+                );
+                assert!(!stop_res.is_error);
+                let stop_val = stop_res.payload.to_model_value();
+                assert_eq!(
+                    stop_val["running"],
+                    json!(false),
+                    "stopped bash job must report running == false immediately"
+                );
+                let jobs_after_stop = base_ctx.shell.list_jobs();
+                let stopped_entry = jobs_after_stop
+                    .iter()
+                    .find(|j| j["job_id"] == *victim_job)
+                    .unwrap();
+                let survivor_entry = jobs_after_stop
+                    .iter()
+                    .find(|j| j["job_id"] == bash_ids[1].1)
+                    .unwrap();
+                assert_eq!(stopped_entry["running"], json!(false));
+                assert_eq!(survivor_entry["running"], json!(true));
+
+                // Cleanly reap all remaining PTYs and bash jobs with zero zombies.
+                base_ctx.pty.close_all();
+                assert!(base_ctx.pty.list_session_infos().is_empty());
+
+                let stop_survivor = bash_ctrl.execute(
+                    &base_ctx,
+                    json!({
+                        "job_id": &bash_ids[1].1,
+                        "action": "stop"
+                    }),
+                );
+                assert!(!stop_survivor.is_error);
+                assert_eq!(stop_survivor.payload.to_model_value()["running"], json!(false));
+                assert!(base_ctx
+                    .shell
+                    .list_jobs()
+                    .iter()
+                    .all(|j| j["running"] == json!(false)));
+            })
+            .unwrap()
+    };
+
+    // Wait for all 7 concurrent subsystems to finish cleanly without panics or deadlocks.
+    h_goal.join().expect("Subsystem 1 (Goal) panicked");
+    h_scheduler.join().expect("Subsystem 2 (Scheduler) panicked");
+    h_skills.join().expect("Subsystem 3 (Skills) panicked");
+    h_mcp.join().expect("Subsystem 4 (MCP) panicked");
+    h_plugins.join().expect("Subsystem 5 (Plugins) panicked");
+    h_subagents.join().expect("Subsystem 6 (Subagents) panicked");
+    h_pty.join().expect("Subsystem 7 (PTY/Shell) panicked");
+
+    // Shut down mock HTTP server cleanly.
+    http_stop.store(true, Ordering::SeqCst);
+    http_thread.join().expect("mock OpenAI server thread panicked");
 }

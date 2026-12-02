@@ -133,6 +133,7 @@ fun IntelligenceScreen(
     viewModel: IntelligenceViewModel = hiltViewModel(),
     section: IntelligenceSection? = null,
     onBack: (() -> Unit)? = null,
+    showHeaderTitle: Boolean = true,
 ) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val pluginHost by viewModel.pluginHostAddress.collectAsStateWithLifecycle(initialValue = "")
@@ -244,7 +245,12 @@ fun IntelligenceScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 1_020.dp),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 80.dp),
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = if (showHeaderTitle) 20.dp else 8.dp,
+                bottom = 104.dp,
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
         item {
@@ -259,15 +265,17 @@ fun IntelligenceScreen(
                     Spacer(Modifier.width(4.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(when (section) {
-                            IntelligenceSection.MEMORY -> R.string.intelligence_memories_title
-                            IntelligenceSection.EXTENSIONS -> R.string.settings_capabilities
-                            null -> R.string.intelligence_title
-                        }),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (showHeaderTitle) {
+                        Text(
+                            text = stringResource(when (section) {
+                                IntelligenceSection.MEMORY -> R.string.intelligence_memories_title
+                                IntelligenceSection.EXTENSIONS -> R.string.settings_capabilities
+                                null -> R.string.intelligence_title
+                            }),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                     if (section != IntelligenceSection.EXTENSIONS) Text(
                         text = stringResource(R.string.intelligence_subtitle),
                         style = MaterialTheme.typography.bodyMedium,
@@ -561,12 +569,12 @@ fun IntelligenceScreen(
 @Composable
 private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (CapabilitySection) -> Unit) {
     val isDark = com.nola.ui.components.NolaColors.isDark
-    val trackShape = RoundedCornerShape(10.dp)
+    val trackShape = CircleShape
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(com.nola.ui.components.NolaColors.segmentTrack, trackShape)
-            .border(0.75.dp, com.nola.ui.components.NolaColors.hairlineBorder, trackShape)
+            .then(if (isDark) Modifier.border(0.75.dp, com.nola.ui.components.NolaColors.hairlineBorder, trackShape) else Modifier)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
@@ -582,19 +590,12 @@ private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (Capab
                 CapabilitySection.PLUGINS -> "intelligence.capabilities.plugins"
             }
             val isSelected = section == selected
-            val itemShape = RoundedCornerShape(8.dp)
+            val itemShape = CircleShape
             Surface(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 42.dp)
                     .clip(itemShape)
-                    .then(
-                        if (isSelected) Modifier.border(
-                            0.5.dp,
-                            if (isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.outlineVariant,
-                            itemShape
-                        ) else Modifier
-                    )
                     .testTag(tag)
                     .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(section) }),
                 shape = itemShape,
@@ -963,8 +964,9 @@ private fun CapabilityLibraryCard(
                 action = {
                     Button(
                         onClick = onAdd,
-                        shape = com.nola.ui.theme.NolaContinuousShape(12.dp),
-                        modifier = Modifier.heightIn(min = 44.dp),
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text(addLabel) }
                 },
             )

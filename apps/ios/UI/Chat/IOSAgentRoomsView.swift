@@ -17,6 +17,7 @@ struct IOSAgentRoomsView: View {
     @State private var draftBubbleColor: AppleExpertBubbleColor = .blue
     @State private var initialBubbleColor: AppleExpertBubbleColor = .blue
     @State private var error: String?
+    @State private var editorError: String?
     @State private var models: [ModelInfo] = []
     @State private var roleCatalog: AppleExpertRoleTemplateCatalog?
     private var roles: [AppleExpertRoleTemplate] { roleCatalog?.templates ?? [] }
@@ -83,6 +84,16 @@ struct IOSAgentRoomsView: View {
                         Text(error)
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.dangerColor)
+                        Spacer(minLength: 4)
+                        Button {
+                            self.error = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DesignTokens.dangerColor)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.close)
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -125,7 +136,7 @@ struct IOSAgentRoomsView: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingEditor) {
+        .sheet(isPresented: $isShowingEditor, onDismiss: { editorError = nil }) {
             expertEditorSheet
         }
         .task { await reloadEditorDataAsync() }
@@ -403,9 +414,6 @@ struct IOSAgentRoomsView: View {
         NavigationStack {
             List {
                 Group {
-                    if let error {
-                        Text(error).foregroundStyle(DesignTokens.dangerColor)
-                    }
                     Section {
                         liveIdentityPreviewCard
                     }
@@ -453,6 +461,12 @@ struct IOSAgentRoomsView: View {
                         .accessibilityIdentifier("experts.subagent.callable")
                     }
                     Section {
+                        if let editorError {
+                            Text(editorError)
+                                .font(.footnote)
+                                .foregroundStyle(DesignTokens.dangerColor)
+                                .accessibilityIdentifier("experts.editor.error")
+                        }
                         editorActionButtons
                     }
                 }
@@ -608,6 +622,7 @@ struct IOSAgentRoomsView: View {
 
     private func openEditor(for agent: IOSPersistentAgent?) {
         perform {
+            editorError = nil
             try installEditor(agent)
             isShowingEditor = true
         }
@@ -615,6 +630,7 @@ struct IOSAgentRoomsView: View {
 
     private func openEditor(fromRole role: AppleExpertRoleTemplate, suggestedColor: AppleExpertBubbleColor) {
         perform {
+            editorError = nil
             try installEditor(nil)
             configuration.templateID = role.id
             configuration.systemPrompt = role.prompt
@@ -949,6 +965,7 @@ struct IOSAgentRoomsView: View {
         case .edit(let agent):
             perform { try installEditor(agent) }
         case .close:
+            editorError = nil
             isShowingEditor = false
         case .archive:
             guard let editing, !isSaving else { return }
@@ -969,9 +986,9 @@ struct IOSAgentRoomsView: View {
                     }.value
                     agents = updated
                     try installEditor(updated.first { $0.id == editing.id })
-                    error = nil
+                    editorError = nil
                 } catch {
-                    self.error = error.localizedDescription
+                    self.editorError = error.localizedDescription
                 }
             }
         }
@@ -1058,14 +1075,14 @@ struct IOSAgentRoomsView: View {
                         appearanceData = nextAppearance
                     }
                     try installEditor(savedAgent)
+                    editorError = nil
                     isShowingEditor = false
-                    error = nil
                 } catch {
-                    self.error = error.localizedDescription
+                    self.editorError = error.localizedDescription
                 }
             }
         } catch {
-            self.error = error.localizedDescription
+            self.editorError = error.localizedDescription
         }
     }
 }
@@ -1517,7 +1534,7 @@ private struct IOSAgentRoomMemberStatus: View {
                     .accessibilityElement(children: .contain)
                     .environment(\.submittingHostPermissionRequestID, execution.submittingHostPermissionRequestID)
                     .accessibilityIdentifier("room.permission." + participant.id)
-                }.frame(width: 300).frame(maxHeight: 300)
+                }.frame(width: 344).frame(maxHeight: 420)
             }
             if execution.remoteRunNeedsResume {
                 Button("room.resume") { execution.resumeObservedRemoteRun() }.frame(minHeight: 44)

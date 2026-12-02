@@ -135,7 +135,7 @@ struct ChatBubble: View {
     @State private var toolReaderActivation = UUID()
     @State private var toolReaderPartIDs: Set<String> = []
 
-    private var expertHorizontalPadding: CGFloat { assistantBubbleFill == nil ? 0 : (compactExpertReply ? 12 : 13) }
+    private var expertHorizontalPadding: CGFloat { assistantBubbleFill == nil ? 16 : (compactExpertReply ? 12 : 14) }
     private func expertTextWidth(_ text: String) -> CGFloat? {
         guard assistantBubbleFill != nil, let available = expertReplyAvailableWidth else { return nil }
         let maximum = max(24, available - expertHorizontalPadding * 2)
@@ -365,11 +365,21 @@ struct ChatBubble: View {
                         .foregroundColor(DesignTokens.warningColor)
                 }
                 if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let bubbleShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    ExpertMentionText(text: message.content, mentions: message.expertMentions)
+                    let bubbleShape = UnevenRoundedRectangle(
+                        topLeadingRadius: 20,
+                        bottomLeadingRadius: 20,
+                        bottomTrailingRadius: 6,
+                        topTrailingRadius: 20,
+                        style: .continuous
+                    )
+                    ExpertMentionText(
+                        text: message.content,
+                        mentions: message.expertMentions,
+                        mentionTint: Color(red: 0.58, green: 0.77, blue: 1.0)
+                    )
                         .font(.body)
                         .lineSpacing(IOSChatProseMetrics.lineSpacing)
-                        .foregroundColor(DesignTokens.contentColor)
+                        .foregroundColor(DesignTokens.userBubbleForegroundColor)
                         .multilineTextAlignment(.leading)
                         .textSelection(.enabled)
                         .padding(.horizontal, 16)
@@ -700,16 +710,14 @@ struct ChatBubble: View {
         switch part {
         case .text(let text):
             if text.isDisclosed, !text.markdown.isEmpty {
+                let cardShape = RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous)
                 ChatSmoothStreamingMarkdownView(content: text.markdown, isStreaming: isStreaming && !text.isFinal)
                     .textSelection(.enabled)
                     .frame(width: expertTextWidth(text.markdown), alignment: .leading)
                     .padding(.horizontal, expertHorizontalPadding)
-                    .padding(.top, 10)
-                    .padding(.bottom, 9)
-                    .background {
-                        UnevenRoundedRectangle(topLeadingRadius: 5, bottomLeadingRadius: 14,
-                                bottomTrailingRadius: 14, topTrailingRadius: 14).fill(assistantBubbleFill ?? Color.clear)
-                    }
+                    .padding(.vertical, 13)
+                    .background(cardShape.fill(assistantBubbleFill ?? DesignTokens.surfaceColor))
+                    .overlay(cardShape.strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("chat.assistant.answer")
             }
@@ -940,12 +948,6 @@ struct ChatBubble: View {
                         }
                     }
                 }
-                if message.canonicalParts.contains(where: { if case .text(let text) = $0 { text.isDisclosed && !text.markdown.isEmpty } else { false } }) {
-                    if !isStreaming {
-                        assistantActionRow
-                        answerContextFooter
-                    }
-                }
                 if message.canonicalParts.isEmpty && runtime.showsThinking {
                     ChatThinkingProcessView(
                         text: thinkingText,
@@ -1016,6 +1018,7 @@ struct ChatBubble: View {
 
                 let answer = message.canonicalParts.contains(where: { if case .text = $0 { true } else { false } }) ? "" : message.content
                 if !answer.isEmpty {
+                    let cardShape = RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous)
                     ChatSmoothStreamingMarkdownView(
                         content: answer,
                         isStreaming: isStreaming
@@ -1023,19 +1026,19 @@ struct ChatBubble: View {
                         .textSelection(.enabled)
                         .frame(width: expertTextWidth(answer), alignment: .leading)
                         .padding(.horizontal, expertHorizontalPadding)
-                        .padding(.top, 10)
-                        .padding(.bottom, 9)
-                        .background {
-                            UnevenRoundedRectangle(topLeadingRadius: 5, bottomLeadingRadius: 14,
-                                    bottomTrailingRadius: 14, topTrailingRadius: 14).fill(assistantBubbleFill ?? Color.clear)
-                        }
+                        .padding(.vertical, 13)
+                        .background(cardShape.fill(assistantBubbleFill ?? DesignTokens.surfaceColor))
+                        .overlay(cardShape.strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("chat.assistant.answer")
+                }
 
-                    if !isStreaming {
+                if !isStreaming {
+                    let hasRetry = onRetry != nil && !ownerIsRunning
+                    if !copyableText.isEmpty || hasRetry {
                         assistantActionRow
-                        answerContextFooter
                     }
+                    answerContextFooter
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1044,7 +1047,26 @@ struct ChatBubble: View {
             .contentShape(Rectangle())
             .contextMenu {
                 if !isStreaming {
-                    copyButton
+                    if !copyableText.isEmpty {
+                        copyButton
+                        if readOnlyHistoryOwner == nil, let onQuote {
+                            Button {
+                                onQuote(copyableText)
+                            } label: {
+                                Label(String(localized: "chat.message.quote"), systemImage: "quote.bubble")
+                            }
+                        }
+                        ShareLink(item: copyableText) {
+                            Label(NSLocalizedString("chat.message.share", value: "Share", comment: "Share chat message"), systemImage: "square.and.arrow.up")
+                        }
+                    }
+                    if let onRetry, !ownerIsRunning {
+                        Button {
+                            onRetry()
+                        } label: {
+                            Label(NSLocalizedString("common.retry", value: "Retry", comment: "Retry assistant response"), systemImage: "arrow.clockwise")
+                        }
+                    }
                 }
             }
         }
@@ -1060,9 +1082,11 @@ struct ChatBubble: View {
 
     private var assistantActionRow: some View {
         HStack(spacing: 2) {
-            copyButton
-                .labelStyle(.iconOnly)
-                .disabled(isStreaming)
+            if !copyableText.isEmpty {
+                copyButton
+                    .labelStyle(.iconOnly)
+                    .disabled(isStreaming)
+            }
             if readOnlyHistoryOwner == nil, let onQuote, !copyableText.isEmpty {
                 Button {
                     NolaHaptics.selection()
@@ -1071,10 +1095,10 @@ struct ChatBubble: View {
                     Image(systemName: "quote.bubble")
                         .font(.system(size: 13.5, weight: .regular))
                         .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.82))
-                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.nolaTactileControl)
                 .disabled(isStreaming)
                 .accessibilityLabel(String(localized: "chat.message.quote"))
                 .accessibilityIdentifier("chat.message.quote.\(message.id.uuidString.lowercased())")
@@ -1084,10 +1108,10 @@ struct ChatBubble: View {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 13.5, weight: .regular))
                         .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.82))
-                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.nolaTactileControl)
                 .disabled(isStreaming)
                 .accessibilityLabel(NSLocalizedString("chat.message.share", value: "Share", comment: "Share chat message"))
                 .accessibilityIdentifier("chat.message.share.\(message.id.uuidString.lowercased())")
@@ -1100,17 +1124,16 @@ struct ChatBubble: View {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 13.5, weight: .regular))
                         .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.82))
-                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.nolaTactileControl)
                 .disabled(isStreaming)
                 .accessibilityLabel(NSLocalizedString("common.retry", value: "Retry", comment: "Retry assistant response"))
                 .accessibilityIdentifier("chat.message.retry.\(message.id.uuidString.lowercased())")
             }
         }
         .font(.caption)
-        .buttonStyle(.borderless)
         .padding(.top, 2)
     }
 
@@ -1129,11 +1152,9 @@ struct ChatBubble: View {
                 }
             }
             .font(.caption).foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.nolaTactileControl)
         .accessibilityIdentifier("chat.message.copy.\(message.id.uuidString.lowercased())")
         .accessibilityLabel(showCopiedHint
             ? NSLocalizedString("chat.message.copied", value: "Copied", comment: "Copied chat message hint")
@@ -1515,7 +1536,7 @@ private struct ChatStreamingActivityIndicator: View {
                 }
             }
             .frame(height: 8)
-            .accessibilityLabel(NSLocalizedString("chat.streaming.active", value: "正在生成", comment: "Streaming response activity"))
+            .accessibilityLabel(NSLocalizedString("chat.streaming.active", value: "Generating response", comment: "Streaming response activity"))
         }
         .onAppear { isVisible = true }
         .onDisappear { isVisible = false }
@@ -3957,17 +3978,17 @@ private struct HostToolEventCard: View {
         default: break
         }
         switch event.status {
-        case .running: return NSLocalizedString("chat.host_tool.status.running", value: "运行中", comment: "Host tool running status")
-        case .succeeded: return NSLocalizedString("chat.host_tool.status.succeeded", value: "完成", comment: "Host tool succeeded status")
+        case .running: return NSLocalizedString("chat.host_tool.status.running", value: "Running", comment: "Host tool running status")
+        case .succeeded: return NSLocalizedString("chat.host_tool.status.succeeded", value: "Completed", comment: "Host tool succeeded status")
         case .failed:
             let reason = failureReason
-            let prefix = NSLocalizedString("chat.host_tool.status.failed_prefix", value: "失败：", comment: "Host tool failed prefix")
+            let prefix = NSLocalizedString("chat.host_tool.status.failed_prefix", value: "Failed:", comment: "Host tool failed prefix")
             return reason.isEmpty
-                ? NSLocalizedString("chat.host_tool.status.failed_no_reason", value: "失败：未返回原因", comment: "Host tool failed without reason")
+                ? NSLocalizedString("chat.host_tool.status.failed_no_reason", value: "Failed: no reason returned", comment: "Host tool failed without reason")
                 : "\(prefix)\(reason)"
         case .cancelled:
             return NSLocalizedString("chat.host_tool.status.cancelled", value: "Cancelled", comment: "Host tool cancelled status")
-        case .permissionRequired: return NSLocalizedString("chat.host_tool.status.permission_required", value: "需要确认", comment: "Host tool permission required status")
+        case .permissionRequired: return NSLocalizedString("chat.host_tool.status.permission_required", value: "Confirmation required", comment: "Host tool permission required status")
         }
     }
 
@@ -4371,6 +4392,7 @@ extension EnvironmentValues {
 }
 
 struct HostPermissionDecisionCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.submittingHostPermissionRequestID) private var submittingRequestID
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let request: HostAgentPermissionRequest
@@ -4394,7 +4416,16 @@ struct HostPermissionDecisionCard: View {
     private func permissionDecisionCard(_ request: HostAgentPermissionRequest) -> some View {
         let isMcp = request.originKind == "mcp"
         let isHost = request.hostId?.isEmpty == false || request.nonce?.isEmpty == false
-        let tint = isHost ? DesignTokens.warningColor : DesignTokens.actionColor
+        let toolLower = request.toolName.lowercased()
+        let msgLower = permissionMessage(for: request).lowercased()
+        let isHighRisk = toolLower == "delete_file"
+            || toolLower == "messaging_manage"
+            || msgLower.contains("sensitive")
+            || msgLower.contains("credential")
+            || msgLower.contains("secret")
+            || msgLower.contains(".env")
+            || msgLower.contains("outbound")
+        let tint = isHighRisk ? DesignTokens.dangerColor : DesignTokens.warningColor
         let locationLabel: String = isMcp
             ? String(localized: "mcp.permission.http_server")
             : request.deviceBridge == true
@@ -4402,23 +4433,57 @@ struct HostPermissionDecisionCard: View {
                 : (isHost
                     ? NSLocalizedString("chat.permission.connected_host", value: "Nola Server", comment: "Connected host permission value")
                     : NSLocalizedString("chat.permission.this_device", value: "This device", comment: "This device permission value"))
+        let targetPreview: String? = {
+            let raw = !request.match.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? request.match
+                : request.argsPreview
+            let cleaned = HostAgentToolEvent.redactSensitiveContent(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleaned.isEmpty ? nil : cleaned
+        }()
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Label(
-                    localizedHostToolDisplayName(request.toolName),
-                    systemImage: request.deviceBridge == true ? "arrow.triangle.2.circlepath" : (isHost ? "desktopcomputer" : "iphone")
-                )
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(DesignTokens.contentColor)
-                .lineLimit(1)
-                Spacer(minLength: 6)
-                Text(locationLabel)
-                    .font(.caption2.weight(.semibold))
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 10) {
+                Image(systemName: isHighRisk ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(tint)
+                    .frame(width: 28, height: 28)
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+
+                Text(localizedHostToolDisplayName(request.toolName))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                Text(locationLabel)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(tint.opacity(0.14), in: Capsule())
+                    .background(DesignTokens.rowFillColor, in: Capsule())
+            }
+
+            if let targetPreview {
+                HStack(alignment: .top, spacing: 6) {
+                    Text(toolLower == "bash" || toolLower == "pty_exec" ? "$" : (isHighRisk ? "!" : "→"))
+                        .font(.caption.monospaced().weight(.medium))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                    Text(targetPreview)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+                )
             }
 
             if let taskID = request.taskID?.trimmingCharacters(in: .whitespacesAndNewlines), !taskID.isEmpty {
@@ -4448,30 +4513,95 @@ struct HostPermissionDecisionCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Group {
-                if dynamicTypeSize.isAccessibilitySize {
-                    VStack(spacing: 8) {
-                        primaryPermissionActions(request)
-                    }
-                } else {
-                    HStack(spacing: 8) {
-                        primaryPermissionActions(request)
-                    }
-                }
-            }
-            .font(.subheadline.weight(.semibold))
-
-            if request.deviceBridge != true && request.allowConversation {
+            VStack(spacing: 8) {
                 Button {
-                    NolaHaptics.success()
-                    onPermissionDecision(request.id, .allowConversation)
+                    NolaHaptics.primaryAction()
+                    onPermissionDecision(request.id, .allowOnce)
                 } label: {
-                    Text(NSLocalizedString("chat.host_tool.permission.allow_conversation", value: "Allow in this conversation", comment: "Allow matching operations in this conversation"))
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 38)
+                    HStack(spacing: 8) {
+                        if submittingRequestID == request.id {
+                            ProgressView().tint(DesignTokens.contentColor)
+                        }
+                        Text(permissionAllowTitle(for: request))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DesignTokens.contentColor)
+                        Spacer(minLength: 6)
+                        if isHighRisk {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(DesignTokens.dangerColor)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(DesignTokens.elevatedColor)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(DesignTokens.glassRimColor(for: colorScheme), lineWidth: 1)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                 }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("chat.permission.allow_conversation")
+                .buttonStyle(.nolaTactileCard)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("chat.permission.allow_once")
+
+                let showAllowConv = request.deviceBridge != true && request.allowConversation
+                if showAllowConv {
+                    Button {
+                        NolaHaptics.success()
+                        onPermissionDecision(request.id, .allowConversation)
+                    } label: {
+                        HStack {
+                            Text(NSLocalizedString("chat.host_tool.permission.allow_conversation", value: "Allow in this conversation", comment: "Allow matching operations in this conversation"))
+                                .font(.subheadline)
+                                .foregroundStyle(DesignTokens.contentColor)
+                            Spacer(minLength: 6)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(
+                                    DesignTokens.dashedBorderColor(for: colorScheme),
+                                    style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                                )
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    }
+                    .buttonStyle(.nolaTactileCard)
+                    .accessibilityIdentifier("chat.permission.allow_conversation")
+                }
+
+                Button(role: .cancel) {
+                    NolaHaptics.warning()
+                    onPermissionDecision(request.id, .deny)
+                } label: {
+                    HStack {
+                        Text(NSLocalizedString("chat.host_tool.permission.reject", value: "Deny", comment: "Reject host tool permission"))
+                            .font(.subheadline)
+                            .foregroundStyle(DesignTokens.contentColor)
+                        Spacer(minLength: 6)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(
+                                DesignTokens.dashedBorderColor(for: colorScheme),
+                                style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                            )
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                .buttonStyle(.nolaTactileCard)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("chat.permission.deny")
             }
 
             if isHost && request.allowsIntervention {
@@ -4479,14 +4609,28 @@ struct HostPermissionDecisionCard: View {
                     NolaHaptics.warning()
                     onPermissionDecision(request.id, .returnToComposer)
                 } label: {
-                    Label(
-                        NSLocalizedString("chat.permission.return_to_composer", value: "Return to composer", comment: "Pause permission prompt and return to composer"),
-                        systemImage: "arrow.uturn.backward"
+                    HStack {
+                        Label(
+                            NSLocalizedString("chat.permission.return_to_composer", value: "Return to composer", comment: "Pause permission prompt and return to composer"),
+                            systemImage: "arrow.uturn.backward"
+                        )
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                        Spacer(minLength: 6)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(
+                                DesignTokens.dashedBorderColor(for: colorScheme),
+                                style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                            )
                     )
-                    .font(.caption.weight(.semibold))
-                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.nolaTactileCard)
                 .accessibilityIdentifier("chat.permission.return_to_composer")
             }
 
@@ -4557,15 +4701,15 @@ struct HostPermissionDecisionCard: View {
                 .id("guidance-\(request.id)")
             }
         }
-        .padding(12)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous)
                 .fill(DesignTokens.surfaceColor)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .stroke(tint.opacity(0.32), lineWidth: 1)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous)
+                .strokeBorder(tint.opacity(0.28), lineWidth: 1)
         )
     }
 

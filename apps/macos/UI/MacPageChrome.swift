@@ -124,66 +124,80 @@ struct MacEditorWindowCloseGuard: NSViewRepresentable {
 }
 
 enum MacDesignTokens {
-    /// Canonical Monochrome Obsidian & Porcelain RGB fallbacks synchronized with shared/design-tokens/tokens.json.
+    /// Canonical Liquid Obsidian & Porcelain RGB fallbacks synchronized with shared/design-tokens/tokens.json.
     /// Native macOS chrome continues binding semantic Asset Catalog entries through `MacDesignColor`.
     enum Palette {
         enum Light {
-            static let canvas: UInt32 = 0xFAFAFB
+            static let canvas: UInt32 = 0xF6F6F8
             static let surface: UInt32 = 0xFFFFFF
-            static let surfaceSubtle: UInt32 = 0xF3F3F6
+            static let surfaceSubtle: UInt32 = 0xEFEFF2
             static let surfaceElevated: UInt32 = 0xFFFFFF
-            static let userBubble: UInt32 = 0xEEF0F5
-            static let userBubbleBorder: UInt32 = 0xE0E3EC
+            static let userBubble: UInt32 = 0x18181B
+            static let userBubbleBorder: UInt32 = 0x18181B
+            static let userBubbleInk: UInt32 = 0xFFFFFF
             static let ink: UInt32 = 0x111113
             static let inkSecondary: UInt32 = 0x52525B
-            static let inkMuted: UInt32 = 0x63636E
-            static let border: UInt32 = 0xE4E4E9
+            static let inkMuted: UInt32 = 0x8E8E98
+            static let border: UInt32 = 0xE5E5EA
             static let outline: UInt32 = 0x71717A
             static let accent: UInt32 = 0x18181B
             static let onAccent: UInt32 = 0xFFFFFF
-            static let accentSubtle: UInt32 = 0xEBEBF0
+            static let accentSubtle: UInt32 = 0xE8E8ED
             static let success: UInt32 = 0x166E43
             static let warning: UInt32 = 0x94540A
             static let danger: UInt32 = 0xB82525
-            static let info: UInt32 = 0x2D5DA8
+            static let info: UInt32 = 0x2563EB
         }
 
         enum Dark {
-            static let canvas: UInt32 = 0x0B0B0D
-            static let surface: UInt32 = 0x141418
-            static let surfaceSubtle: UInt32 = 0x19191F
-            static let surfaceElevated: UInt32 = 0x222229
-            static let userBubble: UInt32 = 0x1C1D24
-            static let userBubbleBorder: UInt32 = 0x2D2E38
+            static let canvas: UInt32 = 0x000000
+            static let surface: UInt32 = 0x1C1C1E
+            static let surfaceSubtle: UInt32 = 0x161618
+            static let surfaceElevated: UInt32 = 0x242426
+            static let userBubble: UInt32 = 0x2C2C2E
+            static let userBubbleBorder: UInt32 = 0x3A3A3D
+            static let userBubbleInk: UInt32 = 0xF5F5F7
             static let ink: UInt32 = 0xF5F5F7
             static let inkSecondary: UInt32 = 0xA1A1AA
-            static let inkMuted: UInt32 = 0x8E8E98
-            static let border: UInt32 = 0x27272E
-            static let outline: UInt32 = 0x7C7C87
+            static let inkMuted: UInt32 = 0x71717A
+            static let border: UInt32 = 0x262629
+            static let outline: UInt32 = 0x71717A
             static let accent: UInt32 = 0xF5F5F7
-            static let onAccent: UInt32 = 0x0B0B0D
-            static let accentSubtle: UInt32 = 0x202027
+            static let onAccent: UInt32 = 0x000000
+            static let accentSubtle: UInt32 = 0x2A2A2D
             static let success: UInt32 = 0x58C98A
             static let warning: UInt32 = 0xE6B25E
             static let danger: UInt32 = 0xEB7A7A
-            static let info: UInt32 = 0x7BAEE8
+            static let info: UInt32 = 0x6CA8FF
         }
 
-        static func fallbackNSColor(light: UInt32, dark: UInt32) -> NSColor {
+        static func fallbackNSColor(
+            light: UInt32,
+            dark: UInt32,
+            lightAlpha: CGFloat = 1.0,
+            darkAlpha: CGFloat = 1.0
+        ) -> NSColor {
             NSColor(name: nil) { appearance in
                 let match = appearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight])
-                let rgb = (match == .darkAqua || match == .vibrantDark) ? dark : light
+                let isDark = (match == .darkAqua || match == .vibrantDark)
+                let rgb = isDark ? dark : light
+                let alpha = isDark ? darkAlpha : lightAlpha
                 return NSColor(
                     srgbRed: CGFloat((rgb >> 16) & 0xFF) / 255.0,
                     green: CGFloat((rgb >> 8) & 0xFF) / 255.0,
                     blue: CGFloat(rgb & 0xFF) / 255.0,
-                    alpha: 1.0
+                    alpha: alpha
                 )
             }
         }
 
-        static func fallbackColor(light: UInt32, dark: UInt32) -> Color {
-            Color(nsColor: fallbackNSColor(light: light, dark: dark))
+        static func fallbackColor(
+            light: UInt32,
+            dark: UInt32,
+            lightAlpha: CGFloat = 1.0,
+            darkAlpha: CGFloat = 1.0
+        ) -> Color {
+            Color(nsColor: fallbackNSColor(light: light, dark: dark, lightAlpha: lightAlpha, darkAlpha: darkAlpha))
         }
     }
 
@@ -205,10 +219,12 @@ enum MacDesignTokens {
 
     enum Radius {
         static let control: CGFloat = 10
-        static let field: CGFloat = 10
-        static let panel: CGFloat = 14
-        static let floating: CGFloat = 20
-        static let message: CGFloat = 18
+        static let field: CGFloat = 12
+        static let panel: CGFloat = 16
+        static let card: CGFloat = 20
+        static let message: CGFloat = 22
+        static let floating: CGFloat = 26
+        static let pill: CGFloat = 999
     }
 
     enum Control {
@@ -311,29 +327,53 @@ enum MacDesignColor {
     static let brand = Color("AccentColor")
     static let canvas = Color("NolaCanvas")
     static let chrome = MacDesignTokens.Palette.fallbackColor(
-        light: MacDesignTokens.Palette.Light.surfaceSubtle,
-        dark: MacDesignTokens.Palette.Dark.surface
+        light: MacDesignTokens.Palette.Light.canvas,
+        dark: MacDesignTokens.Palette.Dark.canvas
     )
     static let sidebar = MacDesignTokens.Palette.fallbackColor(
-        light: MacDesignTokens.Palette.Light.surfaceSubtle,
-        dark: MacDesignTokens.Palette.Dark.surface
+        light: MacDesignTokens.Palette.Light.canvas,
+        dark: MacDesignTokens.Palette.Dark.canvas
     )
     static let inspector = MacDesignTokens.Palette.fallbackColor(
         light: MacDesignTokens.Palette.Light.surfaceSubtle,
-        dark: MacDesignTokens.Palette.Dark.surface
+        dark: MacDesignTokens.Palette.Dark.surfaceSubtle
     )
     static let subtleFill = MacDesignTokens.Palette.fallbackColor(
         light: MacDesignTokens.Palette.Light.surfaceSubtle,
         dark: MacDesignTokens.Palette.Dark.surfaceSubtle
     )
+    static let glassSurface = MacDesignTokens.Palette.fallbackColor(
+        light: 0xFFFFFF,
+        dark: 0x1C1C1E,
+        lightAlpha: 0.80,
+        darkAlpha: 0.78
+    )
+    static let glassSurfaceStrong = MacDesignTokens.Palette.fallbackColor(
+        light: 0xFFFFFF,
+        dark: 0x18181A,
+        lightAlpha: 0.90,
+        darkAlpha: 0.88
+    )
+    static let glassRim = MacDesignTokens.Palette.fallbackColor(
+        light: 0x000000,
+        dark: 0xFFFFFF,
+        lightAlpha: 0.08,
+        darkAlpha: 0.12
+    )
+    static let hairline = MacDesignTokens.Palette.fallbackColor(
+        light: 0x000000,
+        dark: 0xFFFFFF,
+        lightAlpha: 0.07,
+        darkAlpha: 0.08
+    )
     static let sidebarGlass = MacDesignTokens.Palette.fallbackColor(
-        light: MacDesignTokens.Palette.Light.surfaceSubtle,
-        dark: MacDesignTokens.Palette.Dark.surface
-    ).opacity(0.68)
+        light: MacDesignTokens.Palette.Light.canvas,
+        dark: MacDesignTokens.Palette.Dark.canvas
+    ).opacity(0.84)
     static let inspectorGlass = MacDesignTokens.Palette.fallbackColor(
         light: MacDesignTokens.Palette.Light.surfaceSubtle,
-        dark: MacDesignTokens.Palette.Dark.surface
-    ).opacity(0.72)
+        dark: MacDesignTokens.Palette.Dark.surfaceSubtle
+    ).opacity(0.84)
     static let userBubble = MacDesignTokens.Palette.fallbackColor(
         light: MacDesignTokens.Palette.Light.userBubble,
         dark: MacDesignTokens.Palette.Dark.userBubble
@@ -341,6 +381,10 @@ enum MacDesignColor {
     static let userBubbleBorder = MacDesignTokens.Palette.fallbackColor(
         light: MacDesignTokens.Palette.Light.userBubbleBorder,
         dark: MacDesignTokens.Palette.Dark.userBubbleBorder
+    )
+    static let userBubbleInk = MacDesignTokens.Palette.fallbackColor(
+        light: MacDesignTokens.Palette.Light.userBubbleInk,
+        dark: MacDesignTokens.Palette.Dark.userBubbleInk
     )
     static let panel = Color("NolaSurface")
     static let hover = Color("NolaControlHover")
@@ -533,8 +577,11 @@ private struct MacToolbarPressButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(minWidth: MacDesignTokens.Control.iconButton, minHeight: MacDesignTokens.Control.iconButton)
-            .contentShape(Rectangle())
-            .background(configuration.isPressed && !isActive ? MacDesignColor.pressed : Color.clear, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control))
+            .contentShape(Capsule(style: .continuous))
+            .background(
+                configuration.isPressed && !isActive ? MacDesignColor.pressed : Color.clear,
+                in: Capsule(style: .continuous)
+            )
             .animation(
                 reduceMotion ? nil : MacDesignTokens.Motion.responsive,
                 value: configuration.isPressed
@@ -548,6 +595,7 @@ private struct MacToolbarIconModifier: ViewModifier {
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         content
@@ -556,16 +604,16 @@ private struct MacToolbarIconModifier: ViewModifier {
                 width: fixedWidth ? MacDesignTokens.Control.iconButton : nil,
                 height: MacDesignTokens.Control.iconButton
             )
-            .foregroundStyle(isActive ? Color.primary : Color.secondary)
-            .background(
-                backgroundColor,
-                in: RoundedRectangle(
-                    cornerRadius: MacDesignTokens.Radius.control,
-                    style: .continuous
-                )
-            )
-            .macSelectionHighlight(isSelected: isActive)
-            .contentShape(Rectangle())
+            .foregroundStyle(isActive || isHovered ? Color.primary : Color.secondary)
+            .background {
+                Capsule(style: .continuous)
+                    .fill(backgroundColor)
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(borderColor, lineWidth: 1)
+                    }
+            }
+            .contentShape(Capsule(style: .continuous))
             .opacity(isEnabled ? 1 : 0.45)
             .onHover { hovering in
                 withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover)) {
@@ -573,24 +621,53 @@ private struct MacToolbarIconModifier: ViewModifier {
                 }
             }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
+            .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: isActive)
     }
 
     private var backgroundColor: Color {
-        return !isActive && isEnabled && isHovered ? MacDesignColor.hover : .clear
+        if isActive {
+            return MacDesignColor.selected
+        }
+        if isEnabled && isHovered {
+            return colorScheme == .dark ? MacDesignColor.surfaceRaised : MacDesignColor.glassSurfaceStrong
+        }
+        return MacDesignColor.glassSurface
+    }
+
+    private var borderColor: Color {
+        if isActive || (isEnabled && isHovered) {
+            return MacDesignColor.glassRim
+        }
+        return MacDesignColor.hairline
     }
 }
 
 private struct MacSelectionHighlightModifier: ViewModifier {
     let isSelected: Bool
+    var useCapsule = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
+        let fillColor: Color = isSelected
+            ? (contrast == .increased ? Color.primary.opacity(0.14) : MacDesignColor.selected)
+            : .clear
         content
-            .background(
-                isSelected ? (contrast == .increased ? Color.primary.opacity(0.14) : MacDesignColor.selected) : .clear,
-                in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-            )
+            .background {
+                if useCapsule {
+                    Capsule(style: .continuous)
+                        .fill(fillColor)
+                        .overlay {
+                            if isSelected {
+                                Capsule(style: .continuous)
+                                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 0.75)
+                            }
+                        }
+                } else {
+                    RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
+                        .fill(fillColor)
+                }
+            }
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: isSelected)
     }
@@ -616,8 +693,8 @@ private struct MacSelectableListRowModifier: ViewModifier {
 }
 
 extension View {
-    func macSelectionHighlight(isSelected: Bool) -> some View {
-        modifier(MacSelectionHighlightModifier(isSelected: isSelected))
+    func macSelectionHighlight(isSelected: Bool, useCapsule: Bool = false) -> some View {
+        modifier(MacSelectionHighlightModifier(isSelected: isSelected, useCapsule: useCapsule))
     }
 
     func macPanel(cornerRadius: CGFloat = MacDesignTokens.Radius.panel) -> some View {
@@ -1101,28 +1178,52 @@ struct MacInlineNotice: View {
     var actionTitle: String? = nil
     var action: (() -> Void)? = nil
     var dismiss: (() -> Void)? = nil
+    @State private var copiedFailure = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(alignment: .center, spacing: MacDesignTokens.Spacing.sm) {
             Image(systemName: kind.symbol)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(kind.tint)
-                .frame(width: 20, height: 20)
+                .frame(width: 26, height: 26)
+                .background(kind.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: title == nil ? 0 : 2) {
                 if let title {
                     Text(title)
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.primary)
                 }
                 Text(message)
-                    .font(.system(size: 11.5, weight: title == nil ? .medium : .regular))
+                    .font(.system(size: 12.5, weight: title == nil ? .medium : .regular))
                     .foregroundStyle(title == nil ? .primary : .secondary)
+                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer(minLength: MacDesignTokens.Spacing.md)
+
+            if kind == .failure {
+                Button {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    let diag = title.map { "\($0): \(message)" } ?? message
+                    pasteboard.setString(diag, forType: .string)
+                    copiedFailure = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copiedFailure = false
+                    }
+                } label: {
+                    Image(systemName: copiedFailure ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .macToolbarIcon()
+                .help(String(localized: "Copy"))
+                .accessibilityLabel(String(localized: "Copy"))
+            }
 
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
@@ -1132,7 +1233,7 @@ struct MacInlineNotice: View {
             if let dismiss {
                 Button(action: dismiss) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                 }
                 .macToolbarIcon()
                 .help(String(localized: "Dismiss"))
@@ -1141,25 +1242,30 @@ struct MacInlineNotice: View {
         }
         .padding(.leading, MacDesignTokens.Spacing.md)
         .padding(.trailing, dismiss == nil ? MacDesignTokens.Spacing.md : MacDesignTokens.Spacing.xs)
-        .padding(.vertical, MacDesignTokens.Spacing.sm)
-        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .background(
-            kind.tint.opacity(0.075),
-            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel, style: .continuous)
+            MacDesignColor.panel,
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel, style: .continuous)
-                .stroke(kind.tint.opacity(0.16), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(
+                    (kind == .failure || kind == .warning)
+                        ? kind.tint.opacity(0.28)
+                        : MacDesignColor.borderSubtle,
+                    lineWidth: 1
+                )
         }
-        .shadow(color: kind.tint.opacity(0.06), radius: 12, y: 4)
+        .shadow(color: Color.black.opacity(0.05), radius: 10, y: 3)
         .macDisclosureTransition(reduceMotion: reduceMotion)
         .accessibilityElement(children: .contain)
     }
 }
 
 struct MacEmptyState<Actions: View>: View {
-    let title: LocalizedStringKey
-    let description: LocalizedStringKey
+    let title: Text
+    let description: Text
     let symbol: String
     @ViewBuilder let actions: () -> Actions
 
@@ -1169,8 +1275,20 @@ struct MacEmptyState<Actions: View>: View {
         symbol: String,
         @ViewBuilder actions: @escaping () -> Actions
     ) {
-        self.title = title
-        self.description = description
+        self.title = Text(title)
+        self.description = Text(description)
+        self.symbol = symbol
+        self.actions = actions
+    }
+
+    init(
+        _ title: LocalizedStringKey,
+        verbatimDescription: String,
+        symbol: String,
+        @ViewBuilder actions: @escaping () -> Actions
+    ) {
+        self.title = Text(title)
+        self.description = Text(verbatim: verbatimDescription)
         self.symbol = symbol
         self.actions = actions
     }
@@ -1191,11 +1309,11 @@ struct MacEmptyState<Actions: View>: View {
                 .accessibilityHidden(true)
 
             VStack(spacing: MacDesignTokens.Spacing.xs) {
-                Text(title)
+                title
                     .font(.title3.weight(.semibold))
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
-                Text(description)
+                description
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -1433,7 +1551,7 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
     }
 
     private var trackFill: Color {
-        colorScheme == .dark ? Color.white.opacity(0.045) : MacDesignColor.panel
+        colorScheme == .dark ? Color.white.opacity(0.045) : MacDesignColor.subtleFill
     }
 
     private var trackBorder: Color {
@@ -1471,6 +1589,7 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
                 .contentShape(pillShape)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     var body: some View {
@@ -1999,7 +2118,7 @@ private struct MacSwitchPressButtonStyle: ButtonStyle {
             ? Color.primary.opacity(0.65)
             : MacDesignColor.switchBorderOff
         let thumbWidth: CGFloat = (isEnabled && isPressed) ? 18 : 16
-        let thumbFill: Color = (colorScheme == .dark && isOn) ? MacDesignColor.onAccent : Color.white
+        let thumbFill: Color = .white
 
         return ZStack(alignment: isOn ? .trailing : .leading) {
             Capsule(style: .circular)

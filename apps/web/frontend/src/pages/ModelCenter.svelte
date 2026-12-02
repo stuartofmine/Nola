@@ -368,7 +368,7 @@
     {/if}
 </dialog>
 <style>
-    .models-header { max-width: 1120px; margin: auto; border-bottom: 0; padding: 40px 32px 24px; align-items: start; }
+    .models-header { max-width: 1120px; margin-inline: auto; border-bottom: 0; padding: 40px 32px 24px; align-items: start; }
     .models-header h1 { font-size: 1.75rem; letter-spacing: -.025em; }
     .models-header p { margin-top: 8px; }
     .models-content { max-width: 1120px; padding: 0 32px 48px; gap: 20px; }

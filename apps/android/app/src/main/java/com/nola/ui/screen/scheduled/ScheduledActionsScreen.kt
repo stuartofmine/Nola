@@ -278,6 +278,7 @@ fun ScheduledActionsScreen(
                 modifier = Modifier
                     .widthIn(max = 840.dp)
                     .fillMaxSize()
+                    .imePadding()
                     .padding(horizontal = NolaSpacing.lg),
                 verticalArrangement = Arrangement.spacedBy(NolaSpacing.sm)
             ) {
@@ -564,6 +565,8 @@ private fun ScheduledActionsFilterBar(
     enabledCount: Int,
     attentionCount: Int
 ) {
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.sm)) {
         OutlinedTextField(
             value = searchText,
@@ -578,7 +581,14 @@ private fun ScheduledActionsFilterBar(
                     }
                 }
             },
-            placeholder = { Text(stringResource(R.string.scheduled_filter_search)) }
+            placeholder = { Text(stringResource(R.string.scheduled_filter_search)) },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                onSearch = {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                }
+            ),
         )
         Row(
             modifier = Modifier
@@ -1044,7 +1054,16 @@ internal fun ExecutionResultDetailSheet(
                     }
                     result.sourceUrl?.takeIf { it.isNotBlank() }?.let { url ->
                         if (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
-                            TextButton(onClick = { runCatching { uriHandler.openUri(url) } }) {
+                            val linkContext = LocalContext.current
+                            TextButton(onClick = {
+                                runCatching { uriHandler.openUri(url) }.onFailure {
+                                    android.widget.Toast.makeText(
+                                        linkContext,
+                                        linkContext.getString(R.string.common_open_link_failed),
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }) {
                                 Text(stringResource(R.string.scheduled_result_open_source))
                             }
                         } else {
@@ -1487,13 +1506,17 @@ private fun isoWeekdayToCalendarWeekday(isoWeekday: Int): Int = (isoWeekday % 7)
 private fun calendarWeekdayToIso(calendarWeekday: Int): Int =
     if (calendarWeekday == Calendar.SUNDAY) 7 else calendarWeekday - 1
 
+internal fun scheduleFrequencyLabelRes(value: String): Int =
+    when (value) {
+        "once" -> R.string.scheduled_once
+        "daily" -> R.string.scheduled_daily
+        "weekly" -> R.string.scheduled_weekly
+        else -> R.string.scheduled_frequency_unsupported
+    }
+
 @Composable
 private fun scheduleFrequencyLabel(value: String): String =
-    when (value) {
-        "daily" -> stringResource(R.string.scheduled_daily)
-        "weekly" -> stringResource(R.string.scheduled_weekly)
-        else -> stringResource(R.string.scheduled_once)
-    }
+    stringResource(scheduleFrequencyLabelRes(value))
 
 /** URL is optional for prompt-only automations; when provided it must be an http(s) URL with a host. */
 internal fun isValidOptionalAutomationUrl(raw: String): Boolean {

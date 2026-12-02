@@ -134,6 +134,7 @@ struct MacModelConnectionsView: View {
     @State private var deletionTarget: MacModelConnectionSnapshot?
     @State private var confirmsDiscard = false
     @State private var pendingSelectionID: String?
+    @State private var pendingCompactBack = false
 
     // Async execution state
     @State private var busy = false
@@ -194,7 +195,9 @@ struct MacModelConnectionsView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            if connections.isEmpty && !busy {
+            if connections.isEmpty && busy {
+                MacLoadingState(String(localized: "Loading models…", table: "ModelCenter"))
+            } else if connections.isEmpty && !busy {
                 emptyWorkspace
             } else if geometry.size.width >= 760 {
                 HStack(spacing: 0) {
@@ -207,7 +210,13 @@ struct MacModelConnectionsView: View {
                 VStack(spacing: 0) {
                     HStack {
                         Button {
-                            showsCompactDetail = false
+                            if hasModelChanges {
+                                pendingSelectionID = nil
+                                pendingCompactBack = true
+                                confirmsDiscard = true
+                            } else {
+                                showsCompactDetail = false
+                            }
                         } label: {
                             Label(String(localized: "API Models", table: "ModelCenter"), systemImage: "chevron.left")
                         }
@@ -280,9 +289,14 @@ struct MacModelConnectionsView: View {
                     selectConnectionImmediately(next)
                     pendingSelectionID = nil
                 }
+                if pendingCompactBack {
+                    pendingCompactBack = false
+                    showsCompactDetail = false
+                }
             }
             Button(String(localized: "Continue editing", table: "ModelCenter"), role: .cancel) {
                 pendingSelectionID = nil
+                pendingCompactBack = false
             }
         }
         .sheet(item: $activeSheet, onDismiss: {

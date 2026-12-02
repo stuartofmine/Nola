@@ -384,6 +384,7 @@ final class DataSourceStatusStore: ObservableObject {
 struct DataSourcesView: View {
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
     
     @State private var isRefreshingSources = false
     @State private var refreshSourcesError: String? = nil
@@ -417,16 +418,16 @@ struct DataSourcesView: View {
                                     icon: "person.2.fill",
                                     title: L10n.settingsDataSourceContacts,
                                     subtitle: L10n.dataSourceContactsSubtitle,
-                                    color: .blue,
+                                    color: DesignTokens.contentColor,
                                     state: sourceStatusStore.state(for: .contacts),
                                     policy: systemPolicy(for: .contacts)
                                 )
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(NolaPressableButtonStyle())
                             .accessibilityIdentifier("data.center.source.contacts")
 
-                            NolaDivider(leading: 58)
+                            deviceSourceDivider
 
                             NavigationLink {
                                 DataSourceDetailView(sourceType: .calendars)
@@ -436,16 +437,16 @@ struct DataSourcesView: View {
                                     icon: "calendar",
                                     title: L10n.settingsDataSourceCalendars,
                                     subtitle: L10n.dataSourceCalendarsSubtitle,
-                                    color: .orange,
+                                    color: DesignTokens.contentColor,
                                     state: sourceStatusStore.state(for: .calendars),
                                     policy: systemPolicy(for: .calendars)
                                 )
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(NolaPressableButtonStyle())
                             .accessibilityIdentifier("data.center.source.calendars")
 
-                            NolaDivider(leading: 58)
+                            deviceSourceDivider
 
                             NavigationLink {
                                 DataSourceDetailView(sourceType: .reminders)
@@ -455,16 +456,16 @@ struct DataSourcesView: View {
                                     icon: "checklist",
                                     title: L10n.settingsDataSourceReminders,
                                     subtitle: L10n.dataSourceRemindersSubtitle,
-                                    color: .green,
+                                    color: DesignTokens.contentColor,
                                     state: sourceStatusStore.state(for: .reminders),
                                     policy: systemPolicy(for: .reminders)
                                 )
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(NolaPressableButtonStyle())
                             .accessibilityIdentifier("data.center.source.reminders")
 
-                            NolaDivider(leading: 58)
+                            deviceSourceDivider
 
                             NavigationLink {
                                 DataSourceDetailView(sourceType: .health, healthDashboard: healthDashboard)
@@ -475,10 +476,16 @@ struct DataSourcesView: View {
                                     runtimeState: sourceStatusStore.state(for: .health),
                                     policy: systemPolicy(for: .health)
                                 )
-                                    .contentShape(Rectangle())
+                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(NolaPressableButtonStyle())
                             .accessibilityIdentifier("data.center.source.health")
+                        }
+                        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
                         }
                     }
                     DataSourcesCardSection(title: NSLocalizedString("data_sources.readable_sources.title", value: "Readable sources", comment: "Readable sources section title")) {
@@ -570,6 +577,14 @@ struct DataSourcesView: View {
             } message: {
                 Text(refreshSourcesError ?? "")
         }
+    }
+
+    private var deviceSourceDivider: some View {
+        Rectangle()
+            .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
+            .frame(height: 0.75)
+            .padding(.leading, 64)
+            .accessibilityHidden(true)
     }
 
     private func refreshDataSources(force: Bool, showErrors: Bool) async {
@@ -894,15 +909,20 @@ struct EnhancedDataSourceRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(color)
-                .frame(width: 24)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(DesignTokens.contentColor)
+                .frame(width: 36, height: 36)
+                .background(
+                    DesignTokens.rowFillColor,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
             
             VStack(alignment: .leading, spacing: 5) {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(title)
                             .font(.body.weight(.semibold))
+                            .foregroundStyle(DesignTokens.contentColor)
                             .lineLimit(1)
                         Spacer(minLength: 6)
                         DataSourceStatusPill(state: state)
@@ -911,6 +931,7 @@ struct EnhancedDataSourceRow: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(title)
                             .font(.body.weight(.semibold))
+                            .foregroundStyle(DesignTokens.contentColor)
                             .fixedSize(horizontal: false, vertical: true)
                         DataSourceStatusPill(state: state)
                     }
@@ -918,24 +939,25 @@ struct EnhancedDataSourceRow: View {
 
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Label(policy.displayName, systemImage: policy.systemImageName)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(policy == .blocked ? DesignTokens.dangerColor : color)
+                    .foregroundStyle(policy == .blocked ? DesignTokens.dangerColor : DesignTokens.secondaryContentColor)
                     .lineLimit(1)
                 
                 Text(state.detailText)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
             }
             
         }
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
         .accessibilityValue("\(state.statusText), \(policy.displayName), \(state.detailText)")
     }
@@ -1442,37 +1464,54 @@ struct HealthDataSourceRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "heart.fill")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.red)
-                .frame(width: 24)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(DesignTokens.contentColor)
+                .frame(width: 36, height: 36)
+                .background(
+                    DesignTokens.rowFillColor,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
 
             VStack(alignment: .leading, spacing: 5) {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(L10n.homeFeatureHealthTitle)
                             .font(.body.weight(.semibold))
+                            .foregroundStyle(DesignTokens.contentColor)
+                            .lineLimit(1)
                         Spacer(minLength: 6)
                         DataSourceStatusPill(state: runtimeState)
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text(L10n.homeFeatureHealthTitle)
                             .font(.body.weight(.semibold))
+                            .foregroundStyle(DesignTokens.contentColor)
+                            .fixedSize(horizontal: false, vertical: true)
                         DataSourceStatusPill(state: runtimeState)
                     }
                 }
-                Text(summaryText)
+
+                Text(L10n.homeFeatureHealthSubtitle)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+
                 Label(policy.displayName, systemImage: policy.systemImageName)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(policy == .blocked ? DesignTokens.dangerColor : DesignTokens.dangerColor.opacity(0.88))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(policy == .blocked ? DesignTokens.dangerColor : DesignTokens.secondaryContentColor)
                     .lineLimit(1)
+
+                Text(summaryText)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.caption)
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
             }
 
         }
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
         .accessibilityValue("\(runtimeState.statusText), \(policy.displayName), \(runtimeState.detailText)")
         .accessibilityIdentifier("data.center.health")

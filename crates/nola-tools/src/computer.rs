@@ -75,6 +75,7 @@ pub(crate) fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 fn load_and_scale_screenshot(path: &Path, max_width: u32) -> Option<(Vec<u8>, Value)> {
     let orig_bytes = fs::read(path).ok()?;
     let (orig_w, orig_h) = png_dimensions(&orig_bytes)?;
+    #[allow(unused_variables)]
     let clamped_max = max_width.clamp(320, 4096);
 
     #[cfg(target_os = "macos")]

@@ -557,6 +557,7 @@ pub(crate) fn build_and_store_terminal_seal(
             })
             .unwrap_or(false)
     {
+        clear_active_run(store, conv_id);
         let _ = store.set_kv(&format!("active_run:{conv_id}"), &Value::Null);
     }
     let _ = store.set_kv(
@@ -3707,4 +3708,42 @@ pub(super) fn dispatch_inspect_run_process_owners(
         "process_owners": [],
         "deliveries": []
     }))
+}
+
+#[cfg(test)]
+mod terminal_seal_tests {
+    use super::*;
+
+    #[test]
+    fn build_and_store_terminal_seal_clears_current_run_and_active_runs() {
+        let store = Store::open_in_memory().unwrap();
+        let conv_id = "conv-seal-clear-test";
+        let run_id = "run-seal-1";
+        register_active_run(
+            &store,
+            conv_id,
+            json!({
+                "conversation_id": conv_id,
+                "run_id": run_id,
+                "assistant_message_id": "asst-1"
+            }),
+        );
+        assert!(lookup_active_run(&store, conv_id).is_some());
+
+        let run = json!({
+            "conversation_id": conv_id,
+            "run_id": run_id,
+            "assistant_message_id": "asst-1"
+        });
+        let _seal = build_and_store_terminal_seal(&store, &run, "completed");
+
+        assert!(
+            lookup_active_run(&store, conv_id).is_none(),
+            "terminal seal must clear ACTIVE_RUNS and current_run KV"
+        );
+        assert_eq!(
+            store.get_kv(&format!("current_run:{conv_id}")).unwrap(),
+            Some(Value::Null)
+        );
+    }
 }

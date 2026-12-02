@@ -547,6 +547,40 @@ impl LlmClient {
                                     sleep_interruptible(Duration::from_millis(500), cancel)?;
                                     continue;
                                 }
+                                Err(err)
+                                    if !emitted_text_delta
+                                        && attempt < self.max_retries
+                                        && match &err {
+                                            LlmError::Io(_) => true,
+                                            LlmError::Status { status, .. } => {
+                                                is_retryable_status(*status)
+                                            }
+                                            _ => false,
+                                        } =>
+                                {
+                                    let status = match &err {
+                                        LlmError::Status { status, .. } => Some(*status),
+                                        _ => None,
+                                    };
+                                    let delay_ms = 250u64.saturating_mul(1u64 << attempt.min(4));
+                                    let reason = err.to_string();
+                                    last_err = Some(err);
+                                    if let Some(reset_cb) = &call_params.on_stream_reset {
+                                        reset_cb();
+                                    }
+                                    if let Some(retry_cb) = &call_params.on_retry {
+                                        retry_cb(RetryNotice {
+                                            status,
+                                            delay_ms,
+                                            attempt: attempt + 1,
+                                            max_retries: self.max_retries,
+                                            model: route.model.clone(),
+                                            reason,
+                                        });
+                                    }
+                                    sleep_interruptible(Duration::from_millis(delay_ms), cancel)?;
+                                    continue;
+                                }
                                 Err(err) => return Err(err),
                             }
                         }

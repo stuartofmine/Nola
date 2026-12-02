@@ -3484,3 +3484,8 @@
 "model.local.search_hint" = "MLX モデルを検索、または owner/repo を貼り付け";
 "model.local.search_empty" = "一致する MLX モデルが見つかりません。";
 "model.local.device_memory" = "デバイスメモリ: %.1f GB";
+
+"model.local.downloads_count" = "%@ ダウンロード";
+"chat.more_settings.select_conversation_first" = "パラメータを編集する前に会話を選択してください";
+"chat.context.reload_memory_before_saving" = "保存する前にメモリプロファイルを再読み込みしてください";
+"chat.more_settings.conversation_model_limits.invalid" = "許可された範囲内の有効なトークン上限を入力してください（コンテキスト: 512–4,000,000、出力: 64–1,000,000）。";

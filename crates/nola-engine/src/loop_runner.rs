@@ -736,6 +736,10 @@ impl AgentEngine {
             .as_ref()
             .map(|s| s.created_at_ms)
             .unwrap_or(now);
+        let is_placeholder_title = |t: &str| -> bool {
+            let trimmed = t.trim();
+            trimmed.is_empty() || matches!(trimmed, "New Conversation" | "新对话" | "新對話")
+        };
         let default_title = || -> String {
             user_prompt
                 .lines()
@@ -749,7 +753,7 @@ impl AgentEngine {
             existing_session
                 .as_ref()
                 .map(|s| s.title.clone())
-                .filter(|t| !t.trim().is_empty())
+                .filter(|t| !is_placeholder_title(t))
                 .unwrap_or_else(default_title)
         } else {
             default_title()
@@ -1182,6 +1186,17 @@ impl AgentEngine {
                         },
                         &mut on_event,
                     );
+                    // Persist compacted history immediately so even if the retry fails or is
+                    // cancelled, Turn N+1 starts from the compacted history instead of overflowing.
+                    self.persist_state(
+                        &session_id,
+                        &state_key,
+                        &history,
+                        &active_policy,
+                        catalog.active_names(),
+                        &session_usage,
+                        &mut state_revision,
+                    )?;
                     token_calibration = (token_calibration * 1.25).clamp(1.0, 2.5);
                     request.history = history.clone();
                     restrict(&mut request)?;
@@ -1284,13 +1299,15 @@ impl AgentEngine {
             accumulate_usage(&mut total_usage, &step_usage);
             accumulate_usage(&mut session_usage, &step_usage);
 
-            // Record assistant turn verbatim (including provider continuation!)
-            history.push(HistoryMessage::Assistant {
-                content: resp.content.clone(),
-                reasoning: resp.reasoning.clone(),
-                tool_calls: resp.tool_calls.clone(),
-                continuation: resp.continuation.clone(),
-            });
+            // Record assistant turn verbatim (merging into a trailing Assistant message on
+            // OutputLimit/empty retries so we never leave consecutive Assistant entries).
+            push_or_merge_assistant_history(
+                &mut history,
+                resp.content.clone(),
+                resp.reasoning.clone(),
+                resp.tool_calls.clone(),
+                resp.continuation.clone(),
+            );
 
             // Handle OutputLimit cleanly (truncated tool calls were already atomically discarded!)
             if resp.stop_reason == ModelStopReason::OutputLimit {
@@ -1336,6 +1353,16 @@ impl AgentEngine {
                 if resp.content.trim().is_empty() {
                     consecutive_empty_responses += 1;
                     if consecutive_empty_responses <= MAX_CONSECUTIVE_EMPTY_RESPONSES {
+                        if matches!(
+                            history.last(),
+                            Some(HistoryMessage::Assistant {
+                                content,
+                                tool_calls,
+                                ..
+                            }) if content.trim().is_empty() && tool_calls.is_empty()
+                        ) {
+                            history.pop();
+                        }
                         pending_reminders.push(RuntimeReminder {
                             tag: "empty_response".into(),
                             text: "Your previous turn produced only internal reasoning with empty visible output and no tool calls. Continue directly by invoking the next tool call or providing your final answer.".into(),
@@ -1955,6 +1982,10 @@ fn is_context_overflow_error(err: &LlmError) -> bool {
         || lower.contains("prompt is too long")
         || lower.contains("context_length_exceeded")
         || lower.contains("exceeds the available context")
+        || lower.contains("exceeds the maximum number of tokens")
+        || lower.contains("token count")
+        || lower.contains("max_tokens_exceeded")
+        || lower.contains("request payload size exceeds")
 }
 
 fn extract_recall_keywords(prompt: &str) -> String {
@@ -2365,6 +2396,96 @@ fn emit_step_text_delta(
     on_event(AgentEvent::TextDelta { delta });
 }
 
+fn push_or_merge_assistant_history(
+    history: &mut Vec<HistoryMessage>,
+    content: String,
+    reasoning: Option<String>,
+    tool_calls: Vec<nola_types::ModelToolCall>,
+    continuation: Option<nola_types::ProviderContinuation>,
+) {
+    if let Some(HistoryMessage::Assistant {
+        content: prev_content,
+        reasoning: prev_reasoning,
+        tool_calls: prev_tool_calls,
+        continuation: prev_continuation,
+    }) = history.last_mut()
+    {
+        if prev_tool_calls.is_empty() {
+            if prev_content.trim().is_empty() {
+                *prev_content = content;
+                *prev_reasoning = reasoning;
+                *prev_tool_calls = tool_calls;
+                *prev_continuation = continuation;
+                return;
+            }
+
+            let prev_text_snapshot = prev_content.clone();
+            *prev_continuation = match (prev_continuation.take(), continuation) {
+                (Some(mut prev_c), Some(next_c))
+                    if prev_c.protocol == next_c.protocol && prev_c.model == next_c.model =>
+                {
+                    prev_c.items.extend(next_c.items);
+                    if prev_c.protocol == nola_types::ModelProtocol::AnthropicMessages {
+                        let (mut thinking, other): (Vec<Value>, Vec<Value>) =
+                            prev_c.items.into_iter().partition(|b| {
+                                matches!(
+                                    b.get("type").and_then(|v| v.as_str()),
+                                    Some("thinking" | "redacted_thinking")
+                                )
+                            });
+                        thinking.extend(other);
+                        prev_c.items = thinking;
+                    }
+                    if next_c.response_id.is_some() {
+                        prev_c.response_id = next_c.response_id;
+                    }
+                    Some(prev_c)
+                }
+                (None, Some(mut next_c))
+                    if next_c.protocol == nola_types::ModelProtocol::AnthropicMessages =>
+                {
+                    let (mut thinking, other): (Vec<Value>, Vec<Value>) =
+                        next_c.items.into_iter().partition(|b| {
+                            matches!(
+                                b.get("type").and_then(|v| v.as_str()),
+                                Some("thinking" | "redacted_thinking")
+                            )
+                        });
+                    thinking.push(serde_json::json!({
+                        "type": "text",
+                        "text": prev_text_snapshot
+                    }));
+                    thinking.extend(other);
+                    next_c.items = thinking;
+                    Some(next_c)
+                }
+                _ => None,
+            };
+
+            if !content.trim().is_empty() {
+                *prev_content = join_assistant_segments(&[prev_text_snapshot, content]);
+            }
+            if let Some(new_r) = reasoning.filter(|s| !s.trim().is_empty()) {
+                match prev_reasoning {
+                    Some(existing_r) if !existing_r.trim().is_empty() => {
+                        *existing_r = join_assistant_segments(&[existing_r.clone(), new_r]);
+                    }
+                    _ => *prev_reasoning = Some(new_r),
+                }
+            }
+            prev_tool_calls.extend(tool_calls);
+            return;
+        }
+    }
+
+    history.push(HistoryMessage::Assistant {
+        content,
+        reasoning,
+        tool_calls,
+        continuation,
+    });
+}
+
 fn join_assistant_segments(segments: &[String]) -> String {
     let mut out = String::new();
     for seg in segments {
@@ -2508,5 +2629,403 @@ mod multi_step_text_tests {
         assert_eq!(streamed, expected);
         assert_eq!(res.final_text, expected);
         assert_eq!(turn_completed_text, expected);
+    }
+
+    #[test]
+    fn gemini_context_overflow_error_patterns_are_detected() {
+        for msg in [
+            "The input token count (1050000) exceeds the maximum number of tokens allowed (1048576).",
+            "InvalidArgument: token count exceeds model limit",
+            "error: max_tokens_exceeded",
+            "Request payload size exceeds the limit: 20971520 bytes.",
+        ] {
+            assert!(
+                is_context_overflow_error(&LlmError::Status {
+                    status: 400,
+                    body: msg.into(),
+                }),
+                "should detect overflow: {msg}"
+            );
+        }
+        assert!(!is_context_overflow_error(&LlmError::Status {
+            status: 401,
+            body: "invalid api key".into(),
+        }));
+    }
+
+    #[test]
+    fn output_limit_and_empty_retry_do_not_leave_consecutive_assistants() {
+        let mut history = vec![HistoryMessage::User {
+            content: "Write a long answer".into(),
+            media: vec![],
+        }];
+        push_or_merge_assistant_history(&mut history, "Part 1".into(), None, vec![], None);
+        push_or_merge_assistant_history(
+            &mut history,
+            "Part 2".into(),
+            Some("thought".into()),
+            vec![],
+            Some(nola_types::ProviderContinuation {
+                protocol: ModelProtocol::AnthropicMessages,
+                model: "claude-sonnet".into(),
+                response_id: Some("r2".into()),
+                items: vec![
+                    serde_json::json!({"type": "thinking", "thinking": "thought", "signature": "s1"}),
+                    serde_json::json!({"type": "text", "text": "Part 2"}),
+                ],
+            }),
+        );
+        assert_eq!(history.len(), 2, "must not leave consecutive Assistant messages");
+        match &history[1] {
+            HistoryMessage::Assistant {
+                content,
+                continuation,
+                ..
+            } => {
+                assert_eq!(content, "Part 1\n\nPart 2");
+                let items = &continuation.as_ref().unwrap().items;
+                assert_eq!(items[0]["type"], "thinking");
+                assert_eq!(items[1]["type"], "text");
+                assert_eq!(items[1]["text"], "Part 1");
+                assert_eq!(items[2]["type"], "text");
+                assert_eq!(items[2]["text"], "Part 2");
+            }
+            other => panic!("expected Assistant, got {other:?}"),
+        }
+
+        // Empty whitespace-only trailing Assistant is replaced cleanly
+        let mut history2 = vec![
+            HistoryMessage::User {
+                content: "Hi".into(),
+                media: vec![],
+            },
+            HistoryMessage::Assistant {
+                content: "   ".into(),
+                reasoning: Some("stale".into()),
+                tool_calls: vec![],
+                continuation: None,
+            },
+        ];
+        push_or_merge_assistant_history(&mut history2, "Real answer".into(), None, vec![], None);
+        assert_eq!(history2.len(), 2);
+        match &history2[1] {
+            HistoryMessage::Assistant { content, .. } => assert_eq!(content, "Real answer"),
+            other => panic!("expected Assistant, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn placeholder_titles_are_replaced_on_first_user_message_while_custom_titles_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let tools = Arc::new(ToolRegistry::with_builtin_tools());
+        let ctx = ToolContext::new(dir.path());
+
+        for (idx, placeholder) in ["", "New Conversation", "新对话", "新對話"]
+            .iter()
+            .enumerate()
+        {
+            let sid = format!("sess-placeholder-{idx}");
+            store
+                .upsert_session(&Session {
+                    id: sid.clone(),
+                    title: (*placeholder).into(),
+                    workspace_root: dir.path().display().to_string(),
+                    model_connection: None,
+                    model_id: None,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                })
+                .unwrap();
+            let caller = Arc::new(StreamingMultiStepCaller {
+                responses: Mutex::new(vec![NormalizedModelResponse {
+                    response_id: Some("r1".into()),
+                    response_model: Some("mock-model".into()),
+                    content: "ok".into(),
+                    reasoning: None,
+                    tool_calls: vec![],
+                    stop_reason: ModelStopReason::Stop,
+                    usage: TokenUsage::default(),
+                    continuation: None,
+                }]),
+            });
+            let engine = AgentEngine::new(store.clone(), Arc::clone(&tools), caller);
+            let _ = engine
+                .run(
+                    &ctx,
+                    "Fix login timeout bug",
+                    AgentRunConfig {
+                        session_id: Some(sid.clone()),
+                        resume: true,
+                        route: ModelRouteConfig {
+                            connection_id: "mock".into(),
+                            protocol: ModelProtocol::OpenAiChat,
+                            endpoint: "http://127.0.0.1:1/v1".into(),
+                            api_key: String::new(),
+                            model: "mock-model".into(),
+                            context_window: 32_768,
+                            max_output_tokens: Some(4096),
+                            temperature: None,
+                            top_p: None,
+                            reasoning_effort: None,
+                            prompt_cache_key: None,
+                            capabilities: ModelCapabilities::default(),
+                        },
+                        frozen_system_blocks: vec![],
+                        host_capabilities: HostCapabilities::default(),
+                        policy: EffectivePolicy {
+                            profile: PermissionProfile::AllowAll,
+                            workspace_trusted: true,
+                            network_allowed: true,
+                            rules: vec![],
+                            plan_mode: false,
+                        },
+                        hooks: HookRunner::default(),
+                        approval: None,
+                        max_steps: 2,
+                        force_tool_set: ForceToolSet::Auto,
+                        stream: false,
+                        json_schema: None,
+                        cancel: Arc::new(AtomicBool::new(false)),
+                        auto_recall_memory: false,
+                        inbox: None,
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            let updated = store.get_session(&sid).unwrap().unwrap();
+            assert_eq!(
+                updated.title, "Fix login timeout bug",
+                "placeholder '{placeholder}' should be auto-titled"
+            );
+        }
+
+        // Custom title must be preserved
+        let custom_sid = "sess-custom-title";
+        store
+            .upsert_session(&Session {
+                id: custom_sid.into(),
+                title: "My Custom Title".into(),
+                workspace_root: dir.path().display().to_string(),
+                model_connection: None,
+                model_id: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .unwrap();
+        let caller = Arc::new(StreamingMultiStepCaller {
+            responses: Mutex::new(vec![NormalizedModelResponse {
+                response_id: Some("r1".into()),
+                response_model: Some("mock-model".into()),
+                content: "ok".into(),
+                reasoning: None,
+                tool_calls: vec![],
+                stop_reason: ModelStopReason::Stop,
+                usage: TokenUsage::default(),
+                continuation: None,
+            }]),
+        });
+        let engine = AgentEngine::new(store.clone(), tools, caller);
+        let _ = engine
+            .run(
+                &ctx,
+                "Another message",
+                AgentRunConfig {
+                    session_id: Some(custom_sid.into()),
+                    resume: true,
+                    route: ModelRouteConfig {
+                        connection_id: "mock".into(),
+                        protocol: ModelProtocol::OpenAiChat,
+                        endpoint: "http://127.0.0.1:1/v1".into(),
+                        api_key: String::new(),
+                        model: "mock-model".into(),
+                        context_window: 32_768,
+                        max_output_tokens: Some(4096),
+                        temperature: None,
+                        top_p: None,
+                        reasoning_effort: None,
+                        prompt_cache_key: None,
+                        capabilities: ModelCapabilities::default(),
+                    },
+                    frozen_system_blocks: vec![],
+                    host_capabilities: HostCapabilities::default(),
+                    policy: EffectivePolicy {
+                        profile: PermissionProfile::AllowAll,
+                        workspace_trusted: true,
+                        network_allowed: true,
+                        rules: vec![],
+                        plan_mode: false,
+                    },
+                    hooks: HookRunner::default(),
+                    approval: None,
+                    max_steps: 2,
+                    force_tool_set: ForceToolSet::Auto,
+                    stream: false,
+                    json_schema: None,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    auto_recall_memory: false,
+                    inbox: None,
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(
+            store.get_session(custom_sid).unwrap().unwrap().title,
+            "My Custom Title"
+        );
+    }
+
+    struct OverflowThenFailCaller {
+        calls: Mutex<usize>,
+    }
+
+    impl ModelCaller for OverflowThenFailCaller {
+        fn call(
+            &self,
+            route: &ModelRouteConfig,
+            req: &StructuredModelRequest,
+            stream: bool,
+            on_delta: &mut dyn FnMut(ModelStreamDelta),
+        ) -> Result<NormalizedModelResponse, LlmError> {
+            self.call_cancellable(route, req, &CallParams::default(), stream, on_delta)
+        }
+
+        fn call_cancellable(
+            &self,
+            _route: &ModelRouteConfig,
+            _request: &StructuredModelRequest,
+            _params: &CallParams,
+            _stream: bool,
+            _on_delta: &mut dyn FnMut(ModelStreamDelta),
+        ) -> Result<NormalizedModelResponse, LlmError> {
+            let mut n = self.calls.lock().unwrap();
+            *n += 1;
+            if *n == 1 {
+                Err(LlmError::Status {
+                    status: 400,
+                    body: "The input token count exceeds the maximum number of tokens".into(),
+                })
+            } else {
+                Err(LlmError::Status {
+                    status: 503,
+                    body: "upstream temporarily unavailable".into(),
+                })
+            }
+        }
+    }
+
+    #[test]
+    fn reactive_compaction_persists_history_even_when_retry_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let sid = "sess-overflow-persist";
+        let big = "x".repeat(7000);
+        let initial_history: Vec<HistoryMessage> = (0..16)
+            .flat_map(|i| {
+                vec![
+                    HistoryMessage::User {
+                        content: format!("User message {i}: {big}"),
+                        media: vec![],
+                    },
+                    HistoryMessage::Assistant {
+                        content: format!("Assistant reply {i}: {big}"),
+                        reasoning: None,
+                        tool_calls: vec![],
+                        continuation: None,
+                    },
+                ]
+            })
+            .collect();
+        let initial_tokens = crate::compaction::estimate_history_tokens(&initial_history);
+        store
+            .set_kv(
+                &format!("session_state:{sid}"),
+                &serde_json::to_value(PersistedSessionState {
+                    history: initial_history,
+                    policy: EffectivePolicy::default(),
+                    activated_tools: vec![],
+                    usage: TokenUsage::default(),
+                    revision: 1,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        store
+            .upsert_session(&Session {
+                id: sid.into(),
+                title: "Overflow Test".into(),
+                workspace_root: dir.path().display().to_string(),
+                model_connection: None,
+                model_id: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .unwrap();
+
+        let caller = Arc::new(OverflowThenFailCaller {
+            calls: Mutex::new(0),
+        });
+        let tools = Arc::new(ToolRegistry::with_builtin_tools());
+        let engine = AgentEngine::new(store.clone(), tools, caller);
+        let ctx = ToolContext::new(dir.path());
+        let err = engine
+            .run(
+                &ctx,
+                "Trigger overflow",
+                AgentRunConfig {
+                    session_id: Some(sid.into()),
+                    resume: true,
+                    route: ModelRouteConfig {
+                        connection_id: "mock".into(),
+                        protocol: ModelProtocol::Gemini,
+                        endpoint: "http://127.0.0.1:1/v1".into(),
+                        api_key: String::new(),
+                        model: "gemini-2.5-pro".into(),
+                        context_window: 100_000,
+                        max_output_tokens: Some(4096),
+                        temperature: None,
+                        top_p: None,
+                        reasoning_effort: None,
+                        prompt_cache_key: None,
+                        capabilities: ModelCapabilities::default(),
+                    },
+                    frozen_system_blocks: vec![],
+                    host_capabilities: HostCapabilities::default(),
+                    policy: EffectivePolicy {
+                        profile: PermissionProfile::AllowAll,
+                        workspace_trusted: true,
+                        network_allowed: true,
+                        rules: vec![],
+                        plan_mode: false,
+                    },
+                    hooks: HookRunner::default(),
+                    approval: None,
+                    max_steps: 2,
+                    force_tool_set: ForceToolSet::Auto,
+                    stream: false,
+                    json_schema: None,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    auto_recall_memory: false,
+                    inbox: None,
+                },
+                |_| {},
+            )
+            .expect_err("retry should fail with 503");
+        assert!(
+            matches!(err, AgentError::Llm(LlmError::Status { status: 503, .. })),
+            "expected 503 on retry failure, got: {err:?}"
+        );
+
+        let saved = store
+            .get_kv(&format!("session_state:{sid}"))
+            .unwrap()
+            .unwrap();
+        let saved_state: PersistedSessionState = serde_json::from_value(saved).unwrap();
+        let saved_tokens = crate::compaction::estimate_history_tokens(&saved_state.history);
+        assert!(
+            saved_state.revision > 1 && saved_tokens < initial_tokens,
+            "compacted history must be persisted even when retry fails (rev={}, tokens before={initial_tokens}, after={saved_tokens})",
+            saved_state.revision
+        );
     }
 }

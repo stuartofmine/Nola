@@ -32,6 +32,7 @@ struct ChatTopBar: View {
     let modelConnectionLabel: String
     let modelSourceLabel: String
     let modelTint: Color
+    var hostConnectionPhase: ChatHostConnectionPhase = .notApplicable
     let selectedModel: ModelInfo?
     let hybridDeviceToolsEnabled: Bool
     let availableModels: [ModelInfo]
@@ -85,24 +86,33 @@ struct ChatTopBar: View {
         }
     }
 
-    private var topBarPillFill: Color {
-        colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)
-    }
-
     @ViewBuilder
     private func topBarIconCircle<Content: View>(@ViewBuilder _ icon: () -> Content) -> some View {
         ZStack {
-            Circle()
-                .fill(topBarPillFill)
-                .frame(width: 34, height: 34)
             icon()
+                .foregroundStyle(DesignTokens.contentColor)
         }
         .frame(width: 44, height: 44)
-        .contentShape(Rectangle())
+        .glassSurface(in: Circle())
+        .contentShape(Circle())
+    }
+
+    private var topBarScrim: some View {
+        LinearGradient(
+            stops: [
+                .init(color: DesignTokens.chatBackgroundColor.opacity(0.94), location: 0),
+                .init(color: DesignTokens.chatBackgroundColor.opacity(0.70), location: 0.62),
+                .init(color: DesignTokens.chatBackgroundColor.opacity(0), location: 1)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .ignoresSafeArea(edges: .top)
+        .allowsHitTesting(false)
     }
 
     private var fullBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 8) {
             if let onBack {
                 Button(action: onBack) {
                     topBarIconCircle {
@@ -110,7 +120,7 @@ struct ChatTopBar: View {
                             .frame(width: 17, height: 17)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.nolaTactileControl)
                 .accessibilityLabel(Text(L10n.chatTitle))
                 .accessibilityIdentifier("chat.navigation.back")
             }
@@ -119,33 +129,37 @@ struct ChatTopBar: View {
             }
             if let roomTitle {
                 Button(action: onShowRooms) {
-                    VStack(spacing: 2) {
-                        HStack(spacing: 4) {
-                            Text(roomTitle).font(.headline).foregroundStyle(.primary)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
-                        }
-                        Text("room.members").font(.caption).foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.conversation.settings")
+                    HStack(spacing: 6) {
+                        Text(roomTitle).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
+                        Text("room.members").font(.caption).foregroundStyle(DesignTokens.secondaryContentColor)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 38)
+                    .glassSurface(in: Capsule(style: .continuous))
+                    .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(.nolaTactileControl)
+                .accessibilityIdentifier("chat.room.members")
+                Spacer(minLength: 4)
             } else {
                 modelPicker
+                    .layoutPriority(1)
                 Spacer(minLength: 4)
                 ReasoningEffortMenu(efforts: reasoningEfforts, preference: reasoningPreference,
-                    disabled: !reasoningSelectionEnabled, select: onSelectReasoning).layoutPriority(1)
+                    disabled: !reasoningSelectionEnabled, select: onSelectReasoning)
             }
             Button(action: onShowAccess) {
                 topBarIconCircle {
                     Image(systemName: "hand.raised")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(DesignTokens.contentColor)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.nolaTactileControl)
             .accessibilityLabel(String(localized: "chat.access.title"))
             .accessibilityIdentifier("chat.access.open")
             if let onSearch {
@@ -155,17 +169,30 @@ struct ChatTopBar: View {
                             .frame(width: 17, height: 17)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.nolaTactileControl)
                 .accessibilityLabel(Text("chat.search.loaded.title"))
                 .accessibilityIdentifier("chat.topbar.search")
             }
             if roomTitle == nil { actionsMenu }
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(DesignTokens.chromeColor.ignoresSafeArea(edges: .top))
-        .overlay(Rectangle().fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05)).frame(height: 0.5), alignment: .bottom)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
+        .background(topBarScrim)
+    }
+
+    private var statusDotColor: Color {
+        guard let selectedModel else { return DesignTokens.warningColor }
+        if selectedModel.isWebBackend {
+            switch hostConnectionPhase {
+            case .connected: return DesignTokens.successColor
+            case .checking, .unconfigured: return DesignTokens.warningColor
+            case .unavailable: return DesignTokens.dangerColor
+            case .notApplicable: return modelTint
+            }
+        }
+        return DesignTokens.successColor
     }
 
     // The same model picker is used in the phone navigation bar and wider layouts.
@@ -198,7 +225,13 @@ struct ChatTopBar: View {
                     }
                 }
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
+                    if presentation == .full, selectedModel != nil {
+                        Circle()
+                            .fill(statusDotColor)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                    }
                     VStack(alignment: .leading, spacing: 1) {
                         if showsConversationTitle {
                             HStack(spacing: 4) {
@@ -215,8 +248,8 @@ struct ChatTopBar: View {
                         }
                         HStack(spacing: 5) {
                             Text(currentModelShortLabel)
-                                .font(presentation == .composer ? .footnote.weight(.medium) : .footnote.weight(.semibold))
-                                .foregroundStyle(presentation == .composer ? DesignTokens.contentColor : modelTint)
+                                .font(presentation == .composer ? .footnote.weight(.medium) : .subheadline.weight(.semibold))
+                                .foregroundStyle(presentation == .composer ? DesignTokens.contentColor : (selectedModel == nil ? modelTint : DesignTokens.contentColor))
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                 .truncationMode(.tail)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -227,23 +260,27 @@ struct ChatTopBar: View {
                         .frame(width: 9, height: 9).rotationEffect(.degrees(90))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, presentation == .composer ? 12 : 6)
+                .padding(.horizontal, presentation == .composer ? 12 : 14)
                 .padding(.vertical, presentation == .composer ? 6 : 0)
+                .frame(minHeight: presentation == .composer ? 34 : 38, alignment: .leading)
                 .background {
                     if presentation == .composer {
                         Capsule(style: .continuous)
                             .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
                             .overlay {
                                 Capsule(style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), lineWidth: 0.5)
+                                    .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5)
                             }
+                    } else if presentation == .full {
+                        Color.clear
+                            .glassSurface(in: Capsule(style: .continuous))
                     }
                 }
-                .frame(maxWidth: presentation == .composer ? nil : .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(Capsule(style: .continuous))
             }
             .menuStyle(.button)
-            .buttonStyle(.plain)
+            .buttonStyle(.nolaTactileControl)
             .hoverEffect(.highlight)
             .accessibilityIdentifier("chat.topbar.modelPicker")
             .accessibilityLabel(
@@ -410,11 +447,11 @@ struct ChatTopBar: View {
 
     private var sidebarToggleButton: some View {
         Button(action: onToggleHistory) {
-            ChatSidebarGlyph()
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+            topBarIconCircle {
+                ChatSidebarGlyph()
+            }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.nolaTactileControl)
         .hoverEffect(.highlight)
         .help(String(localized: "chat.history.short"))
         .accessibilityLabel(

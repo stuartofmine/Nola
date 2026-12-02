@@ -234,7 +234,7 @@
     {/if}
 </div>
 {/if}
-{#if !draftCatalog.length && !profiles.some(profile => profile.connectionId)}<p class="empty-catalog">{t($locale, 'remote.empty_catalog')}</p>{/if}
+{#if !draftCatalog.length && !profiles.some(profile => profile.connectionId)}<div class="empty-catalog-card"><p class="empty-catalog">{t($locale, 'remote.empty_catalog')}</p></div>{/if}
 {#if draftCatalog.length}<p class="routing-policy">{t($locale, 'remote.routing_policy')}</p>{/if}
 {#if catalogDirty}<p class="muted" role="status">{t($locale, 'remote.unsaved_changes')}</p>{/if}
 <div class="groups">
@@ -417,8 +417,9 @@
     .endpoint-card[open] > .endpoint-summary::after { transform: rotate(180deg); }
     .endpoint-card[open] > summary { margin-bottom: 16px; }
     .catalog-actions { display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin:16px 0 }
-    .empty-catalog,.routing-policy{padding:12px 0;color:var(--muted);line-height:1.6}
-    .empty-catalog{text-align:center}
+    .empty-catalog-card { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 24px 20px; text-align: center; }
+    .empty-catalog { margin: 0; padding: 0; color: var(--muted); line-height: 1.6; text-align: center; }
+    .routing-policy { padding: 12px 0; color: var(--muted); line-height: 1.6; }
     .groups { display:grid;gap:0 }
     .endpoint-card { padding:16px 0; border-bottom:1px solid var(--border); min-width:0; }
     .endpoint-summary strong { min-width:0; overflow-wrap:anywhere; font-size:1rem; }

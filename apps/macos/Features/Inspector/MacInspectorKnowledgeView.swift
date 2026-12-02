@@ -53,7 +53,7 @@ struct MacInspectorKnowledgeView: View {
                 Text(
                     String(
                         format: String(localized: "%lld original messages", table: "Chat"),
-                        Int64(model.selectedMessages.count)
+                        Int64(max(model.selectedStoredMessageCount, model.selectedMessages.count))
                     )
                     + " · "
                     + (model.selectedContextArchiveCount.map { count in

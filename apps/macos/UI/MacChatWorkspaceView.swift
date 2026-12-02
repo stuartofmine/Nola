@@ -551,7 +551,7 @@ struct MacChatWorkspaceView: View {
 
                 }
                 workspaceOverlay(availableWidth: geometry.size.width)
-                    .padding(.top, 48)
+                    .padding(.top, 52)
                     .zIndex(10)
             }
             .task(id: resolvedLayoutMode) {
@@ -1319,7 +1319,7 @@ struct MacChatWorkspaceView: View {
 
         return HStack(spacing: 0) {
             if sidebarOpen {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     sidebarToggleButton
                         .accessibilityIdentifier("workspace.toggleSidebar")
                     Spacer(minLength: 4)
@@ -1327,23 +1327,18 @@ struct MacChatWorkspaceView: View {
                 }
                 .padding(.leading, leadingPadding)
                 .padding(.trailing, 10)
-                .padding(.bottom, 4)
-                .frame(width: sidebarWidth(availableWidth: availableWidth) + 1, height: 48)
+                .frame(width: sidebarWidth(availableWidth: availableWidth) + 1, height: 52)
                 .overlay(alignment: .trailing) {
-                    Rectangle().fill(MacDesignColor.borderSubtle).frame(width: 1)
+                    Rectangle().fill(MacDesignColor.hairline).frame(width: 1)
                 }
             } else {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     sidebarToggleButton
                         .accessibilityIdentifier("workspace.toggleSidebar")
                     newConversationButton
                 }
                 .padding(.leading, leadingPadding)
                 .padding(.trailing, 10)
-                .padding(.bottom, 4)
-                Rectangle()
-                    .fill(MacDesignColor.borderSubtle)
-                    .frame(width: 1, height: 48)
             }
 
             HStack(spacing: 8) {
@@ -1390,29 +1385,29 @@ struct MacChatWorkspaceView: View {
                         .accessibilityIdentifier("mac-inspector-close")
                     }
                     .padding(.horizontal, 10)
-                    .frame(width: inspectorWidth(availableWidth: availableWidth) + 1, height: 48)
+                    .frame(width: inspectorWidth(availableWidth: availableWidth) + 1, height: 52)
                     .overlay(alignment: .leading) {
-                        Rectangle().fill(MacDesignColor.borderSubtle).frame(width: 1)
+                        Rectangle().fill(MacDesignColor.hairline).frame(width: 1)
                     }
                 } else {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 8) {
                         searchConversationButton
-                        Rectangle()
-                            .fill(MacDesignColor.borderSubtle)
-                            .frame(width: 1, height: 18)
-                            .padding(.horizontal, 2)
                         inspectorButtons(showsLabels: showsInspectorLabels)
                     }
-                    .padding(.trailing, 10)
+                    .padding(.trailing, 14)
                 }
             }
         }
-        .frame(height: 48)
+        .frame(height: 52)
         .background {
             MacWindowDragRegion()
         }
-        .background(MacDesignColor.chrome)
-        .overlay(alignment: .bottom) { Rectangle().fill(MacDesignColor.borderSubtle).frame(height: 1) }
+        .background(MacDesignColor.canvas.opacity(0.86))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(MacDesignColor.hairline)
+                .frame(height: 1)
+        }
         .accessibilityElement(children: .contain)
     }
 
@@ -1483,6 +1478,13 @@ struct MacChatWorkspaceView: View {
                         })
                         return
                     }
+                    if codeReference != nil {
+                        codeReference = nil
+                        inspectorNavigation.selectedTab = tab
+                        showsInspector = true
+                        if layoutMode != .threeColumn { activeOverlay = .inspector }
+                        return
+                    }
                     let visible = layoutMode == .threeColumn ? showsInspector : activeOverlay == .inspector
                     let nextVisible = inspectorNavigation.select(tab, isVisible: visible)
                     if !nextVisible { toggleInspector() }
@@ -1521,22 +1523,22 @@ struct MacChatWorkspaceView: View {
                     .onSubmit { commitInlineTitle() }
                     .onExitCommand { cancelInlineTitle() }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
             .frame(maxWidth: 460, alignment: .leading)
             .background(
-                MacDesignColor.panel,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                MacDesignColor.glassSurfaceStrong,
+                in: Capsule(style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(MacDesignColor.controlOutline, lineWidth: 1)
+                Capsule(style: .continuous)
+                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
             }
         } else if canRename {
             Button(action: beginInlineTitle) {
                 HStack(spacing: 6) {
                     Text(model.selectedConversationDisplayTitle)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -1547,24 +1549,34 @@ struct MacChatWorkspaceView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
                 .background(
-                    isTitleHovered ? MacDesignColor.hover : .clear,
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    isTitleHovered ? MacDesignColor.glassSurfaceStrong : MacDesignColor.glassSurface,
+                    in: Capsule(style: .continuous)
                 )
-                .contentShape(Rectangle())
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(isTitleHovered ? MacDesignColor.glassRim : MacDesignColor.hairline, lineWidth: 1)
+                }
+                .contentShape(Capsule(style: .continuous))
             }
             .buttonStyle(.plain)
             .onHover { isTitleHovered = $0 }
             .help(model.selectedConversationDisplayTitle)
         } else {
             Text(model.selectedConversationDisplayTitle)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 14.5, weight: .semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(MacDesignColor.glassSurface, in: Capsule(style: .continuous))
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(MacDesignColor.hairline, lineWidth: 1)
+                }
         }
     }
 

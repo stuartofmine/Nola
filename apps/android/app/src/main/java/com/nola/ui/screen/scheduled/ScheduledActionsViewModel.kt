@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import javax.inject.Inject
 
 data class ScheduledActionsUiState(
@@ -83,10 +84,31 @@ class ScheduledActionsViewModel internal constructor(
         _uiState.update { it.copy(savingActionId = action.id, saveErrorMessage = null, savePersistedBeforeFailure = false) }
         viewModelScope.launch {
             var persisted = false
+            val previous = runCatching { repo.getById(action.id) }.getOrNull()
             try {
                 repo.create(action)
                 persisted = true
-                schedule(action)
+                try {
+                    if (action.enabled) {
+                        schedule(action)
+                    } else {
+                        cancel(action.id)
+                    }
+                } catch (error: Throwable) {
+                    val rolledBack = withContext(NonCancellable) {
+                        runCatching {
+                            if (previous != null) {
+                                repo.create(previous)
+                            } else {
+                                repo.delete(action.id)
+                            }
+                        }.isSuccess
+                    }
+                    if (rolledBack) {
+                        persisted = false
+                    }
+                    throw error
+                }
                 _uiState.update { it.copy(savingActionId = null) }
                 onSaved()
             } catch (error: CancellationException) {
@@ -101,8 +123,18 @@ class ScheduledActionsViewModel internal constructor(
 
     fun delete(id: String) {
         mutate(id) {
-            cancel(id)
+            val existing = repo.getById(id)
             repo.delete(id)
+            try {
+                cancel(id)
+            } catch (error: Throwable) {
+                if (existing != null) {
+                    withContext(NonCancellable) {
+                        runCatching { repo.create(existing) }
+                    }
+                }
+                throw error
+            }
         }
     }
 
@@ -110,15 +142,17 @@ class ScheduledActionsViewModel internal constructor(
         mutate(id) {
             repo.setEnabled(id, enabled)
             val action = repo.getById(id)
-            if (enabled && action != null) {
-                try {
+            try {
+                if (enabled && action != null) {
                     schedule(action.copy(enabled = true))
-                } catch (error: Throwable) {
-                    runCatching { repo.setEnabled(id, !enabled) }
-                    throw error
+                } else {
+                    cancel(id)
                 }
-            } else {
-                cancel(id)
+            } catch (error: Throwable) {
+                withContext(NonCancellable) {
+                    runCatching { repo.setEnabled(id, !enabled) }
+                }
+                throw error
             }
             onToggled()
         }

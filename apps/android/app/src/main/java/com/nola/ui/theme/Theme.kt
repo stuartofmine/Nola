@@ -31,75 +31,75 @@ import androidx.core.view.WindowCompat
 internal val LightColors = lightColorScheme(
     primary = Color(0xFF18181B),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFEBEBF0),
+    primaryContainer = Color(0xFFE8E8ED),
     onPrimaryContainer = Color(0xFF111113),
     secondary = Color(0xFF52525B),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFF3F3F6),
+    secondaryContainer = Color(0xFFEFEFF2),
     onSecondaryContainer = Color(0xFF111113),
     tertiary = Color(0xFF94540A),
     onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFF6E8C8),
     onTertiaryContainer = Color(0xFF3A2500),
-    background = Color(0xFFFAFAFB),
+    background = Color(0xFFF6F6F8),
     onBackground = Color(0xFF111113),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF111113),
-    surfaceDim = Color(0xFFEBEBF0),
-    surfaceBright = Color(0xFFFAFAFB),
-    surfaceVariant = Color(0xFFF3F3F6),
+    surfaceDim = Color(0xFFE8E8ED),
+    surfaceBright = Color(0xFFF6F6F8),
+    surfaceVariant = Color(0xFFEFEFF2),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainer = Color(0xFFF3F3F6),
+    surfaceContainer = Color(0xFFEFEFF2),
     surfaceContainerLow = Color(0xFFFFFFFF),
     surfaceContainerHigh = Color(0xFFFFFFFF),
-    surfaceContainerHighest = Color(0xFFE4E4E9),
+    surfaceContainerHighest = Color(0xFFE5E5EA),
     onSurfaceVariant = Color(0xFF52525B),
     inverseSurface = Color(0xFF18181B),
-    inverseOnSurface = Color(0xFFFAFAFB),
+    inverseOnSurface = Color(0xFFF6F6F8),
     surfaceTint = Color(0xFF18181B),
     error = Color(0xFFB82525),
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFF8E1DF),
     onErrorContainer = Color(0xFF5C1914),
     outline = Color(0xFF71717A),
-    outlineVariant = Color(0xFFE4E4E9)
+    outlineVariant = Color(0xFFE5E5EA)
 )
 
 internal val DarkColors = darkColorScheme(
     primary = Color(0xFFF5F5F7),
-    onPrimary = Color(0xFF0B0B0D),
-    primaryContainer = Color(0xFF202027),
+    onPrimary = Color(0xFF000000),
+    primaryContainer = Color(0xFF2A2A2D),
     onPrimaryContainer = Color(0xFFF5F5F7),
     secondary = Color(0xFFA1A1AA),
-    onSecondary = Color(0xFF0B0B0D),
-    secondaryContainer = Color(0xFF19191F),
+    onSecondary = Color(0xFF000000),
+    secondaryContainer = Color(0xFF161618),
     onSecondaryContainer = Color(0xFFF5F5F7),
     tertiary = Color(0xFFE6B25E),
     onTertiary = Color(0xFF302100),
     tertiaryContainer = Color(0xFF473413),
     onTertiaryContainer = Color(0xFFF7E4B6),
-    background = Color(0xFF0B0B0D),
+    background = Color(0xFF000000),
     onBackground = Color(0xFFF5F5F7),
-    surface = Color(0xFF141418),
+    surface = Color(0xFF1C1C1E),
     onSurface = Color(0xFFF5F5F7),
-    surfaceDim = Color(0xFF0B0B0D),
-    surfaceBright = Color(0xFF2B2B33),
-    surfaceVariant = Color(0xFF19191F),
-    surfaceContainerLowest = Color(0xFF0B0B0D),
-    surfaceContainer = Color(0xFF19191F),
-    surfaceContainerLow = Color(0xFF141418),
-    surfaceContainerHigh = Color(0xFF222229),
-    surfaceContainerHighest = Color(0xFF27272E),
+    surfaceDim = Color(0xFF000000),
+    surfaceBright = Color(0xFF2C2C2E),
+    surfaceVariant = Color(0xFF161618),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainer = Color(0xFF161618),
+    surfaceContainerLow = Color(0xFF1C1C1E),
+    surfaceContainerHigh = Color(0xFF242426),
+    surfaceContainerHighest = Color(0xFF2C2C2E),
     onSurfaceVariant = Color(0xFFA1A1AA),
-    inverseSurface = Color(0xFFF3F3F6),
+    inverseSurface = Color(0xFFF5F5F7),
     inverseOnSurface = Color(0xFF111113),
     surfaceTint = Color(0xFFF5F5F7),
     error = Color(0xFFEB7A7A),
     onError = Color(0xFF47110E),
     errorContainer = Color(0xFF542522),
     onErrorContainer = Color(0xFFFBDCD9),
-    outline = Color(0xFF7C7C87),
-    outlineVariant = Color(0xFF27272E)
+    outline = Color(0xFF71717A),
+    outlineVariant = Color(0xFF262629)
 )
 
 private val NolaTypography = Typography(
@@ -185,7 +185,7 @@ fun NolaTheme(
         LaunchedEffect(darkTheme) {
             val activity = view.context.findComponentActivity() ?: return@LaunchedEffect
             val statusBarScrim = colorScheme.background.toArgb()
-            val navigationBarScrim = colorScheme.surface.toArgb()
+            val navigationBarScrim = colorScheme.background.toArgb()
             activity.enableEdgeToEdge(
                 statusBarStyle = SystemBarStyle.auto(
                     lightScrim = statusBarScrim,
@@ -211,7 +211,7 @@ fun NolaTheme(
         colorScheme = colorScheme,
         typography = NolaTypography,
         shapes = Shapes(extraSmall = NolaContinuousShape(6.dp), small = NolaContinuousShape(10.dp),
-            medium = NolaContinuousShape(14.dp), large = NolaContinuousShape(18.dp), extraLarge = NolaContinuousShape(24.dp))
+            medium = NolaContinuousShape(16.dp), large = NolaContinuousShape(20.dp), extraLarge = NolaContinuousShape(26.dp))
     ) {
         CompositionLocalProvider(LocalContentColor provides colorScheme.onBackground) {
             content()

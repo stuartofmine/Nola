@@ -1175,3 +1175,86 @@ pub fn approval_target_key(args: &Value) -> String {
     let serialized = serde_json::to_string(args).unwrap_or_default();
     format!("args:{}", nola_types::sha256_hex(serialized.as_bytes()))
 }
+
+/// Authoritative approval presentation & risk metadata computed once in Rust Core
+/// so all 5 clients (Web/Windows, macOS, iOS, Android, CLI/TUI) render consistent
+/// risk badges, target previews, and session-grant availability without duplicating heuristics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalMetadata {
+    /// `"normal"` | `"high"`
+    pub risk_level: String,
+    /// Whether "Allow in this conversation" is permitted (always `false` for sensitive secrets/credentials).
+    pub allow_session_grant: bool,
+    /// Concise scannable target preview (command, path, URL, or endpoint).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_preview: Option<String>,
+}
+
+/// Classify an approval request's risk level, session-grant eligibility, and primary target preview.
+pub fn classify_approval_metadata(
+    tool_name: &str,
+    args: &Value,
+    reason: &str,
+) -> ApprovalMetadata {
+    let tool_lc = tool_name.trim().to_ascii_lowercase();
+    let reason_lc = reason.to_ascii_lowercase();
+
+    let target_preview = [
+        "command",
+        "path",
+        "file_path",
+        "target_path",
+        "destination",
+        "source",
+        "url",
+        "endpoint",
+    ]
+    .iter()
+    .find_map(|key| {
+        args.get(*key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(240).collect::<String>())
+    });
+
+    let target_is_sensitive = target_preview
+        .as_deref()
+        .is_some_and(|p| is_sensitive_path(p).is_some())
+        || (tool_lc == "bash"
+            && args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .and_then(bash_command_sensitive_reason)
+                .is_some());
+
+    let reason_is_sensitive = reason_lc.contains("sensitive")
+        || reason_lc.contains("credential")
+        || reason_lc.contains("secret")
+        || reason_lc.contains(".env")
+        || reason_lc.contains("keychain")
+        || reason_lc.contains("vault");
+
+    let is_sensitive = target_is_sensitive || reason_is_sensitive;
+    let is_destructive_or_outbound = matches!(
+        tool_lc.as_str(),
+        "delete_file" | "messaging_manage"
+    ) || reason_lc.contains("outbound external send")
+        || (tool_lc == "computer"
+            && matches!(
+                args.get("action").and_then(|v| v.as_str()).unwrap_or(""),
+                "get_clipboard" | "quit_app" | "close_window"
+            ));
+
+    let risk_level = if is_sensitive || is_destructive_or_outbound {
+        "high".to_string()
+    } else {
+        "normal".to_string()
+    };
+
+    ApprovalMetadata {
+        risk_level,
+        allow_session_grant: !is_sensitive,
+        target_preview,
+    }
+}
