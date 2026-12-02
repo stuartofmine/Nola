@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 use super::projection::{latest_projection_sequence, projection_event_scope_key};
-use super::{extract_sub_command, lookup_active_run};
+use super::extract_sub_command;
 
 pub(super) fn dispatch_context_command(
     store: &Store,
@@ -616,7 +616,7 @@ pub(super) fn build_conversation_projection_response(
     let history_cursor = store.latest_event_sequence(&sess.id).unwrap_or(0);
     let (raw_messages, events) = crate::web_api::reconstruct_v2_messages(store, &sess.id);
     let mut placeholder = None;
-    let active_run_val = lookup_active_run(store, &sess.id)
+    let active_run_val = super::foreground_run(store, &sess.id).ok().flatten()
         .map(|mut ar| {
             let rid = ar.get("run_id").and_then(|v| v.as_str()).unwrap_or("");
             let committed_run = if !rid.is_empty() {

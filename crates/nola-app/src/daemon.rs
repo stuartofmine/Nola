@@ -42,11 +42,15 @@ use std::os::unix::net::{UnixListener, UnixStream};
 mod compaction_aux;
 mod context;
 mod conversation_access;
+pub(crate) use conversation_access::conversation_system_source_allowed;
 mod domain;
 mod projection;
 pub(crate) mod rooms;
-pub(crate) use nola_modules::source_access::{conversation_source_allowed, source_validation_ready, SourceAccess};
+pub(crate) use nola_modules::source_access::{conversation_source_allowed, SourceAccess};
 mod run_journal;
+mod host_run;
+pub(crate) use host_run::host_worker_birth;
+use host_run::{finish_dead_host_worker, host_worker_alive};
 #[cfg(test)]
 mod tests;
 
@@ -177,6 +181,13 @@ pub fn reconcile_orphaned_runs_on_startup(store: &Store) -> (usize, usize) {
                 status.to_ascii_lowercase().as_str(),
                 "" | "running" | "queued" | "pending" | "active" | "in_progress"
             );
+            if let Some(alive) = host_worker_alive(&val) {
+                if !alive && finish_dead_host_worker(store, &val).is_ok() {
+                    reconciled_runs += 1;
+                    affected_conversations.insert(conv_id.to_owned());
+                }
+                continue;
+            }
             if !is_active {
                 continue;
             }
@@ -226,6 +237,12 @@ pub fn reconcile_orphaned_runs_on_startup(store: &Store) -> (usize, usize) {
                 "running" | "queued" | "pending" | "active" | "in_progress"
             ) {
                 continue;
+            }
+            if let Some(cid) = inv["conversation_id"].as_str() {
+                if store.get_kv(&format!("current_run:{cid}")).ok().flatten()
+                    .is_some_and(|owner| owner["run_id"] == inv["run_id"] && host_worker_alive(&owner) == Some(true)) {
+                    continue;
+                }
             }
             if let Some(obj) = inv.as_object_mut() {
                 obj.insert("status".into(), json!("interrupted"));
@@ -495,6 +512,62 @@ fn lookup_active_run(store: &Store, conv_id: &str) -> Option<Value> {
         }
     }
     None
+}
+
+/// The foreground owner is persisted separately from independently running child tasks.
+fn foreground_run(
+    store: &Store,
+    conversation: &str,
+) -> Result<Option<Value>, (&'static str, String)> {
+    store
+        .with_kv_snapshot(|read| {
+            let Some(mut owner) =
+                read(&format!("current_run:{conversation}"))?.filter(|v| !v.is_null())
+            else {
+                return Ok(None);
+            };
+            let id = owner["run_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    nola_store::StoreError::Other("Missing foreground run identity".into())
+                })?;
+            let closed = |status: &Value| {
+                matches!(
+                    status.as_str(),
+                    Some(
+                        "completed"
+                            | "finished"
+                            | "sealed"
+                            | "failed"
+                            | "cancelled"
+                            | "interrupted"
+                            | "incomplete"
+                    )
+                )
+            };
+            if closed(&owner["status"]) {
+                return Ok(None);
+            }
+            if let Some(run) = read(&format!("committed_run:{id}"))? {
+                if run["conversation_id"] == conversation && closed(&run["status"]) {
+                    return Ok(None);
+                }
+            }
+            if let Some(seal) = read(&format!("run_terminal_seal:{conversation}:{id}"))? {
+                if seal["identity"]["conversation_id"] == conversation
+                    && seal["identity"]["run_id"] == id
+                {
+                    return Ok(None);
+                }
+            }
+            // The execution location used to be exposed as the kind of foreground work.
+            if owner["kind"] == "local" {
+                owner["kind"] = json!("conversation");
+            }
+            Ok(Some(owner))
+        })
+        .map_err(|e| ("storage_error", e.to_string()))
 }
 
 fn load_durable_permission_grants(store: &Store, conv_id: Option<&str>) -> Vec<Value> {
@@ -984,6 +1057,7 @@ fn is_mutating_command(cmd_type: &str, cmd_args: &Value) -> bool {
         | "put_product_setting"
         | "put_product_setting_checked"
         | "delete_product_setting"
+        | "set_conversation_system_source"
         | "set_conversation_access"
         | "set_conversation_permission"
         | "select_conversation_execution"
@@ -1671,7 +1745,7 @@ pub fn dispatch_command(
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str());
             if let Some(cid) = conv_id.filter(|s| !s.trim().is_empty()) {
-                let Some(found) = lookup_active_run(store, cid) else {
+                let Some(found) = foreground_run(store, cid)? else {
                     return Ok(Value::Null);
                 };
                 let run_id = found.get("run_id").cloned().unwrap_or(Value::Null);
@@ -2736,6 +2810,10 @@ pub fn dispatch_command(
             }))
         }
         "request_run_cancellation" => {
+            let input = args.get("input").unwrap_or(args);
+            if input.get("expected_run_id").is_some() {
+                return host_run::request_cancellation(store, input);
+            }
             let conv_id = args
                 .get("conversation_id")
                 .or_else(|| args.get("id"))
@@ -3154,19 +3232,13 @@ pub fn dispatch_command(
                 .or_else(|| args.get("settings_json"))
                 .filter(|v| !v.is_null())
             {
-                let settings_str = settings_val
-                    .as_str()
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| settings_val.to_string());
-                store
-                    .set_kv(&format!("conv_settings:{}", s.id), &json!(settings_str))
-                    .map_err(|e| ("storage_error", e.to_string()))?;
+                conversation_access::initialize_settings(store, &s.id, settings_val)?;
             }
             let conv_json = crate::web_api::session_to_conversation_json(store, &s);
             let mut val = serde_json::to_value(&s).unwrap_or(json!({}));
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("created".into(), json!(true));
-                obj.insert("initial_configuration_revision".into(), json!(1));
+                obj.insert("initial_configuration_revision".into(), conv_json["configurationRevision"].clone());
                 obj.insert("conversation".into(), conv_json);
             }
             Ok(val)
@@ -3716,7 +3788,9 @@ pub fn dispatch_command(
                 "ok": true
             }))
         }
-        "get_conversation_system_sources" => conversation_access::system_sources(store, args),
+        "get_conversation_system_sources" | "set_conversation_system_source" => {
+            conversation_access::system_sources(store, args, cmd_type == "set_conversation_system_source")
+        }
         "get_conversation_access" | "set_conversation_access" => {
             conversation_access::command(store, args, cmd_type == "set_conversation_access")
         }
@@ -4515,6 +4589,19 @@ pub fn dispatch_command(
                 "not_found",
                 format!("permission request '{perm_req_id}' not found in active runs"),
             ))?;
+            let pending = run["pending_permissions"].as_array().is_some_and(|items| {
+                items.iter().any(|p| p["permission_request_id"] == perm_req_id
+                    && p["host_request_id"] == request["request_id"])
+            });
+            let matches_request = run["requests"].as_array().is_some_and(|items| {
+                items.iter().any(|r| {
+                    ["request_id", "effect_id", "session_id", "turn_id", "host_id", "payload"]
+                        .iter().all(|key| r[*key] == request[*key])
+                })
+            });
+            if !pending || !matches_request {
+                return Err(("conflict", "permission request no longer matches the pending effect".into()));
+            }
             let conv_id = run
                 .get("conversation_id")
                 .and_then(|v| v.as_str())
@@ -6052,7 +6139,12 @@ pub fn dispatch_command(
                 .ok()
                 .flatten()
                 .unwrap_or(Value::Null);
-            let active_run_val = lookup_active_run(store, conv_id);
+            let active_run_val = foreground_run(store, conv_id)?;
+            let exact_observation = if !run_id.is_empty() && !assistant_message_id.is_empty() {
+                Some(host_run::inspect(store, conv_id, run_id, assistant_message_id, active_run_val.as_ref())?)
+            } else {
+                None
+            };
             let verification = store
                 .get_kv(&format!("turn_verification:{conv_id}"))
                 .ok()
@@ -6099,10 +6191,7 @@ pub fn dispatch_command(
                 "assistant_message_id": assistant_message_id,
                 "recoverable": recoverable,
                 "state": state,
-                "observation": {
-                    "state": state,
-                    "source_host_id": Value::Null
-                },
+                "observation": exact_observation.unwrap_or_else(|| json!({"state":state, "source_host_id":Value::Null})),
                 "pending_intent": intent,
                 "active_run": active_run_val.unwrap_or(Value::Null),
                 "durable_tasks": durable_tasks,
@@ -8659,6 +8748,18 @@ pub fn dispatch_command(
                     "recovery authority does not match the admitted Run invocation".into(),
                 ));
             }
+            if let Some(current) = input.get("current") {
+                let run = store.get_kv(&format!("committed_run:{expected_run_id}"))
+                    .map_err(|e| ("storage_error", e.to_string()))?
+                    .ok_or(("not_found", "missing committed Run".into()))?;
+                let config = &run["core_config"];
+                if current["host_invocation"] != inv["host_invocation"]
+                    || ["host_catalog", "tools", "permission_rules", "context_window"]
+                        .iter().any(|key| current.get(*key).is_none() || current[*key] != config[*key])
+                {
+                    return Err(("conflict", "current authority differs from admitted configuration".into()));
+                }
+            }
             Ok(json!({
                 "conversation_id": conv_id,
                 "run_id": expected_run_id,
@@ -8722,6 +8823,21 @@ pub fn dispatch_command(
                             cb.entry("auto_compact_percent".to_string()).or_insert(json!(80));
                             cb.entry("compaction_target_percent".to_string()).or_insert(json!(50));
                         }
+                    }
+                    if args["include_recovery_context"] == true {
+                        let run = store
+                            .get_kv(&format!("committed_run:{expected_run_id}"))
+                            .map_err(|e| ("storage_error", e.to_string()))?
+                            .ok_or(("not_found", "missing committed Run".into()))?;
+                        for key in ["conversation_id", "run_id", "assistant_message_id", "invocation_config_digest"] {
+                            if inv[key].is_null() || run[key] != inv[key] {
+                                return Err(("conflict", "committed Run identity changed".into()));
+                            }
+                        }
+                        inv["recovery_context"] = json!({
+                            "host_dependencies": run.pointer("/core_config/turn_identity/host_dependencies"),
+                            "input_origin": run["input_origin"]
+                        });
                     }
                     Ok(inv)
                 }
@@ -10648,12 +10764,13 @@ fn load_product_setting_entry(
     let raw = store
         .get_kv(&format!("product_setting:{key}"))
         .map_err(|e| ("storage_error", e.to_string()))?;
-    let Some(v) = raw else {
-        return Ok(None);
-    };
+    Ok(raw.and_then(decode_product_setting_entry))
+}
+
+fn decode_product_setting_entry(v: Value) -> Option<ProductSettingEntry> {
     if v.get("__nola_setting").and_then(|b| b.as_bool()) == Some(true) {
         if v.get("deleted").and_then(|b| b.as_bool()) == Some(true) {
-            return Ok(None);
+            return None;
         }
         let val = v.get("value").cloned().unwrap_or(Value::Null);
         let val_json = v
@@ -10663,10 +10780,10 @@ fn load_product_setting_entry(
             .unwrap_or_else(|| serde_json::to_string(&val).unwrap_or_else(|_| "null".into()));
         let rev = v.get("revision").and_then(|r| r.as_u64()).unwrap_or(1);
         let ts = v.get("updated_at_ms").and_then(|t| t.as_i64()).unwrap_or(0);
-        return Ok(Some((val, val_json, rev, ts)));
+        return Some((val, val_json, rev, ts));
     }
     let val_json = serde_json::to_string(&v).unwrap_or_else(|_| "null".into());
-    Ok(Some((v, val_json, 1, 0)))
+    Some((v, val_json, 1, 0))
 }
 
 fn put_product_setting_impl(

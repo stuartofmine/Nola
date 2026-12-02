@@ -24,7 +24,6 @@ interface ContextRepository {
         messages: List<ConversationMessage>,
         sessionMemory: String,
         compactedEntries: List<CompactedMemoryEntry>,
-        selectedDataSourceIds: List<String> = emptyList(),
         disclosesToCloud: Boolean = false,
         access: com.nola.data.local.AndroidConversationAccess = com.nola.data.local.AndroidConversationAccess(),
     ): ContextBuildResult
@@ -60,7 +59,6 @@ class ContextRepositoryImpl @Inject constructor(
         messages: List<ConversationMessage>,
         sessionMemory: String,
         compactedEntries: List<CompactedMemoryEntry>,
-        selectedDataSourceIds: List<String>,
         disclosesToCloud: Boolean,
         access: com.nola.data.local.AndroidConversationAccess,
     ): ContextBuildResult {

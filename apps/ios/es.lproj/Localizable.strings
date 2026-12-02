@@ -332,8 +332,8 @@
 "permission.health.authorization_popup_message" = "Se mostró el diálogo de autorización del sistema. El estado final puede verificarse en Configuraciones o después del próximo lanzamiento.";
 "permission.health.benefit.1" = "Entender tendencias de sueño y actividad";
 "permission.health.benefit.2" = "Recibir sugerencias accionables basadas en salud";
-"permission.health.benefit.3" = "Privacidad primero: datos procesados solo en dispositivo";
-"permission.health.capability_note" = "⚠️ Si falla el acceso, verifica Signing & Capabilities en Xcode para asegurar que HealthKit esté añadido.";
+"permission.health.benefit.3" = "Si activas Salud en el chat, los resúmenes se envían al modelo elegido.";
+"permission.health.capability_note" = "Si el resumen está vacío, comprueba en la app Salud qué categorías puede leer Nola.";
 "permission.health.description" = "Autorizar el uso de pasos, sueño, frecuencia cardíaca y entrenamientos para resúmenes diarios y alertas de salud.";
 "permission.health.title" = "Datos de salud (opcional)";
 "permission.insufficient.title" = "Permisos insuficientes";
@@ -3036,7 +3036,8 @@
 "appearance.system" = "Seguir al sistema";
 "chat.message.checkOriginalRequest" = "Revisar solicitud original";
 "chat.permission_state.next_message" = "Guardado; se aplica al próximo mensaje";
-"chat.run.unresolved" = "La tarea anterior no ha terminado o su detención no se ha confirmado. Reanuda la tarea o resuelve su estado antes de volver a enviar. Se ha conservado tu borrador.";
+"chat.run.unresolved.title" = "La tarea anterior sigue activa";
+"chat.run.unresolved" = "Detén la tarea anterior para enviar tu borrador en esta conversación.";
 "experts.manageTemplates" = "Gestionar plantillas";
 "information.activity.empty" = "Aún no hay ejecuciones.";
 "information.knowledge.detail" = "Conclusiones de conversaciones con sus fuentes conservadas";

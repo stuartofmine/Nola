@@ -1196,7 +1196,14 @@ pub(super) fn dispatch_begin_assistant_turn(
         let _ = store.set_kv(&akey, &Value::Object(obs));
     }
 
+    let input_origin = match submission["type"].as_str() {
+        Some("user_input") => Some("interactive_user"),
+        Some("goal_user_input") => Some("goal_interactive_user"),
+        Some("automated_input") => submission["origin"].as_str(),
+        _ => None,
+    };
     let run_record = json!({
+        "input_origin": input_origin,
         "run_id": run_id,
         "conversation_id": conv_id,
         "automation_occurrence_id": automation_occ_id,
@@ -1322,6 +1329,44 @@ fn close_interrupted_permission_wait(
         None,
     )
     .map(Some)
+}
+
+fn terminal_assistant_message(run: &Value) -> Value {
+    let assistant_msg_id = &run["assistant_message_id"];
+    let text = run
+        .get("assistant_text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let reasoning = run
+        .get("journal_reasoning_text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let completed_tools = run
+        .get("completed_tools")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut message = json!({
+        "id": assistant_msg_id,
+        "message_id": assistant_msg_id,
+        "role": "assistant",
+        "content": text,
+        "reasoning": reasoning,
+        "toolCalls": completed_tools,
+        "status": run["status"]
+    });
+    if run["status"] == "failed" {
+        let error = &run["error"];
+        if let Some(detail) = error["message"].as_str().or_else(|| error.as_str()) {
+            message["error"] = json!(nola_llm::PrivacyRedactor::redact_text(detail));
+        }
+        if let Some(code) = error["code"].as_str() {
+            message["error_code"] = json!(code);
+        }
+    }
+    message
 }
 
 fn unchanged_run_response(run: &Value) -> Value {
@@ -2554,39 +2599,7 @@ fn reduce_host_response(
         _ => {}
     }
     if is_terminal && !eff_conv.is_empty() {
-        let text = run
-            .get("assistant_text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let reasoning = run
-            .get("journal_reasoning_text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let completed_tools = run
-            .get("completed_tools")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let mut message = json!({
-            "id": assistant_msg_id,
-            "message_id": assistant_msg_id,
-            "role": "assistant",
-            "content": text,
-            "reasoning": reasoning,
-            "toolCalls": completed_tools,
-            "status": run["status"]
-        });
-        if run["status"] == "failed" {
-            let error = &run["error"];
-            if let Some(detail) = error["message"].as_str().or_else(|| error.as_str()) {
-                message["error"] = json!(nola_llm::PrivacyRedactor::redact_text(detail));
-            }
-            if let Some(code) = error["code"].as_str() {
-                message["error_code"] = json!(code);
-            }
-        }
+        let message = terminal_assistant_message(&run);
         store
             .append_event(&eff_conv, "assistant_message", message, 50_000)
             .map_err(|e| ("storage_error", e.to_string()))?;
@@ -2664,6 +2677,15 @@ pub(super) fn dispatch_reduce_and_commit_active_submission(
     if run_is_terminal(&run) {
         return Ok(unchanged_run_response(&run));
     }
+    if let Some(expected) = input.get("expected_current_run_id") {
+        let owner = super::foreground_run(store, &conv_id)?;
+        if expected.as_str() != Some(run_id)
+            || owner.as_ref().and_then(|row| row["run_id"].as_str()) != Some(run_id)
+            || input["invocation_config_digest"] != run["invocation_config_digest"]
+        {
+            return Err(("conflict", "Foreground run changed".into()));
+        }
+    }
     let session_id = run
         .get("session_id")
         .and_then(|v| v.as_str())
@@ -2727,7 +2749,13 @@ pub(super) fn dispatch_reduce_and_commit_active_submission(
     }
     if sub_type == "interrupt" || sub_type == "cancel" {
         run["status"] = json!("cancelled");
-        persist_run_response(store, &key, &run, None)?;
+        let message = terminal_assistant_message(&run);
+        store.with_write_tx(|tx| {
+            if !conv_id.is_empty() && message["id"].is_string() {
+                tx.append_event(&conv_id, "assistant_message", message, 50_000)?;
+            }
+            tx.set_kv(&key, &run)
+        }).map_err(|e| ("storage_error", e.to_string()))?;
         if !conv_id.is_empty()
             && lookup_active_run(store, &conv_id)
                 .is_some_and(|active| active["run_id"].as_str() == Some(run_id))
@@ -3728,7 +3756,7 @@ mod terminal_seal_tests {
                 "assistant_message_id": "asst-1"
             }),
         );
-        assert!(lookup_active_run(&store, conv_id).is_some());
+        assert!(super::super::foreground_run(&store, conv_id).unwrap().is_some());
 
         let run = json!({
             "conversation_id": conv_id,
@@ -3745,5 +3773,16 @@ mod terminal_seal_tests {
             store.get_kv(&format!("current_run:{conv_id}")).unwrap(),
             Some(Value::Null)
         );
+        let child = json!({"task_id":"child", "parent_session_id":conv_id, "status":"running"});
+        store.put_module_record("durable_task", "child", &child).unwrap();
+        assert!(super::super::foreground_run(&store, conv_id).unwrap().is_none());
+        // An interrupted cleanup may leave the owner pointer behind its seal.
+        store.set_kv(&format!("current_run:{conv_id}"), &run).unwrap();
+        assert!(super::super::foreground_run(&store, conv_id).unwrap().is_none());
+        let replacement = json!({"conversation_id":conv_id, "run_id":"new", "kind":"local"});
+        store.set_kv(&format!("current_run:{conv_id}"), &replacement).unwrap();
+        let active = super::super::foreground_run(&store, conv_id).unwrap().unwrap();
+        assert_eq!(active["run_id"], "new");
+        assert_eq!(active["kind"], "conversation");
     }
 }

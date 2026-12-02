@@ -100,6 +100,7 @@ import com.nola.domain.model.ProcessingState
 import com.nola.domain.model.UploadedContent
 import com.nola.domain.model.AnswerSource
 import com.nola.domain.model.UnifiedDataSource
+import com.nola.domain.model.ANDROID_HEALTH_DATA_SOURCE_ID
 import com.nola.domain.model.UnifiedDataSourceConnectionState
 import com.nola.llm.ModelService
 import com.nola.llm.provider.WebAgentProvider
@@ -2100,6 +2101,7 @@ class ChatViewModel @Inject constructor(
                 _uiState.update {
                     val stagedToolEvents = capabilityActivationBuffer.events(convId)
                     val liveProcessingState = when {
+                        !remoteBacked && window.projection.activeRun != null -> ProcessingState.AwaitingRecovery
                         restoredLiveMessage == null -> ProcessingState.Idle
                         restoredLiveMessage.text.isNotEmpty() -> ProcessingState.Streaming
                         restoredThinking.isNotEmpty() -> ProcessingState.ParsingThinking
@@ -2124,6 +2126,7 @@ class ChatViewModel @Inject constructor(
                         // Cold journal content remains authoritative even if
                         // the Host cannot resume. An empty live draft must not
                         // erase its task controls, tools, or published text.
+                        activeTurnId = window.projection.activeRun?.runId,
                         journalResponse = restoredLiveMessage,
                         activeResponseId = restoredLiveMessage?.id,
                         activeResponseStartedAt = restoredLiveMessage?.createdAt,
@@ -2200,7 +2203,12 @@ class ChatViewModel @Inject constructor(
                     shouldResumeLoadedDeviceRun(pendingRun?.state, recoveryInspected,
                         pendingCommand != null, _uiState.value.unknownEffectRecovery != null)
                 ) {
-                    resumeExistingDeviceRun(conversation = conv, runId = checkNotNull(pendingRun).runId)
+                    val runId = checkNotNull(pendingRun).runId
+                    val detached = withContext(Dispatchers.IO) { agentTurnService.hasDetachedModelDelivery(runId) }
+                    if (!isExecutionCurrent(loadGeneration) || _uiState.value.conversationId != convId) return@launch
+                    if (!detached) resumeExistingDeviceRun(conversation = conv, runId = runId)
+                } else if (!remoteBacked && pendingRun != null) {
+                    _uiState.update { it.copy(processingState = ProcessingState.AwaitingRecovery) }
                 }
                 if (pendingRun == null && !remoteBacked) {
                     val lastAssistant=window.projection.messages.lastOrNull { it.role==com.nola.domain.projection.ConversationProjectionV1.Role.Assistant }
@@ -3805,7 +3813,7 @@ class ChatViewModel @Inject constructor(
                 catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (failure: Exception) {
                     displayedState.update { state -> if (composerDrafts.ownerKey(state.conversationId) == owner)
-                        state.copy(selectableCustomSourceIds = emptySet(), error = failure.localizedMessage) else state }
+                        state.copy(selectedDataSourceIds = emptyList(), selectableSourceIds = emptySet(), error = failure.localizedMessage) else state }
                 }
             }
             _uiState.update { state ->
@@ -4090,43 +4098,26 @@ class ChatViewModel @Inject constructor(
 
     private val sourceSelectionMutex = kotlinx.coroutines.sync.Mutex()
 
-    fun setConversationDataSourceEnabled(sourceId: String, enabled: Boolean) {
-        applyConversationDataSourceOverride(sourceId, enabled)
+    fun setConversationDataSourceEnabled(sourceId: String, enabled: Boolean, requestHealth: suspend () -> Boolean) {
+        applyConversationDataSourceOverride(sourceId, enabled, requestHealth)
     }
 
     fun restoreConversationDataSourceDefault(sourceId: String) {
         applyConversationDataSourceOverride(sourceId, null)
     }
 
-    private fun applyConversationDataSourceOverride(sourceId: String, enabled: Boolean?) {
+    private fun applyConversationDataSourceOverride(sourceId: String, enabled: Boolean?, requestHealth: (suspend () -> Boolean)? = null) {
         val conversationId = displayedState.value.conversationId
         val owner = composerDrafts.ownerKey(conversationId)
         viewModelScope.launch {
-            sourceSelectionMutex.withLock {
-                try {
-                    if (sourceId.startsWith("data_source:")) {
-                        conversationAccessSources(owner, sourceId.removePrefix("data_source:"), enabled)
-                        return@withLock
-                    }
-                    if (conversationId == null) return@withLock
-                    val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        conversationRepo.setDataSourceEnabled(conversationId, sourceId, enabled)
-                        requireNotNull(conversationRepo.getConversation(conversationId))
-                    }
-                    _uiState.update { state ->
-                        if (state.conversationId == conversationId) state.copy(
-                            selectedDataSourceIds = saved.dataSourceIds,
-                            configurationRevision = maxOf(state.configurationRevision, saved.configurationRevision),
-                        )
-                        else state
-                    }
-                } catch (error: kotlinx.coroutines.CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    _uiState.update { state ->
-                        if (state.conversationId == conversationId) state.copy(error = error.localizedMessage ?: error.javaClass.simpleName)
-                        else state
-                    }
+            try {
+                conversationAccessSources(owner, sourceId, enabled, requestHealth)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                displayedState.update { state ->
+                    if (composerDrafts.ownerKey(state.conversationId) == owner)
+                        state.copy(error = failure.localizedMessage ?: failure.javaClass.simpleName) else state
                 }
             }
         }
@@ -4145,6 +4136,8 @@ class ChatViewModel @Inject constructor(
                 AndroidHealthAvailability.ProviderUpdateRequired -> UnifiedDataSourceConnectionState.Error
                 AndroidHealthAvailability.Unavailable -> UnifiedDataSourceConnectionState.Unavailable
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             UnifiedDataSourceConnectionState.Error
         }
@@ -6107,6 +6100,31 @@ class ChatViewModel @Inject constructor(
         session.draftRetired = true
     }
 
+    fun stopRecoveredDeviceRun(conversationId: String, runId: String) {
+        fun ownsRecovery() = displayedState.value.let { state ->
+            state.conversationId == conversationId && state.activeTurnId == runId &&
+                state.processingState == ProcessingState.AwaitingRecovery && state.executionHostBinding == null &&
+                state.currentModel?.source != ModelInfo.ModelSource.WebHost &&
+                state.unknownEffectRecovery == null && state.pendingCommandId == null
+        }
+        if (!ownsRecovery()) return
+        val session = runRegistry.find(composerDrafts.ownerKey(conversationId))
+        if (session?.runtime?.deviceCoordinator() != null) {
+            cancelGeneration(session.ownerKey, session.state.value.activeResponseId)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { agentTurnService.stopRecoveredRun(conversationId, runId) }
+                if (ownsRecovery()) loadConversation(conversationId, background = false, reconcileNativeIntent = true)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (ownsRecovery()) displayedState.update { it.copy(error = failure.localizedMessage ?: context.getString(R.string.chat_unknown_check_failed)) }
+            }
+        }
+    }
+
     fun cancelGeneration(ownerKey: String, responseId: String?) {
         if (runRegistry.current == null) {
             val session = runRegistry.find(ownerKey) ?: return
@@ -6598,35 +6616,53 @@ class ChatViewModel @Inject constructor(
         return withContext(Dispatchers.IO) { applicationRuntime.conversationAccess(id, group, allowed).blockedGroups }
     }
 
-    internal suspend fun conversationAccessSources(owner: String, sourceId: String? = null, enabled: Boolean? = null): List<ConversationAccessSource> {
+    internal suspend fun conversationAccessSources(owner: String, sourceId: String? = null, enabled: Boolean? = null,
+        requestHealth: (suspend () -> Boolean)? = null): List<ConversationAccessSource> = sourceSelectionMutex.withLock {
         val id = conversationAccessId(owner)
-        val cloud = displayedState.value.currentModel?.source == ModelInfo.ModelSource.Cloud
-        val rows = withContext(Dispatchers.IO) {
+        val cloud = displayedState.value.currentModel?.source != ModelInfo.ModelSource.Local
+        val healthId = ANDROID_HEALTH_DATA_SOURCE_ID
+        if (sourceId == healthId && enabled == true && !healthDataSource.hasReadPermission()) {
+            check(requestHealth?.invoke() == true) { context.getString(R.string.data_health_permission_needed) }
+            check(conversationAccessId(owner) == id)
+        }
+        val (rows, revision) = withContext(Dispatchers.IO) {
+            val health = readHealthConnectionState()
+            val change = if (sourceId == healthId) healthId to requireNotNull(enabled) else null
+            val system = applicationRuntime.systemSources(id, change)
             val overrides = com.nola.data.local.CanonicalDataSourceOverrides { applicationRuntime.execute(it.jsonObject) }
-            val sources = memoryProfileDataStore.dataSources(emptySet())
-            fun selection() = overrides.resolve(id, System.currentTimeMillis(), cloud).associateBy { it.sourceId }
-            var rows = selection()
-            if (sourceId != null) {
-                require(rows[sourceId]?.canSelect == true)
-                overrides.set(id, sourceId, when (enabled) {
+            if (sourceId != null && sourceId != healthId) {
+                require(sourceId.startsWith("data_source:"))
+                val customId = sourceId.removePrefix("data_source:")
+                require(overrides.resolve(id, System.currentTimeMillis(), cloud).any { it.sourceId == customId && it.canSelect })
+                overrides.set(id, customId, when (enabled) {
                     true -> com.nola.data.local.CanonicalDataSourceOverride.Enabled
                     false -> com.nola.data.local.CanonicalDataSourceOverride.Disabled
                     null -> com.nola.data.local.CanonicalDataSourceOverride.Inherit
                 }, System.currentTimeMillis())
-                rows = selection()
             }
-            sources.map { source ->
-                val row = rows[source.id]
-                ConversationAccessSource(source.id, source.name, row?.enabled == true, row?.canSelect == true, row?.policyReason)
+            val selections = overrides.resolve(id, System.currentTimeMillis(), cloud).associateBy { it.sourceId }
+            val custom = memoryProfileDataStore.dataSources(emptySet()).map { source ->
+                val row = selections[source.id]
+                ConversationAccessSource("data_source:${source.id}", source.name, row?.enabled == true, row?.canSelect == true, row?.policyReason)
             }
+            val selected = healthId in system.allowed
+            val deviceAvailable = health == UnifiedDataSourceConnectionState.Ready || health == UnifiedDataSourceConnectionState.NeedsPermission
+            val healthRow = ConversationAccessSource(healthId, "Health Connect", selected,
+                selected || (deviceAvailable && healthId in system.selectable),
+                when {
+                    !deviceAvailable -> "device_unavailable"
+                    health == UnifiedDataSourceConnectionState.NeedsPermission -> "authorization_unavailable"
+                    else -> null
+                })
+            (custom + healthRow) to system.configurationRevision.takeIf { change != null }
         }
         displayedState.update { state ->
             if (composerDrafts.ownerKey(state.conversationId) != owner) state
-            else state.copy(selectedDataSourceIds = state.selectedDataSourceIds.filterNot { it.startsWith("data_source:") } +
-                rows.filter { it.selected }.map { "data_source:${it.id}" },
-                selectableCustomSourceIds = rows.filter { it.available }.mapTo(mutableSetOf()) { it.id })
+            else state.copy(configurationRevision = maxOf(state.configurationRevision, revision ?: 0L),
+                selectedDataSourceIds = rows.filter { it.selected }.map { it.id },
+                selectableSourceIds = rows.filter { it.available }.mapTo(mutableSetOf()) { it.id })
         }
-        return rows
+        rows
     }
 
     private suspend fun ensureConversation(state: ChatUiState, draftOwner: String): String = conversationCreationMutex.withLock {

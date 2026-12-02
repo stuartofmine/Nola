@@ -62,7 +62,7 @@ struct IOSModelAttemptDisclosure: Identifiable {
     }
 }
 
-private struct IOSMessageEditorSource: Identifiable {
+struct IOSMessageEditorSource: Identifiable {
     let conversationID: UUID?
     let message: ChatMessage
     let sourceRevision: Int64?
@@ -114,6 +114,7 @@ struct ChatBubble: View {
     var surfaceInteractionsEnabled = true
     var readOnlyHistoryOwner: String?
     var hostPinnedSHA256: String? = nil
+    var presentMessageEditor: ((IOSMessageEditorSource) -> Void)?
     var onEditAndResend: ((AppleMessageEditSubmission) async throws -> Void)? = nil
     var onRetry: (() -> Void)? = nil
     var onQuote: ((String) -> Void)? = nil
@@ -135,7 +136,7 @@ struct ChatBubble: View {
     @State private var toolReaderActivation = UUID()
     @State private var toolReaderPartIDs: Set<String> = []
 
-    private var expertHorizontalPadding: CGFloat { assistantBubbleFill == nil ? 16 : (compactExpertReply ? 12 : 14) }
+    private var expertHorizontalPadding: CGFloat { compactExpertReply ? 12 : 14 }
     private func expertTextWidth(_ text: String) -> CGFloat? {
         guard assistantBubbleFill != nil, let available = expertReplyAvailableWidth else { return nil }
         let maximum = max(24, available - expertHorizontalPadding * 2)
@@ -399,8 +400,7 @@ struct ChatBubble: View {
                             }
                             if readOnlyHistoryOwner == nil && sourceAllowsEditing && !ownerIsRunning {
                                 Button {
-                                    let revision = conversationID.flatMap { try? container.applicationRuntime.loadConversation(id: $0.uuidString)?.revision }
-                                    messageEditorSource = IOSMessageEditorSource(conversationID: conversationID, message: message, sourceRevision: revision)
+                                    openMessageEditor()
                                 } label: {
                                     Label(String(localized: "chat.message.edit"), systemImage: "square.and.pencil")
                                 }
@@ -475,11 +475,15 @@ struct ChatBubble: View {
         if readOnlyHistoryOwner == nil && sourceAllowsEditing { editableMessageButton }
     }
 
+    private func openMessageEditor() {
+        let revision = conversationID.flatMap { try? container.applicationRuntime.loadConversation(id: $0.uuidString)?.revision }
+        let source = IOSMessageEditorSource(conversationID: conversationID, message: message, sourceRevision: revision)
+        if let presentMessageEditor { presentMessageEditor(source) }
+        else { messageEditorSource = source }
+    }
+
     private var editableMessageButton: some View {
-        Button {
-            let revision = conversationID.flatMap { try? container.applicationRuntime.loadConversation(id: $0.uuidString)?.revision }
-            messageEditorSource = IOSMessageEditorSource(conversationID: conversationID, message: message, sourceRevision: revision)
-        } label: {
+        Button(action: openMessageEditor) {
             Label {
                 Text(String(localized: "chat.message.edit"))
             } icon: {
@@ -710,20 +714,31 @@ struct ChatBubble: View {
 
     }
 
+    private func answerText(_ text: String, streaming: Bool) -> some View {
+        let markdown = ChatSmoothStreamingMarkdownView(content: text, isStreaming: streaming)
+            .textSelection(.enabled)
+        return Group {
+            if let fill = assistantBubbleFill {
+                let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous)
+                markdown
+                    .frame(width: expertTextWidth(text), alignment: .leading)
+                    .padding(.horizontal, expertHorizontalPadding)
+                    .padding(.vertical, 13)
+                    .background(shape.fill(fill))
+                    .overlay(shape.strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
+            } else {
+                markdown.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.assistant.answer")
+    }
+
     @ViewBuilder private func canonicalContent(_ part: IOSConversationProjectionV1.Part) -> some View {
         switch part {
         case .text(let text):
             if text.isDisclosed, !text.markdown.isEmpty {
-                let cardShape = RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous)
-                ChatSmoothStreamingMarkdownView(content: text.markdown, isStreaming: isStreaming && !text.isFinal)
-                    .textSelection(.enabled)
-                    .frame(width: expertTextWidth(text.markdown), alignment: .leading)
-                    .padding(.horizontal, expertHorizontalPadding)
-                    .padding(.vertical, 13)
-                    .background(cardShape.fill(assistantBubbleFill ?? DesignTokens.surfaceColor))
-                    .overlay(cardShape.strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("chat.assistant.answer")
+                answerText(text.markdown, streaming: isStreaming && !text.isFinal)
             }
         case .uiSurface:
             IOSCanonicalMessageSurface(conversationID: conversationID,
@@ -1022,19 +1037,7 @@ struct ChatBubble: View {
 
                 let answer = message.canonicalParts.contains(where: { if case .text = $0 { true } else { false } }) ? "" : message.content
                 if !answer.isEmpty {
-                    let cardShape = RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous)
-                    ChatSmoothStreamingMarkdownView(
-                        content: answer,
-                        isStreaming: isStreaming
-                    )
-                        .textSelection(.enabled)
-                        .frame(width: expertTextWidth(answer), alignment: .leading)
-                        .padding(.horizontal, expertHorizontalPadding)
-                        .padding(.vertical, 13)
-                        .background(cardShape.fill(assistantBubbleFill ?? DesignTokens.surfaceColor))
-                        .overlay(cardShape.strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("chat.assistant.answer")
+                    answerText(answer, streaming: isStreaming)
                 }
 
                 if !isStreaming {

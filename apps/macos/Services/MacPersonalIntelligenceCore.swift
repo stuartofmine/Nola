@@ -123,15 +123,22 @@ nonisolated struct MacCoreContextComponent: Codable, Equatable, Sendable {
     let id: String
     let content: MacCoreJSONValue
     let source: MacCoreContextComponentSource?
+    let contextSourceID: String?
 
-    init(kind: String, id: String, content: String, source: MacCoreContextComponentSource? = .init()) {
+    enum CodingKeys: String, CodingKey {
+        case kind, id, content, source, contextSourceID = "context_source_id"
+    }
+
+    init(kind: String, id: String, content: String, source: MacCoreContextComponentSource? = .init(), contextSourceID: String? = nil) {
         self.kind = kind
         self.id = id
         self.content = .string(content)
+        self.contextSourceID = contextSourceID
         self.source = source
     }
     init(kind: String, id: String, content: MacCoreJSONValue, source: MacCoreContextComponentSource? = nil) {
         self.kind = kind; self.id = id; self.content = content; self.source = source
+        self.contextSourceID = nil
     }
 
 }

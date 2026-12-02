@@ -504,7 +504,21 @@
         return conv?.conversationId ?? NEW_DRAFT_KEY;
     }
 
-    const draftSyncTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; flush: () => void }>();
+    const draftSyncTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; flush: (keepalive?: boolean) => void }>();
+
+    // Keep only unacknowledged edits in this tab across reloads. Core owns the saved draft.
+    const draftWrites = new Map<string, Promise<void>>();
+    function pendingDraft(key: string): string | null {
+        try { return sessionStorage.getItem('nola:pending-draft:' + key); }
+        catch { return null; }
+    }
+
+    function stageDraft(key: string, text: string | null) {
+        try {
+            if (text === null) sessionStorage.removeItem('nola:pending-draft:' + key);
+            else sessionStorage.setItem('nola:pending-draft:' + key, text);
+        } catch { /* Restricted browsers can still save through the Host. */ }
+    }
 
     function cancelDraftSyncTimer(key: string) {
         const pending = draftSyncTimers.get(key);
@@ -513,19 +527,32 @@
         draftSyncTimers.delete(key);
     }
 
-    function flushAllDraftSyncTimers() {
+    function flushAllDraftSyncTimers(keepalive = false) {
         for (const [key, pending] of draftSyncTimers.entries()) {
             clearTimeout(pending.timer);
             draftSyncTimers.delete(key);
-            pending.flush();
+            pending.flush(keepalive);
         }
     }
 
     function persistDraftToRuntime(key: string, text: string, immediate = false) {
         if (!key || key === NEW_DRAFT_KEY) return;
         cancelDraftSyncTimer(key);
-        const push = () => {
-            void patchV2ConversationRuntimeState(key, { draft_text: text }).catch(() => {});
+        stageDraft(key, text);
+        const push = (keepalive = false) => {
+            const save = async () => {
+                try {
+                    await patchV2ConversationRuntimeState(key, { draft_text: text }, undefined, keepalive);
+                    if (pendingDraft(key) === text && draftWrites.get(key) === write) stageDraft(key, null);
+                } catch (cause) {
+                    if (currentDraftKey() === key) error = errorMessage(cause);
+                }
+            };
+            const write = (draftWrites.get(key) ?? Promise.resolve()).then(save);
+            draftWrites.set(key, write);
+            void write.finally(() => {
+                if (draftWrites.get(key) === write) draftWrites.delete(key);
+            });
         };
         if (immediate) {
             push();
@@ -563,7 +590,7 @@
 
     function restoreDraftForKey(key: string) {
         const saved = conversationDrafts.get(key);
-        draft = saved?.text ?? '';
+        draft = saved?.text ?? pendingDraft(key) ?? '';
         attachments = saved ? [...saved.attachments] : [];
         selectedExperts = saved ? [...saved.experts] : [];
     }
@@ -655,7 +682,8 @@
         el.style.height = `${composerHeightFor(el.scrollHeight)}px`;
     });
 
-    function handleDraftInput() {
+    function handleDraftInput(event: Event & { currentTarget: HTMLTextAreaElement }) {
+        draft = event.currentTarget.value;
         saveDraftForKey(currentDraftKey());
         detectExpertMentionTrigger();
     }
@@ -690,17 +718,17 @@
         if (!transcriptEl) return;
         const top = transcriptEl.scrollTop;
         const distanceFromBottom = transcriptEl.scrollHeight - top - transcriptEl.clientHeight;
-        if (top < lastScrollTop - 2) {
+        if (distanceFromBottom <= 24) {
+            isPinnedToBottom = true;
+        } else if (top < lastScrollTop - 2) {
             isPinnedToBottom = false;
             pendingForceScroll = false;
-        } else if (distanceFromBottom <= 24) {
-            isPinnedToBottom = true;
         }
         lastScrollTop = top;
     }
 
     function handleTranscriptWheel(event: WheelEvent) {
-        if (event.deltaY < 0) {
+        if (event.deltaY < 0 && transcriptEl && transcriptEl.scrollTop > 0) {
             isPinnedToBottom = false;
             pendingForceScroll = false;
         }
@@ -713,7 +741,7 @@
     function handleTranscriptTouchMove(event: TouchEvent) {
         const y = event.touches[0]?.clientY;
         if (y === undefined) return;
-        if (lastTouchY !== null && y > lastTouchY + 2) {
+        if (lastTouchY !== null && y > lastTouchY + 2 && transcriptEl && transcriptEl.scrollTop > 0) {
             isPinnedToBottom = false;
             pendingForceScroll = false;
         }
@@ -774,10 +802,13 @@
                 try {
                     const obs = await observeV2ConversationProgress(targetId);
                     if (!obs.active) {
-                        if (serial === generation) detachStream();
+                        if (serial !== generation) return;
+                        detachStream();
+                        await reloadActiveConversation(targetId, serial);
                         return;
                     }
-                } catch {
+                } catch (cause) {
+                    if (serial === generation) error = errorMessage(cause);
                     return;
                 }
                 await new Promise(resolve => setTimeout(resolve, 100));
@@ -1272,8 +1303,9 @@
     }
 
     async function openConversation(conv: ChatConversation, preserveTab = false) {
-        // Persist draft, attachments & experts for the outgoing conversation, then detach SSE WITHOUT killing Host runs.
-        saveDraftForKey(currentDraftKey(), draft, attachments, selectedExperts, true);
+        // Only edits schedule writes. An empty composer can still be waiting
+        // for its initial snapshot when the user switches conversations.
+        flushAllDraftSyncTimers();
         leaveConversation();
         const serial = generation;
         active = conv;
@@ -1349,8 +1381,10 @@
                 for (const q of extracted.questions) {
                     pendingQuestions = enqueueByRequestId(pendingQuestions, q);
                 }
-                if (!draft && !conversationDrafts.has(conv.conversationId) && snap.control.draft_text) {
-                    draft = snap.control.draft_text;
+                if (!conversationDrafts.has(conv.conversationId)) {
+                    const pending = pendingDraft(conv.conversationId);
+                    draft = pending ?? snap.control.draft_text;
+                    if (pending !== null) persistDraftToRuntime(conv.conversationId, pending, true);
                 }
                 if (planResult.status !== 'fulfilled' && snap.control.plan_mode) {
                     conversationPlan = { ...conversationPlan, enabled: true };
@@ -1359,7 +1393,7 @@
                     error = snap.last_error;
                 }
                 if (
-                    (snap.phase === 'running' || snap.phase === 'waiting_interaction') &&
+                    (snap.phase === 'running' || snap.phase === 'waiting_interaction' || snap.phase === 'cancelling') &&
                     snap.live_turn &&
                     !messages.some(m => m.streaming)
                 ) {
@@ -1676,7 +1710,7 @@
     ) {
         const preserveDraft = Boolean(options.preserveDraft);
         const text = rawText.trim();
-        if ((!text && !attached.length && !uiAction) || streaming || sending) return;
+        if ((!text && !attached.length && !uiAction) || streaming || cancelling || sending) return;
         sending = true;
         const serial = generation;
         let reconnectAfterSendConvId: string | null = null;
@@ -1723,7 +1757,7 @@
                         draft = '';
                         attachments = [];
                         selectedExperts = [];
-                        conversationDrafts.set(currentDraftKey(), { text: '', attachments: [], experts: [] });
+                        saveDraftForKey(currentDraftKey(), draft, attachments, selectedExperts, true);
                     }
                     await openConversation(fresh);
                     void conversationManager?.refresh();
@@ -2484,6 +2518,8 @@
         const handleModelsUpdated = () => {
             void refreshModelChoices();
         };
+        const flushPageDrafts = () => flushAllDraftSyncTimers(true);
+        window.addEventListener('pagehide', flushPageDrafts);
         window.addEventListener(workspaceContentNavigationEvent, handleContentNav);
         window.addEventListener('nola:models-updated', handleModelsUpdated);
         const stopColorObserver = observeExpertBubbleColors(() => {
@@ -2515,6 +2551,7 @@
         })();
 
         return () => {
+            window.removeEventListener('pagehide', flushPageDrafts);
             window.removeEventListener(workspaceContentNavigationEvent, handleContentNav);
             window.removeEventListener('nola:models-updated', handleModelsUpdated);
             stopColorObserver();
@@ -2620,6 +2657,7 @@
                         onchange={ev => {
                             if (ev.type === 'deleted') {
                                 cancelDraftSyncTimer(ev.conversationId);
+                                stageDraft(ev.conversationId, null);
                                 conversationDrafts.delete(ev.conversationId);
                                 if (ev.conversationId === active?.conversationId) {
                                     leaveConversation();
@@ -2806,7 +2844,9 @@
                         {:else if messages.length === 0}
                             <div class="empty-state">
                                 <h1>{t($locale, 'chatPage.welcome')}</h1>
-                                <p class="muted">{t($locale, 'chatPage.choose')}</p>
+                                {#if !active}
+                                    <p class="muted">{t($locale, 'chatPage.choose')}</p>
+                                {/if}
                                 {#if (modelChoicesLoaded && modelChoices.length === 0) || needsModelConfig}
                                     <div class="empty-state-cta">
                                         <button
@@ -3541,7 +3581,7 @@
                                         </select>
                                     </div>
                                     <div class="composer-actions">
-                                        {#if streaming}
+                                        {#if streaming || cancelling}
                                             <button type="button" class="danger composer-stop-btn" disabled={cancelling} onclick={() => void cancelActiveRun()}>
                                                 {t($locale, cancelling ? 'chatPage.cancelPending' : 'chatPage.stop')}
                                             </button>
@@ -5013,11 +5053,6 @@
             margin: -4px -6px -4px 0;
             border-radius: 999px;
         }
-        .workspace-topbar .icon-btn,
-        .workspace-topbar .topbar-pill {
-            min-height: 44px;
-            min-width: 44px;
-        }
     }
     @media (max-width: 760px) {
         .chat-shell,
@@ -5073,6 +5108,20 @@
             justify-content: center;
             margin: -4px -6px -4px 0;
             border-radius: 999px;
+        }
+    }
+    @media (pointer: coarse) {
+        .workspace-topbar .icon-btn,
+        .workspace-topbar .topbar-pill,
+        .composer-toolbar .toolbar-btn,
+        .composer-toolbar .toolbar-select,
+        .composer-send-btn,
+        .composer-stop-btn {
+            min-width: 44px;
+            min-height: 44px;
+        }
+        .composer-toolbar {
+            height: 44px;
         }
     }
 </style>

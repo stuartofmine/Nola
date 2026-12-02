@@ -107,6 +107,16 @@
     .tab > .close { flex: none; min-width: 26px; min-height: 28px; padding: 2px 4px; font-size: 16px; border: 0; border-radius: 999px; background: transparent; }
     .tab-rename { display: flex; align-items: center; }
     .tab-rename input { min-height: 34px; height: 34px; width: min(260px, 42vw); padding: 2px 14px; border: 1px solid var(--input-focus-border); border-radius: 999px; background: var(--glass-bg); font-size: 13px; }
-    @media (pointer: coarse) { .tab > .edit-hint { opacity: .85; width: 30px; height: 30px; min-height: 30px; } }
     @media (max-width: 760px) { .content-tabs { justify-content: flex-start; padding-inline: 2px; } .tab { height: 40px; max-width: 200px; min-width: 72px; } .tab > .close { min-width: 44px; min-height: 44px; } }
+    @media (max-width: 760px) {
+        .tab.solo { max-width: 100%; box-sizing: border-box; }
+    }
+    @media (pointer: coarse) {
+        .tab { height: 46px; }
+        .tab > button[role="tab"], .tab > .edit-hint, .tab > .close, .tab-rename input {
+            min-width: 44px;
+            min-height: 44px;
+        }
+        .tab > .edit-hint { opacity: .85; }
+    }
 </style>

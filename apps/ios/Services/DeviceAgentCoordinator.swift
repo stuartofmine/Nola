@@ -719,7 +719,7 @@ public actor DeviceAgentCoordinator {
             // Like foreground approval, no tool operation has started while
             // this UI question is pending; cancellation joins its receiver.
             locallyQuiescentEffects.insert(effectID)
-            try await registerPermissionRequest(payload)
+            if try await registerPermissionOrDenyUnavailable(payload, envelope: request) != nil { return }
             guard let pending = pendingPermissions[requestID] else { throw DeviceAgentCoordinatorError.invalidPermissionEvent }
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { waiter in
@@ -926,7 +926,10 @@ public actor DeviceAgentCoordinator {
                 }
                 pendingPermissionEnvelopes[permissionID] = request
                 if let effectID = envelope.string("effect_id") { locallyQuiescentEffects.insert(effectID) }
-                try await registerPermissionRequest(payload)
+                if let transition = try await registerPermissionOrDenyUnavailable(payload, envelope: request) {
+                    try await acceptTransition(transition, continuation: continuation)
+                    continue
+                }
                 return
             }
             let next: AgentCoreJSONValue?
@@ -1807,6 +1810,25 @@ public actor DeviceAgentCoordinator {
             scope: payload.string("resource"), originKind: origin == .string("mcp") ? "mcp" : nil, instructions: instructions, childOwner: childPermissionOwner)
     }
 
+    private func registerPermissionOrDenyUnavailable(
+        _ payload: [String: AgentCoreJSONValue], envelope: AgentCoreJSONValue
+    ) async throws -> AgentCoreJSONValue? {
+        do {
+            try await registerPermissionRequest(payload)
+            return nil
+        } catch DeviceAgentCoordinatorError.invalidToolPlan {
+            guard let id = payload.string("permission_request_id"), pendingPermissionEnvelopes[id] == envelope else {
+                throw DeviceAgentCoordinatorError.invalidPermissionEvent
+            }
+            let transition = try await submitHostResponse(envelope, payload: .object([
+                "type": .string("permission_resolved"), "request_id": .string(id),
+                "resolution": .object(["type": .string("authorization"), "decision": .string("deny"), "grant": .null])
+            ]))
+            pendingPermissionEnvelopes.removeValue(forKey: id)
+            return transition
+        }
+    }
+
     private func registerPermissionRequest(
         _ payload: [String: AgentCoreJSONValue]
     ) async throws {
@@ -1825,8 +1847,10 @@ public actor DeviceAgentCoordinator {
         guard let instructions = AgentPermissionInstruction.decodeCore(payload["permission_instructions"]),
               case .bool(let allowConversation)? = payload["allow_conversation"],
               let requestId = payload.string("permission_request_id"),
-              let toolName = payload.string("capability_id"),
-              let resolvedTool = toolPlan.resolvedTool(
+              let toolName = payload.string("capability_id") else {
+            throw DeviceAgentCoordinatorError.invalidPermissionEvent
+        }
+        guard let resolvedTool = toolPlan.resolvedTool(
                 id: toolName,
                 route: "device",
                 hostId: toolPlan.expectedIdentity.hostId,
@@ -1844,7 +1868,7 @@ public actor DeviceAgentCoordinator {
                 permissionInstructions: instructions,
                 childOwner: childPermissionOwner
               ) else {
-            throw DeviceAgentCoordinatorError.invalidPermissionEvent
+            throw DeviceAgentCoordinatorError.invalidToolPlan
         }
         guard pendingPermissions[request.requestId] == nil else { return }
         pendingPermissions[request.requestId] = request
@@ -1853,7 +1877,7 @@ public actor DeviceAgentCoordinator {
 
     private func registerProjectedPermission(_ projection: [String: AgentCoreJSONValue],
         continuation: StreamContinuation) async throws {
-        guard let requestID = projection.string("request_id"),
+        guard let requestID = projection.string("request_id"), pendingPermissions[requestID] == nil,
               let envelope = pendingPermissionEnvelopes[requestID],
               let payload = envelope.objectValue?["payload"]?.objectValue else { return }
         try await registerPermissionRequest(payload)

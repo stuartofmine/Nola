@@ -649,7 +649,12 @@ class AndroidCanonicalAgentRuntime(
                 put("type", "load_conversation_task_projection_v1")
                 put("conversation_id", descriptor.conversationId)
             }).jsonObject
-            require(listOf("core_session_id", "checkpoint_revision", "checkpoint_event_cursor").all { tasks[it] == frozen[it] }) {
+            require(tasks["core_session_id"] == frozen["core_session_id"] &&
+                listOf("checkpoint_revision", "checkpoint_event_cursor").all { key ->
+                    // Task projections encode the same counter as a decimal string.
+                    val sequence = frozen.string(key)?.toULongOrNull()
+                    sequence != null && tasks.string(key)?.toULongOrNull() == sequence
+                }) {
                 "Recovery Task projection does not match the committed witness"
             }
             val taskProjection = tasks.getValue("task_projection")

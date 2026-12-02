@@ -55,7 +55,7 @@
 	<key>NSContactsUsageDescription</key>
 	<string>$(PRODUCT_NAME) needs access to your contacts to read birthday information and remind you of important dates. All data is processed locally on your device and never uploaded to any server.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>$(PRODUCT_NAME) needs HealthKit read access to surface personalized medication and activity insights. All processing happens on-device respecting your privacy.</string>
+	<string>Nola reads the Health categories you choose to show activity and health summaries. When Health is enabled for a conversation, its summaries are sent to the selected model, which may run in the cloud.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>$(PRODUCT_NAME) needs HealthKit write access to record summary metrics so you can track trends and share insights with compatible health services.</string>
 	<key>NSLocalNetworkUsageDescription</key>

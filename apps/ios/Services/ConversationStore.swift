@@ -564,9 +564,8 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
                 try applicationRuntime.setDataSourceOverride(conversationID: stored.id, sourceID: source,
                     value: allowed ? .enabled : .disabled, updatedAtMs: Date().millisecondsSince1970)
             } else {
-                guard DataSourceType.systemSources.contains(where: { $0.conversationSourceKey == source }) else { throw IOSApplicationRuntimeError.invalidResponse }
-                let patch = try JSONSerialization.data(withJSONObject: ["dataSourceOverrides": [source: allowed]])
-                try patchConfiguration(stored: stored, patchJSON: String(decoding: patch, as: UTF8.self))
+                _ = try IOSConversationAccess.systemSources(stored.id, runtime: applicationRuntime,
+                                                            change: (source, allowed))
             }
         }
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Conversation-scoped restrictions on the built-in mobile tool catalog.
 
+use nola_store::StoreError;
 use nola_store::{conversation_access::inherited, Store};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -25,10 +26,6 @@ pub(super) fn bind_child(store: &Store, child: &str, parent: &str) -> Result<(),
 
 pub(super) fn blocked(store: &Store, id: &str) -> Result<BTreeSet<String>, Failure> {
     nola_store::conversation_access::blocked(store, id).map_err(storage_error)
-}
-
-pub(super) fn lineage(store: &Store, id: &str) -> Result<Vec<String>, Failure> {
-    nola_store::conversation_access::lineage(store, id).map_err(storage_error)
 }
 
 pub(super) fn command(store: &Store, args: &Value, write: bool) -> Result<Value, Failure> {
@@ -97,91 +94,215 @@ const SYSTEM_SOURCES: &[&str] = &[
     "health:android",
 ];
 
-pub(super) fn system_sources(store: &Store, args: &Value) -> Result<Value, Failure> {
-    let input = args.get("input").unwrap_or(args);
-    let conversation = input["conversation_id"]
-        .as_str()
-        .filter(|id| !id.trim().is_empty())
-        .ok_or(("invalid_argument", "A conversation ID is required".into()))?;
-    let groups = blocked(store, conversation)?;
-    let mut allowed = Vec::new();
-    let mut selectable = Vec::new();
-    for source in SYSTEM_SOURCES {
-        let state = system_source_state(store, conversation, source, &groups)?;
-        if state.allowed {
-            allowed.push(source);
-        }
-        if state.selectable {
-            selectable.push(source);
-        }
+type ReadSetting<'a> = dyn Fn(&str) -> Result<Option<Value>, StoreError> + 'a;
+
+fn decode_settings(value: Option<Value>) -> Result<Value, StoreError> {
+    let value = match value {
+        Some(Value::String(raw)) => serde_json::from_str(&raw)?,
+        Some(value) => value,
+        None => json!({}),
+    };
+    if !value.is_object() {
+        return Err(StoreError::Other("Invalid conversation settings".into()));
     }
-    Ok(json!({"conversation_id":conversation, "allowed":allowed,"selectable":selectable}))
+    Ok(value)
 }
 
-#[derive(Default)]
-struct SourceState {
-    allowed: bool,
-    selectable: bool,
+fn set_selection(settings: &mut Value, source: &str, allowed: bool) -> Result<(), StoreError> {
+    let fields = settings
+        .as_object_mut()
+        .ok_or_else(|| StoreError::Other("Invalid conversation settings".into()))?;
+    if source == "health:android" {
+        let ids = fields
+            .entry("dataSourceIds")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| StoreError::Other("Invalid data source list".into()))?;
+        ids.retain(|id| id != source);
+        if allowed {
+            ids.push(json!(source));
+        }
+    } else {
+        fields
+            .entry("dataSourceOverrides")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| StoreError::Other("Invalid data source overrides".into()))?
+            .insert(source.into(), json!(allowed));
+    }
+    Ok(())
 }
 
-fn system_source_state(
+fn source_selection(settings: &Value, source: &str) -> Option<bool> {
+    if source == "health:android" {
+        settings["dataSourceIds"]
+            .as_array()
+            .map(|ids| ids.iter().any(|id| id == source))
+    } else {
+        settings["dataSourceOverrides"]
+            .get(source)
+            .map(|v| v.as_bool().unwrap_or(false))
+    }
+}
+
+// Android can choose sources before the first message creates the session.
+pub(super) fn initialize_settings(
     store: &Store,
-    conversation: &str,
+    owner: &str,
+    initial: &Value,
+) -> Result<(), Failure> {
+    let key = format!("conv_settings:{owner}");
+    store
+        .with_write_tx(|tx| {
+            let mut settings = decode_settings(Some(initial.clone()))?;
+            if let Some(existing) = tx.get_kv(&key)? {
+                let draft = decode_settings(Some(existing))?;
+                for &source in SYSTEM_SOURCES {
+                    if let Some(allowed) = source_selection(&draft, source) {
+                        set_selection(&mut settings, source, allowed)?;
+                    }
+                }
+            }
+            tx.set_kv(&key, &json!(settings.to_string()))
+        })
+        .map_err(storage_error)
+}
+
+struct SystemSources {
+    configuration_revision: i64,
+    allowed: Vec<&'static str>,
+    selectable: Vec<&'static str>,
+}
+
+impl SystemSources {
+    fn load(get: &ReadSetting<'_>, owner: &str) -> Result<Self, StoreError> {
+        let groups = inherited(get, owner)?;
+        let scopes = nola_store::conversation_access::owner_chain(get, owner)?
+            .iter()
+            .map(|id| decode_settings(get(&format!("conv_settings:{id}"))?))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut allowed = Vec::new();
+        let mut selectable = Vec::new();
+        for &source in SYSTEM_SOURCES {
+            if matches!(source, "system:calendars" | "system:reminders")
+                && groups.contains("calendar")
+            {
+                continue;
+            }
+            let entry = match source.strip_prefix("system:") {
+                Some(kind) => get(&format!(
+                    "product_setting:data-source.system-policy.ios.{kind}"
+                ))?
+                .and_then(super::decode_product_setting_entry),
+                None => None,
+            };
+            let policy = match &entry {
+                None => "conversationOptIn",
+                Some((setting, _, _, _)) if setting["schemaVersion"] == 1 => {
+                    setting["policy"].as_str().unwrap_or("blocked")
+                }
+                _ => continue,
+            };
+            let permits =
+                |s: &Value| crate::source_policy_gate(policy, source_selection(s, source)).is_ok();
+            if crate::source_policy_gate(policy, Some(true)).is_err()
+                || !scopes.iter().skip(1).all(permits)
+            {
+                continue;
+            }
+            selectable.push(source);
+            if scopes.first().is_some_and(permits) {
+                allowed.push(source);
+            }
+        }
+        let meta = get(&crate::web_api::session_meta_key(owner))?.unwrap_or(Value::Null);
+        let configuration_revision = meta["configurationRevision"]
+            .as_i64()
+            .or_else(|| meta["configuration_revision"].as_i64())
+            .unwrap_or(1)
+            .max(1);
+        Ok(Self {
+            configuration_revision,
+            allowed,
+            selectable,
+        })
+    }
+
+    fn projection(self, owner: &str) -> Value {
+        json!({"conversation_id": owner, "allowed": self.allowed, "selectable": self.selectable, "configuration_revision": self.configuration_revision})
+    }
+}
+
+pub(crate) fn conversation_system_source_allowed(
+    store: &Store,
+    owner: &str,
     source: &str,
-    blocked: &BTreeSet<String>,
-) -> Result<SourceState, Failure> {
-    if !SYSTEM_SOURCES.contains(&source)
-        || (matches!(source, "system:calendars" | "system:reminders")
-            && blocked.contains("calendar"))
-    {
-        return Ok(SourceState::default());
+) -> Result<bool, Failure> {
+    store
+        .with_kv_snapshot(|get| Ok(SystemSources::load(get, owner)?.allowed.contains(&source)))
+        .map_err(storage_error)
+}
+
+pub(super) fn system_sources(store: &Store, args: &Value, write: bool) -> Result<Value, Failure> {
+    let input = args.get("input").unwrap_or(args);
+    let owner = input["conversation_id"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(("invalid_argument", "A conversation ID is required".into()))?;
+    if !write {
+        return store
+            .with_kv_snapshot(|get| Ok(SystemSources::load(get, owner)?.projection(owner)))
+            .map_err(storage_error);
     }
-    let entry = match source.strip_prefix("system:") {
-        Some(kind) => super::load_product_setting_entry(
+    let source = input["source"]
+        .as_str()
+        .filter(|s| SYSTEM_SOURCES.contains(s))
+        .ok_or(("invalid_argument", "Unknown system source".into()))?;
+    let allowed = input["allowed"]
+        .as_bool()
+        .ok_or(("invalid_argument", "allowed must be a boolean".into()))?;
+    let key = format!("conv_settings:{owner}");
+    let meta_key = crate::web_api::session_meta_key(owner);
+    let result = store
+        .with_write_tx(|tx| {
+            let get = |key: &str| tx.get_kv(key);
+            let before = SystemSources::load(&get, owner)?;
+            if allowed && !before.selectable.contains(&source) {
+                return Ok(None);
+            }
+            let mut settings = decode_settings(get(&key)?)?;
+            if source_selection(&settings, source) == Some(allowed) {
+                return Ok(Some((before.projection(owner), None)));
+            }
+            set_selection(&mut settings, source, allowed)?;
+            tx.set_kv(&key, &json!(settings.to_string()))?;
+            let mut meta = get(&meta_key)?.unwrap_or_else(|| json!({}));
+            let revision = before
+                .configuration_revision
+                .checked_add(1)
+                .ok_or_else(|| StoreError::Other("Configuration revision overflow".into()))?;
+            meta.as_object_mut()
+                .ok_or_else(|| StoreError::Other("Invalid conversation metadata".into()))?
+                .insert("configurationRevision".into(), json!(revision));
+            tx.set_kv(&meta_key, &meta)?;
+            Ok(Some((
+                SystemSources::load(&get, owner)?.projection(owner),
+                Some(revision),
+            )))
+        })
+        .map_err(storage_error)?;
+    let (projection, revision) = result.ok_or((
+        "permission_denied",
+        "System source is restricted for this conversation".into(),
+    ))?;
+    if let Some(revision) = revision {
+        super::append_projection_event(
             store,
-            &format!("data-source.system-policy.ios.{kind}"),
-        )?,
-        None => None,
-    };
-    let policy = match &entry {
-        None => "conversationOptIn",
-        Some((setting, _, _, _)) if setting["schemaVersion"] == 1 => {
-            setting["policy"].as_str().unwrap_or("blocked")
-        }
-        _ => return Ok(SourceState::default()),
-    };
-    let mut allowed = false;
-    for owner in lineage(store, conversation)? {
-        let settings = match store
-            .get_kv(&format!("conv_settings:{owner}"))
-            .map_err(storage_error)?
-        {
-            Some(Value::String(raw)) => serde_json::from_str(&raw).map_err(storage_error)?,
-            Some(value) => value,
-            None => Value::Null,
-        };
-        let selection = if source == "health:android" {
-            Some(
-                settings["dataSourceIds"]
-                    .as_array()
-                    .is_some_and(|ids| ids.iter().any(|id| id == source)),
-            )
-        } else {
-            settings["dataSourceOverrides"]
-                .get(source)
-                .map(|v| v.as_bool().unwrap_or(false))
-        };
-        let selected = crate::source_policy_gate(policy, selection).is_ok();
-        if owner == conversation {
-            allowed = selected;
-        } else if !selected {
-            return Ok(SourceState::default());
-        }
+            owner,
+            json!({"type":"invalidate_projection", "revision": revision}),
+        );
     }
-    Ok(SourceState {
-        allowed,
-        selectable: crate::source_policy_gate(policy, Some(true)).is_ok(),
-    })
+    Ok(projection)
 }
 
 pub(super) fn prepare_delivery(
@@ -231,14 +352,11 @@ pub(super) fn prepare_delivery(
                 continue;
             }
             if let Some(source) = message.get("context_system_source") {
-                if !system_source_state(
+                if !super::conversation_system_source_allowed(
                     store,
                     conversation,
                     source.as_str().unwrap_or_default(),
-                    groups,
-                )?
-                .allowed
-                {
+                )? {
                     continue;
                 }
             }

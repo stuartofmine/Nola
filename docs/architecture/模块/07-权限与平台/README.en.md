@@ -30,6 +30,10 @@ Conversation access is available inside the chat. Source settings control which 
 
 Device clients read effective restrictions with `get_conversation_access` and change one tool group with `set_conversation_access`. Drafts with stable IDs can save choices before the first message. Each main conversation has its own settings. Delegated experts inherit their parent’s restrictions. Core filters tool schemas at model delivery and checks queued tool requests before their first delivery to the device. Revoking web access while a model is generating therefore covers the resulting search call. Context preparation applies source selections. At model delivery Core checks tagged references against the conversation and the destination again. Paired hosts enforce their own access controls, and the client should identify which device a setting affects.
 
+iOS and Android read the allowed and selectable system sources with `get_conversation_system_sources` and change one selection with `set_conversation_system_source`. Core returns the conversation configuration revision for that operation. The device presents the OS authorization dialog and reads the samples. Registered sources use `data_source.resolve_for_conversation` and `data_source.set_conversation_override`. Clients carry each source ID with its content so the Core instance executing the turn can recheck access before delivery.
+
+A source enabled during a conversation becomes eligible when preparing the next message. Revoking it prevents fresh source attachments. Previously saved messages, quotations and tool results remain part of the conversation history.
+
 The source access policy takes precedence over the default-enabled flag on older records. An opt-in source requires an explicit selection in this conversation, and a blocked source is always excluded. The device sends the references selected and prepared for the current turn. Acceptance checks use synthetic markers in the actual provider input and compare a second conversation that has not selected the source.
 
 #### Ownership during a conversation run

@@ -1004,7 +1004,7 @@ final class MacCanonicalConversationRepository {
             if owned[key.rawValue] == nil { fields[key.rawValue] = NSNull() }
         }
         guard let expectedRevision, let conversation = try store.loadConversationMetadata(conversationID),
-              conversation.configurationRevision == expectedRevision else {
+              let currentRevision = conversation.configurationRevision else {
             throw MacApplicationPortError.rejected("Conversation is unavailable for metadata editing.")
         }
         for (canonical, local) in configurationKeyAliases {
@@ -1016,7 +1016,12 @@ final class MacCanonicalConversationRepository {
         fields = fields.filter { key, value in
             !NSDictionary(dictionary: ["v": value]).isEqual(to: ["v": stored[key] ?? NSNull()])
         }
-        guard !fields.isEmpty else { return (expectedRevision, expectedRevision) }
+        // A second window can have already committed the same values. A no-op
+        // acknowledges its newer revision without overwriting a concurrent edit.
+        guard !fields.isEmpty else { return (expectedRevision, currentRevision) }
+        guard currentRevision == expectedRevision else {
+            throw MacApplicationPortError.rejected("Conversation is unavailable for metadata editing.")
+        }
         let patch = String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
         let result = try store.patchConversationConfiguration(
             MacCanonicalPatchConversationMetadataInput(

@@ -184,6 +184,110 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
         XCTAssertTrue(configStore.configuredModels().isEmpty)
     }
 
+    private struct RecoveryCanvas: View {
+        let workspace: MacWorkspaceModel
+        @FocusState private var focused: Bool
+        var body: some View {
+            MacConversationCanvas(model: workspace, composerFocused: $focused)
+                .frame(width: 960, height: 720)
+        }
+    }
+
+    func testReopenStreamingConversationStopAndSendDraft() async throws {
+        let config = try loadRealLLMConfig()
+        setenv("NOLA_REAL_LLM_E2E", "1", 1)
+        defer { unsetenv("NOLA_REAL_LLM_E2E") }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = root.appendingPathComponent("chat.db")
+        let (port, first) = try openWorkspace(root: root, databaseURL: db)
+        defer { if first.isRunning { first.stop() }; first.presentationDidDetach() }
+        let connections = MacModelConnectionService(application: port)
+        let connection = try connections.create(name: "Test", endpoint: config.endpoint,
+            wireProtocol: config.wireProtocol.rawValue, secret: config.apiKey)
+        let catalog = try await connections.discover(connection)
+        let model = try XCTUnwrap(catalog.document.catalog?.models.first { $0.model_id == config.model })
+        try connections.enable(catalog, modelIDs: [model.id])
+        first.newConversation()
+        await first.loadSelectedConversationIfNeeded()
+        first.selectModel(try XCTUnwrap(first.configuredModelOptions.first { $0.modelID == config.model }))
+        try await first.waitForModelConfigurationCommit()
+        let id = try XCTUnwrap(first.selectedConversationID)
+        first.draft = "Start with MAC_PARTIAL then write 120 detailed paragraphs about the ocean. Do not call tools."
+        first.send()
+        let deadline = ContinuousClock.now + .seconds(60)
+        var receivedPartial = false
+        while first.isRunning && ContinuousClock.now < deadline {
+            if let reference = first.selectedMessages.last(where: { $0.role == .assistant })?.journalReference,
+               let parts = try? await MacJournalTextRead.parts(reference),
+               let part = parts.first(where: { $0.bodies.contains { $0.field == "markdown" } }),
+               let body = part.bodies.first(where: { $0.field == "markdown" }),
+               let range = try? await MacJournalTextRead.range(reference, partID: part.part_id, content: body, offset: "0"),
+               range.text.contains("MAC_PARTIAL") {
+                receivedPartial = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard receivedPartial else { return XCTFail("No live assistant output before recovery") }
+        let owner = try XCTUnwrap(port.activeRunIdentity(conversationID: id))
+        let draft = "Reply only MAC_AFTER_RECOVERY."
+        first.draft = draft
+        first.presentationDidDetach()
+        let (_, reopened) = try openWorkspace(root: root, databaseURL: db)
+        defer { reopened.presentationDidDetach() }
+        reopened.presentationDidAttach()
+        reopened.selectedConversationID = id
+        await reopened.loadSelectedConversationIfNeeded()
+        XCTAssertEqual(reopened.localRunRecovery?.expectedRunID, owner.runID)
+        let draftDeadline = ContinuousClock.now + .seconds(5)
+        while reopened.draft != draft && ContinuousClock.now < draftDeadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard reopened.draft == draft else { return XCTFail("Reopened window lost the draft typed before close") }
+        guard reopened.canCancelLocalRecovery else { return XCTFail("Recovery did not expose Stop") }
+        let host = NSHostingView(rootView: RecoveryCanvas(workspace: reopened))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 720),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        func capture(_ name: String) throws {
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                uniformTypeIdentifier: "public.png")
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        try capture("mac-recovery-with-draft")
+        reopened.stop()
+        let stopDeadline = ContinuousClock.now + .seconds(30)
+        while (reopened.localRunRecovery != nil || reopened.isRunning) && ContinuousClock.now < stopDeadline {
+            await reopened.checkLocalRunRecovery()
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertNil(reopened.localRunRecovery)
+        XCTAssertNil(try port.activeRunIdentity(conversationID: id))
+        XCTAssertEqual(reopened.draft, draft)
+        XCTAssertFalse(reopened.isRunning)
+        reopened.send()
+        let replyDeadline = ContinuousClock.now + .seconds(60)
+        while reopened.isRunning && ContinuousClock.now < replyDeadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        await reopened.loadSelectedConversationIfNeeded()
+        XCTAssertEqual(reopened.selectedConversationID, id)
+        XCTAssertTrue(reopened.selectedMessages.contains { $0.role == .assistant && $0.text.contains("MAC_AFTER_RECOVERY") },
+            "follow-up failure=\(String(describing: reopened.localSubmissionFailure)), messages=\(reopened.selectedMessages.map { ($0.role, String($0.text.prefix(140))) })")
+        try capture("mac-same-conversation-after-stop")
+    }
+
     // MARK: - 2. Real @Expert Mention + Reasoning Effort None vs High + Mid-Stream Cancel + Cold Restart Persistence
 
     func testRealExpertMentionReasoningModesCancelAndColdRestartPersistence() async throws {

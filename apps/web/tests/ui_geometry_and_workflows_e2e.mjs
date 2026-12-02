@@ -1472,6 +1472,11 @@ async function run() {
         assert.ok(await permCard.isVisible(), 'Rejected cancellation must keep the pending approval accessible');
         assert.ok(injectedCancelUrl);
         await page.unroute(cancelRoute);
+        const pendingDraft = 'Draft typed immediately before reloading an active turn';
+        await page.locator('#chat-composer').fill(pendingDraft);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await permCard.waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#chat-composer').inputValue(), pendingDraft);
         await page.locator('.composer-stop-btn').click();
         await waitForStreamComplete(page);
         const cancelled = page.locator('article.message.assistant').last().locator('.turn-outcome[data-status="cancelled"]');
@@ -1484,6 +1489,7 @@ async function run() {
         await page.locator('.message.assistant .message-body', { hasText: 'RICH_TOOLS_MD_OK' }).waitFor({ state: 'visible' });
 
         await cancelled.waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#chat-composer').inputValue(), pendingDraft);
         const restoredFailure = page.locator('article.message.assistant .turn-outcome[data-status="failed"]').last();
         assert.match(await restoredFailure.innerText(), /400/);
         await snap(page, 'web-cancelled-turn-restored.png');
@@ -1654,6 +1660,34 @@ async function run() {
         await permissionSelect.selectOption('allow_all');
         const otherRow = page.locator('.conversation-row').filter({ hasText: 'Cross-session settings QA' }).first();
         const otherId = await otherRow.getAttribute('data-conversation-id');
+        // Leave a conversation while its first draft snapshot is still in flight.
+        const otherApi = baseUrl + '/api/chat/conversations/' + otherId;
+        const savedDraft = '草稿：保留未提交的内容';
+        const seeded = await context.request.patch(otherApi + '/runtime-state', {
+            headers: { Origin: baseUrl }, data: { draft_text: savedDraft },
+        });
+        assert.ok(seeded.ok());
+        let releaseSnapshot;
+        let finishSnapshot;
+        const delivered = new Promise(resolve => { finishSnapshot = resolve; });
+        const held = new Promise(resolve => { releaseSnapshot = resolve; });
+        const snapshotUrl = otherApi + '/runtime-snapshot';
+        await page.route(snapshotUrl, async route => {
+            const response = await route.fetch();
+            await held;
+            try { await route.fulfill({ response }); } finally { finishSnapshot(); }
+        });
+        try {
+            await Promise.all([
+                page.waitForRequest(req => req.url() === snapshotUrl),
+                otherRow.locator('button.conversation').click(),
+            ]);
+            await page.locator(`.conversation-row[data-conversation-id="${conversationId}"] button.conversation`).click();
+        } finally {
+            releaseSnapshot();
+            await delivered;
+            await page.unroute(snapshotUrl);
+        }
         injectedConfigurationUrl = baseUrl + '/api/chat/conversations/' + otherId + '/configuration';
         await page.route(injectedConfigurationUrl, route => route.fulfill({ status: 503, body: 'Temporarily unavailable' }));
         await Promise.all([
@@ -1664,7 +1698,38 @@ async function run() {
             const [model, permissions] = document.querySelectorAll('.composer-toolbar select.toolbar-select');
             return model?.value === '' && permissions?.value === 'cautious';
         });
+        await page.waitForFunction(expected => document.querySelector('#chat-composer')?.value === expected, savedDraft, { timeout: 5000 });
+        const restoredSnapshot = await (await context.request.get(snapshotUrl)).json();
+        assert.equal(restoredSnapshot.control.draft_text, savedDraft);
         await snap(page, 'web-session-configuration-recovery.png');
+        assert.equal(await page.locator('.empty-state h1').isVisible(), true);
+        assert.equal(await page.locator('.empty-state p.muted').count(), 0);
+        const touchSession = await context.newCDPSession(page);
+        try {
+            await touchSession.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+            await page.setViewportSize({ width: 390, height: 844 });
+            await page.waitForFunction(() => matchMedia('(pointer: coarse)').matches);
+            const controls = page.locator('.workspace-topbar button:visible, .composer-toolbar button:visible, .composer-toolbar select:visible, .composer-send-btn');
+            for (const control of await controls.all()) {
+                const rect = await control.boundingBox();
+                assert.ok(rect && rect.height >= 44 && rect.width >= 44, JSON.stringify(await control.evaluate(el => [el.className, el.getAttribute('aria-label'), el.offsetWidth, el.offsetHeight, getComputedStyle(el).minWidth, getComputedStyle(el).minHeight])));
+            }
+            const sendRect = await page.locator('.composer-send-btn').boundingBox();
+            assert.ok(sendRect.x >= 0 && sendRect.x + sendRect.width <= 390);
+            const titleStrip = await page.locator('.content-tabs').boundingBox();
+            const editTitle = page.locator('.tab.solo .edit-hint');
+            const editRect = await editTitle.boundingBox();
+            assert.ok(editRect.x + editRect.width <= titleStrip.x + titleStrip.width);
+            await touchSession.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: editRect.x + editRect.width / 2, y: editRect.y + editRect.height / 2 }] });
+            await touchSession.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            await page.locator('.tab-rename input').waitFor();
+            await page.keyboard.press('Escape');
+            await snap(page, 'web-touch-composer.png');
+        } finally {
+            await touchSession.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+            await touchSession.detach();
+            await page.setViewportSize({ width: 1280, height: 800 });
+        }
         await page.unroute(injectedConfigurationUrl);
         const posted = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/messages'));
         await sendChatMessage(page, 'Check the current session settings.');

@@ -33,12 +33,12 @@ import kotlinx.serialization.json.jsonPrimitive
 internal fun ChatUiState.dismissingDisplayedError(expected: ChatUiState): ChatUiState =
     if (this === expected) copy(
         error = null,
-        processingState = if (processingState == ProcessingState.AwaitingRecovery || processingState == ProcessingState.Error) {
+        processingState = if (processingState == ProcessingState.Error) {
             ProcessingState.Idle
         } else {
             processingState
         },
-        pendingCommandId = if (processingState == ProcessingState.AwaitingRecovery) null else pendingCommandId,
+
     ) else this
 
 data class V2UserQuestionPrompt(
@@ -177,7 +177,7 @@ data class ChatUiState(
     val dataSources: List<UnifiedDataSource> = emptyList(),
     val customDataSources: List<CustomDataSourceConfig> = emptyList(),
     val selectedDataSourceIds: List<String> = emptyList(),
-    val selectableCustomSourceIds: Set<String> = emptySet(),
+    val selectableSourceIds: Set<String> = emptySet(),
     val autoCompactTriggerPercent: Int = 80,
     val currentParameters: ModelParameters = ModelParameters(),
     val generationOverride: ConversationGenerationOverride = ConversationGenerationOverride(),

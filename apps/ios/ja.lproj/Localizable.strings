@@ -332,8 +332,8 @@
 "permission.health.authorization_popup_message" = "システム認証ダイアログが表示されました。最終ステータスは設定または次回の起動後に確認できます。";
 "permission.health.benefit.1" = "睡眠と活動のトレンドを理解";
 "permission.health.benefit.2" = "健康に基づく実行可能な提案を受信";
-"permission.health.benefit.3" = "プライバシー優先: データはデバイス上でのみ処理されます";
-"permission.health.capability_note" = "⚠️ アクセスが失敗した場合、XcodeのSigning & CapabilitiesでHealthKitが追加されていることを確認してください。";
+"permission.health.benefit.3" = "会話でヘルスケアを有効にすると、健康の概要が選択したモデルに送信されます。";
+"permission.health.capability_note" = "概要が空の場合は、ヘルスケアアプリで Nola が読み取れる項目を確認してください。";
 "permission.health.description" = "毎日の要約と健康アラートのためにステップ、睡眠、心拍数、ワークアウトの使用を承認します。";
 "permission.health.title" = "健康データ (オプション)";
 "permission.insufficient.title" = "権限が不十分";
@@ -3022,7 +3022,8 @@
 "appearance.system" = "システム設定に従う";
 "chat.message.checkOriginalRequest" = "元のリクエストを確認";
 "chat.permission_state.next_message" = "保存済み。次のメッセージから適用されます";
-"chat.run.unresolved" = "前のタスクが未完了か、停止が確認されていません。再送信する前に、そのタスクを再開するか状態を確認してください。下書きは保持されています。";
+"chat.run.unresolved.title" = "前のタスクが進行中です";
+"chat.run.unresolved" = "前のタスクを停止すると、この会話で下書きを送信できます。";
 "experts.manageTemplates" = "テンプレートを管理";
 "information.activity.empty" = "実行記録はまだありません。";
 "information.knowledge.detail" = "出典を保持した会話の知見";

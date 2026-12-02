@@ -4,6 +4,15 @@
 use nola_store::conversation_access;
 use nola_store::Store;
 use serde_json::Value;
+
+const ENABLED_BINDINGS: &[&str] = &[
+    "sources",
+    "enabled",
+    "enabledIds",
+    "enabledSourceIds",
+    "sourceIds",
+];
+const DISABLED_BINDINGS: &[&str] = &["disabled", "disabledIds", "blocked", "blockedIds"];
 use std::collections::{BTreeSet, HashMap};
 
 /// Evaluate a conversation's source access before considering validation or freshness.
@@ -57,16 +66,10 @@ impl<'a> SourceAccess<'a> {
                     .map_err(|e| ("storage_error", e.to_string()))?
                 {
                     Self::read_bindings(&mut selections, &bindings, true);
-                    for key in [
-                        "sources",
-                        "enabled",
-                        "enabledIds",
-                        "enabledSourceIds",
-                        "sourceIds",
-                    ] {
+                    for &key in ENABLED_BINDINGS {
                         Self::read_bindings(&mut selections, &bindings[key], true);
                     }
-                    for key in ["disabled", "disabledIds", "blocked", "blockedIds"] {
+                    for &key in DISABLED_BINDINGS {
                         Self::read_bindings(&mut selections, &bindings[key], false);
                     }
                 }
@@ -81,13 +84,7 @@ impl<'a> SourceAccess<'a> {
             return;
         };
         for item in items {
-            let Some(id) = item
-                .as_str()
-                .or_else(|| item["id"].as_str())
-                .or_else(|| item["sourceId"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
+            let Some(id) = binding_id(item) else {
                 continue;
             };
             let allow = enabled
@@ -147,13 +144,13 @@ impl<'a> SourceAccess<'a> {
                 .store
                 .get_kv(&format!("ds_override:{owner}:{id}"))
                 .map_err(|e| ("storage_error", e.to_string()))?;
-            let explicit = match raw.as_ref() {
-                None | Some(Value::Null) => None,
-                Some(Value::String(s)) if s.eq_ignore_ascii_case("inherit") => None,
-                Some(Value::String(s)) => Some(s.eq_ignore_ascii_case("enabled")),
-                Some(Value::Bool(b)) => Some(*b),
-                Some(other) => Some(other["enabled"].as_bool().unwrap_or(false)),
-            };
+            let explicit = raw
+                .as_ref()
+                .and_then(|value| match canonical_override(value) {
+                    Some("inherit") => None,
+                    Some("enabled") => Some(true),
+                    _ => Some(false),
+                });
             let bound = bindings.get(id).copied();
             let selection = if bound == Some(false) {
                 bound
@@ -169,6 +166,131 @@ impl<'a> SourceAccess<'a> {
         }
         Ok(current)
     }
+}
+
+/// The published mobile wire format uses strings. Early Host writers also stored booleans.
+pub fn canonical_override(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::Null => Some("inherit"),
+        Value::String(s) => ["enabled", "disabled", "inherit"]
+            .into_iter()
+            .find(|v| s.eq_ignore_ascii_case(v)),
+        Value::Bool(enabled) => Some(if *enabled { "enabled" } else { "disabled" }),
+        Value::Object(_) => value["enabled"]
+            .as_bool()
+            .map(|v| if v { "enabled" } else { "disabled" }),
+        _ => None,
+    }
+}
+
+fn binding_id(item: &Value) -> Option<&str> {
+    item.as_str()
+        .or_else(|| item["id"].as_str())
+        .or_else(|| item["sourceId"].as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+/// A legacy full replacement also replaces selections written by individual-source clients.
+pub fn replace_conversation_bindings(
+    store: &Store,
+    owner: &str,
+    bindings: &Value,
+) -> Result<(), Failure> {
+    let valid_list = |value: &Value| {
+        value
+            .as_array()
+            .is_some_and(|list| list.iter().all(|item| binding_id(item).is_some()))
+    };
+    let valid = if let Some(map) = bindings.as_object() {
+        let lists: Vec<_> = ENABLED_BINDINGS
+            .iter()
+            .chain(DISABLED_BINDINGS)
+            .filter_map(|key| map.get(*key))
+            .collect();
+        (map.is_empty() || !lists.is_empty()) && lists.into_iter().all(valid_list)
+    } else {
+        valid_list(bindings)
+    };
+    if !valid {
+        return Err((
+            "invalid_argument",
+            "Invalid conversation source bindings".into(),
+        ));
+    }
+    store
+        .with_write_tx(|tx| {
+            if tx
+                .get_kv(&format!("conversation_tombstone:{owner}"))?
+                .is_some()
+            {
+                return Ok(false);
+            }
+            for source in tx.list_module_record_ids("data_source")? {
+                tx.delete_kv(&format!("ds_override:{owner}:{source}"))?;
+            }
+            tx.set_kv(&format!("conv_data_sources:{owner}"), bindings)?;
+            Ok(true)
+        })
+        .map_err(|e| ("storage_error", e.to_string()))?
+        .then_some(())
+        .ok_or(("not_found", "Conversation was deleted".into()))
+}
+
+/// Replace only this owner's binding for one registered source. Older clients
+/// can have an explicit selection in the list in addition to a per-source key.
+pub fn set_conversation_override(
+    store: &Store,
+    owner: &str,
+    source: &str,
+    value: &Value,
+) -> Result<(), Failure> {
+    let canonical = canonical_override(value).ok_or((
+        "invalid_argument",
+        "Invalid conversation source override".into(),
+    ))?;
+    let bindings_key = format!("conv_data_sources:{owner}");
+    store
+        .with_write_tx(|tx| {
+            if tx
+                .get_kv(&format!("conversation_tombstone:{owner}"))?
+                .is_some()
+            {
+                return Ok(Err(("not_found", "Conversation was deleted".into())));
+            }
+            let registered = tx
+                .get_module_record::<Value>("data_source", source)?
+                .is_some_and(|record| record["deleted_at_ms"].is_null() && record["id"] == source);
+            if !registered {
+                return Ok(Err(("not_found", "Data source does not exist".into())));
+            }
+            if let Some(mut bindings) = tx.get_kv(&bindings_key)? {
+                let remove = |list: &mut Value| {
+                    list.as_array_mut().is_some_and(|items| {
+                        let before = items.len();
+                        items.retain(|item| binding_id(item) != Some(source));
+                        before != items.len()
+                    })
+                };
+                let mut changed = remove(&mut bindings);
+                if let Some(map) = bindings.as_object_mut() {
+                    for &key in ENABLED_BINDINGS.iter().chain(DISABLED_BINDINGS) {
+                        if let Some(list) = map.get_mut(key) {
+                            changed |= remove(list);
+                        }
+                    }
+                }
+                if changed {
+                    tx.set_kv(&bindings_key, &bindings)?;
+                }
+            }
+            tx.set_kv(
+                &format!("ds_override:{owner}:{source}"),
+                &serde_json::json!(canonical),
+            )?;
+            Ok(Ok(()))
+        })
+        .map_err(|error| ("storage_error", error.to_string()))?
 }
 
 fn source_group_blocked(record: &Value, groups: &BTreeSet<String>) -> bool {
@@ -269,6 +391,12 @@ fn source_group_blocked(record: &Value, groups: &BTreeSet<String>) -> bool {
     .into_iter()
     .flatten()
     .any(is_calendar)
+        || (kind == "platform"
+            && (matches!(location, "platform:calendar" | "platform:reminders")
+                || matches!(
+                    record["id"].as_str(),
+                    Some("platform:calendar" | "platform:reminders")
+                )))
         || scheme == "webcal"
         || location.starts_with("content://com.android.calendar/")
         || location.starts_with("system://calendars")
@@ -298,4 +426,56 @@ pub fn conversation_source_allowed(
         && SourceAccess::load(store, Some(conversation), discloses_to_cloud)?
             .disabled_reason(&record)?
             .is_none())
+}
+
+/// Discover sources afresh at turn admission; keep an ID on every block for delivery-time checks.
+pub fn conversation_source_blocks(
+    store: &Store,
+    conversation_id: &str,
+    cloud: bool,
+) -> Vec<nola_types::FrozenSystemBlock> {
+    use nola_types::FrozenSystemBlock;
+    let Ok(access) = SourceAccess::load(store, Some(conversation_id), cloud) else {
+        return Vec::new();
+    };
+    let Ok(sources) = store.list_module_records::<Value>("data_source") else {
+        return Vec::new();
+    };
+    let mut blocks = Vec::new();
+    for src in &sources {
+        let sid = src["id"].as_str().unwrap_or("");
+        if !matches!(access.disabled_reason(src), Ok(None)) || !source_validation_ready(src) {
+            continue;
+        }
+        let title = src
+            .get("title")
+            .or_else(|| src.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(sid);
+        let kind = src
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let loc = src
+            .pointer("/configuration/location")
+            .or_else(|| src.get("location"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let sample = src
+            .pointer("/validation/contract/redactedSample")
+            .or_else(|| src.pointer("/validationContract/redactedSample"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let mut line = format!("- {title} (id={sid}, kind={kind}, location={loc})");
+        if !sample.is_empty() {
+            let preview: String = sample.chars().take(240).collect();
+            line.push_str(&format!("\n  Sample: {preview}"));
+        }
+        blocks.push(FrozenSystemBlock::from_conversation_source(
+            sid,
+            format!("[Enabled Data Source]\n{line}"),
+        ));
+    }
+
+    blocks
 }

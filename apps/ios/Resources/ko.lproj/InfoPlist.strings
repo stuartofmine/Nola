@@ -4,6 +4,6 @@
 "NSContactsUsageDescription" = "Nola는 생일 정보를 읽고 중요한 날짜를 알려드리기 위해 연락처 접근 권한이 필요합니다. 모든 데이터는 기기에서 로컬로 처리되며 어떤 서버에도 업로드되지 않습니다.";
 "NSCalendarsUsageDescription" = "Nola는 요약 및 사용자가 승인한 작업을 위해 캘린더를 사용합니다. 사용자가 명시적으로 특정 결과를 페어링된 호스트와 공유하도록 승인하지 않는 한 캘린더 데이터는 이 기기에 유지됩니다.";
 "NSRemindersUsageDescription" = "Nola는 청구서 납부와 같은 다가오는 작업을 감지하고 중요한 항목을 놓치지 않도록 미리 알림 접근 권한이 필요합니다. 모든 데이터는 기기에서 로컬로 처리되며 어떤 서버에도 업로드되지 않습니다.";
-"NSHealthShareUsageDescription" = "Nola는 개인화된 복약 및 활동 인사이트를 제공하기 위해 HealthKit 읽기 권한이 필요합니다. 모든 처리는 기기 내에서 이루어지며 개인정보를 존중합니다.";
+"NSHealthShareUsageDescription" = "Nola는 선택한 건강 항목을 읽어 활동 및 건강 요약을 표시합니다. 대화에서 건강 데이터 소스를 켜면 선택한 모델로 요약이 전송됩니다. 클라우드 모델도 포함됩니다.";
 "NSHealthUpdateUsageDescription" = "Nola는 추세를 추적하고 호환되는 건강 서비스와 인사이트를 공유할 수 있도록 요약 지표를 기록하기 위해 HealthKit 쓰기 권한이 필요합니다.";
 "NSLocalNetworkUsageDescription" = "Nola Web 호스트 모델을 선택하면 Nola가 로컬 네트워크의 자체 호스팅 Web 서비스에 연결합니다.";

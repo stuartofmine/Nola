@@ -448,7 +448,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "skills" | "skill" => return handle_skills_cmd(&store, &suite, &opts.positional[1..]),
             "memory" => return handle_memory_cmd(&store, &opts.positional[1..], opts.lang.as_deref()),
             "sessions" | "session" => {
-                return handle_sessions_cmd(&store, &opts.positional[1..], opts.json_mode)
+                return handle_sessions_cmd(&store, &suite, &opts.positional[1..], opts.json_mode)
             }
             "plugin" | "plugins" => {
                 return handle_plugin_cmd(&store, &suite, &db_path, &opts.positional[1..])
@@ -1702,7 +1702,7 @@ fn execute_agent_turn(
             }
         }
 
-        let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
+        let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)).with_source_delivery_check(crate::check_source_delivery));
         let _ = subagents.reconcile_orphaned_tasks();
         subagents.configure_parent(route.clone(), policy.clone());
         subagents.configure_runtime(hooks.clone(), Some(Arc::clone(&cancel)));
@@ -1724,7 +1724,9 @@ fn execute_agent_turn(
     ctx.permission_profile = profile;
     ctx.sandbox_mode = SandboxMode::from_env();
 
-    let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller);
+    let cloud = caller.discloses_externally(&route);
+    let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller)
+        .with_source_delivery_check(crate::check_source_delivery);
 
     let json_schema: Option<Value> = match &opts.json_schema {
         Some(raw) => {
@@ -1739,6 +1741,7 @@ fn execute_agent_turn(
     };
 
     let mut frozen_blocks = frozen_system_blocks_for_run(workspace, &cfg, !opts.no_tools);
+    frozen_blocks.extend(nola_modules::source_access::conversation_source_blocks(store, &effective_session_id, cloud));
     let effective_lang = opts.lang.clone().or_else(|| {
         std::env::var("NOLA_LANG")
             .ok()
@@ -1856,6 +1859,23 @@ fn execute_agent_turn(
             },
             "plan_mode": run_cfg.policy.plan_mode
         });
+        // The App and its model worker have independent lifetimes. Admit the owner
+        // durably before publishing it to the client or starting another model call.
+        let owner_key = format!("current_run:{conv_id}");
+        store.with_write_tx(|tx| {
+            if let Some(owner) = tx.get_kv(&owner_key)?.filter(|owner| !owner.is_null()) {
+                let previous = owner["run_id"].as_str().unwrap_or_default();
+                let seal = tx.get_kv(&format!("run_terminal:{previous}"))?;
+                if seal.as_ref().is_none_or(|t| t["conversation_id"] != conv_id || t["run_id"] != previous) {
+                    return Err(nola_store::StoreError::Other("conversation_busy".into()));
+                }
+            }
+            tx.set_kv(&owner_key, &json!({
+                "conversation_id":conv_id,"run_id":run_id,"assistant_message_id":assistant_msg_id,
+                "kind":"conversation","status":"running","host_worker_pid":std::process::id(),
+                "host_worker_birth":crate::daemon::host_worker_birth(std::process::id()),"started_at_ms":now_ms()
+            }))
+        }).map_err(|e| e.to_string())?;
         let core_session_id = match store.get_kv(&exact_key).ok().flatten() {
             Some(mut inv) => {
                 let csid = inv
@@ -2696,6 +2716,12 @@ fn execute_agent_turn(
                         &[("reasoning_summary", r_text)],
                     );
                 }
+                if !acc_text.is_empty() || !acc_reasoning.is_empty() || !recorded_tools.is_empty() {
+                    let _ = store.append_event(&conv_id, "chat_assistant", json!({
+                        "id":assistant_msg_id, "message_id":assistant_msg_id, "content":acc_text,
+                        "reasoning":acc_reasoning, "toolCalls":recorded_tools, "status":status
+                    }), 50_000);
+                }
                 let _ = store.append_event(
                     &conv_id,
                     "run_error",
@@ -3035,7 +3061,10 @@ fn append_expert_and_host_context_blocks(
                 .and_then(|v| v.as_str())
                 .unwrap_or("context");
             let id = comp.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            if kind == "main_expert_selection" || id == "nola.main-expert-selection" {
+            // Device-scoped samples require the owning device's OS authority.
+            // The desktop Host can only resolve its registered source catalog.
+            if comp.get("context_system_source").is_some() || kind == "main_expert_selection"
+                || id == "nola.main-expert-selection" {
                 continue;
             }
             let title = comp
@@ -3050,7 +3079,18 @@ fn append_expert_and_host_context_blocks(
             };
             if !content_text.is_empty() {
                 let clipped: String = content_text.chars().take(4000).collect();
-                ctx_parts.push(format!("[{title}]\n{clipped}"));
+                let text = format!("[{title}]\n{clipped}");
+                if let Some(source) = comp.get("context_source_id") {
+                    if let Some(source_id) = source.as_str().filter(|s| !s.is_empty()) {
+                        frozen_blocks.push(nola_types::FrozenSystemBlock::from_conversation_source(source_id, text));
+                    }
+                } else if (kind == "platform_data" && id.starts_with("platform:"))
+                    || (kind == "web_retrieval" && id.starts_with("web:")) {
+                    // Released Mac clients placed the registered source ID on the component itself.
+                    frozen_blocks.push(nola_types::FrozenSystemBlock::from_conversation_source(id, text));
+                } else {
+                    ctx_parts.push(text);
+                }
             }
         }
         if !ctx_parts.is_empty() {
@@ -9793,7 +9833,7 @@ fn session_source_usage(store: &Store, id: &str) -> Vec<Value> {
         .collect()
 }
 
-fn handle_sessions_cmd(store: &Store, args: &[String], json_mode: bool) -> Result<u8, String> {
+fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[String], json_mode: bool) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some("list") | None => {
             let sessions = store.list_root_sessions(200).map_err(|e| e.to_string())?;
@@ -9870,6 +9910,16 @@ fn handle_sessions_cmd(store: &Store, args: &[String], json_mode: bool) -> Resul
                 .get_session(id)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("session '{id}' not found"))?;
+            if let Some(action) = args.get(2) {
+                let enabled = match action.as_str() {
+                    "enable" => true,
+                    "disable" => false,
+                    _ => return Err("nola sessions sources <id> [enable|disable <source-id>]".into()),
+                };
+                let source = args.get(3).filter(|_| args.len() == 4)
+                    .ok_or("nola sessions sources <id> [enable|disable <source-id>]")?;
+                crate::set_conversation_source(store, suite, id, source, enabled).map_err(|(_, message)| message)?;
+            }
             let knowledge = crate::web_api::load_conversation_knowledge(store, id);
             let usage = session_source_usage(store, id);
             let events = store.read_event_range(id, 0, 2000).unwrap_or_default();

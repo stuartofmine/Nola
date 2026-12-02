@@ -3,7 +3,6 @@ package com.nola.data.repository
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.data.local.CanonicalDataSourceOverrides
-import com.nola.data.local.CanonicalDataSourceOverride
 import kotlinx.serialization.json.jsonObject
 import com.nola.data.local.CanonicalConversation
 import com.nola.data.local.CanonicalConversationMessage
@@ -83,7 +82,6 @@ interface ConversationRepository {
     suspend fun updatePermissionMode(id: String, mode: String, expectedRevision: Long,
         owner: com.nola.data.local.PermissionConfigurationOwner)
     suspend fun updateExecutionBackend(id: String, backend: String, sessions: Map<String, String>): Long
-    suspend fun setDataSourceEnabled(id: String, sourceId: String, enabled: Boolean?): Long
     suspend fun touchLastActive(id: String)
 }
 
@@ -129,8 +127,7 @@ class ConversationRepositoryImpl @Inject constructor(
                 val selected = sourceOverrides.resolve(id, System.currentTimeMillis(),
                     conversation.selectedModelInfo?.source != ModelInfo.ModelSource.Local)
                     .filter { it.enabled }.map { "data_source:${it.sourceId}" }
-                conversation.copy(dataSourceIds = conversation.dataSourceIds
-                    .filterNot { it.startsWith("data_source:") } + selected)
+                conversation.copy(dataSourceIds = applicationRuntime.systemSources(id).allowed.toList() + selected)
             }
     }
 
@@ -316,29 +313,6 @@ class ConversationRepositoryImpl @Inject constructor(
 
     override suspend fun updateExecutionBackend(id: String, backend: String, sessions: Map<String, String>): Long = withContext(Dispatchers.IO) {
         updateSettings(id) { copy(executionBackend = backend, externalExecutionSessions = sessions) }
-    }
-
-    override suspend fun setDataSourceEnabled(id: String, sourceId: String, enabled: Boolean?): Long = withContext(Dispatchers.IO) {
-        if (sourceId.startsWith("data_source:")) {
-            val canonicalId = sourceId.removePrefix("data_source:")
-            require(sourceOverrides.resolve(id, System.currentTimeMillis()).any { it.sourceId == canonicalId }) {
-                "Data source is missing: $canonicalId"
-            }
-            sourceOverrides.set(id, canonicalId, when (enabled) {
-                true -> CanonicalDataSourceOverride.Enabled
-                false -> CanonicalDataSourceOverride.Disabled
-                null -> CanonicalDataSourceOverride.Inherit
-            }, System.currentTimeMillis())
-            requireNotNull(applicationRuntime.loadConversation(id)?.configurationRevision) {
-                "Canonical conversation configuration revision is missing"
-            }
-        } else {
-            updateSettings(id) {
-                val selected = dataSourceIds.filterNot { it.startsWith("data_source:") }.toMutableSet()
-                if (enabled == true) selected.add(sourceId) else selected.remove(sourceId)
-                copy(dataSourceIds = selected.toList())
-            }
-        }
     }
 
     override suspend fun touchLastActive(id: String) = withContext(Dispatchers.IO) {
