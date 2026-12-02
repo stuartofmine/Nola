@@ -279,54 +279,10 @@ struct MacConversationCanvas: View {
                                     })
                                     .id(presentation.id)
                             }
-                            Button {
-                                Task { await model.checkLocalRunRecovery() }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if model.isCheckingLocalRunRecovery {
-                                        ProgressView().controlSize(.small)
-                                    }
-                                    Text(String(localized: "Check execution status", table: "Chat"))
-                                }
+                            ViewThatFits(in: .horizontal) {
+                                HStack { localRecoveryActions }
+                                VStack(alignment: .leading) { localRecoveryActions }
                             }
-                            .disabled(!model.canCheckLocalRunRecovery)
-                            .accessibilityIdentifier("chat.local.checkStatus")
-                            if model.canCancelLocalRecovery {
-                                Button(String(localized: "Cancel unfinished task", table: "Chat")) {
-                                    model.stop()
-                                }
-                                .accessibilityIdentifier("chat.local.cancelUnfinished")
-                                Text(String(localized: "Cancellation keeps existing results and does not rerun commands.", table: "Chat"))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            if model.canRetryLocalRunCancellation || model.isDeliveringLocalCancellation {
-                                Button {
-                                    Task { await model.retryLocalRunCancellation() }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        if model.isDeliveringLocalCancellation { ProgressView().controlSize(.small) }
-                                        Text(String(localized: "Retry cancellation delivery", table: "Chat"))
-                                    }
-                                }
-                                .disabled(!model.canRetryLocalRunCancellation)
-                                .accessibilityIdentifier("chat.local.retryCancellation")
-                            }
-                            if model.canResumeLocalRun || model.isResumingLocalRun {
-                                Button {
-                                    Task { await model.resumeLocalRun() }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        if model.isResumingLocalRun { ProgressView().controlSize(.small) }
-                                        Text(String(localized: "Resume existing run", table: "Chat"))
-                                    }
-                                }
-                                .disabled(!model.canResumeLocalRun)
-                                .accessibilityIdentifier("chat.local.resume")
-                            }
-                            Button(String(localized: "Dismiss", table: "Chat")) {
-                                model.dismissLocalRunRecovery(conversationID: recovery.conversationID)
-                            }
-                            .accessibilityIdentifier("chat.local.dismissRecovery")
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -599,6 +555,51 @@ struct MacConversationCanvas: View {
             Button(String(localized: "Cancel"), role: .cancel) { pendingExpertReintroduction = nil }
         } message: {
             Text(String(localized: "This adds a new expert context with the latest model and template. Previous replies stay in this conversation."))
+        }
+    }
+
+    @ViewBuilder private var localRecoveryActions: some View {
+        if model.canCancelLocalRecovery {
+            Button(String(localized: "Cancel unfinished task", table: "Chat")) {
+                model.stop()
+            }
+            .accessibilityIdentifier("chat.local.cancelUnfinished")
+        }
+        Button {
+            Task { await model.checkLocalRunRecovery() }
+        } label: {
+            HStack(spacing: 6) {
+                if model.isCheckingLocalRunRecovery {
+                    ProgressView().controlSize(.small)
+                }
+                Text(String(localized: "Check execution status", table: "Chat"))
+            }
+        }
+        .disabled(!model.canCheckLocalRunRecovery)
+        .accessibilityIdentifier("chat.local.checkStatus")
+        if model.canRetryLocalRunCancellation || model.isDeliveringLocalCancellation {
+            Button {
+                Task { await model.retryLocalRunCancellation() }
+            } label: {
+                HStack(spacing: 6) {
+                    if model.isDeliveringLocalCancellation { ProgressView().controlSize(.small) }
+                    Text(String(localized: "Retry cancellation delivery", table: "Chat"))
+                }
+            }
+            .disabled(!model.canRetryLocalRunCancellation)
+            .accessibilityIdentifier("chat.local.retryCancellation")
+        }
+        if model.canResumeLocalRun || model.isResumingLocalRun {
+            Button {
+                Task { await model.resumeLocalRun() }
+            } label: {
+                HStack(spacing: 6) {
+                    if model.isResumingLocalRun { ProgressView().controlSize(.small) }
+                    Text(String(localized: "Resume existing run", table: "Chat"))
+                }
+            }
+            .disabled(!model.canResumeLocalRun)
+            .accessibilityIdentifier("chat.local.resume")
         }
     }
 

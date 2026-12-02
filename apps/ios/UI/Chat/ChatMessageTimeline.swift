@@ -354,6 +354,7 @@ struct ChatMessageTimeline: View {
     let onHostPermissionDecision: (String, HostAgentPermissionDecision) -> Void
     var readingPositions: ChatReadingPositions? = nil
     var ownerIsRunning: Bool = false
+    @State private var messageEditorSource: IOSMessageEditorSource?
     var onEditAndResend: ((AppleMessageEditSubmission) async throws -> Void)? = nil
     var onRetryAssistantMessage: ((ChatMessage) -> Void)? = nil
     var onQuoteMessage: ((String) -> Void)? = nil
@@ -569,6 +570,11 @@ struct ChatMessageTimeline: View {
                 cancelFollow()
             }
         }
+        .sheet(item: $messageEditorSource) { source in
+            IOSMessageEditSheet(conversationID: source.conversationID, message: source.message,
+                sourceRevision: source.sourceRevision, ownerIsRunning: ownerIsRunning, submit: onEditAndResend)
+        }
+        .onChange(of: conversationID) { _, _ in messageEditorSource = nil }
         .sheet(item: $learningMessage) { message in
             ChatLearningFeedbackSheet(message: message) { statement, appliesToFuture in
                 saveLearningFeedback(statement, appliesToFuture: appliesToFuture, message: message)
@@ -651,7 +657,7 @@ struct ChatMessageTimeline: View {
                             onHostPermissionDecision: onHostPermissionDecision,
                             ownerIsRunning: ownerIsRunning,
                             hostPinnedSHA256: resolvedHostPinnedSHA256,
-                            onEditAndResend: onEditAndResend,
+                            presentMessageEditor: { messageEditorSource = $0 },
                             onRetry: canRetryAssistant ? { onRetryAssistantMessage?(message) } : nil,
                             onQuote: onQuoteMessage
                         )

@@ -125,8 +125,17 @@ nonisolated enum IOSConversationAccess: String, CaseIterable, Identifiable {
         }
     }
 
-    static func systemSources(_ owner: String, runtime: IOSApplicationRuntime) throws -> SystemSources {
-        let value = try runtime.executeAgentCommand(.object(["type": .string("get_conversation_system_sources"), "conversation_id": .string(owner)]))
+    static func systemSources(_ owner: String, runtime: IOSApplicationRuntime,
+                              change: (source: String, allowed: Bool)? = nil) throws -> SystemSources {
+        var command: [String: AgentCoreJSONValue] = ["conversation_id": .string(owner)]
+        if let change {
+            command["type"] = .string("set_conversation_system_source")
+            command["source"] = .string(change.source)
+            command["allowed"] = .bool(change.allowed)
+        } else {
+            command["type"] = .string("get_conversation_system_sources")
+        }
+        let value = try runtime.executeAgentCommand(.object(command))
         let selection = try JSONDecoder().decode(SystemSources.self, from: JSONEncoder().encode(value))
         guard selection.owner == owner else { throw IOSApplicationRuntimeError.invalidResponse }
         return selection

@@ -1630,6 +1630,13 @@ pub(crate) fn insert_context_components(
     let mut injected_system_messages: Vec<Value> = Vec::new();
     if let Some(components) = components.and_then(|v| v.as_array()) {
         for comp in components {
+            // Never turn an invalid source reference into unscoped system text.
+            if ["context_source_id", "context_system_source"].iter().any(|key| {
+                comp.get(*key).is_some_and(|origin| !origin.is_null()
+                    && origin.as_str().is_none_or(|id| id.trim().is_empty()))
+            }) {
+                continue;
+            }
             let id = comp
                 .get("id")
                 .or_else(|| comp.get("kind"))

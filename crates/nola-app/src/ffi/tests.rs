@@ -775,7 +775,8 @@ fn context_prepare_preserves_tool_pairs_and_emits_component_metrics() {
         ],
         "components": [
             {"id":"source","kind":"platform_data","context_source_id":"registered","content":"Selected source"},
-            {"id":"calendar","kind":"platform_data","context_system_source":"system:calendars","content":"Selected calendar"}
+            {"id":"calendar","kind":"platform_data","context_system_source":"system:calendars","content":"Selected calendar"},
+            {"id":"invalid","kind":"platform_data","context_source_id":42,"content":"Malformed reference"}
         ],
         "tools": [{"name": "read", "parameters": {}}],
         "budget": {"prompt_token_limit": 80, "keep_recent_messages": 2}
@@ -792,6 +793,7 @@ fn context_prepare_preserves_tool_pairs_and_emits_component_metrics() {
     assert!(!msgs
         .iter()
         .any(|m| m.get("tool_calls").and_then(|v| v.as_array()).is_some()));
+    assert!(!msgs.iter().any(|m| m["content"] == "Malformed reference"));
     let source = msgs.iter().find(|m| m["id"] == "source").unwrap();
     assert_eq!(source["context_kind"], "platform_data");
     assert_eq!(source["context_source_id"], "registered");

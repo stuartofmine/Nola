@@ -2,7 +2,6 @@
 // Typed iOS adapter for the canonical Application Run boundary.
 
 import Foundation
-import CryptoKit
 import Darwin
 
 private extension Dictionary where Key == String, Value == AgentCoreJSONValue {
@@ -68,6 +67,7 @@ nonisolated struct IOSExactRunInvocation: Sendable, Equatable {
     let checkpointRevision: Int64?
     let checkpointEventCursor: Int64?
     let checkpointSHA256: String?
+    var recoveryContext: AgentCoreJSONValue? = nil
 
     // Core ResumeHostEffect may advance only the checkpoint witness while the
     // admitted invocation stays frozen. Live authority is validated by Core.
@@ -81,7 +81,7 @@ nonisolated struct IOSExactRunInvocation: Sendable, Equatable {
         invocationConfigDigest == other.invocationConfigDigest &&
         hostInvocation == other.hostInvocation && contextBudget == other.contextBudget &&
         remoteToolPlan == other.remoteToolPlan &&
-        coreSessionID == other.coreSessionID
+        recoveryContext == other.recoveryContext && coreSessionID == other.coreSessionID
     }
 }
 
@@ -124,15 +124,20 @@ nonisolated struct IOSCanonicalCancellationOperation: Sendable, Equatable {
     let committedAtMs: Int64
     let reason: String
 
-    var command: AgentCoreJSONValue {
-        .object(["type": .string("reduce_and_commit_active_submission"), "input": .object([
+    var command: AgentCoreJSONValue { command(requiresForegroundOwner: false) }
+    var commandRequiringForegroundOwner: AgentCoreJSONValue { command(requiresForegroundOwner: true) }
+
+    private func command(requiresForegroundOwner: Bool) -> AgentCoreJSONValue {
+        var input: [String: AgentCoreJSONValue] = [
             "conversation_id": .string(conversationID), "run_id": .string(runID),
             "transition_id": .string(transitionID),
             "invocation_config_digest": .string(invocationConfigDigest),
             "committed_at_ms": .signedInteger(committedAtMs),
             "submission": .object(["type": .string("interrupt"),
                 "cancellation_id": .string(cancellationID), "reason": .string(reason)]),
-        ])])
+        ]
+        if requiresForegroundOwner { input["expected_current_run_id"] = .string(runID) }
+        return .object(["type": .string("reduce_and_commit_active_submission"), "input": .object(input)])
     }
 }
 
@@ -385,44 +390,19 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
             assistantMessageID: assistantID)
     }
 
-    private func loadFrozenState(_ frozen: IOSExactRunInvocation) throws -> [String: AgentCoreJSONValue] {
-        guard frozen.conversationID == descriptor.conversationID, frozen.runID == descriptor.runID,
-              frozen.assistantMessageID == descriptor.identity.assistantMessageID,
-              let expectedRevision = frozen.checkpointRevision, let expectedCursor = frozen.checkpointEventCursor,
-              let expectedHash = frozen.checkpointSHA256, let expectedSession = frozen.coreSessionID else {
-            throw IOSCanonicalAgentApplicationError.invalidResult("Frozen Skill snapshot lacks an exact Run witness")
-        }
-        let result = try store.executeAgentCommand(.object([
-            "type": .string("load_checkpoint"), "conversation_id": .string(frozen.conversationID),
-        ]))
-        guard case .object(let checkpoint) = result,
-              checkpoint.iosString("conversation_id") == frozen.conversationID,
-              checkpoint.iosInt64("revision") == expectedRevision,
-              checkpoint.iosInt64("event_cursor") == expectedCursor,
-              let raw = checkpoint.iosString("checkpoint_json"),
-              SHA256.hash(data: Data(raw.utf8)).map({ String(format: "%02x", $0) }).joined() == expectedHash,
-              case .object(let decoded) = try JSONDecoder().decode(AgentCoreJSONValue.self, from: Data(raw.utf8)),
-              decoded.iosString("session_id") == expectedSession,
-              case .object(let state)? = decoded["state"] else {
-            throw IOSCanonicalAgentApplicationError.invalidResult("Frozen Skill snapshot checkpoint changed or is incomplete")
-        }
-        return state
-    }
-
     func loadFrozenSkillIdentity(_ frozen: IOSExactRunInvocation) throws -> AgentCoreJSONValue {
-        let state = try loadFrozenState(frozen)
-        guard let dependencies = state["configuration"]?.objectFields?["turn_identity"]?.objectFields?["host_dependencies"] else {
-            throw IOSApplicationRuntimeError.invalidResponse
+        guard let dependencies = frozen.recoveryContext?.objectFields?["host_dependencies"] else {
+            throw IOSCanonicalAgentApplicationError.recoveryDecisionRequired
         }
         _ = try IOSPreparedHostInvocation.decodeSkillIdentity(dependencies)
         return dependencies
     }
 
     func loadFrozenInputOrigin(_ frozen: IOSExactRunInvocation) throws -> AgentCoreInputOrigin {
-        let state = try loadFrozenState(frozen)
-        guard let turn = state["execution"]?.objectFields?["active_turn"]?.objectFields,
-              let raw = turn["context"]?.objectFields?["input_origin"]?.stringScalar,
-              let origin = AgentCoreInputOrigin(rawValue: raw) else { throw IOSApplicationRuntimeError.invalidResponse }
+        guard let raw = frozen.recoveryContext?.objectFields?["input_origin"]?.stringScalar,
+              let origin = AgentCoreInputOrigin(rawValue: raw), origin != .unknown else {
+            throw IOSCanonicalAgentApplicationError.recoveryDecisionRequired
+        }
         return origin
     }
 
@@ -466,6 +446,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
     func loadExactRunInvocation() throws -> IOSExactRunInvocation {
         let result = try store.executeAgentCommand(.object([
             "type": .string("load_exact_run_invocation"),
+            "include_recovery_context": .bool(true),
             "conversation_id": .string(descriptor.conversationID),
             "expected_run_id": .string(descriptor.runID),
             "assistant_message_id": .string(descriptor.identity.assistantMessageID),
@@ -478,7 +459,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
         runID: String, assistantMessageID: String) throws -> IOSExactRunInvocation {
         let keys: Set<String> = ["conversation_id", "run_id", "assistant_message_id", "invocation_config_digest", "status", "host_invocation", "context_budget",
             "core_session_id", "checkpoint_revision", "checkpoint_event_cursor", "checkpoint_sha256", "remote_tool_plan"]
-        guard case .object(let value) = result, Set(value.keys) == keys,
+        guard case .object(let value) = result, Set(value.keys).subtracting(["recovery_context"]) == keys,
               value.iosString("conversation_id") == conversationID,
               value.iosString("run_id") == runID,
               value.iosString("assistant_message_id") == assistantMessageID,
@@ -513,7 +494,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
             runID: runID, assistantMessageID: assistantMessageID,
             invocationConfigDigest: digest, status: status, hostInvocation: .object(binding), contextBudget: .object(context), remoteToolPlan: remoteToolPlan,
             coreSessionID: coreSessionID, checkpointRevision: checkpointRevision,
-            checkpointEventCursor: checkpointEventCursor, checkpointSHA256: checkpointSHA256)
+            checkpointEventCursor: checkpointEventCursor, checkpointSHA256: checkpointSHA256, recoveryContext: value["recovery_context"])
     }
 
     /// Replays only this exact Run's committed diagnostics to a fixed frontier.
@@ -738,7 +719,8 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
                 }
                 continue // Re-observe: an intervening heartbeat may have renewed the lease.
             }
-            guard let wakeAt = scheduleObject.iosInt64("next_wake_at_ms") else {
+            let wakeTime = scheduleObject.iosString("next_wake_at_ms").flatMap(Int64.init) ?? scheduleObject.iosInt64("next_wake_at_ms")
+            guard let wakeAt = wakeTime else {
                 // Unknown physical outcomes are deliberately absent from the
                 // runnable schedule. Ask Core for the exact decision owner;
                 // never invent a wake time or turn this into replayable work.
@@ -770,7 +752,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
             case .waiting: break
             }
             let delayMilliseconds = max(1, wakeAt - now)
-            try await sleep(UInt64(delayMilliseconds) * 1_000_000)
+            try await sleep(UInt64(min(delayMilliseconds, 60_000)) * 1_000_000)
         }
 
         guard try loadExactRunInvocation() == frozen else {

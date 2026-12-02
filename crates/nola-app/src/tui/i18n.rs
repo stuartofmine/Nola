@@ -462,15 +462,15 @@ impl TuiLocale {
         let eff = self.effort_label(effort);
         if running {
             match self {
-                Self::En => format!("Live-switched active model to {conn}:{model} (think:{eff}, effective next step)"),
-                Self::ZhHans => format!("已实时切换模型为 {conn}:{model}（思考:{eff}，下一步生效）"),
-                Self::ZhHant => format!("已即時切換模型為 {conn}:{model}（思考:{eff}，下一步生效）"),
-                Self::Ja => format!("モデルを {conn}:{model} にライブ切替しました（思考:{eff}、次ステップから反映）"),
-                Self::Ko => format!("모델을 {conn}:{model}(으)로 실시간 전환했습니다 (사고:{eff}, 다음 단계부터 적용)"),
-                Self::De => format!("Modell live auf {conn}:{model} umgestellt (Denken:{eff}, ab nächstem Schritt)"),
-                Self::Es => format!("Modelo cambiado en vivo a {conn}:{model} (razonamiento:{eff}, próximo paso)"),
-                Self::Fr => format!("Modèle changé à chaud vers {conn}:{model} (réflexion:{eff}, étape suivante)"),
-                Self::Ru => format!("Модель переключена на лету: {conn}:{model} (мышление:{eff}, со след. шага)"),
+                Self::En => format!("Next message will use {conn}:{model} (reasoning: {eff})"),
+                Self::ZhHans => format!("下一条消息将使用 {conn}:{model}（思考强度：{eff}）"),
+                Self::ZhHant => format!("下一則訊息將使用 {conn}:{model}（思考強度：{eff}）"),
+                Self::Ja => format!("次のメッセージでは {conn}:{model} を使用します（思考強度：{eff}）"),
+                Self::Ko => format!("다음 메시지부터 {conn}:{model} 모델을 사용합니다 (추론 강도: {eff})"),
+                Self::De => format!("Nächste Nachricht mit {conn}:{model} (Denktiefe: {eff})"),
+                Self::Es => format!("El próximo mensaje usará {conn}:{model} (razonamiento: {eff})"),
+                Self::Fr => format!("Le prochain message utilisera {conn}:{model} (réflexion : {eff})"),
+                Self::Ru => format!("Следующее сообщение будет использовать {conn}:{model} (глубина рассуждения: {eff})"),
             }
         } else {
             match self {
@@ -495,25 +495,15 @@ impl TuiLocale {
         let eff = self.effort_label(effort);
         if running {
             match self {
-                Self::En => {
-                    format!("Live-switched reasoning effort to '{eff}' (effective next step)")
-                }
-                Self::ZhHans => format!("已实时切换思考强度为「{eff}」（下一步生效）"),
-                Self::ZhHant => format!("已即時切換思考強度為「{eff}」（下一步生效）"),
-                Self::Ja => {
-                    format!("思考強度を「{eff}」にライブ切替しました（次ステップから反映）")
-                }
-                Self::Ko => {
-                    format!("사고 강도를 '{eff}'(으)로 실시간 전환했습니다 (다음 단계부터 적용)")
-                }
-                Self::De => format!("Denktiefe live auf „{eff}“ umgestellt (ab nächstem Schritt)"),
-                Self::Es => {
-                    format!("Intensidad de razonamiento cambiada en vivo a «{eff}» (próximo paso)")
-                }
-                Self::Fr => {
-                    format!("Intensité de réflexion changée à chaud sur « {eff} » (étape suivante)")
-                }
-                Self::Ru => format!("Глубина мышления изменена на лету: «{eff}» (со след. шага)"),
+                Self::En => format!("Reasoning effort for the next message: {eff}"),
+                Self::ZhHans => format!("下一条消息的思考强度：{eff}"),
+                Self::ZhHant => format!("下一則訊息的思考強度：{eff}"),
+                Self::Ja => format!("次のメッセージの思考強度：{eff}"),
+                Self::Ko => format!("다음 메시지의 추론 강도: {eff}"),
+                Self::De => format!("Denktiefe für die nächste Nachricht: {eff}"),
+                Self::Es => format!("Intensidad de razonamiento del próximo mensaje: {eff}"),
+                Self::Fr => format!("Intensité de réflexion du prochain message : {eff}"),
+                Self::Ru => format!("Глубина рассуждения для следующего сообщения: {eff}"),
             }
         } else {
             match self {
@@ -1064,15 +1054,15 @@ pub(super) fn slash_command_description(cmd: &str, locale: TuiLocale) -> &'stati
             "Показать все команды",
         ],
         "/model" => [
-            "Open model picker (←→ thinking) or live-switch model",
-            "打开模型选择器（←→ 切思考强度）或实时切换",
-            "開啟模型選擇器（←→ 切思考強度）或即時切換",
-            "モデル選択（←→ 思考強度）またはライブ切替",
-            "모델 선택기 (←→ 사고 강도) 또는 실시간 전환",
-            "Modellauswahl (←→ Denktiefe) oder Live-Wechsel",
-            "Selector de modelo (←→ razonamiento) o cambio en vivo",
-            "Sélecteur de modèle (←→ réflexion) ou changement à chaud",
-            "Выбор модели (←→ мышление) или смена на лету",
+            "Choose a model and reasoning effort",
+            "选择模型和思考强度",
+            "選擇模型和思考強度",
+            "モデルと思考強度を選択",
+            "모델 및 추론 강도 선택",
+            "Modell und Denktiefe wählen",
+            "Elegir modelo e intensidad de razonamiento",
+            "Choisir le modèle et l’intensité de réflexion",
+            "Выбрать модель и глубину рассуждения",
         ],
         "/thinking" => [
             "Select reasoning effort (auto/none/low/medium/high)",

@@ -2771,6 +2771,11 @@ final class MacWorkspaceModel {
     func presentationDidDetach() {
         guard isPresentationAttached else { return }
         isPresentationAttached = false
+        // Enqueue the latest edits before a newly opened window loads its drafts.
+        // The repository orders saves and loads without blocking the main actor.
+        for id in Array(pendingDraftSaveTasks.keys) {
+            persistDraft(conversationID: id, textChanged: false)
+        }
         stopRemoteRunObservation()
         conversationRecallSearchTask?.cancel()
         conversationRecallSearchTask = nil
@@ -4220,8 +4225,7 @@ final class MacWorkspaceModel {
         if !preferences.isEmpty { components.append(.init(kind: "user_preference", id: "macos:user-preferences", content: preferences)) }
         components += await platformDataService.contextItems(selection: platformSelection).filter { !$0.content.isEmpty }.map(\.coreComponent)
         if let webSelection {
-            let sources = await webSourceStore.promptWithSources("", selection: webSelection).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !sources.isEmpty { components.append(.init(kind: "web_retrieval", id: "macos:web_sources", content: sources)) }
+            components += await webSourceStore.contextComponents(selection: webSelection)
         }
         try repository.prepareRemoteSubmission(conversation: conversation,
             userMessage: .init(id: userID, role: .user, text: text, createdAt: .now),
@@ -4875,8 +4879,8 @@ final class MacWorkspaceModel {
             userMessage: message, assistantMessage: pendingAssistantMessage,
             prompt: prompt, draft: submittedDraft, attachments: submittedAttachments,
             preparedAttachments: preparedAttachments, contextComponents: capturedComponents,
-            platformSelection: platformDataService.captureContextSelection(conversationID: selectedConversationID),
-            webSelection: runRetrievalEnabled ? webSourceStore.captureContextSelection(conversationID: selectedConversationID) : nil,
+            platformSelection: platformDataService.captureContextSelection(conversationID: selectedConversationID, disclosesToCloud: runRemoteTarget != nil || runSelectedModel?.isLocal != true),
+            webSelection: runRetrievalEnabled ? webSourceStore.captureContextSelection(conversationID: selectedConversationID, disclosesToCloud: runRemoteTarget != nil || runSelectedModel?.isLocal != true) : nil,
             workspaceSelection: bookmarkStore.captureSubmissionSelection(conversationID: selectedConversationID, selectedURL: workspaceURL),
             externalSessionID: externalSessionID(conversationID: selectedConversationID, backend: runExecutionBackend),
             remoteTarget: runRemoteTarget, expectedParentMessageID: submittedParentMessageID,
@@ -4973,9 +4977,7 @@ final class MacWorkspaceModel {
         let items = await platformDataService.contextItems(selection: snapshot.platformSelection)
         components += items.filter { !$0.content.isEmpty }.map(\.coreComponent)
         if let selection = snapshot.webSelection {
-            let text = await webSourceStore.promptWithSources("", selection: selection)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { components.append(.init(kind: "web_retrieval", id: "macos:web_sources", content: text)) }
+            components += await webSourceStore.contextComponents(selection: selection)
         }
         return components
     }

@@ -171,7 +171,7 @@ fun ChatContextScreen(
     uploadedDocuments: List<UploadedContent> = emptyList(),
     dataSources: List<UnifiedDataSource> = emptyList(),
     selectedDataSourceIds: List<String> = emptyList(),
-    selectableCustomSourceIds: Set<String> = emptySet(),
+    selectableSourceIds: Set<String> = emptySet(),
     onDataSourceEnabledChange: (String, Boolean) -> Unit = { _, _ -> },
     onDataSourceRestoreDefault: (String) -> Unit = {},
     onSessionMemoryChange: (String) -> Unit,
@@ -433,7 +433,7 @@ fun ChatContextScreen(
         ) {
             if (displayMode == ContextDisplayMode.Sources) {
                 DataSourceCatalogSection(
-                    dataSources, selectedDataSourceIds, selectableCustomSourceIds,
+                    dataSources, selectedDataSourceIds, selectableSourceIds,
                     onDataSourceEnabledChange, onDataSourceRestoreDefault
                 )
                 return@Column
@@ -699,7 +699,7 @@ fun ChatContextScreen(
                 DataSourceCatalogSection(
                     dataSources = dataSources,
                     selectedDataSourceIds = selectedDataSourceIds,
-                    selectableCustomSourceIds = selectableCustomSourceIds,
+                    selectableSourceIds = selectableSourceIds,
                     onEnabledChange = onDataSourceEnabledChange,
                     onRestoreDefault = onDataSourceRestoreDefault
                 )
@@ -1268,7 +1268,7 @@ fun ChatContextScreen(
 private fun DataSourceCatalogSection(
     dataSources: List<UnifiedDataSource>,
     selectedDataSourceIds: List<String>,
-    selectableCustomSourceIds: Set<String>,
+    selectableSourceIds: Set<String>,
     onEnabledChange: (String, Boolean) -> Unit,
     onRestoreDefault: (String) -> Unit
 ) {
@@ -1296,7 +1296,7 @@ private fun DataSourceCatalogSection(
             DataSourceCatalogRow(
                 source = source,
                 selectedDataSourceIds = selectedDataSourceIds,
-                selectableCustomSourceIds = selectableCustomSourceIds,
+                selectableSourceIds = selectableSourceIds,
                 onEnabledChange = onEnabledChange,
                 onRestoreDefault = onRestoreDefault
             )
@@ -1308,7 +1308,7 @@ private fun DataSourceCatalogSection(
 internal fun DataSourceCatalogRow(
     source: UnifiedDataSource,
     selectedDataSourceIds: List<String>,
-    selectableCustomSourceIds: Set<String>,
+    selectableSourceIds: Set<String>,
     onEnabledChange: (String, Boolean) -> Unit,
     onRestoreDefault: (String) -> Unit
 ) {
@@ -1325,15 +1325,8 @@ internal fun DataSourceCatalogRow(
     }
     val selectionId = source.id
     val selected = selectionId in selectedDataSourceIds
-    val toggleChecked = if (customId != null) selected else when (accessPolicy) {
-        DataSourceAccessPolicy.DefaultEnabled -> true
-        DataSourceAccessPolicy.ConversationOptIn,
-        DataSourceAccessPolicy.AskWhenRelevant -> selected
-        DataSourceAccessPolicy.Blocked -> false
-        null -> source.connectionState == UnifiedDataSourceConnectionState.Ready
-    }
-    val canToggle = if (customId != null) customId in selectableCustomSourceIds else (accessPolicy !in setOf(DataSourceAccessPolicy.DefaultEnabled, DataSourceAccessPolicy.Blocked) &&
-        source.connectionState == UnifiedDataSourceConnectionState.Ready)
+    val toggleChecked = if (accessPolicy != null) selected else source.connectionState == UnifiedDataSourceConnectionState.Ready
+    val canToggle = selectionId in selectableSourceIds
     val selectionModifier = if (accessPolicy != null) Modifier
         .testTag("chat.data-source.$selectionId")
         .clip(RoundedCornerShape(8.dp))

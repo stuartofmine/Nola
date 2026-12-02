@@ -229,7 +229,6 @@ final class MacDataSourceRegistry {
 
     private(set) var contracts: [String: MacDataSourceContract] = [:]
     private(set) var policies: [String: MacDataSourceAccessPolicy] = [:]
-    private(set) var conversationOverrides: [String: [String: Bool]] = [:]
     private(set) var usageRecords: [MacDataSourceUsageRecord] = []
     private(set) var accessRecords: [String: MacDataSourceAccessRecord] = [:]
     private(set) var persistenceError: String?
@@ -270,8 +269,10 @@ final class MacDataSourceRegistry {
     }
 
     func setPolicy(_ policy: MacDataSourceAccessPolicy, for sourceID: String) {
+        let previous = policies[sourceID]
         policies[sourceID] = policy
-        persistSourceSafely(sourceID)
+        persistSourceSafely(sourceID, policyOverride: policy)
+        if persistenceError != nil { policies[sourceID] = previous }
     }
 
     func conversationOverride(sourceID: String, conversationID: String) -> Bool? {
@@ -285,7 +286,7 @@ final class MacDataSourceRegistry {
             case .disabled: return false
             }
         }
-        return conversationOverrides[conversationID]?[sourceID]
+        return nil
     }
 
     func setConversationOverride(
@@ -294,57 +295,47 @@ final class MacDataSourceRegistry {
         conversationID: String
     ) {
         defer { overrideDisplayRevision &+= 1 }
-        var values = conversationOverrides[conversationID] ?? [:]
-        values[sourceID] = enabled
-        if values.isEmpty {
-            conversationOverrides[conversationID] = nil
-        } else {
-            conversationOverrides[conversationID] = values
-        }
         do {
-            _ = try dataSourceClient?.setDataSourceOverride(
-                conversationID: conversationID,
-                sourceID: sourceID,
+            guard let dataSourceClient, try dataSourceClient.setDataSourceOverride(
+                conversationID: conversationID, sourceID: sourceID,
                 value: enabled == true ? .enabled : (enabled == false ? .disabled : .inherit),
                 updatedAtMs: Self.timestamp(.now)
-            )
+            ) else { throw MacApplicationPortError.serviceUnavailable }
             persistenceError = nil
         } catch {
             persistenceError = error.localizedDescription
         }
     }
 
-    func isEnabled(
-        sourceID: String,
-        conversationID: String?,
-        fallback: MacDataSourceAccessPolicy = .conversationOptIn
-    ) -> Bool {
-        resolution(
-            sourceID: sourceID,
-            conversationID: conversationID,
-            fallback: fallback
-        )?.enabled == true
+    func isEnabled(sourceID: String, conversationID: String?) -> Bool {
+        enabledSourceIDs(conversationID: conversationID, disclosesToCloud: true).contains(sourceID)
     }
 
-    func resolution(
-        sourceID: String,
-        conversationID: String?,
-        fallback: MacDataSourceAccessPolicy = .conversationOptIn,
-        now: Date = .now
-    ) -> MacCoreDataSourceResolution? {
-        displayResolution(sourceID: sourceID,
-            override: conversationID.flatMap { conversationOverride(sourceID: sourceID, conversationID: $0) },
-            fallback: fallback, now: now)
+    func enabledSourceIDs(conversationID: String?, disclosesToCloud: Bool) -> Set<String> {
+        do {
+            guard let dataSourceClient else { throw MacApplicationPortError.serviceUnavailable }
+            return Set(try dataSourceClient.resolveDataSources(conversationID: conversationID,
+                disclosesToCloud: disclosesToCloud).filter(\.enabled).map(\.sourceID))
+        } catch {
+            persistenceError = error.localizedDescription
+            return []
+        }
     }
 
-    /// Display-only snapshot. Runtime callers continue using resolution(),
-    /// which reads the current canonical override at the execution boundary.
+    func displayedSelections(conversationID: String?, disclosesToCloud: Bool) async throws -> [String: MacConversationSourceSelection] {
+        let client = dataSourceClient
+        return try await MacConversationReadTask.run {
+            guard let client else { throw MacApplicationPortError.serviceUnavailable }
+            return Dictionary(try client.resolveDataSources(conversationID: conversationID, disclosesToCloud: disclosesToCloud)
+                .map { ($0.sourceID, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+
     func loadOverridesForDisplay(conversationID: String?, sourceIDs: [String]) async throws -> [String: Bool] {
         guard let conversationID else { return [:] }
         let client = dataSourceClient
-        let fallback = conversationOverrides[conversationID] ?? [:]
         return try await MacConversationReadTask.run {
-            guard let client else { return fallback }
+            guard let client else { throw MacApplicationPortError.serviceUnavailable }
             var result: [String: Bool] = [:]
             for id in Set(sourceIDs) {
                 try Task.checkCancellation()
@@ -356,20 +347,6 @@ final class MacDataSourceRegistry {
             }
             return result
         }
-    }
-
-    func displayResolution(sourceID: String, override: Bool?,
-                           fallback: MacDataSourceAccessPolicy = .conversationOptIn,
-                           now: Date = .now) -> MacCoreDataSourceResolution? {
-        MacCoreDataSourceResolver.resolve(
-            MacCoreDataSourceResolutionInput(
-                sourceID: sourceID,
-                policy: policy(for: sourceID, fallback: fallback).rawValue,
-                conversationOverride: override,
-                contract: contracts[sourceID]?.coreContractJSON,
-                now: MacDataSourceContract.coreDateString(now)
-            )
-        )
     }
 
     func contract(for sourceID: String) -> MacDataSourceContract? {
@@ -391,23 +368,24 @@ final class MacDataSourceRegistry {
     }
 
     func canAccess(_ sourceID: String, permission: MacCoreResourcePermission) -> Bool {
-        let record = accessRecords[sourceID] ?? ensureOwnedResource(sourceID)
-        if let decision = MacCoreResourceAccess.evaluate(
+        // Checking a newly discovered source must never create or rewrite it.
+        guard let source = try? dataSourceClient?.dataSource(id: sourceID) else { return false }
+        let record = metadata(from: source)?.accessRecord
+        return MacCoreResourceAccess.evaluate(
             resourceID: sourceID,
             kind: .dataSource,
-            ownerID: record.ownerID,
-            revision: record.revision,
+            ownerID: record?.ownerID,
+            revision: record?.revision ?? 1,
             permission: permission
-        ) {
-            return decision.allowed
-        }
-        return record.ownerID == MacCoreResourceAccess.localPrincipal()
+        )?.allowed == true
     }
 
     @discardableResult
     func recordEdit(_ sourceID: String) -> Bool {
         guard canAccess(sourceID, permission: .editContent) else { return false }
-        var record = accessRecords[sourceID] ?? ensureOwnedResource(sourceID)
+        guard let source = try? dataSourceClient?.dataSource(id: sourceID) else { return false }
+        var record = metadata(from: source)?.accessRecord
+            ?? MacDataSourceAccessRecord(ownerID: MacCoreResourceAccess.localPrincipal(), revision: 1)
         record.revision = record.revision == UInt64.max ? UInt64.max : max(1, record.revision) + 1
         accessRecords[sourceID] = record
         persistSourceSafely(sourceID)
@@ -531,12 +509,6 @@ final class MacDataSourceRegistry {
         defer { overrideDisplayRevision &+= 1 }
         contracts[sourceID] = nil
         policies[sourceID] = nil
-        for conversationID in conversationOverrides.keys {
-            conversationOverrides[conversationID]?[sourceID] = nil
-            if conversationOverrides[conversationID]?.isEmpty == true {
-                conversationOverrides[conversationID] = nil
-            }
-        }
         usageRecords.removeAll { $0.sourceID == sourceID }
         accessRecords[sourceID] = nil
         do {
@@ -618,9 +590,10 @@ final class MacDataSourceRegistry {
         loadCanonical()
     }
 
-    private func persistSourceSafely(_ sourceID: String) {
+    private func persistSourceSafely(_ sourceID: String, policyOverride: MacDataSourceAccessPolicy? = nil) {
         do {
-            try persistSource(sourceID)
+            try persistSource(sourceID, policyOverride: policyOverride)
+            overrideDisplayRevision &+= 1
             persistenceError = nil
         } catch {
             persistenceError = error.localizedDescription
@@ -650,6 +623,7 @@ final class MacDataSourceRegistry {
                 )
             }
             for source in sources { try persistWebSource(source) }
+            overrideDisplayRevision &+= 1
             persistenceError = nil
         } catch {
             persistenceError = error.localizedDescription
@@ -675,7 +649,7 @@ final class MacDataSourceRegistry {
         }
     }
 
-    private func persistSource(_ sourceID: String) throws {
+    private func persistSource(_ sourceID: String, policyOverride: MacDataSourceAccessPolicy? = nil) throws {
         guard let dataSourceClient else { throw MacApplicationPortError.serviceUnavailable }
         let existing = try dataSourceClient.dataSource(id: sourceID)
         var envelope = existing.flatMap(metadata(from:)) ?? MacCanonicalDataSourceMetadata()
@@ -693,7 +667,8 @@ final class MacDataSourceRegistry {
             connectorID: contracts[sourceID]?.connectorID
                 ?? existing?.configuration.connectorID
                 ?? "mac.platform",
-            policy: policies[sourceID] ?? .conversationOptIn,
+            policy: policyOverride ?? existing.map { MacDataSourceAccessPolicy(rawValue: $0.accessPolicy) ?? .blocked }
+                ?? policies[sourceID] ?? .conversationOptIn,
             contract: contracts[sourceID],
             metadata: envelope,
             existing: existing
@@ -713,7 +688,8 @@ final class MacDataSourceRegistry {
             location: source.url,
             locationKind: .httpURL,
             connectorID: "mac.web.http",
-            policy: policies[source.dataSourceID]
+            policy: existing.map { MacDataSourceAccessPolicy(rawValue: $0.accessPolicy) ?? .blocked }
+                ?? policies[source.dataSourceID]
                 ?? (source.isEnabled ? .defaultEnabled : .conversationOptIn),
             contract: contracts[source.dataSourceID] ?? existing?.validation.contract,
             metadata: envelope,

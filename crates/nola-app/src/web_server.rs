@@ -3779,12 +3779,24 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/data-sources"),
             );
-            let bound = store
-                .get_kv(&format!("conv_data_sources:{conv_id}"))
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| json!([]));
-            let _ = respond_api_json(req, 200, &json!({"sources": bound}), crypto_tok);
+            match conversation_source_projection(&store, &suite, &conv_id) {
+                Ok(payload) => { let _ = respond_api_json(req, 200, &payload, crypto_tok); }
+                Err((code, message)) => { let _ = respond_api_json(req, 500, &json!({"error":code,"message":message}), crypto_tok); }
+            }
+        }
+        (Method::Patch, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") => {
+            let owner = percent_decode_path(p.trim_start_matches("/api/chat/conversations/").trim_end_matches("/data-sources"));
+            let result = match (body["sourceId"].as_str().filter(|id| !id.is_empty()), body["enabled"].as_bool()) {
+                (Some(id), Some(enabled)) => crate::set_conversation_source(&store, &suite, &owner, id, enabled),
+                _ => Err(("invalid_argument", "Expected sourceId and enabled".to_string())),
+            };
+            match result {
+                Ok(_) => { let _ = respond_api_json(req, 200, &json!({"ok":true}), crypto_tok); }
+                Err((code, message)) => {
+                    let status = if code == "storage_error" { 500 } else { 400 };
+                    let _ = respond_api_json(req, status, &json!({"error":code,"message":message}), crypto_tok);
+                }
+            }
         }
         (Method::Post, p) | (Method::Put, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") =>
@@ -3793,8 +3805,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/data-sources"),
             );
-            let _ = store.set_kv(&format!("conv_data_sources:{conv_id}"), &body);
-            let _ = respond_api_json(req, 200, &json!({"ok": true, "sources": body}), crypto_tok);
+            match nola_modules::source_access::replace_conversation_bindings(&store, &conv_id, &body) {
+                Ok(()) => { let _ = respond_api_json(req, 200, &json!({"ok":true,"sources":body}), crypto_tok); }
+                Err((code, message)) => {
+                    let status = match code { "storage_error" => 500, "not_found" => 404, _ => 400 };
+                    let _ = respond_api_json(req, status, &json!({"error":code,"message":message}), crypto_tok);
+                }
+            }
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/resources") =>

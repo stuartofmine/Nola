@@ -581,6 +581,29 @@ fn model_selection_handles_uuid_and_colons_and_mcp_array_command_and_loopback_bi
     assert!(joined.contains("Use Rust"));
     assert!(joined.contains("Default Docs"));
     assert!(!joined.contains("Blocked Secret"));
+    let selections = |id: &str| {
+        conversation_source_projection(&store, &suite, "c1").unwrap()["items"].as_array().unwrap()
+            .iter().find(|r| r["id"] == id).unwrap().clone()
+    };
+    assert_eq!(selections("ds-def")["enabled"], true);
+    assert_eq!(selections("ds-blk")["blocked"], true);
+    for enabled in [false, true] {
+        crate::set_conversation_source(&store, &suite, "c1", "ds-def", enabled).unwrap();
+        assert_eq!(selections("ds-def")["enabled"], enabled);
+        assert_eq!(nola_modules::source_access::conversation_source_blocks(&store, "c1", true)
+            .iter().any(|block| block.conversation_source_id() == Some("ds-def")), enabled);
+    }
+    let source_id = "ds-opt";
+    suite.upsert_record("data_source", source_id, &json!({"id":source_id,"accessPolicy":"conversationOptIn"})).unwrap();
+    for owner in ["c1", "c2"] {
+        crate::set_conversation_source(&store, &suite, owner, source_id, true).unwrap();
+    }
+    assert_eq!(selections(source_id)["enabled"], true);
+    assert!(conversation_source_projection(&store, &suite, "c1").unwrap()["sources"]["enabledIds"]
+        .as_array().unwrap().contains(&json!(source_id)));
+    nola_modules::source_access::replace_conversation_bindings(&store, "c1", &json!({"enabledIds":[]})).unwrap();
+    assert_eq!(selections(source_id)["enabled"], false);
+    assert_eq!(store.get_kv("ds_override:c2:ds-opt").unwrap(), Some(json!("enabled")));
     // Mixed native and Host bindings must never override a restriction from either layer.
     store.set_kv("conv_data_sources:c1", &json!({"enabled":["ds-def","ds-blk"]})).unwrap();
     store.set_kv("ds_override:c1:ds-def", &json!("disabled")).unwrap();

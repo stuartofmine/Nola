@@ -287,6 +287,76 @@ fn read_mcp_rows(conn: &rusqlite::Connection) -> Result<Vec<(McpServerConfig, i6
 }
 
 impl StoreTx<'_> {
+    pub fn append_event(
+        &self,
+        scope: &str,
+        kind: &str,
+        payload: Value,
+        max_events_per_scope: i64,
+    ) -> Result<SessionEvent, StoreError> {
+        let tx = self.tx;
+        let cap = max_events_per_scope.max(1);
+        let payload_json = serde_json::to_string(&payload)?;
+        let searchable_text = extract_searchable_event_text(&payload);
+        let ts = now_ms();
+        let current_max: i64 = tx
+            .query_row(
+                "SELECT max_seq FROM event_watermarks WHERE scope = ?1",
+                params![scope],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let next_seq = current_max + 1;
+        tx.execute(
+            "INSERT INTO events (scope, seq, kind, payload_json, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![scope, next_seq, kind, payload_json, ts],
+        )?;
+        if !searchable_text.is_empty() {
+            tx.execute(
+                "INSERT INTO events_fts (scope_id, seq, kind, text)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![scope, next_seq, kind, searchable_text],
+            )?;
+        }
+        // Per-scope pruning: NEVER evicts events belonging to any other scope!
+        let cutoff_seq = next_seq.saturating_sub(cap);
+        if cutoff_seq > 0 {
+            tx.execute(
+                "DELETE FROM events WHERE scope = ?1 AND seq <= ?2",
+                params![scope, cutoff_seq],
+            )?;
+            tx.execute(
+                "DELETE FROM events_fts WHERE scope_id = ?1 AND CAST(seq AS INTEGER) <= ?2",
+                params![scope, cutoff_seq],
+            )?;
+        }
+        let min_retained = (cutoff_seq + 1).max(1);
+        tx.execute(
+            "INSERT INTO event_watermarks (scope, min_retained_seq, max_seq)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(scope) DO UPDATE SET
+               min_retained_seq = MAX(event_watermarks.min_retained_seq, excluded.min_retained_seq),
+               max_seq = excluded.max_seq",
+            params![scope, min_retained, next_seq],
+        )?;
+        let updated_sessions = tx.execute(
+            "UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2",
+            params![ts, scope],
+        )?;
+        if updated_sessions > 0 && !scope.starts_with("__proj__:") {
+            Store::bump_conversations_projection_tx(tx, "session_event", scope, ts)?;
+        }
+        Ok(SessionEvent {
+            scope: scope.to_string(),
+            seq: next_seq,
+            kind: kind.to_string(),
+            payload,
+            created_at_ms: ts,
+        })
+    }
+
     pub fn list_mcp_servers_with_revisions(
         &self,
     ) -> Result<Vec<(McpServerConfig, i64)>, StoreError> {
@@ -336,6 +406,12 @@ impl StoreTx<'_> {
         let mut stmt = self.tx.prepare_cached("DELETE FROM kv WHERE key = ?1")?;
         let affected = stmt.execute(params![key])?;
         Ok(affected > 0)
+    }
+
+    pub fn list_module_record_ids(&self, kind: &str) -> Result<Vec<String>, StoreError> {
+        let mut stmt = self.tx.prepare_cached("SELECT id FROM module_records WHERE kind = ?1")?;
+        let rows = stmt.query_map(params![kind], |row| row.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn get_module_record<T: DeserializeOwned>(&self, kind: &str, id: &str) -> Result<Option<T>, StoreError> {
@@ -949,68 +1025,7 @@ impl Store {
         payload: Value,
         max_events_per_scope: i64,
     ) -> Result<SessionEvent, StoreError> {
-        let cap = max_events_per_scope.max(1);
-        let payload_json = serde_json::to_string(&payload)?;
-        let searchable_text = extract_searchable_event_text(&payload);
-        let ts = now_ms();
-        self.run_write_tx(|tx| {
-            let current_max: i64 = tx
-                .query_row(
-                    "SELECT max_seq FROM event_watermarks WHERE scope = ?1",
-                    params![scope],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or(0);
-            let next_seq = current_max + 1;
-            tx.execute(
-                "INSERT INTO events (scope, seq, kind, payload_json, created_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![scope, next_seq, kind, payload_json, ts],
-            )?;
-            if !searchable_text.is_empty() {
-                tx.execute(
-                    "INSERT INTO events_fts (scope_id, seq, kind, text)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![scope, next_seq, kind, searchable_text],
-                )?;
-            }
-            // Per-scope pruning: NEVER evicts events belonging to any other scope!
-            let cutoff_seq = next_seq.saturating_sub(cap);
-            if cutoff_seq > 0 {
-                tx.execute(
-                    "DELETE FROM events WHERE scope = ?1 AND seq <= ?2",
-                    params![scope, cutoff_seq],
-                )?;
-                tx.execute(
-                    "DELETE FROM events_fts WHERE scope_id = ?1 AND CAST(seq AS INTEGER) <= ?2",
-                    params![scope, cutoff_seq],
-                )?;
-            }
-            let min_retained = (cutoff_seq + 1).max(1);
-            tx.execute(
-                "INSERT INTO event_watermarks (scope, min_retained_seq, max_seq)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(scope) DO UPDATE SET
-                   min_retained_seq = MAX(event_watermarks.min_retained_seq, excluded.min_retained_seq),
-                   max_seq = excluded.max_seq",
-                params![scope, min_retained, next_seq],
-            )?;
-            let updated_sessions = tx.execute(
-                "UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2",
-                params![ts, scope],
-            )?;
-            if updated_sessions > 0 && !scope.starts_with("__proj__:") {
-                Self::bump_conversations_projection_tx(tx, "session_event", scope, ts)?;
-            }
-            Ok(SessionEvent {
-                scope: scope.to_string(),
-                seq: next_seq,
-                kind: kind.to_string(),
-                payload,
-                created_at_ms: ts,
-            })
-        })
+        self.with_write_tx(|tx| tx.append_event(scope, kind, payload, max_events_per_scope))
     }
 
     /// Full-text search across conversation transcript events (`events_fts`) with BM25 ranking,

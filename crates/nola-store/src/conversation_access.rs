@@ -46,7 +46,7 @@ pub fn lineage(store: &Store, id: &str) -> Result<Vec<String>, StoreError> {
     store.with_kv_snapshot(|get| owner_chain(get, id))
 }
 
-fn owner_chain(
+pub fn owner_chain(
     get: &dyn Fn(&str) -> Result<Option<Value>, StoreError>,
     id: &str,
 ) -> Result<Vec<String>, StoreError> {
@@ -58,6 +58,9 @@ fn owner_chain(
             return Err(StoreError::Other(
                 "Conversation access lineage contains a cycle".into(),
             ));
+        }
+        if get(&format!("conversation_tombstone:{owner}"))?.is_some() {
+            return Err(StoreError::Other("Conversation access owner was deleted".into()));
         }
         result.push(owner.clone());
         match get(&format!("conversation_access_parent:{owner}"))? {

@@ -332,8 +332,8 @@
 "permission.health.authorization_popup_message" = "Der Systemautorisierungsdialog wurde angezeigt. Der endgültige Status kann in den Einstellungen oder nach dem nächsten Start überprüft werden.";
 "permission.health.benefit.1" = "Schlaf- und Aktivitätstrends verstehen";
 "permission.health.benefit.2" = "Umsetzbare Vorschläge basierend auf Gesundheit erhalten";
-"permission.health.benefit.3" = "Datenschutzorientiert: Daten werden nur auf dem Gerät verarbeitet";
-"permission.health.capability_note" = "⚠️ Wenn der Zugriff fehlschlägt, überprüfen Sie Signing & Capabilities in Xcode, um sicherzustellen, dass HealthKit hinzugefügt wurde.";
+"permission.health.benefit.3" = "Wenn du Health im Chat aktivierst, erhält das gewählte Modell die Gesundheitsübersicht.";
+"permission.health.capability_note" = "Ist die Übersicht leer, prüfe in der Health-App, welche Kategorien Nola lesen darf.";
 "permission.health.description" = "Autorisieren Sie die Verwendung von Schritten, Schlaf, Herzfrequenz und Workouts für tägliche Zusammenfassungen und Gesundheitswarnungen.";
 "permission.health.title" = "Gesundheitsdaten (optional)";
 "permission.insufficient.title" = "Unzureichende Berechtigungen";
@@ -3037,7 +3037,8 @@
 "appearance.system" = "Systemeinstellung verwenden";
 "chat.message.checkOriginalRequest" = "Ursprüngliche Anfrage prüfen";
 "chat.permission_state.next_message" = "Gespeichert; gilt ab der nächsten Nachricht";
-"chat.run.unresolved" = "Die vorherige Aufgabe ist noch nicht beendet oder ihr Stopp wurde nicht bestätigt. Setzen Sie die Aufgabe fort oder klären Sie ihren Zustand, bevor Sie erneut senden. Ihr Entwurf bleibt erhalten.";
+"chat.run.unresolved.title" = "Vorherige Aufgabe noch aktiv";
+"chat.run.unresolved" = "Beende die vorherige Aufgabe, um deinen Entwurf in diesem Chat zu senden.";
 "experts.manageTemplates" = "Vorlagen verwalten";
 "information.activity.empty" = "Noch keine Ausführungen.";
 "information.knowledge.detail" = "Erkenntnisse aus Unterhaltungen mit erhaltenen Quellen";

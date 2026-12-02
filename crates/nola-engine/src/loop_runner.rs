@@ -960,23 +960,14 @@ impl AgentEngine {
         let mut deadline_warn_180_sent = false;
         let mut deadline_warn_60_sent = false;
 
-        loop {
-            if cfg.cancel.load(Ordering::Relaxed)
-            {
+        // A process can exit while the provider is still preparing its first token.
+        self.persist_state(
+            &session_id, &state_key, &history, &active_policy, catalog.active_names(),
+            &session_usage, &mut state_revision,
+        )?;
+        'turn: loop {
+            if cfg.cancel.load(Ordering::Relaxed) {
                 cancelled = true;
-                if steps == 0 {
-                    // Cancelled before the first step: still persist the user prompt so
-                    // /resume keeps it.
-                    self.persist_state(
-                        &session_id,
-                        &state_key,
-                        &history,
-                        &active_policy,
-                        catalog.active_names(),
-                        &session_usage,
-                        &mut state_revision,
-                    )?;
-                }
                 break;
             }
             // Inject at most two one-shot ephemeral wrap-up reminders as execution deadline nears.
@@ -1137,151 +1128,144 @@ impl AgentEngine {
             };
 
             let mut step_streamed_text = false;
-            let mut step_streamed_any = false;
-            let mut step_streamed_trailing_newlines = 0usize;
-            let resp = match self.caller.call_cancellable(
-                &cfg.route,
-                &request,
-                &call_params,
-                cfg.stream,
-                &mut |delta| {
-                    if stream_reset_flag.swap(false, Ordering::SeqCst) {
-                        step_streamed_text = false;
-                        step_streamed_any = false;
-                        step_streamed_trailing_newlines = 0;
-                        on_event(AgentEvent::StreamReset);
-                    }
-                    match delta {
-                        ModelStreamDelta::Text(t) => {
-                            if !t.is_empty() {
-                                step_streamed_any = true;
-                            }
-                            emit_step_text_delta(
-                                t,
-                                prior_step_trailing_newlines,
-                                &mut step_streamed_text,
-                                &mut step_streamed_trailing_newlines,
-                                &mut on_event,
-                            );
+            let mut step_streamed_trailing_newlines = 0;
+            let mut retried_overflow = false;
+            let resp = loop {
+                let mut partial_text = String::new();
+                let mut partial_reasoning = String::new();
+                let mut last_checkpoint: Option<std::time::Instant> = None;
+                let mut checkpoint_error = None;
+                let mut checkpoint =
+                    |history: &mut Vec<HistoryMessage>, text: &str, reasoning: &str| {
+                        let has_partial = !text.is_empty() || !reasoning.is_empty();
+                        if has_partial {
+                            history.push(HistoryMessage::Assistant {
+                                content: text.to_owned(),
+                                reasoning: (!reasoning.is_empty()).then(|| reasoning.to_owned()),
+                                tool_calls: Vec::new(),
+                                continuation: None,
+                            });
                         }
-                        ModelStreamDelta::Reasoning(r) => {
-                            if !r.is_empty() {
-                                step_streamed_any = true;
-                            }
-                            on_event(AgentEvent::ReasoningDelta { delta: r })
+                        let result = self.persist_state(
+                            &session_id,
+                            &state_key,
+                            history,
+                            &active_policy,
+                            catalog.active_names(),
+                            &session_usage,
+                            &mut state_revision,
+                        );
+                        if has_partial {
+                            history.pop();
                         }
-                        ModelStreamDelta::ToolCallStart { .. }
-                        | ModelStreamDelta::ToolCallArgsDelta { .. } => {}
-                    }
-                },
-            ) {
-                Ok(r) => {
-                    if stream_reset_flag.swap(false, Ordering::SeqCst) {
-                        step_streamed_text = false;
-                        step_streamed_trailing_newlines = 0;
-                        on_event(AgentEvent::StreamReset);
-                    }
-                    r
+                        result
+                    };
+                let response = self.caller.call_cancellable(
+                    &cfg.route,
+                    &request,
+                    &call_params,
+                    cfg.stream,
+                    &mut |delta| {
+                        if checkpoint_error.is_some() {
+                            return;
+                        }
+                        if stream_reset_flag.swap(false, Ordering::SeqCst) {
+                            partial_text.clear();
+                            partial_reasoning.clear();
+                            step_streamed_text = false;
+                            step_streamed_trailing_newlines = 0;
+                            if last_checkpoint.take().is_some() {
+                                checkpoint_error = checkpoint(&mut history, "", "").err();
+                            }
+                            on_event(AgentEvent::StreamReset);
+                        }
+                        match delta {
+                            ModelStreamDelta::Text(t) if !t.is_empty() => {
+                                partial_text.push_str(&t);
+                                emit_step_text_delta(
+                                    t,
+                                    prior_step_trailing_newlines,
+                                    &mut step_streamed_text,
+                                    &mut step_streamed_trailing_newlines,
+                                    &mut on_event,
+                                );
+                            }
+                            ModelStreamDelta::Reasoning(r) if !r.is_empty() => {
+                                partial_reasoning.push_str(&r);
+                                on_event(AgentEvent::ReasoningDelta { delta: r });
+                            }
+                            _ => return,
+                        }
+                        // Bound writes during streaming. Save the first fragment for cold
+                        // recovery, then checkpoint at most once every two seconds.
+                        if checkpoint_error.is_none()
+                            && last_checkpoint.is_none_or(|at| at.elapsed().as_secs() >= 2)
+                        {
+                            checkpoint_error =
+                                checkpoint(&mut history, &partial_text, &partial_reasoning).err();
+                            last_checkpoint = Some(std::time::Instant::now());
+                        }
+                    },
+                );
+                if let Some(error) = checkpoint_error {
+                    return Err(error);
                 }
-                Err(LlmError::Cancelled) => {
-                    cancelled = true;
-                    break;
-                }
-                Err(err) if is_context_overflow_error(&err) => {
-                    // Reactive context-overflow recovery: force-compact history (with LLM summarizer
-                    // + deterministic fallback) and retry once cleanly!
-                    let forced = compact_history_force(
-                        &mut history,
-                        calibrated_budget,
-                        raw_overhead,
-                        Some(&llm_summarizer),
-                    );
-                    if forced.saved_tokens() == 0 {
-                        return Err(AgentError::Llm(err));
-                    }
-                    if step_streamed_any {
-                        on_event(AgentEvent::StreamReset);
-                    }
-                    self.emit_and_persist(
-                        &session_id,
-                        AgentEvent::Compacted {
-                            tokens_before: forced.tokens_before,
-                            tokens_after: forced.tokens_after,
-                            micro_tools: forced.micro_compacted_tools,
-                            summary_messages: forced.summary_compacted_messages,
-                        },
-                        &mut on_event,
-                    );
-                    // Persist compacted history immediately so even if the retry fails or is
-                    // cancelled, Turn N+1 starts from the compacted history instead of overflowing.
-                    self.persist_state(
-                        &session_id,
-                        &state_key,
-                        &history,
-                        &active_policy,
-                        catalog.active_names(),
-                        &session_usage,
-                        &mut state_revision,
-                    )?;
-                    token_calibration = (token_calibration * 1.25).clamp(1.0, 2.5);
-                    request.history = history.clone();
-                    restrict(&mut request)?;
+                if stream_reset_flag.swap(false, Ordering::SeqCst) {
+                    partial_text.clear();
+                    partial_reasoning.clear();
                     step_streamed_text = false;
-                    step_streamed_any = false;
                     step_streamed_trailing_newlines = 0;
-                    stream_reset_flag.store(false, Ordering::SeqCst);
-                    match self.caller.call_cancellable(
-                        &cfg.route,
-                        &request,
-                        &call_params,
-                        cfg.stream,
-                        &mut |delta| {
-                            if stream_reset_flag.swap(false, Ordering::SeqCst) {
-                                step_streamed_text = false;
-                                step_streamed_any = false;
-                                step_streamed_trailing_newlines = 0;
-                                on_event(AgentEvent::StreamReset);
-                            }
-                            match delta {
-                                ModelStreamDelta::Text(t) => {
-                                    if !t.is_empty() {
-                                        step_streamed_any = true;
-                                    }
-                                    emit_step_text_delta(
-                                        t,
-                                        prior_step_trailing_newlines,
-                                        &mut step_streamed_text,
-                                        &mut step_streamed_trailing_newlines,
-                                        &mut on_event,
-                                    );
-                                }
-                                ModelStreamDelta::Reasoning(r) => {
-                                    if !r.is_empty() {
-                                        step_streamed_any = true;
-                                    }
-                                    on_event(AgentEvent::ReasoningDelta { delta: r })
-                                }
-                                ModelStreamDelta::ToolCallStart { .. }
-                                | ModelStreamDelta::ToolCallArgsDelta { .. } => {}
-                            }
-                        },
-                    ) {
-                        Ok(r) => {
-                            if stream_reset_flag.swap(false, Ordering::SeqCst) {
-                                step_streamed_text = false;
-                                step_streamed_trailing_newlines = 0;
-                                on_event(AgentEvent::StreamReset);
-                            }
-                            r
+                    if last_checkpoint.is_some() {
+                        checkpoint(&mut history, "", "")?;
+                    }
+                    on_event(AgentEvent::StreamReset);
+                }
+                match response {
+                    Ok(response) => break response,
+                    Err(error) if !retried_overflow && is_context_overflow_error(&error) => {
+                        let forced = compact_history_force(
+                            &mut history,
+                            calibrated_budget,
+                            raw_overhead,
+                            Some(&llm_summarizer),
+                        );
+                        if forced.saved_tokens() == 0 {
+                            checkpoint(&mut history, &partial_text, &partial_reasoning)?;
+                            return Err(AgentError::Llm(error));
                         }
-                        Err(LlmError::Cancelled) => {
+                        if last_checkpoint.is_some() {
+                            on_event(AgentEvent::StreamReset);
+                        }
+                        self.emit_and_persist(
+                            &session_id,
+                            AgentEvent::Compacted {
+                                tokens_before: forced.tokens_before,
+                                tokens_after: forced.tokens_after,
+                                micro_tools: forced.micro_compacted_tools,
+                                summary_messages: forced.summary_compacted_messages,
+                            },
+                            &mut on_event,
+                        );
+                        checkpoint(&mut history, "", "")?;
+                        token_calibration = (token_calibration * 1.25).clamp(1.0, 2.5);
+                        request.history = history.clone();
+                        restrict(&mut request)?;
+                        step_streamed_text = false;
+                        step_streamed_trailing_newlines = 0;
+                        retried_overflow = true;
+                    }
+                    Err(error) => {
+                        checkpoint(&mut history, &partial_text, &partial_reasoning)?;
+                        if matches!(error, LlmError::Cancelled) {
+                            if !partial_text.is_empty() {
+                                accumulated_text_segments.push(partial_text);
+                            }
                             cancelled = true;
-                            break;
+                            break 'turn;
                         }
-                        Err(e) => return Err(AgentError::Llm(e)),
+                        return Err(AgentError::Llm(error));
                     }
                 }
-                Err(err) => return Err(AgentError::Llm(err)),
             };
 
             // Preserve assistant text emitted before or after tool calls across multi-step turns!

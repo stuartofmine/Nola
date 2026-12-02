@@ -4233,6 +4233,16 @@ nonisolated final class MacApplicationPort:
         try executeOptional(MacDataSourceCommandEnvelope(command: MacGetDataSourceCommand(id: id)))
     }
 
+    func resolveDataSources(conversationID: String?, disclosesToCloud: Bool) throws -> [MacConversationSourceSelection] {
+        struct Resolve: Encodable {
+            let type = "resolve_for_conversation"
+            let conversationID: String?
+            let disclosesToCloud: Bool
+        }
+        return try execute(MacDataSourceCommandEnvelope(command: Resolve(
+            conversationID: conversationID, disclosesToCloud: disclosesToCloud)))
+    }
+
     func listDataSources() throws -> [MacCanonicalDataSource] {
         try executeList(
             MacDataSourceCommandEnvelope(command: MacListDataSourceCommand(type: "list")),

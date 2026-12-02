@@ -288,8 +288,11 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         }
         let isProjectionQuery: Bool
         switch commandType {
+        case "data_source":
+            let operation = (command["command"] as? [String: Any])?["type"] as? String
+            isProjectionQuery = ["get", "list", "get_conversation_override", "resolve_for_conversation", "list_usage"].contains(operation ?? "")
         case "projection_cursor_wait", "projection_event_suffix", "projection_snapshot",
-             "conversation_runtime_snapshot", "conversation_control_get",
+             "conversation_runtime_snapshot", "conversation_control_get", "get_conversation_system_sources", "get_conversation_access",
              "sessions_list", "events_after", "module_list", "memory_search", "get_product_setting",
              "command_receipt", "health", "resolve_model_reasoning", "resolve_remote_model_profile", "query_automation_occurrences", "resolve_chat_model", "canonical_run_terminal", "inspect_run_recovery", "read_permission_configuration", "inspect_unknown_effect_recovery",
              "load_conversation_projection_window_v1", "load_conversation_projection_window_update_v1",

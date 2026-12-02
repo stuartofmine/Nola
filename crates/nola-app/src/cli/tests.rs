@@ -115,10 +115,13 @@ fn expert_mentions_host_context_attachments_and_lan_error_formatting_work() {
         context_components: vec![
             json!({
                 "kind": "platform_data",
-                "id": "calendar",
+                "id": "platform:calendar",
+                "context_source_id": "platform:calendar",
                 "content": "Today 10:00 Product Review",
                 "source": {"title": "Calendar"}
             }),
+            json!({"kind":"platform_data","id":"system:health","context_source_id":"platform:calendar",
+                   "context_system_source":"system:health","content":"MOBILE_ONLY_SAMPLE"}),
             json!({
                 "kind": "main_expert_selection",
                 "id": "nola.main-expert-selection",
@@ -149,13 +152,14 @@ fn expert_mentions_host_context_attachments_and_lan_error_formatting_work() {
     assert!(
         blocks
             .iter()
-            .any(|b| b.id == "host_context_components" && b.text.contains("Product Review")),
-        "host_context_components block should include Calendar context"
+            .any(|b| b.conversation_source_id() == Some("platform:calendar") && b.text.contains("Product Review")),
+        "Calendar content must retain its origin through Host admission"
     );
     assert!(
         !blocks.iter().any(|b| b.id == "attached_files"),
         "per-turn attachments must stay in user message, not frozen system prefix"
     );
+    assert!(!blocks.iter().any(|b| b.text.contains("MOBILE_ONLY_SAMPLE")));
     let turn_prompt = format_turn_prompt_with_attachments("看下这篇论文", Some(&ov));
     assert!(
         turn_prompt.contains("看下这篇论文") && turn_prompt.contains("/tmp/spec.pdf"),
@@ -467,9 +471,9 @@ fn goal_lifecycle_and_sessions_and_wiki_subcommands_work() {
     let ev = store
         .append_event("s-1", "user_message", json!({"content": "hello"}), ts)
         .unwrap();
-    handle_sessions_cmd(&store, &["show".into(), "s-1".into()], true).unwrap();
+    handle_sessions_cmd(&store, &suite, &["show".into(), "s-1".into()], true).unwrap();
     handle_sessions_cmd(
-        &store,
+        &store, &suite,
         &["part".into(), "s-1".into(), ev.seq.to_string()],
         true,
     )
@@ -480,7 +484,20 @@ fn goal_lifecycle_and_sessions_and_wiki_subcommands_work() {
     let usage = session_source_usage(&store, "s-1");
     assert_eq!(usage.len(), 1);
     assert_eq!(usage[0]["summary"], "s-1");
-    handle_sessions_cmd(&store, &["sources".into(), "s-1".into()], true).unwrap();
+    handle_sessions_cmd(&store, &suite, &["sources".into(), "s-1".into()], true).unwrap();
+
+    for deleted in [false, true] {
+        if deleted {
+            suite.upsert_record("data_source", "gone", &json!({"id":"gone","deleted_at_ms":42})).unwrap();
+        }
+        assert!(handle_sessions_cmd(&store, &suite, &["sources".into(),"s-1".into(),"enable".into(),"gone".into()], true).is_err());
+        assert!(store.get_kv("ds_override:s-1:gone").unwrap().is_none());
+    }
+    suite.upsert_record("data_source", "docs", &json!({"id":"docs","kind":"file","accessPolicy":"conversationOptIn"})).unwrap();
+    for (action, allowed) in [("enable", true), ("disable", false)] {
+        handle_sessions_cmd(&store, &suite, &["sources".into(), "s-1".into(), action.into(), "docs".into()], true).unwrap();
+        assert_eq!(crate::check_source_delivery(&store, "s-1", "docs", false).unwrap(), allowed);
+    }
 
     // Wiki generation
     let out_md = dir.path().join("WIKI.md");

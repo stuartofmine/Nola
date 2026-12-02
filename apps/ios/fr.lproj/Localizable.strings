@@ -657,8 +657,8 @@
 "permission.health.description" = "Autoriser l’utilisation des pas, du sommeil, de la fréquence cardiaque et des entraînements pour les résumés quotidiens et les alertes santé.";
 "permission.health.benefit.1" = "Comprendre les tendances de sommeil et d’activité";
 "permission.health.benefit.2" = "Recevoir des suggestions actionnables basées sur la santé";
-"permission.health.benefit.3" = "Priorité à la confidentialité : données traitées uniquement sur l’appareil";
-"permission.health.capability_note" = "⚠️ Si l’accès échoue, vérifiez Signing & Capabilities dans Xcode pour vous assurer que HealthKit est ajouté.";
+"permission.health.benefit.3" = "Si vous activez Santé dans une conversation, les résumés sont envoyés au modèle choisi.";
+"permission.health.capability_note" = "Si le résumé est vide, vérifiez dans l’app Santé les catégories que Nola peut lire.";
 "permission.health.authorization_popup_message" = "La fenêtre d’autorisation système a été affichée. Le statut final peut être vérifié dans Réglages ou au prochain lancement.";
 "permission.insufficient.title" = "Autorisations insuffisantes";
 "permission.insufficient.description" = "Actuellement réglé sur \\\"Add & Edit\\\" ; une mise à niveau vers \\\"Full Access\\\" est requise.";
@@ -3067,7 +3067,8 @@
 "appearance.system" = "Suivre le système";
 "chat.message.checkOriginalRequest" = "Vérifier la requête d’origine";
 "chat.permission_state.next_message" = "Enregistré ; s’applique au prochain message";
-"chat.run.unresolved" = "La tâche précédente n’est pas terminée ou son arrêt n’a pas été confirmé. Reprenez-la ou vérifiez son état avant de renvoyer un message. Votre brouillon a été conservé.";
+"chat.run.unresolved.title" = "Tâche précédente en cours";
+"chat.run.unresolved" = "Arrêtez la tâche précédente pour envoyer votre brouillon dans cette conversation.";
 "experts.manageTemplates" = "Gérer les modèles d’instructions";
 "information.activity.empty" = "Aucune exécution pour le moment.";
 "information.knowledge.detail" = "Enseignements des conversations, avec leurs sources conservées";

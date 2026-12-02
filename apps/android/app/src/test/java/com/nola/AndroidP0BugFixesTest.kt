@@ -13,6 +13,7 @@ import com.nola.domain.model.ProcessingState
 import com.nola.domain.model.decodeAgentThinkingFromMeta
 import com.nola.domain.model.decodeHostToolEventsFromMeta
 import com.nola.ui.screen.chat.ChatPermissionSession
+import com.nola.ui.screen.chat.dismissingDisplayedError
 import com.nola.ui.screen.chat.ChatUiState
 import com.nola.ui.screen.chat.ChatViewModel
 import com.nola.ui.screen.chat.LaunchedAgentPermissionTracker
@@ -331,6 +332,15 @@ class AndroidP0BugFixesTest {
             thinkingFinished = true,
             toolEvents = listOf(toolEvent),
         )
+
+        val recovering = streamingState.copy(processingState = ProcessingState.AwaitingRecovery,
+            pendingCommandId = "pending-1", error = "retry")
+        val dismissed = recovering.dismissingDisplayedError(recovering)
+        assertEquals(null, dismissed.error)
+        assertTrue(dismissed.processingState.blocksInput)
+        assertEquals(recovering.pendingCommandId, dismissed.pendingCommandId)
+        assertEquals(recovering.activeTurnId, dismissed.activeTurnId)
+        assertEquals(recovering.currentResponse, dismissed.currentResponse)
 
         val completedState = completeV2TurnState(
             state = streamingState,

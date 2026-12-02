@@ -16,10 +16,12 @@ struct MacInspectorDataSourcesView: View {
         let conversationID: String?
         let sourceIDs: [String]
         let revision: UInt64
+        let disclosesToCloud: Bool
         let activation: UInt64
     }
     @State private var loadedKey: DisplayKey?
     @State private var displayedOverrides: [String: Bool] = [:]
+    @State private var selections: [String: MacConversationSourceSelection] = [:]
     @State private var readError: String?
     @State private var activation: UInt64 = 0
 
@@ -27,7 +29,7 @@ struct MacInspectorDataSourcesView: View {
         DisplayKey(conversationID: model.selectedConversationID,
             sourceIDs: platformData.snapshots.filter { $0.kind.supportsChatContext }.map(\.sourceID)
                 + webSources.sources.map(\.dataSourceID), revision: dataRegistry.overrideDisplayRevision,
-            activation: activation)
+            disclosesToCloud: model.selectedModelOption?.isLocal != true, activation: activation)
     }
 
     var body: some View {
@@ -76,6 +78,29 @@ struct MacInspectorDataSourcesView: View {
                         fallback: .conversationOptIn,
                         isAvailable: snapshot.authorization == .available
                     )
+                    if snapshot.kind != .health && snapshot.authorization == .notDetermined, let owner = key.conversationID {
+                        Button(String(localized: "mac.data_center.permission.continue", defaultValue: "Continue")) {
+                            Task {
+                                await platformData.requestAccess(for: snapshot.kind)
+                                guard model.selectedConversationID == owner else { return }
+                                do {
+                                    let permission = try await dataRegistry.displayedSelections(conversationID: owner, disclosesToCloud: key.disclosesToCloud)
+                                    if model.selectedConversationID == owner, permission[snapshot.sourceID]?.canSelect == true {
+                                        dataRegistry.setConversationOverride(true, sourceID: snapshot.sourceID, conversationID: owner)
+                                    }
+                                    activation &+= 1
+                                } catch { readError = error.localizedDescription }
+                            }
+                        }
+                        .disabled(platformData.requestingAccess.contains(snapshot.kind))
+                    } else if snapshot.authorization == .denied || snapshot.authorization == .restricted {
+                        Button(String(localized: "mac.data_center.permission.settings", defaultValue: "System Settings")) {
+                            if let url = URL(string: snapshot.kind.permissionSettingsURL) { NSWorkspace.shared.open(url) }
+                        }
+                    }
+                    if let error = platformData.permissionRequestErrors[snapshot.kind] {
+                        Text(error).font(.callout).foregroundStyle(.secondary)
+                    }
                     if snapshot.id != platformData.snapshots.filter({ $0.kind.supportsChatContext }).last?.id
                         || !webSources.sources.isEmpty {
                         Divider().padding(.leading, 30)
@@ -87,7 +112,7 @@ struct MacInspectorDataSourcesView: View {
                         title: source.name,
                         symbol: "network",
                         fallback: source.isEnabled ? .defaultEnabled : .conversationOptIn,
-                        isAvailable: source.isEnabled && source.lastError == nil && !source.cachedText.isEmpty
+                        isAvailable: source.isEnabled
                     )
                     if source.id != webSources.sources.last?.id {
                         Divider().padding(.leading, 30)
@@ -105,9 +130,11 @@ struct MacInspectorDataSourcesView: View {
             loadedKey = nil
             readError = nil
             do {
+                let resolved = try await dataRegistry.displayedSelections(conversationID: key.conversationID, disclosesToCloud: key.disclosesToCloud)
                 let values = try await dataRegistry.loadOverridesForDisplay(
                     conversationID: key.conversationID, sourceIDs: key.sourceIDs)
                 guard !Task.isCancelled else { return }
+                selections = resolved
                 displayedOverrides = values
                 loadedKey = key
             } catch {
@@ -133,11 +160,7 @@ struct MacInspectorDataSourcesView: View {
         let override = isLoaded ? displayedOverrides[sourceID] : nil
         let binding = Binding(
             get: {
-                dataRegistry.displayResolution(
-                    sourceID: sourceID,
-                    override: override,
-                    fallback: fallback
-                )?.enabled == true
+                isLoaded && selections[sourceID]?.enabled == true
             },
             set: { enabled in
                 guard let conversationID else { return }
@@ -186,7 +209,7 @@ struct MacInspectorDataSourcesView: View {
             Toggle(title, isOn: binding)
                 .toggleStyle(.macSwitchControl)
                 .accessibilityLabel(title)
-                .disabled(!isLoaded || conversationID == nil || policy == .blocked || !isAvailable)
+                .disabled(!isLoaded || conversationID == nil || (selections[sourceID]?.canSelect != true && override == nil) || (!isAvailable && selections[sourceID]?.enabled != true))
                 .help(readError ?? title)
         }
         .padding(.horizontal, 9)

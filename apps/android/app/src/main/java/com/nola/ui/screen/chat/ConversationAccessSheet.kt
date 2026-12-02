@@ -231,6 +231,7 @@ internal fun ConversationAccessSheet(
                                         val detail = when (source.reason) {
                                             "conversation_access_denied" -> stringResource(R.string.chat_access_source_restricted)
                                             "cloud_disclosure_denied" -> stringResource(R.string.data_sources_cloud_local_only)
+                                            "device_unavailable" -> stringResource(R.string.data_health_unavailable)
                                             "authorization_unavailable" -> stringResource(R.string.data_sources_status_access_needed)
                                             "blocked" -> stringResource(R.string.data_sources_policy_blocked_detail)
                                             else -> null

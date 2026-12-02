@@ -144,6 +144,7 @@ import androidx.compose.material3.Text
 import com.nola.ui.components.NolaSwitch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
@@ -332,6 +333,15 @@ internal fun ChatScreen(
     // A positive revision is presentation readiness from the canonical load,
     // not an authorization grant. Existing active Runs keep editable drafts.
     val presentationReady = state.conversationId == null || state.configurationRevision > 0
+    val stopRecoveredRun: (() -> Unit)? = when {
+        state.processingState != ProcessingState.AwaitingRecovery -> null
+        state.currentModel?.source == ModelInfo.ModelSource.WebHost -> state.activeResponseId?.let { responseId ->
+            { viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), responseId) }
+        }
+        state.unknownEffectRecovery == null && state.pendingCommandId == null && state.executionHostBinding == null ->
+            state.conversationId?.let { owner -> state.activeTurnId?.let { run -> { viewModel.stopRecoveredDeviceRun(owner, run) } } }
+        else -> null
+    }
     val draftWritable = presentationReady && !composerDraft.loading.value && !composerDrafts.initializing.value &&
         composerDraft.persistenceError.value == null && state.pendingExpertHostAdmission == null && state.expertHostConfirmationStatus == null
     fun hasCurrentDraftScope(): Boolean {
@@ -696,6 +706,24 @@ internal fun ChatScreen(
             )
         }
     }
+    var healthSelection by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
+    val sourceHealthLauncher = rememberLauncherForActivityResult(AndroidHealthDataSource.permissionContract()) { granted ->
+        healthSelection?.complete(granted.any(AndroidHealthDataSource.readPermissions::contains))
+    }
+    DisposableEffect(accessOwner) {
+        onDispose { healthSelection?.cancel() }
+    }
+    val requestSourceHealth: suspend () -> Boolean = {
+        check(healthSelection == null)
+        val result = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        healthSelection = result
+        try {
+            sourceHealthLauncher.launch(AndroidHealthDataSource.readPermissions)
+            result.await()
+        } finally {
+            healthSelection = null
+        }
+    }
     val agentHealthLauncher = rememberLauncherForActivityResult(
         AndroidHealthDataSource.permissionContract()
     ) { granted ->
@@ -890,8 +918,8 @@ internal fun ChatScreen(
                     uploadedDocuments = state.uploadedDocuments,
                     dataSources = state.dataSources,
                     selectedDataSourceIds = state.selectedDataSourceIds,
-                    selectableCustomSourceIds = state.selectableCustomSourceIds,
-                    onDataSourceEnabledChange = viewModel::setConversationDataSourceEnabled,
+                    selectableSourceIds = state.selectableSourceIds,
+                    onDataSourceEnabledChange = { id, allowed -> viewModel.setConversationDataSourceEnabled(id, allowed, requestSourceHealth) },
                     onDataSourceRestoreDefault = viewModel::restoreConversationDataSourceDefault,
                     onSessionMemoryChange = { viewModel.updateSessionMemory(it) },
                     onConversationKnowledgeChange = { knowledgePoints, wiki ->
@@ -1024,7 +1052,7 @@ internal fun ChatScreen(
             load = { viewModel.conversationAccess(accessOwner) },
             change = { group, allowed -> viewModel.conversationAccess(accessOwner, group, allowed) },
             loadSources = { viewModel.conversationAccessSources(accessOwner) },
-            changeSource = { id, allowed -> viewModel.conversationAccessSources(accessOwner, id, allowed) },
+            changeSource = { id, allowed -> viewModel.conversationAccessSources(accessOwner, id, allowed, requestSourceHealth) },
             openDataSources = {
                 showAccess = false
                 showContextSheet = ContextDisplayMode.Sources
@@ -1512,10 +1540,7 @@ internal fun ChatScreen(
                 state.processingState == ProcessingState.AwaitingRecovery) state.conversationId?.let { id ->
                 { viewModel.recheckHostTurn(id) }
             } else null,
-            onStopHost = if (state.currentModel?.source == ModelInfo.ModelSource.WebHost &&
-                state.processingState == ProcessingState.AwaitingRecovery) state.activeResponseId?.let { responseId ->
-                { viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), responseId) }
-            } else null,
+            onStopHost = stopRecoveredRun,
             onInspectUnknownEffects = viewModel::inspectUnknownEffects,
             onUnknownEffectDecision = viewModel::resolveUnknownEffects,
             onCompactionSourceRequested = viewModel::locateCompactionSource,
@@ -1558,21 +1583,22 @@ internal fun ChatScreen(
                         .heightIn(min = 48.dp)
                         .testTag("chat.controls.permission")
                 ) {
-                    Text(stringResource(R.string.chat_permission_mode) + ": " + stringResource(
-                        when (state.permissionMode) {
-                            com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
-                            com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
-                        }
-                    ))
+                    Column {
+                        Text(stringResource(R.string.chat_permission_mode) + ": " + stringResource(
+                            when (state.permissionMode) {
+                                com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
+                                com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
+                            }
+                        ))
+                        Text(stringResource(when (permissionStatus) {
+                            "saving" -> R.string.chat_permission_state_saving
+                            "failed" -> R.string.chat_permission_state_failed
+                            else -> R.string.chat_permission_state_pending
+                        }), style = MaterialTheme.typography.bodySmall,
+                            color = if (permissionStatus == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("chat.controls.permission.status"))
+                    }
                 }
-                Text(stringResource(when (permissionStatus) {
-                    "saving" -> R.string.chat_permission_state_saving
-                    "checking" -> R.string.chat_permission_state_checking
-                    "failed" -> R.string.chat_permission_state_failed
-                    else -> R.string.chat_permission_state_pending
-                }), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = NolaSpacing.lg).testTag("chat.controls.permission.status"))
             }
             if (commandsVisible) {
                 LazyColumn(
@@ -1863,7 +1889,7 @@ internal fun ChatScreen(
                 isImportingAttachments = isImportingAttachments || composerDraft.loading.value || composerDrafts.initializing.value,
                 enabled = !preparingExpertPicker && !state.processingState.blocksInput && !state.executionTeardownPending && !state.permissionSaving && !composerDrafts.initializing.value,
                 showGoalProgress = state.hostGoalInProgress,
-                isGenerating = presentationReady && state.processingState.isGenerating && !inputText.startsWith("/"),
+                isGenerating = stopRecoveredRun != null || (presentationReady && state.processingState.isGenerating && !inputText.startsWith("/")),
                 onAttach = {
                     if (canMutateDraft() && !isImportingAttachments) {
                         composerDrafts.beginPicker(state.conversationId)
@@ -1904,6 +1930,10 @@ internal fun ChatScreen(
                 },
                 onRemoveAttachment = { id -> if (canMutateDraft()) attachments = attachments.filterNot { it.id == id } },
                 onSendOrStop = sendOrStop@ {
+                    if (stopRecoveredRun != null) {
+                        stopRecoveredRun()
+                        return@sendOrStop
+                    }
                     val canStopGeneration = presentationReady && state.processingState.isGenerating && !inputText.startsWith("/")
                     if (canStopGeneration) {
                         if (!hasCurrentDraftScope()) return@sendOrStop

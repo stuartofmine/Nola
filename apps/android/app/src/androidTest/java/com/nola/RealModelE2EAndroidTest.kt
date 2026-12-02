@@ -202,7 +202,11 @@ class RealModelE2EAndroidTest {
         composeRule.waitUntil(15_000) {
             composeRule.onAllNodesWithTag("chat.conversations.new").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("chat.conversations.new").performProductClick()
+        val newChat = composeRule.onNodeWithTag("chat.conversations.new")
+        val newChatBounds = newChat.getUnclippedBoundsInRoot()
+        val searchBounds = composeRule.onNodeWithTag("chat.conversations.search").getUnclippedBoundsInRoot()
+        assertTrue("New chat must have a full-size target above search", newChatBounds.height >= 48.dp && newChatBounds.bottom <= searchBounds.top)
+        newChat.assertIsDisplayed().performTouchInput { click() }
         composeRule.waitUntil(20_000) {
             composeRule.onAllNodes(hasTestTag("chat.composer.input") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
@@ -236,16 +240,16 @@ class RealModelE2EAndroidTest {
                 composeRule.onAllNodes(hasTestTag("chat.access.memory") and androidx.compose.ui.test.isOff()).fetchSemanticsNodes().isNotEmpty()
             }
             fun switchSource(on: Boolean) {
-                val node = composeRule.onNodeWithTag("chat.access.source.$sourceId")
+                val node = composeRule.onNodeWithTag("chat.access.source.data_source:$sourceId")
                 if (on) node.assertIsOff() else node.assertIsOn()
                 node.performProductScrollTo().performProductClick()
                 val expected = if (on) androidx.compose.ui.test.isOn() else androidx.compose.ui.test.isOff()
                 composeRule.waitUntil(10_000) {
-                    composeRule.onAllNodes(hasTestTag("chat.access.source.$sourceId") and expected).fetchSemanticsNodes().size == 1
+                    composeRule.onAllNodes(hasTestTag("chat.access.source.data_source:$sourceId") and expected).fetchSemanticsNodes().size == 1
                 }
             }
             if (sourceUrl != null) {
-                composeRule.onNodeWithTag("chat.access.source.$sourceId-local").assertIsNotEnabled().assertIsOff()
+                composeRule.onNodeWithTag("chat.access.source.data_source:$sourceId-local").assertIsNotEnabled().assertIsOff()
                 switchSource(true)
             }
             assertEquals(priorSessions, runtime.listConversations().map { it.id }.toSet())
@@ -271,7 +275,7 @@ class RealModelE2EAndroidTest {
             composeRule.waitUntil(5_000) { "web" in runtime.conversationAccess(id).blockedGroups }
             composeRule.onNodeWithTag("chat.access.web").assertIsOff()
             if (sourceUrl != null) {
-                val unavailable = hasTestTag("chat.access.source.$sourceId") and androidx.compose.ui.test.isNotEnabled()
+                val unavailable = hasTestTag("chat.access.source.data_source:$sourceId") and androidx.compose.ui.test.isNotEnabled()
                 composeRule.waitUntil(10_000) { composeRule.onAllNodes(unavailable).fetchSemanticsNodes().size == 1 }
                 composeRule.onNode(unavailable).assertIsOff()
             }
@@ -286,7 +290,7 @@ class RealModelE2EAndroidTest {
             openAccess()
             composeRule.onNodeWithTag("chat.access.web").assertIsOn()
             composeRule.onNodeWithTag("chat.access.memory").assertIsOn()
-            if (sourceUrl != null) composeRule.onNodeWithTag("chat.access.source.$sourceId").assertIsOff()
+            if (sourceUrl != null) composeRule.onNodeWithTag("chat.access.source.data_source:$sourceId").assertIsOff()
             captureScreenshot("android-access-other-conversation.png")
             assertTrue("web" in runtime.conversationAccess(id).blockedGroups)
             return

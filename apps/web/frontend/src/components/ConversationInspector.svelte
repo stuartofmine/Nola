@@ -16,7 +16,7 @@
         listV2WorkspaceCheckpoints,
         patchV2ConversationConfiguration,
         redoV2Workspace,
-        saveV2ConversationDataSources,
+        setV2ConversationDataSource,
         saveV2ConversationGoal,
         stopV2ConversationTask,
         subscribeV2ConversationTasks,
@@ -653,11 +653,11 @@
         dataSourcesNotice = '';
         try {
             const items = await listV2ConversationDataSources(convId, signal);
-            if (disposed || signal.aborted || conversationId !== convId) return;
+            if (disposed || signal.aborted || conversationId !== convId || actionTokens.dataSourcesLoad !== token) return;
             dataSources = items;
         } catch (cause) {
             if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
-                dataSourcesError = errorMessage(cause);
+                dataSourcesError = t($locale, 'chatDataSources.loadFailed');
             }
         } finally {
             if (!disposed && actionTokens.dataSourcesLoad === token) dataSourcesLoading = false;
@@ -667,9 +667,11 @@
     async function toggleDataSource(sourceId: string) {
         if (!conversationId || dataSourcesSaving) return;
         const target = dataSources.find(item => item.id === sourceId);
-        if (!target || target.blocked || target.accessPolicy === 'blocked') return;
+        if (!target || target.blocked) return;
         const convId = conversationId;
         const token = ++actionTokens.dataSourcesSave;
+        ++actionTokens.dataSourcesLoad;
+        dataSourcesLoading = false;
         const previous = dataSources;
         const next = dataSources.map(item => (item.id === sourceId ? { ...item, enabled: !item.enabled } : item));
         dataSources = next;
@@ -681,15 +683,11 @@
         const signal = controller.signal;
         let saved = false;
         try {
-            const enabledIds = next
-                .filter(item => !item.blocked && item.accessPolicy !== 'blocked' && item.enabled)
-                .map(item => item.id);
-            const disabledIds = next
-                .filter(item => !item.blocked && item.accessPolicy !== 'blocked' && !item.enabled)
-                .map(item => item.id);
-            await saveV2ConversationDataSources(convId, enabledIds, disabledIds, signal);
+            await setV2ConversationDataSource(convId, sourceId, !target.enabled, signal);
+            saved = true;
+            const items = await listV2ConversationDataSources(convId, signal);
             if (!disposed && !signal.aborted && conversationId === convId) {
-                saved = true;
+                dataSources = items;
             }
         } catch (cause) {
             if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
@@ -1561,7 +1559,7 @@
                 {:else}
                     <ul class="source-list">
                         {#each dataSources as src (src.id)}
-                            {@const isBlocked = src.blocked || src.accessPolicy === 'blocked'}
+                            {@const isBlocked = src.blocked}
                             <li class="source-item" class:blocked={isBlocked}>
                                 <div class="source-row">
                                     <label class="source-toggle">

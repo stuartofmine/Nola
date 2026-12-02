@@ -47,7 +47,10 @@ private actor HealthDataSyncCoordinator {
         }
 
         if let pending = pendingResults.values.first(where: { matches($0.range, range) }) {
-            return try await pending.task.value
+            let pendingGeneration = generation
+            let events = try await pending.task.value
+            guard generation == pendingGeneration else { throw CancellationError() }
+            return events
         }
 
         let id = UUID()
@@ -155,7 +158,7 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
         max(1, Int(ceil(range.duration / (24 * 60 * 60))))
     }
 
-    private func loadEvents(in range: DateInterval) async throws -> [RawEvent] {
+    func loadEvents(in range: DateInterval) async throws -> [RawEvent] {
         guard HKHealthStore.isHealthDataAvailable() else {
             logger.log(.warn, "HealthDataSource", "HealthKit not available on this device")
             return []
@@ -392,7 +395,7 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
             ])
         }
         
-        return try await withCheckedThrowingContinuation { continuation in
+        let completed: Bool = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else {
                     continuation.resume(throwing: NSError(domain: "HealthDataSource", code: -1, userInfo: [NSLocalizedDescriptionKey: L10n.string("health_data_source.error.deallocated")]))
@@ -428,8 +431,10 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
                 }
             }
         }
+        if completed { await invalidateSyncCache() }
+        return completed
     }
-    
+
     /// Convenience: request authorization for the default set of Health types used by this adapter.
     public func requestAuthorization() async throws -> Bool {
         return try await requestAuthorization(read: defaultReadTypes)

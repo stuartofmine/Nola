@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Full interactive crossterm terminal UI for Nola v2 with:
 //! - Fullscreen alternate-screen scrollable viewport (with automatic non-TTY line fallback)
-//! - Non-blocking background `AgentEngine` worker + live mid-run `/model`, `/thinking`,
+//! - Non-blocking background `AgentEngine` worker + per-turn model and reasoning settings,
 //!   `/guide` inbox steering, and instant `Esc`/`Ctrl+C` interruptible cancellation
 //! - Clean ANSI Markdown rendering, toggleable dimmed reasoning (`/verbose`),
 //!   interactive Approval (with durable session grants) & `ask_user` modals
@@ -137,23 +137,15 @@ pub struct TuiLaunchOptions {
 }
 
 // ============================================================================
-// Live Model Caller (supports live mid-run /model & /thinking + cancel)
+// Model caller with per-step usage reporting
 // ============================================================================
 
-struct LiveModelCaller {
+struct TuiModelCaller {
     inner: HttpModelCaller,
-    live_route: Arc<Mutex<ModelRouteConfig>>,
     last_step_usage: Arc<Mutex<Option<TokenUsage>>>,
 }
 
-impl LiveModelCaller {
-    fn effective_route(&self, fallback: &ModelRouteConfig) -> ModelRouteConfig {
-        self.live_route
-            .lock()
-            .map(|r| r.clone())
-            .unwrap_or_else(|_| fallback.clone())
-    }
-
+impl TuiModelCaller {
     fn record_usage(&self, usage: &TokenUsage) {
         if usage.input_tokens > 0 || usage.cache_read_tokens > 0 {
             if let Ok(mut guard) = self.last_step_usage.lock() {
@@ -163,7 +155,12 @@ impl LiveModelCaller {
     }
 }
 
-impl ModelCaller for LiveModelCaller {
+impl ModelCaller for TuiModelCaller {
+    fn discloses_externally(&self, route: &ModelRouteConfig) -> bool {
+        self.inner.discloses_externally(route)
+    }
+
+
     fn call(
         &self,
         route: &ModelRouteConfig,
@@ -171,8 +168,7 @@ impl ModelCaller for LiveModelCaller {
         stream: bool,
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
-        let effective = self.effective_route(route);
-        let resp = self.inner.call(&effective, req, stream, on_delta)?;
+        let resp = self.inner.call(route, req, stream, on_delta)?;
         self.record_usage(&resp.usage);
         Ok(resp)
     }
@@ -185,10 +181,9 @@ impl ModelCaller for LiveModelCaller {
         stream: bool,
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
-        let effective = self.effective_route(route);
         let resp = self
             .inner
-            .call_cancellable(&effective, req, call_params, stream, on_delta)?;
+            .call_cancellable(route, req, call_params, stream, on_delta)?;
         self.record_usage(&resp.usage);
         Ok(resp)
     }
@@ -481,7 +476,7 @@ fn complete_composer_input(
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect(),
-            "/sources" => ["list", "add", "index", "search"]
+            "/sources" => ["list", "add", "index", "search", "enable", "disable"]
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect(),
@@ -2828,6 +2823,23 @@ impl TuiApp {
         }
     }
 
+    fn load_composer_draft(&mut self, id: &str) {
+        let control = crate::runtime_state::load_conversation_control_state(&self.store, id);
+        self.composer.clear();
+        self.composer.insert_str(&control.draft_text);
+    }
+
+    fn save_composer_draft(&mut self, id: &str, text: &str) {
+        if let Err((_, error)) = crate::runtime_state::patch_conversation_control_state(
+            &self.store,
+            &crate::shared_conversation_runtime(),
+            id,
+            &json!({"draft_text": text}),
+        ) {
+            self.push_error(error);
+        }
+    }
+
     fn switch_session_draft(&mut self, next: &str) {
         if next != self.session_id {
             let next_draft = self.session_drafts.remove(next).unwrap_or_default();
@@ -2866,7 +2878,7 @@ impl TuiApp {
                 self.store.clone(),
                 self.registry.clone(),
                 self.caller.clone(),
-            ));
+            ).with_source_delivery_check(crate::check_source_delivery));
             self.git_root = detect_git_root(&target);
             self.git_branch = detect_git_branch(&target);
             self.ctx = ToolContext::new(target);
@@ -2877,6 +2889,7 @@ impl TuiApp {
         self.switch_session_draft(&sess.id);
         self.clear_session_modals();
         self.clear_transcript();
+        self.load_composer_draft(&sess.id);
         self.session_id = sess.id.clone();
         self.ctx.session_id = self.session_id.clone();
         self.first_turn = false;
@@ -3145,6 +3158,9 @@ impl TuiApp {
         }
 
         let route = self.route_snapshot();
+        frozen_blocks.extend(nola_modules::source_access::conversation_source_blocks(
+            &self.store, &self.session_id, self.caller.discloses_externally(&route),
+        ));
         let approval_cb = self.build_approval_callback();
         self.subagents
             .set_approval_callback(Some(Arc::clone(&approval_cb)));
@@ -3677,6 +3693,7 @@ impl TuiApp {
                 self.clear_session_modals();
                 let next = new_id();
                 self.switch_session_draft(&next);
+                self.composer.clear();
                 self.session_id = next;
                 self.ctx.session_id = self.session_id.clone();
                 self.first_turn = true;
@@ -5581,6 +5598,16 @@ impl TuiApp {
                 }
                 Err(e) => self.push_error(format!("sources list error: {e}")),
             },
+            "enable" | "disable" => {
+                if body.is_empty() {
+                    self.push_error("/sources enable|disable <source-id>");
+                    return;
+                }
+                match crate::set_conversation_source(&self.store, &self.suite, &self.session_id, body, sub == "enable") {
+                    Ok(()) => self.push_system(format!("✓ {sub} {body}")),
+                    Err((_, message)) => self.push_error(message),
+                }
+            }
             "add" => {
                 let toks: Vec<&str> = body.splitn(3, char::is_whitespace).collect();
                 if toks.len() < 3 {
@@ -8109,9 +8136,10 @@ pub fn run_tui(
     let live_route = Arc::new(Mutex::new(route.clone()));
     let last_step_usage = Arc::new(Mutex::new(None::<TokenUsage>));
     let retry_tx = Mutex::new(worker_tx.clone());
-    let caller: Arc<dyn ModelCaller> = Arc::new(LiveModelCaller {
+    let caller: Arc<dyn ModelCaller> = Arc::new(TuiModelCaller {
         inner: crate::config::http_model_caller(300)
             .map_err(|e| e.user_friendly_message())?
+            .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
             .with_fallbacks(fallbacks.clone())
             .with_retry_notice(move |notice| {
                 let msg = notice.display_message();
@@ -8126,12 +8154,12 @@ pub fn run_tui(
                     eprintln!("[retry] {msg}");
                 }
             }),
-        live_route: Arc::clone(&live_route),
         last_step_usage: Arc::clone(&last_step_usage),
     });
     let raw_caller: Arc<dyn ModelCaller> = Arc::new(
         crate::config::http_model_caller(300)
             .map_err(|e| e.user_friendly_message())?
+            .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
             .with_fallbacks(fallbacks),
     );
     let llm_client = LlmClient::new(120).ok();
@@ -8161,7 +8189,8 @@ pub fn run_tui(
         network_allowed,
     );
 
-    let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&raw_caller)));
+    let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&raw_caller))
+        .with_source_delivery_check(crate::check_source_delivery));
     let _ = subagents.reconcile_orphaned_tasks();
     subagents.configure_parent(route.clone(), base_policy.clone());
     {
@@ -8218,7 +8247,7 @@ pub fn run_tui(
         store.clone(),
         Arc::clone(&registry),
         Arc::clone(&caller),
-    ));
+    ).with_source_delivery_check(crate::check_source_delivery));
 
     let mut ctx = ToolContext::new(workspace);
     ctx.interactive_user_input = true;
@@ -8378,6 +8407,9 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let mut last_tick = Instant::now();
     let mut dirty = true;
+    let mut draft_text = app.composer.buffer.clone();
+    let mut draft_owner = app.session_id.clone();
+    let mut draft_changed_at = None;
 
     while !app.should_exit {
         if app.terminate_signal.load(Ordering::Acquire) {
@@ -8412,6 +8444,31 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
             dirty = true;
         }
 
+        // Slash commands may contain credentials and are never saved as a draft.
+        let visible_draft = if app.composer.buffer.starts_with('/') {
+            ""
+        } else {
+            &app.composer.buffer
+        };
+        if draft_owner != app.session_id {
+            let restored_text = visible_draft.to_owned();
+            if draft_changed_at.take().is_some() {
+                app.save_composer_draft(&draft_owner, &draft_text);
+            }
+            draft_owner.clone_from(&app.session_id);
+            draft_text = restored_text;
+        } else if draft_text != visible_draft {
+            draft_text = visible_draft.to_owned();
+            draft_changed_at = Some(Instant::now());
+        }
+        if draft_changed_at
+            .is_some_and(|at| draft_text.is_empty() || at.elapsed() >= Duration::from_millis(200))
+        {
+            if !app.first_turn || app.running {
+                app.save_composer_draft(&draft_owner, &draft_text);
+            }
+            draft_changed_at = None;
+        }
         let any_active = app.running || app.has_running_subagents();
         if any_active && last_tick.elapsed() >= Duration::from_millis(100) {
             app.spinner_idx = app.spinner_idx.wrapping_add(1);
@@ -8477,6 +8534,9 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
         }
     }
 
+    if draft_changed_at.is_some() && (!app.first_turn || app.running) {
+        app.save_composer_draft(&draft_owner, &draft_text);
+    }
     drop(guard);
     Ok(())
 }
