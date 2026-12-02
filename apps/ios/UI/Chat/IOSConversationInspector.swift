@@ -161,6 +161,7 @@ struct IOSConversationInspector: View {
     @FocusState private var goalObjectiveFocused: Bool
     @State private var goalToCancel: AppleGoalControl?
     @State private var goalWake = Date().addingTimeInterval(3600)
+    @State private var copiedResourceID: UserUploadedContextItem.ID?
 
     private var inspectorContent: some View {
         List {
@@ -168,6 +169,8 @@ struct IOSConversationInspector: View {
             if pane == .resources {
                 if documents.isEmpty {
                     ContentUnavailableView(String(localized: "inspector.no_resources", table: "ConversationInspector"), systemImage: "folder")
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
                 ForEach(documents) { item in
                     DisclosureGroup {
@@ -176,15 +179,29 @@ struct IOSConversationInspector: View {
                                 Button {
                                     UIPasteboard.general.string = item.content
                                     NolaHaptics.selection()
+                                    copiedResourceID = item.id
+                                    Task { @MainActor in
+                                        try? await Task.sleep(for: .seconds(1.5))
+                                        if copiedResourceID == item.id {
+                                            copiedResourceID = nil
+                                        }
+                                    }
                                 } label: {
-                                    Label(NSLocalizedString("chat.message.copy", value: "Copy", comment: "Copy resource"), systemImage: "doc.on.doc")
-                                        .font(.caption.weight(.medium))
+                                    Label(
+                                        copiedResourceID == item.id
+                                            ? NSLocalizedString("chat.message.copied", value: "Copied", comment: "Copied resource")
+                                            : NSLocalizedString("chat.message.copy", value: "Copy", comment: "Copy resource"),
+                                        systemImage: copiedResourceID == item.id ? "checkmark" : "doc.on.doc"
+                                    )
+                                    .font(.caption.weight(.medium))
+                                    .frame(minHeight: 44)
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                                 ShareLink(item: item.content) {
                                     Label(NSLocalizedString("chat.message.share", value: "Share", comment: "Share resource"), systemImage: "square.and.arrow.up")
                                         .font(.caption.weight(.medium))
+                                        .frame(minHeight: 44)
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
@@ -211,8 +228,13 @@ struct IOSConversationInspector: View {
                 } description: {
                     Text(String(localized: "inspector.conversation_needed", table: "ConversationInspector"))
                 }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             } else if (loading && facts == nil && plan == nil) || loadedOwner != conversationID {
                 ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
             } else if failed && facts == nil && plan == nil {
                 Text("inspector.failed", tableName: "ConversationInspector")
                 Button(String(localized: "inspector.retry", table: "ConversationInspector")) { retry += 1 }
@@ -297,8 +319,12 @@ struct IOSConversationInspector: View {
                 if facts?.goal_projection?.active == nil && (pane == .goals || ((plan?.todos.isEmpty ?? true) && currentTasks.isEmpty)) {
                     if pane == .goals {
                         ContentUnavailableView(String(localized: "work.tools.noGoal"), systemImage: "target")
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     } else {
                         ContentUnavailableView(String(localized: "inspector.no_plan", table: "ConversationInspector"), systemImage: "checklist")
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
                 }
             }

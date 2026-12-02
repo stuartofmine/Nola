@@ -58,14 +58,42 @@ class NolaContinuousShape(
 
 /** Flat content stays on the reading plane; only explicit floating surfaces lift. */
 @Composable
-fun Modifier.nolaSurface(radius: Dp = 16.dp, raised: Boolean = false,
+fun Modifier.nolaSurface(radius: Dp = 20.dp, raised: Boolean = false,
                          fill: Color = MaterialTheme.colorScheme.surface,
                          border: Color = Color.Unspecified): Modifier {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val resolvedBorder = if (border != Color.Unspecified) border else NolaColors.hairlineBorder
+    val resolvedBorder = if (border != Color.Unspecified) border
+        else if (raised) NolaColors.glassBorder else NolaColors.hairlineBorder
     val shape = remember(radius) { NolaContinuousShape(radius) }
-    val elevation = if (raised) shadow(3.dp, shape, clip = false,
-        ambientColor = Color.Black.copy(alpha = if (isDark) .24f else .06f),
-        spotColor = Color.Black.copy(alpha = if (isDark) .24f else .06f)) else this
-    return elevation.background(fill, shape).border(.75.dp, resolvedBorder, shape).clip(shape)
+    val elevation = if (raised) shadow(if (isDark) 10.dp else 8.dp, shape, clip = false,
+        ambientColor = Color.Black.copy(alpha = if (isDark) .45f else .08f),
+        spotColor = Color.Black.copy(alpha = if (isDark) .45f else .08f)) else this
+    return elevation.background(fill, shape).border(if (raised) 1.dp else .75.dp, resolvedBorder, shape).clip(shape)
+}
+
+/** Floating Liquid-Glass chrome surface with translucent fill, 1dp specular rim, and soft elevation. */
+@Composable
+fun Modifier.nolaGlassSurface(
+    radius: Dp = 26.dp,
+    strong: Boolean = true,
+    border: Color = Color.Unspecified,
+): Modifier {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val fill = if (strong) NolaColors.glassStrongFill else NolaColors.glassFill
+    val resolvedBorder = if (border != Color.Unspecified) border else NolaColors.glassBorder
+    val shape = remember(radius) {
+        if (radius >= 999.dp) androidx.compose.foundation.shape.RoundedCornerShape(999.dp)
+        else NolaContinuousShape(radius)
+    }
+    return this
+        .shadow(
+            elevation = if (isDark) 12.dp else 8.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = Color.Black.copy(alpha = if (isDark) 0.50f else 0.08f),
+            spotColor = Color.Black.copy(alpha = if (isDark) 0.50f else 0.08f),
+        )
+        .background(fill, shape)
+        .border(1.dp, resolvedBorder, shape)
+        .clip(shape)
 }

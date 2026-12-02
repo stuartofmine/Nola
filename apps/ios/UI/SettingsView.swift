@@ -21,6 +21,8 @@ struct SettingsView: View {
     @State private var showingClearDataAlert = false
     @State private var showingExportSheet = false
     @State private var exportedFileURL: URL?
+    @State private var exportCompleted = false
+    @State private var exportCompletionError: String?
     @State private var isExporting = false
     @State private var isClearingData = false
     @State private var localDataSize = "—"
@@ -382,7 +384,10 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showingExportSheet, onDismiss: finishExportPresentation) {
             if let exportedFileURL {
-                ShareSheet(items: [exportedFileURL])
+                ShareSheet(items: [exportedFileURL]) { completed, error in
+                    exportCompleted = completed
+                    exportCompletionError = error?.localizedDescription
+                }
             }
         }
     }
@@ -458,6 +463,8 @@ struct SettingsView: View {
                     return targetURL
                 }.value
                 exportedFileURL = url
+                exportCompleted = false
+                exportCompletionError = nil
                 showingExportSheet = true
                 refreshLocalDataSize()
             } catch {
@@ -815,12 +822,25 @@ struct SettingsView: View {
             try? FileManager.default.removeItem(at: exportedFileURL)
             self.exportedFileURL = nil
         }
-        operationIsError = false
-        operationMessage = NSLocalizedString(
-            "settings.data.export_complete",
-            value: "Export prepared successfully.",
-            comment: "Export completed"
-        )
+        if let exportCompletionError {
+            operationIsError = true
+            operationMessage = String(
+                format: NSLocalizedString("settings.data.export_failed", value: "Could not create the export: %@", comment: "Export failed"),
+                exportCompletionError
+            )
+        } else if exportCompleted {
+            operationIsError = false
+            operationMessage = NSLocalizedString(
+                "settings.data.export_complete",
+                value: "Export prepared successfully.",
+                comment: "Export completed"
+            )
+        } else {
+            operationIsError = false
+            operationMessage = nil
+        }
+        exportCompleted = false
+        exportCompletionError = nil
     }
 }
 
@@ -1122,9 +1142,14 @@ private struct NolaSettingsDivider: View {
 
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
+    var onComplete: ((Bool, Error?) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, completed, _, error in
+            onComplete?(completed, error)
+        }
+        return controller
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}

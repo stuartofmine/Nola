@@ -296,14 +296,11 @@ struct IOSModelSetupForm: View {
                         }
                         return resolved
                     }.value
-                    model = configured; draft.savedModel = configured; draft.secret = ""
+                    model = configured
+                    draft.savedModel = configured
                 }
-                do {
-                    try ModelSelectionManager.commitSelectedModel(model, using: service.application)
-                } catch {
-                    draft.savedModel = nil
-                    throw error
-                }
+                try ModelSelectionManager.commitSelectedModel(model, using: service.application)
+                draft.secret = ""
                 draft = IOSModelSetupDraft()
                 onSaved(model)
             } catch { self.error = error.localizedDescription }
@@ -327,6 +324,7 @@ struct IOSModelProtocolEditor: View {
 
     var body: some View {
         Form {
+            Group {
             Section {
                 Text(model.effectiveUpstreamModelId).textSelection(.enabled)
                 Text(model.baseURL ?? "").font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
@@ -361,6 +359,9 @@ struct IOSModelProtocolEditor: View {
                 }
             }.disabled(saving || wire == model.wireProtocol)
                 .frame(minHeight: 44).accessibilityIdentifier("model.protocol.save")
+            }
+            .listRowBackground(DesignTokens.surfaceColor)
+            .listRowSeparatorTint(DesignTokens.borderColor)
         }
         .nolaGroupedSurface()
         .navigationTitle(NSLocalizedString("model.connections.protocol", comment: "Protocol"))

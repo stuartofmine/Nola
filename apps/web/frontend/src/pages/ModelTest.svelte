@@ -153,10 +153,11 @@
         const runController = new AbortController();
         controller = runController;
         try {
+            const modelSource = target === 'local' ? 'local' : activeRemote?.endpoint?.id || '';
             const conv = await createV2Conversation(
                 {
                     title: t($locale, 'modelTest.title'),
-                    selectedModelSource: target === 'local' ? 'local' : 'remote',
+                    selectedModelSource: modelSource,
                     selectedModelId: model.id,
                 },
                 runController.signal,
@@ -182,6 +183,7 @@
                     },
                 },
                 runController.signal,
+                { modelId: model.id, modelSource },
             );
             totalMs = Date.now() - startedAt;
         } catch (cause) {

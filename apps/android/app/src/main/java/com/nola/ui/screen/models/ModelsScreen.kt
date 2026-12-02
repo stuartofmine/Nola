@@ -77,6 +77,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -194,22 +195,25 @@ fun ModelsScreen(
     var sourceTab by rememberSaveable { mutableStateOf(if (openHost) 2 else 0) }
     var confirmDisconnectAddress by rememberSaveable { mutableStateOf<String?>(null) }
     var showWebHostSheet by rememberSaveable { mutableStateOf(false) }
-    var capabilityTarget by remember { mutableStateOf<ModelInfo?>(null) }
-    var capabilityError by remember { mutableStateOf<String?>(null) }
+    var capabilityTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var capabilityError by rememberSaveable { mutableStateOf<String?>(null) }
     var savingCapabilities by remember { mutableStateOf(false) }
-    var modelToDelete by remember { mutableStateOf<ModelInfo?>(null) }
+    var modelToDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val allKnownModels = state.configuredApiModels + state.installedLocalModels + state.officialModels
+    val capabilityTarget = capabilityTargetId?.let { id -> allKnownModels.firstOrNull { it.selectionId == id } }
+    val modelToDelete = modelToDeleteId?.let { id -> allKnownModels.firstOrNull { it.selectionId == id } }
 
     modelToDelete?.let { model ->
         AlertDialog(
-            onDismissRequest = { modelToDelete = null },
+            onDismissRequest = { modelToDeleteId = null },
             title = { Text(stringResource(R.string.common_delete)) },
             text = { Text(stringResource(R.string.ui_delete_model_message, model.name)) },
             confirmButton = {
-                TextButton(onClick = { viewModel.deleteModel(model); modelToDelete = null }) {
+                TextButton(onClick = { viewModel.deleteModel(model); modelToDeleteId = null }) {
                     Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
                 }
             },
-            dismissButton = { TextButton(onClick = { modelToDelete = null }) { Text(stringResource(R.string.common_cancel)) } },
+            dismissButton = { TextButton(onClick = { modelToDeleteId = null }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 
@@ -235,10 +239,10 @@ fun ModelsScreen(
                 viewModel.saveExecutionCapabilities(target, capabilities) { error ->
                     savingCapabilities = false
                     capabilityError = error
-                    if (error == null) capabilityTarget = null
+                    if (error == null) capabilityTargetId = null
                 }
             },
-            onDismiss = { if (!savingCapabilities) capabilityTarget = null },
+            onDismiss = { if (!savingCapabilities) capabilityTargetId = null },
         )
     }
 
@@ -288,15 +292,20 @@ fun ModelsScreen(
             if (onBack != null) {
                 IconButton(
                     onClick = onBack,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.common_back),
-                        modifier = Modifier.size(19.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.common_back),
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
             }
             NolaPageHeader(
@@ -312,29 +321,35 @@ fun ModelsScreen(
                     onClick = { viewModel.loadModels() },
                     enabled = !state.isLoading,
                     modifier = Modifier
-                        .size(38.dp)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                        .size(48.dp)
                         .testTag("models.refresh")
                         .semantics {
                             contentDescription = refreshLabel
                             if (state.isLoading) stateDescription = loadingLabel
                         },
                 ) {
-                    if (state.isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
-                            strokeCap = StrokeCap.Round,
-                        )
-                    } else {
-                        Icon(
-                            Icons.Filled.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(19.dp),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (state.isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
+                                strokeCap = StrokeCap.Round,
+                            )
+                        } else {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
                 }
             }
@@ -473,10 +488,10 @@ fun ModelsScreen(
                     activatingModelId = state.activatingModelId,
                     activatingModelSource = state.activatingModelSource,
                     onSelect = { viewModel.selectModel(it) },
-                    onDeleteLocal = { modelToDelete = it },
+                    onDeleteLocal = { modelToDeleteId = it.selectionId },
                     onTest = { viewModel.openModelTest(it) },
                     onParams = { viewModel.openParameters(it) },
-                    onCapabilities = { capabilityError = null; capabilityTarget = it },
+                    onCapabilities = { capabilityError = null; capabilityTargetId = it.selectionId },
                 )
             }
 
@@ -533,7 +548,7 @@ fun ModelsScreen(
                         if (state.runningLocalModelId == model.id) viewModel.stopLocalModel()
                         else viewModel.startLocalModel(model)
                     },
-                    onDeleteLocal = { modelToDelete = it },
+                    onDeleteLocal = { modelToDeleteId = it.selectionId },
                     onTest = { viewModel.openModelTest(it) },
                     onParams = { viewModel.openParameters(it) }
                 )
@@ -547,7 +562,8 @@ fun ModelsScreen(
             var localSearchError by remember { mutableStateOf<String?>(null) }
             var localSearchJob by remember { mutableStateOf<Job?>(null) }
             val localSearchEmptyMsg = stringResource(R.string.models_local_search_empty)
-            fun triggerLocalSearch() {
+            val customUrlPublisher = stringResource(R.string.models_custom_url_publisher)
+            fun triggerLocalSearch(source: LocalModelDownloadSource = state.downloadSource) {
                 val q = localSearchQuery.trim()
                 localSearchJob?.cancel()
                 if (q.isEmpty()) {
@@ -556,16 +572,14 @@ fun ModelsScreen(
                     localSearching = false
                     return
                 }
-                if ((q.startsWith("https://", ignoreCase = true) || q.startsWith("http://", ignoreCase = true)) &&
-                    q.contains(".gguf", ignoreCase = true)
-                ) {
+                if (isDirectGgufUrlQuery(q)) {
                     val fileName = q.substringAfterLast('/').substringBefore('?').ifBlank { "custom.gguf" }
                     val cleanId = fileName.removeSuffix(".gguf").lowercase().replace(Regex("[^a-z0-9._-]+"), "-")
                     remoteLocalEntries = listOf(
                         DeviceModelCatalogEntry(
                             id = "custom-$cleanId",
                             displayName = fileName.removeSuffix(".gguf"),
-                            publisher = "Custom URL",
+                            publisher = customUrlPublisher,
                             quantization = "GGUF",
                             downloadUrl = q,
                             modelScopeUrl = q,
@@ -577,20 +591,25 @@ fun ModelsScreen(
                         )
                     )
                     localSearchError = null
+                    localSearching = false
                     return
                 }
                 localSearching = true
                 localSearchError = null
                 localSearchJob = localSearchScope.launch {
+                    val currentJob = coroutineContext[Job]
                     try {
-                        val found = withContext(Dispatchers.IO) { searchRemoteGgufModels(q) }
+                        val found = withContext(Dispatchers.IO) { searchRemoteGgufModels(q, source) }
                         remoteLocalEntries = found
                         if (found.isEmpty()) localSearchError = localSearchEmptyMsg
-                    } catch (_: kotlinx.coroutines.CancellationException) {
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
                     } catch (e: Exception) {
-                        localSearchError = e.message ?: localSearchEmptyMsg
+                        localSearchError = e.message?.takeIf { it.isNotBlank() } ?: localSearchEmptyMsg
                     } finally {
-                        localSearching = false
+                        if (localSearchJob === currentJob) {
+                            localSearching = false
+                        }
                     }
                 }
             }
@@ -609,8 +628,13 @@ fun ModelsScreen(
                             modifier = Modifier.weight(1f).heightIn(min = 40.dp).clip(CircleShape)
                                 .background(if (selected) NolaColors.segmentSelected else Color.Transparent)
                                 .selectable(selected = selected, role = Role.Tab, onClick = {
-                                    if (!selected) tabHaptics.selection()
-                                    viewModel.setDownloadSource(source)
+                                    if (!selected) {
+                                        tabHaptics.selection()
+                                        viewModel.setDownloadSource(source)
+                                        if (localSearchQuery.isNotBlank()) {
+                                            triggerLocalSearch(source)
+                                        }
+                                    }
                                 })
                                 .padding(horizontal = 8.dp),
                             contentAlignment = Alignment.Center,
@@ -649,9 +673,16 @@ fun ModelsScreen(
                         if (localSearching) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         } else if (localSearchQuery.isNotBlank()) {
+                            val isDirectGgufUrl = isDirectGgufUrlQuery(localSearchQuery)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(onClick = { triggerLocalSearch() }) {
-                                    Icon(Icons.Filled.Download, contentDescription = stringResource(R.string.models_local_import_url), modifier = Modifier.size(18.dp))
+                                    Icon(
+                                        if (isDirectGgufUrl) Icons.Filled.Download else Icons.Filled.Search,
+                                        contentDescription = stringResource(
+                                            if (isDirectGgufUrl) R.string.models_local_import_url else R.string.common_search
+                                        ),
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                                 IconButton(onClick = {
                                     localSearchQuery = ""
@@ -1341,6 +1372,7 @@ internal fun ModelInferenceTestSheet(
                 value = prompt,
                 onValueChange = onPromptChange,
                 label = { Text(stringResource(R.string.models_inference_test_prompt)) },
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 3,
                 enabled = !running,
@@ -1535,7 +1567,20 @@ internal class EndpointConfigDraft(endpoint: String, key: String, model: String,
     var protocol by mutableStateOf(protocol)
 }
 
-private fun searchRemoteGgufModels(query: String): List<DeviceModelCatalogEntry> {
+internal fun searchRemoteGgufModels(
+    query: String,
+    source: LocalModelDownloadSource = LocalModelDownloadSource.HuggingFace,
+): List<DeviceModelCatalogEntry> = when (source) {
+    LocalModelDownloadSource.ModelScope -> searchModelScopeGgufModels(query)
+    LocalModelDownloadSource.HuggingFace -> searchHuggingFaceGgufModels(query)
+}
+
+private fun selectPreferredGgufFile(files: List<String>): String? =
+    files.firstOrNull { it.endsWith(".gguf", ignoreCase = true) && it.contains("Q4_K_M", ignoreCase = true) }
+        ?: files.firstOrNull { it.endsWith(".gguf", ignoreCase = true) && it.contains("Q4", ignoreCase = true) }
+        ?: files.firstOrNull { it.endsWith(".gguf", ignoreCase = true) }
+
+private fun searchHuggingFaceGgufModels(query: String): List<DeviceModelCatalogEntry> {
     val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
     val url = "https://huggingface.co/api/models?search=$encoded&filter=gguf&sort=downloads&direction=-1&limit=10"
     val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
@@ -1547,40 +1592,148 @@ private fun searchRemoteGgufModels(query: String): List<DeviceModelCatalogEntry>
     return try {
         if (conn.responseCode !in 200..299) return emptyList()
         val body = conn.inputStream.bufferedReader().use { it.readText() }
-        val arr = Json.parseToJsonElement(body).jsonArray
-        arr.mapNotNull { el ->
-            val obj = el.jsonObject
-            val repoId = obj["id"]?.jsonPrimitive?.content?.takeIf { it.contains("/") } ?: return@mapNotNull null
-            val siblings = obj["siblings"]?.jsonArray?.mapNotNull { it.jsonObject["rfilename"]?.jsonPrimitive?.content }.orEmpty()
-            val ggufFile = siblings.firstOrNull { it.endsWith(".gguf", ignoreCase = true) && it.contains("Q4_K_M", ignoreCase = true) }
-                ?: siblings.firstOrNull { it.endsWith(".gguf", ignoreCase = true) && it.contains("Q4", ignoreCase = true) }
-                ?: siblings.firstOrNull { it.endsWith(".gguf", ignoreCase = true) }
-                ?: return@mapNotNull null
-            val publisher = repoId.substringBefore("/")
-            val name = repoId.substringAfter("/")
-            val cleanId = "hf-${repoId.lowercase().replace(Regex("[^a-z0-9._-]+"), "-")}"
-            DeviceModelCatalogEntry(
-                id = cleanId,
-                displayName = name,
-                publisher = publisher,
-                quantization = ggufFile.substringAfterLast('-').removeSuffix(".gguf").take(12).ifBlank { "GGUF" },
-                downloadUrl = "https://huggingface.co/$repoId/resolve/main/$ggufFile",
-                modelScopeUrl = "https://modelscope.cn/models/$repoId/resolve/master/$ggufFile",
-                sha256 = "",
-                byteSize = 0L,
-                contextWindow = 32_768,
-                recommendedRamBytes = 4L * 1024 * 1024 * 1024,
-                recommended = false,
-            )
-        }
+        parseHuggingFaceGgufSearchResponse(body)
     } finally {
         conn.disconnect()
     }
 }
 
-private fun discoverRemoteModels(endpoint: String, apiKey: String): List<String> {
+internal fun parseHuggingFaceGgufSearchResponse(body: String): List<DeviceModelCatalogEntry> {
+    val arr = Json.parseToJsonElement(body).jsonArray
+    return arr.mapNotNull { el ->
+        val obj = el.jsonObject
+        val repoId = obj["id"]?.jsonPrimitive?.content?.takeIf { it.contains("/") } ?: return@mapNotNull null
+        val siblings = obj["siblings"]?.jsonArray?.mapNotNull { it.jsonObject["rfilename"]?.jsonPrimitive?.content }.orEmpty()
+        val ggufFile = selectPreferredGgufFile(siblings) ?: return@mapNotNull null
+        val publisher = repoId.substringBefore("/")
+        val name = repoId.substringAfter("/")
+        val cleanId = "hf-${repoId.lowercase().replace(Regex("[^a-z0-9._-]+"), "-")}"
+        DeviceModelCatalogEntry(
+            id = cleanId,
+            displayName = name,
+            publisher = publisher,
+            quantization = ggufFile.substringAfterLast('-').removeSuffix(".gguf").take(12).ifBlank { "GGUF" },
+            downloadUrl = "https://huggingface.co/$repoId/resolve/main/$ggufFile",
+            modelScopeUrl = "https://modelscope.cn/models/$repoId/resolve/master/$ggufFile",
+            sha256 = "",
+            byteSize = 0L,
+            contextWindow = 32_768,
+            recommendedRamBytes = 4L * 1024 * 1024 * 1024,
+            recommended = false,
+        )
+    }
+}
+
+internal data class RemoteRepoFile(val name: String, val sizeBytes: Long = 0L)
+
+private fun searchModelScopeGgufModels(query: String): List<DeviceModelCatalogEntry> {
+    val trimmed = query.trim()
+    val searchName = if (trimmed.contains("gguf", ignoreCase = true)) trimmed else "$trimmed gguf"
+    val payload = kotlinx.serialization.json.buildJsonObject {
+        put("PageSize", kotlinx.serialization.json.JsonPrimitive(10))
+        put("PageNumber", kotlinx.serialization.json.JsonPrimitive(1))
+        put("SortBy", kotlinx.serialization.json.JsonPrimitive("Default"))
+        put("Name", kotlinx.serialization.json.JsonPrimitive(searchName))
+        put("SingleCriterion", kotlinx.serialization.json.JsonArray(emptyList()))
+    }.toString()
+    val conn = (java.net.URL("https://modelscope.cn/api/v1/dolphin/models").openConnection() as java.net.HttpURLConnection).apply {
+        requestMethod = "PUT"
+        doOutput = true
+        connectTimeout = 10_000
+        readTimeout = 10_000
+        setRequestProperty("Accept", "application/json")
+        setRequestProperty("Content-Type", "application/json")
+    }
+    return try {
+        conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+        if (conn.responseCode !in 200..299) return emptyList()
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        parseModelScopeGgufSearchResponse(body, ::fetchModelScopeRepoFiles)
+    } finally {
+        conn.disconnect()
+    }
+}
+
+private fun fetchModelScopeRepoFiles(repoId: String): List<RemoteRepoFile> {
+    val url = "https://modelscope.cn/api/v1/models/$repoId/repo/files?Recursive=False"
+    val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 10_000
+        readTimeout = 10_000
+        setRequestProperty("Accept", "application/json")
+    }
+    return try {
+        if (conn.responseCode !in 200..299) return emptyList()
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        parseModelScopeRepoFilesResponse(body)
+    } catch (_: Exception) {
+        emptyList()
+    } finally {
+        conn.disconnect()
+    }
+}
+
+internal fun parseModelScopeRepoFilesResponse(body: String): List<RemoteRepoFile> {
+    val root = Json.parseToJsonElement(body).jsonObject
+    val files = root["Data"]?.jsonObject?.get("Files")?.jsonArray ?: return emptyList()
+    return files.mapNotNull { el ->
+        val obj = el.jsonObject
+        val name = obj["Path"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            ?: obj["Name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            ?: return@mapNotNull null
+        val size = obj["Size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+        RemoteRepoFile(name = name, sizeBytes = size)
+    }
+}
+
+internal fun parseModelScopeGgufSearchResponse(
+    body: String,
+    fetchRepoFiles: (String) -> List<RemoteRepoFile>,
+): List<DeviceModelCatalogEntry> {
+    val root = Json.parseToJsonElement(body).jsonObject
+    val data = root["Data"]?.jsonObject ?: return emptyList()
+    val models = data["Model"]?.jsonObject?.get("Models")?.jsonArray
+        ?: data["Models"]?.jsonArray
+        ?: return emptyList()
+    return models.mapNotNull { el ->
+        val obj = el.jsonObject
+        val publisher = obj["Path"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val name = obj["Name"]?.jsonPrimitive?.content?.trim().orEmpty()
+        if (publisher.isBlank() || name.isBlank()) return@mapNotNull null
+        val repoId = "$publisher/$name"
+        val files = fetchRepoFiles(repoId)
+        val ggufFileName = selectPreferredGgufFile(files.map { it.name }) ?: return@mapNotNull null
+        val ggufSize = files.firstOrNull { it.name == ggufFileName }?.sizeBytes ?: 0L
+        val cleanId = "ms-${repoId.lowercase().replace(Regex("[^a-z0-9._-]+"), "-")}"
+        DeviceModelCatalogEntry(
+            id = cleanId,
+            displayName = name,
+            publisher = publisher,
+            quantization = ggufFileName.substringAfterLast('-').removeSuffix(".gguf").take(12).ifBlank { "GGUF" },
+            downloadUrl = "https://huggingface.co/$repoId/resolve/main/$ggufFileName",
+            modelScopeUrl = "https://modelscope.cn/models/$repoId/resolve/master/$ggufFileName",
+            sha256 = "",
+            byteSize = ggufSize,
+            contextWindow = 32_768,
+            recommendedRamBytes = 4L * 1024 * 1024 * 1024,
+            recommended = false,
+        )
+    }
+}
+
+internal fun isDirectGgufUrlQuery(query: String): Boolean {
+    val q = query.trim()
+    return (q.startsWith("https://", ignoreCase = true) || q.startsWith("http://", ignoreCase = true)) &&
+        q.contains(".gguf", ignoreCase = true)
+}
+
+private fun discoverRemoteModels(
+    endpoint: String,
+    apiKey: String,
+    invalidEndpointMessage: String = "Invalid endpoint URL",
+): List<String> {
     val base = endpoint.trim().trimEnd('/')
-    require(RemoteModelEndpointURL.isValid(base)) { "Invalid endpoint URL" }
+    require(RemoteModelEndpointURL.isValid(base)) { invalidEndpointMessage }
     val modelsUrl = if (base.endsWith("/models")) base else "$base/models"
     val conn = (java.net.URL(modelsUrl).openConnection() as java.net.HttpURLConnection).apply {
         requestMethod = "GET"
@@ -1682,9 +1835,19 @@ private fun EndpointConfigFields(
         ) {
             API_PROVIDER_PRESETS.forEach { preset ->
                 val label = preset.label ?: stringResource(R.string.models_provider_custom)
+                val isSelected = selectedPresetId == preset.id
                 FilterChip(
-                    selected = selectedPresetId == preset.id,
+                    selected = isSelected,
                     enabled = !saving,
+                    shape = CircleShape,
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = !saving,
+                        selected = isSelected,
+                        borderColor = NolaColors.hairlineBorder,
+                        selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                        borderWidth = 1.dp,
+                        selectedBorderWidth = 1.dp,
+                    ),
                     onClick = {
                         if (preset.id != "custom") {
                             endpoint = preset.baseUrl
@@ -1705,6 +1868,7 @@ private fun EndpointConfigFields(
             { endpoint = it },
             label = { Text(stringResource(R.string.models_base_url)) },
             placeholder = { Text("https://api.example.com/v1") },
+            shape = RoundedCornerShape(14.dp),
             singleLine = true,
             enabled = !saving,
             isError = endpointInvalid,
@@ -1719,6 +1883,7 @@ private fun EndpointConfigFields(
             key,
             { key = it },
             label = { Text(stringResource(R.string.models_api_key)) },
+            shape = RoundedCornerShape(14.dp),
             visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 IconButton(onClick = { showApiKey = !showApiKey }, enabled = !saving) {
@@ -1738,6 +1903,7 @@ private fun EndpointConfigFields(
             model,
             { model = it },
             label = { Text(stringResource(R.string.models_default_model_id)) },
+            shape = RoundedCornerShape(14.dp),
             singleLine = true,
             enabled = !saving,
             keyboardOptions = KeyboardOptions(autoCorrect = false, imeAction = ImeAction.Done),
@@ -1746,6 +1912,7 @@ private fun EndpointConfigFields(
         )
         val discoverEmptyMsg = stringResource(R.string.models_discover_empty)
         val discoverFailedMsg = stringResource(R.string.models_discover_failed)
+        val invalidEndpointMsg = stringResource(R.string.models_invalid_endpoint_url)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1761,20 +1928,23 @@ private fun EndpointConfigFields(
                     val targetEndpoint = endpoint.trim()
                     val targetKey = key.trim()
                     discoveryJob = scope.launch {
+                        val currentJob = coroutineContext[Job]
                         try {
                             val found = withContext(Dispatchers.IO) {
-                                discoverRemoteModels(targetEndpoint, targetKey)
+                                discoverRemoteModels(targetEndpoint, targetKey, invalidEndpointMsg)
                             }
                             discoveredModels = found
                             if (found.isEmpty()) {
                                 discoveryError = discoverEmptyMsg
                             }
-                        } catch (_: kotlinx.coroutines.CancellationException) {
-                            // Route changed or cancelled
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
                         } catch (e: Exception) {
                             discoveryError = e.message?.takeIf { it.isNotBlank() }?.let { "$it · $discoverFailedMsg" } ?: discoverFailedMsg
                         } finally {
-                            discovering = false
+                            if (discoveryJob === currentJob) {
+                                discovering = false
+                            }
                         }
                     }
                 },
@@ -2000,6 +2170,7 @@ fun WebHostConfigSheet(
                     },
                     label = { Text(stringResource(R.string.models_host_url)) },
                     placeholder = { Text(stringResource(R.string.models_web_host_url_placeholder)) },
+                    shape = RoundedCornerShape(14.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrect = false, imeAction = ImeAction.Next),
                     keyboardActions = KeyboardActions(onNext = { tokenFocus.requestFocus() }),
                     modifier = Modifier.fillMaxWidth().testTag("models.host.url"),
@@ -2013,6 +2184,7 @@ fun WebHostConfigSheet(
                     enabled = !isConnecting,
                     onValueChange = { token = it; inlineError = null },
                     label = { Text(stringResource(R.string.models_access_token)) },
+                    shape = RoundedCornerShape(14.dp),
                     supportingText = if (token.isBlank()) {
                         { Text(stringResource(if (canUseSavedToken) R.string.models_host_token_keep else R.string.models_host_token_new)) }
                     } else null,
@@ -2057,6 +2229,7 @@ fun WebHostConfigSheet(
                             },
                             label = { Text(stringResource(R.string.models_certificate_sha256_optional)) },
                             supportingText = { Text(stringResource(R.string.models_certificate_sha256_help)) },
+                            shape = RoundedCornerShape(14.dp),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrect = false, imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { submit() }),
                             modifier = Modifier.fillMaxWidth().focusRequester(pinFocus).testTag("models.host.certificateSha256"),

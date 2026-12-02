@@ -529,6 +529,7 @@ impl ProviderWireAdapter for GeminiAdapter {
         let mut stop_reason = ModelStopReason::Stop;
         let mut usage = TokenUsage::default();
         let mut saw_any_chunk = false;
+        let mut saw_terminal = false;
 
         while let Some(ev) = sse.next_event()? {
             let trimmed = ev.data.trim();
@@ -560,8 +561,13 @@ impl ProviderWireAdapter for GeminiAdapter {
                 .and_then(|v| v.as_array())
                 .and_then(|a| a.first())
             {
-                if let Some(fr) = cand.get("finishReason").and_then(|v| v.as_str()) {
+                if let Some(fr) = cand
+                    .get("finishReason")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
                     stop_reason = map_gemini_finish_reason(fr);
+                    saw_terminal = true;
                 }
                 if let Some(parts) = cand
                     .get("content")
@@ -620,6 +626,11 @@ impl ProviderWireAdapter for GeminiAdapter {
 
         if !saw_any_chunk {
             return Err(LlmError::Wire("gemini SSE stream ended empty".into()));
+        }
+        if !saw_terminal {
+            return Err(LlmError::Wire(
+                "gemini SSE stream ended prematurely without finishReason".into(),
+            ));
         }
 
         if matches!(

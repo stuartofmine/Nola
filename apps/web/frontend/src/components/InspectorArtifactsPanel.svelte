@@ -3,6 +3,7 @@
     import { errorMessage } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, t } from '../lib/i18n';
+    import { localizedKindLabel } from '../lib/inspectorLabels';
     import { pushToast } from '../lib/toast';
     import {
         listV2ConversationArtifacts,
@@ -122,7 +123,7 @@
         const isImage = art.kind === 'image' && Boolean(art.preview?.startsWith('data:image/'));
         onpreview?.({
             title: art.title,
-            subtitle: [art.kind, art.path, art.mimeType].filter(Boolean).join(' · '),
+            subtitle: [localizedKindLabel($locale, art.kind), art.path, art.mimeType].filter(Boolean).join(' · '),
             kind: isImage ? 'image' : art.kind === 'file' ? 'file' : 'text',
             mimeType: art.mimeType,
             path: art.path,
@@ -175,7 +176,7 @@
                 <li class="art-card">
                     <div class="art-head">
                         <strong class="art-title" title={art.path || art.title}>{art.title}</strong>
-                        <span class="art-badge">{art.kind}</span>
+                        <span class="art-badge">{localizedKindLabel($locale, art.kind)}</span>
                     </div>
                     {#if art.path || art.size || art.createdAt}
                         <div class="art-meta">

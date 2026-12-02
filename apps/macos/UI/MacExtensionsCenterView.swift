@@ -710,6 +710,7 @@ struct MacExtensionsCenterView: View {
                 try await Task.detached(priority: .userInitiated) {
                     try MacBuiltInSkillRegistry.remove(id, store: store)
                 }.value
+                if selectedID == item.id { selectedID = nil }
                 refresh()
             } catch {
                 errorMessage = error.localizedDescription
@@ -1832,7 +1833,7 @@ private struct MacExtensionDetail: View {
                     }
                     if names.count > Self.mcpCollapsedLimit {
                         let expanded = expandedMCPSections.contains(title)
-                        Button(expanded ? "Show less" : "Show all (\(names.count))") {
+                        Button(expanded ? String(localized: "Show less") : String(localized: "Show all (\(names.count))")) {
                             if expanded { expandedMCPSections.remove(title) } else { expandedMCPSections.insert(title) }
                         }
                         .buttonStyle(.link)
@@ -2222,6 +2223,7 @@ private struct MacMCPServerEditorSheet: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
+            .disabled(isSaving)
 
             if let errorMessage {
                 Text(errorMessage)

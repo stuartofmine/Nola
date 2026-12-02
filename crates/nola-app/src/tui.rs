@@ -762,7 +762,16 @@ impl ComposerState {
 
     fn kill_to_end(&mut self) {
         if self.cursor < self.buffer.len() {
-            self.buffer.truncate(self.cursor);
+            let rest = &self.buffer[self.cursor..];
+            if let Some(rel_nl) = rest.find('\n') {
+                if rel_nl == 0 {
+                    self.buffer.drain(self.cursor..self.cursor + 1);
+                } else {
+                    self.buffer.drain(self.cursor..self.cursor + rel_nl);
+                }
+            } else {
+                self.buffer.truncate(self.cursor);
+            }
             self.history_idx = None;
         }
     }
@@ -1895,6 +1904,7 @@ enum WorkerMsg {
         reply: mpsc::Sender<ApprovalChoice>,
     },
     UserQuestion {
+        session_id: String,
         id: String,
         question: String,
         options: Vec<String>,
@@ -2096,6 +2106,7 @@ struct TuiApp {
     network_allowed: bool,
     workspace_trusted: bool,
     session_id: String,
+    active_turn_session_id: Arc<Mutex<String>>,
     first_turn: bool,
     cancel: Arc<AtomicBool>,
     session_grants: Arc<Mutex<BTreeSet<(String, String)>>>,
@@ -2738,6 +2749,8 @@ impl TuiApp {
         self.base_policy.plan_mode = is_plan_mode(&self.store, &self.session_id);
         self.subagents
             .configure_parent(self.route_snapshot(), self.base_policy.clone());
+        self.subagents
+            .set_approval_callback(Some(self.build_approval_callback()));
 
         self.refresh_cached_runtime_state();
         let short_id: String = self.session_id.chars().take(8).collect();
@@ -2897,6 +2910,9 @@ impl TuiApp {
         self.push_entry(TranscriptKind::User, user_header, raw_prompt.clone());
 
         self.cancel.store(false, Ordering::SeqCst);
+        if let Ok(mut sid) = self.active_turn_session_id.lock() {
+            *sid = self.session_id.clone();
+        }
         if let Ok(mut guard) = self.last_step_usage.lock() {
             *guard = None;
         }
@@ -3376,18 +3392,23 @@ impl TuiApp {
                     }
                 }
                 WorkerMsg::UserQuestion {
+                    session_id,
                     id,
                     question,
                     options,
                     reply,
                 } => {
-                    self.open_or_queue_modal(ActiveModal::AskUser {
-                        id,
-                        question,
-                        options,
-                        input: ComposerState::default(),
-                        reply,
-                    });
+                    if session_id != self.session_id {
+                        let _ = reply.send(None);
+                    } else {
+                        self.open_or_queue_modal(ActiveModal::AskUser {
+                            id,
+                            question,
+                            options,
+                            input: ComposerState::default(),
+                            reply,
+                        });
+                    }
                 }
                 WorkerMsg::TurnFinished { prompt, result } => {
                     self.finish_turn(prompt, result);
@@ -7063,14 +7084,19 @@ impl TuiApp {
         let ctx_plain = format!("{:.0}% {}  ", ctx_pct, self.locale.t("ctx", "上下文"));
         let right_status_plain = format!("{cache_plain} · {ctx_plain}");
         let rsw = str_display_width(&right_status_plain);
-        let clipped_ls = truncate_with_ellipsis(&left_status, cols.saturating_sub(rsw + 1));
-        let lsw = str_display_width(&clipped_ls);
-        let spad = cols.saturating_sub(lsw + rsw);
-        write!(
-            out,
-            "\x1b[38;5;242m{clipped_ls}\x1b[0m{}{cache_styled}\x1b[38;5;240m · \x1b[0m{ctx_sgr}{ctx_plain}\x1b[0m",
-            " ".repeat(spad)
-        )?;
+        if rsw >= cols {
+            let clipped_right = truncate_with_ellipsis(&right_status_plain, cols);
+            write!(out, "\x1b[38;5;242m{clipped_right}\x1b[0m")?;
+        } else {
+            let clipped_ls = truncate_with_ellipsis(&left_status, cols.saturating_sub(rsw + 1));
+            let lsw = str_display_width(&clipped_ls);
+            let spad = cols.saturating_sub(lsw + rsw);
+            write!(
+                out,
+                "\x1b[38;5;242m{clipped_ls}\x1b[0m{}{cache_styled}\x1b[38;5;240m · \x1b[0m{ctx_sgr}{ctx_plain}\x1b[0m",
+                " ".repeat(spad)
+            )?;
+        }
 
         // Clear any leftover rows below status bar after terminal shrink or modal close
         if (cursor_y as usize + 1) < rows {
@@ -7995,10 +8021,12 @@ pub fn run_tui(
     let pending_questions: Arc<Mutex<Vec<PendingQuestionRecord>>> =
         Arc::new(Mutex::new(Vec::new()));
 
+    let active_turn_session_id = Arc::new(Mutex::new(String::new()));
     let planning = Arc::new(PlanningState::default());
     {
         let tx_q = worker_tx.clone();
         let pq = Arc::clone(&pending_questions);
+        let turn_sid = Arc::clone(&active_turn_session_id);
         planning.set_user_input_callback(Some(Arc::new(move |question, options| {
             let qid = new_id();
             pq.lock().unwrap().push(PendingQuestionRecord {
@@ -8008,8 +8036,13 @@ pub fn run_tui(
             });
             let ans = if interactive {
                 let (reply_tx, reply_rx) = mpsc::channel();
+                let current_sid = turn_sid
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
                 if tx_q
                     .send(WorkerMsg::UserQuestion {
+                        session_id: current_sid,
                         id: qid.clone(),
                         question: question.to_string(),
                         options: options.to_vec(),
@@ -8099,6 +8132,9 @@ pub fn run_tui(
         .any(|s| s.status == TaskStatus::Running);
     let mut ctx = ctx;
     ctx.session_id = session_id.clone();
+    if let Ok(mut sid) = active_turn_session_id.lock() {
+        *sid = session_id.clone();
+    }
     let mut app = TuiApp {
         store,
         suite,
@@ -8120,6 +8156,7 @@ pub fn run_tui(
         network_allowed,
         workspace_trusted,
         session_id: session_id.clone(),
+        active_turn_session_id,
         first_turn,
         cancel,
         session_grants,
@@ -9667,8 +9704,15 @@ fn is_readonly_safe_pipe_segment(seg: &str) -> bool {
     };
     match first {
         "pwd" | "ls" | "ll" | "which" | "uname" | "whoami" | "date" | "wc" | "stat" | "file"
-        | "head" | "tail" | "cat" | "sort" | "uniq" | "cut" | "tr" | "du" | "df" | "grep"
-        | "egrep" | "fgrep" | "rg" | "tree" | "dirname" | "basename" | "realpath" => true,
+        | "head" | "tail" | "cat" | "uniq" | "cut" | "tr" | "du" | "df" | "grep" | "egrep"
+        | "fgrep" | "rg" | "tree" | "dirname" | "basename" | "realpath" => true,
+        "sort" => !tokens[1..].iter().any(|t| {
+            *t == "-o"
+                || t.starts_with("-o")
+                || *t == "--output"
+                || t.starts_with("--output=")
+                || (t.starts_with('-') && !t.starts_with("--") && t[1..].contains('o'))
+        }),
         "find" => !tokens.iter().any(|t| {
             matches!(
                 *t,
@@ -9678,21 +9722,18 @@ fn is_readonly_safe_pipe_segment(seg: &str) -> bool {
                     | "-okdir"
                     | "-delete"
                     | "-fprint"
+                    | "-fprint0"
                     | "-fprintf"
                     | "-fls"
             )
         }),
-        "sed" => {
-            !tokens.iter().any(|t| {
-                *t == "-i"
-                    || t.starts_with("-i")
-                    || *t == "--in-place"
-                    || t.starts_with("--in-place=")
-            }) && !seg.contains("w ")
-        }
+        "sed" => is_readonly_safe_sed(seg),
         "awk" => {
             let lower = seg.to_ascii_lowercase();
-            !lower.contains("system(") && !lower.contains("getline")
+            !lower.contains("system(")
+                && !lower.contains("getline")
+                && !seg.contains('|')
+                && !seg.contains('>')
         }
         "xargs" => {
             // Find the target command executed by xargs (skipping flags like -0, -r, -n 1, -I {}).
@@ -9729,19 +9770,191 @@ fn is_readonly_safe_pipe_segment(seg: &str) -> bool {
         "git" => {
             let sub = tokens.get(1).copied().unwrap_or("");
             match sub {
-                "status" | "rev-parse" | "log" | "diff" | "show" | "remote" | "ls-files"
-                | "blame" | "describe" => true,
-                "branch" | "tag" => !tokens[2..].iter().any(|t| {
-                    matches!(
-                        *t,
-                        "-d" | "-D" | "-m" | "-M" | "--delete" | "--move" | "-f" | "--force"
-                    )
-                }),
+                "status" | "rev-parse" | "log" | "diff" | "show" | "ls-files" | "blame"
+                | "describe" => true,
+                "remote" => {
+                    tokens[2..].is_empty()
+                        || tokens[2..]
+                            .iter()
+                            .all(|t| matches!(*t, "-v" | "--verbose"))
+                }
+                "branch" => {
+                    tokens[2..].is_empty()
+                        || tokens[2..].iter().all(|t| {
+                            matches!(
+                                *t,
+                                "-a" | "--all"
+                                    | "-r"
+                                    | "--remotes"
+                                    | "-v"
+                                    | "-vv"
+                                    | "--verbose"
+                                    | "-l"
+                                    | "--list"
+                                    | "--show-current"
+                                    | "--no-color"
+                                    | "--color=never"
+                            )
+                        })
+                }
+                "tag" => {
+                    tokens[2..].is_empty()
+                        || tokens[2..]
+                            .iter()
+                            .all(|t| matches!(*t, "-l" | "--list" | "-n" | "--no-color" | "--color=never"))
+                }
                 _ => false,
             }
         }
         _ => false,
     }
+}
+
+/// Strictly validate that a `sed` pipe segment cannot write files or execute commands
+/// (`-i`/`--in-place`, `-f`/`--file`, or `w`/`W`/`e` commands/flags).
+fn is_readonly_safe_sed(seg: &str) -> bool {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for ch in seg.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && !in_single {
+            cur.push(ch);
+            escaped = true;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            continue;
+        }
+        if ch.is_whitespace() && !in_single && !in_double {
+            if !cur.is_empty() {
+                args.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if in_single || in_double {
+        return false;
+    }
+    if !cur.is_empty() {
+        args.push(cur);
+    }
+    if args.first().map(String::as_str) != Some("sed") {
+        return false;
+    }
+
+    let mut scripts: Vec<&str> = Vec::new();
+    let mut idx = 1usize;
+    let mut saw_explicit_e = false;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "-i"
+            || arg.starts_with("-i")
+            || arg == "--in-place"
+            || arg.starts_with("--in-place=")
+            || arg == "-f"
+            || arg.starts_with("-f")
+            || arg == "--file"
+            || arg.starts_with("--file=")
+        {
+            return false;
+        }
+        if arg == "-e" || arg == "--expression" {
+            saw_explicit_e = true;
+            idx += 1;
+            let Some(script) = args.get(idx).map(String::as_str) else {
+                return false;
+            };
+            scripts.push(script);
+            idx += 1;
+            continue;
+        }
+        if let Some(script) = arg.strip_prefix("--expression=") {
+            saw_explicit_e = true;
+            scripts.push(script);
+            idx += 1;
+            continue;
+        }
+        if arg.starts_with('-') {
+            // Only allow safe read-only flags like -n, -E, -r, --quiet, --silent, --regexp-extended
+            if !matches!(
+                arg,
+                "-n" | "-E" | "-r" | "--quiet" | "--silent" | "--regexp-extended"
+            ) {
+                return false;
+            }
+            idx += 1;
+            continue;
+        }
+        if !saw_explicit_e && scripts.is_empty() {
+            scripts.push(arg);
+        }
+        idx += 1;
+    }
+    if scripts.is_empty() {
+        return false;
+    }
+    scripts.into_iter().all(is_readonly_safe_sed_script)
+}
+
+fn is_readonly_safe_sed_script(script: &str) -> bool {
+    let trimmed = script.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Check `s<delim><pattern><delim><replacement><delim><flags>` form safely:
+    if let Some(rest) = trimmed.strip_prefix('s') {
+        let mut chars = rest.chars();
+        let Some(delim) = chars.next() else {
+            return false;
+        };
+        if delim.is_whitespace() || delim == '\\' {
+            return false;
+        }
+        let mut delim_count = 0usize;
+        let mut escaped = false;
+        let mut flags = String::new();
+        for ch in chars {
+            if delim_count < 2 {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if ch == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if ch == delim {
+                    delim_count += 1;
+                }
+            } else {
+                flags.push(ch);
+            }
+        }
+        if delim_count != 2 {
+            return false;
+        }
+        // Only allow harmless substitution flags (g, i, I, p, digits) — never w, W, e, or `;` chains!
+        return flags
+            .chars()
+            .all(|c| matches!(c, 'g' | 'i' | 'I' | 'p' | '0'..='9'));
+    }
+    // For non-substitution scripts (e.g. `1,20p`, `/foo/d`), reject any write/exec/read commands.
+    !trimmed
+        .chars()
+        .any(|c| matches!(c, 'w' | 'W' | 'e' | 'r' | 'R' | ';'))
 }
 
 fn summarize_tool_args(tool_name: &str, args: &Value) -> String {

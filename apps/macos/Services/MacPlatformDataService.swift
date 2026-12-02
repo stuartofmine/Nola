@@ -93,6 +93,7 @@ final class MacPlatformDataService {
 
     var snapshots: [MacDataSourceSnapshot] = []
     var isRefreshing = false
+    private(set) var validatingKinds: Set<MacDataSourceSnapshot.Kind> = []
     private(set) var requestingAccess: Set<MacDataSourceSnapshot.Kind> = []
     private(set) var permissionRequestErrors: [MacDataSourceSnapshot.Kind: String] = [:]
     var automationContextText = ""
@@ -281,6 +282,8 @@ final class MacPlatformDataService {
     }
 
     func validate(_ kind: MacDataSourceSnapshot.Kind) async {
+        validatingKinds.insert(kind)
+        defer { validatingKinds.remove(kind) }
         ensureMonitoringChanges()
         let snapshot: MacDataSourceSnapshot
         switch kind {

@@ -100,9 +100,20 @@ impl McpManager {
         self.connections.lock().unwrap().remove(server_id);
     }
 
+    fn server_connect_lock(&self, server_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.connect_locks.lock().unwrap();
+        Arc::clone(
+            locks
+                .entry(server_id.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
     /// Explicitly disconnect an MCP server and mark it disconnected so tool calls
     /// do NOT silently auto-reconnect until `connect()` is called explicitly.
     pub fn disconnect(&self, server_id: &str) {
+        let srv_lock = self.server_connect_lock(server_id);
+        let _guard = srv_lock.lock().unwrap();
         self.disconnected
             .lock()
             .unwrap()
@@ -146,22 +157,15 @@ impl McpManager {
 
     /// Connect (or reuse healthy pooled connection matching `connection_digest`) to an MCP server.
     pub fn connect(&self, cfg: &McpServerConfig) -> Result<Arc<McpConnection>, McpError> {
-        let srv_lock = {
-            let mut locks = self.connect_locks.lock().unwrap();
-            Arc::clone(
-                locks
-                    .entry(cfg.id.clone())
-                    .or_insert_with(|| Arc::new(Mutex::new(()))),
-            )
-        };
+        let srv_lock = self.server_connect_lock(&cfg.id);
         let _guard = srv_lock.lock().unwrap();
-        self.disconnected.lock().unwrap().remove(&cfg.id);
 
         let digest = connection_digest(cfg);
         {
             let guard = self.connections.lock().unwrap();
             if let Some((existing_digest, conn)) = guard.get(&cfg.id) {
                 if existing_digest == &digest && conn.is_healthy() {
+                    self.disconnected.lock().unwrap().remove(&cfg.id);
                     return Ok(Arc::clone(conn));
                 }
             }
@@ -173,6 +177,7 @@ impl McpManager {
             .lock()
             .unwrap()
             .insert(cfg.id.clone(), (digest, Arc::clone(&conn)));
+        self.disconnected.lock().unwrap().remove(&cfg.id);
         Ok(conn)
     }
 
@@ -197,7 +202,7 @@ impl McpManager {
     ) -> Result<Value, McpError> {
         let conn = self.get_connection(server_id)?;
         let res = conn.call_tool_with_options(tool_name, args, cancel, on_progress);
-        if matches!(res, Err(McpError::Transport(_))) {
+        if matches!(res, Err(McpError::Transport(_) | McpError::Io(_))) {
             self.evict(server_id);
         }
         res
@@ -573,7 +578,7 @@ impl ToolHandler for McpToolAdapter {
                 }
             }
             Err(e) => {
-                if matches!(e, McpError::Transport(_)) {
+                if matches!(e, McpError::Transport(_) | McpError::Io(_)) {
                     self.manager.evict(&self.config.id);
                 }
                 ToolExecutionResult::err_structured("mcp_call_error", e.to_string(), None)
@@ -795,5 +800,115 @@ mod tests {
         assert_eq!(call_res["content"][0]["text"], "echoed");
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn failed_connect_preserves_explicit_disconnect_and_serializes_with_lock() {
+        let mgr = McpManager::new(None);
+        let cfg = McpServerConfig {
+            id: "broken-srv".into(),
+            name: "Broken".into(),
+            transport: McpTransport::Stdio,
+            enabled: true,
+            command: Some("/nonexistent/binary/that/does/not/exist".into()),
+            args: vec![],
+            env: BTreeMap::new(),
+            url: None,
+            headers: BTreeMap::new(),
+            oauth_client_id: None,
+            oauth_scopes: vec![],
+        };
+
+        mgr.disconnect("broken-srv");
+        assert!(mgr.is_explicitly_disconnected("broken-srv"));
+        assert!(!mgr.is_connected("broken-srv"));
+
+        // Failed connect must NOT clear the explicit disconnected flag
+        let res = mgr.connect(&cfg);
+        assert!(res.is_err());
+        assert!(mgr.is_explicitly_disconnected("broken-srv"));
+        let err = match mgr.get_connection("broken-srv") {
+            Ok(_) => panic!("expected explicitly disconnected error"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("explicitly disconnected"), "got: {err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mcp_manager_and_adapter_evict_pooled_connection_on_io_error() {
+        // Child handles initialize + initialized, then closes stdin while keeping stdout open
+        // so the reader thread stays alive (`is_healthy() == true`) while writes hit BrokenPipe (`McpError::Io`).
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}}}}\n' "$id"
+      ;;
+    *'"method":"notifications/initialized"'*)
+      exec <&-
+      sleep 5
+      exit 0
+      ;;
+  esac
+done
+"#;
+        let cfg = McpServerConfig {
+            id: "io-evict".into(),
+            name: "IoEvict".into(),
+            transport: McpTransport::Stdio,
+            enabled: true,
+            command: Some("/bin/sh".into()),
+            args: vec!["-c".into(), script.into()],
+            env: BTreeMap::new(),
+            url: None,
+            headers: BTreeMap::new(),
+            oauth_client_id: None,
+            oauth_scopes: vec![],
+        };
+
+        // 1. Direct McpManager::call_tool_with_options evicts on McpError::Io
+        let mgr = Arc::new(McpManager::new(None));
+        mgr.connect(&cfg).unwrap();
+        assert!(mgr.is_connected("io-evict"));
+        // Give child a brief moment to close its stdin after notifications/initialized
+        thread::sleep(std::time::Duration::from_millis(80));
+        let err = mgr
+            .call_tool_with_options("io-evict", "ping", json!({}), None, None)
+            .unwrap_err();
+        assert!(
+            matches!(err, McpError::Io(_) | McpError::Transport(_)),
+            "expected Io or Transport error, got: {err:?}"
+        );
+        assert!(
+            !mgr.is_connected("io-evict"),
+            "broken stdio connection must be evicted from pool after call_tool_with_options error"
+        );
+
+        // 2. McpToolAdapter::execute also evicts on McpError::Io
+        let mgr2 = Arc::new(McpManager::new(None));
+        mgr2.connect(&cfg).unwrap();
+        assert!(mgr2.is_connected("io-evict"));
+        thread::sleep(std::time::Duration::from_millis(80));
+        let adapter = McpToolAdapter {
+            manager: Arc::clone(&mgr2),
+            config: cfg,
+            info: McpToolInfo {
+                server_id: "io-evict".into(),
+                original_name: "ping".into(),
+                qualified_name: "mcp_io_evict_ping".into(),
+                description: "Ping".into(),
+                input_schema: json!({"type": "object"}),
+            },
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let res = adapter.execute(&ctx, json!({}));
+        assert!(res.is_error);
+        assert!(
+            !mgr2.is_connected("io-evict"),
+            "broken stdio connection must be evicted from pool after McpToolAdapter::execute error"
+        );
     }
 }

@@ -572,41 +572,9 @@ impl ToolHandler for GithubSkillTool {
                                 None,
                             );
                         }
-                        let reject_symlink = |p: &Path| -> Result<(), String> {
-                            if let Ok(meta) = fs::symlink_metadata(p) {
-                                if meta.file_type().is_symlink() {
-                                    return Err(format!(
-                                        "refusing to write through symlink '{}'",
-                                        p.display()
-                                    ));
-                                }
-                            }
-                            Ok(())
-                        };
-                        let skills_root = self.suite.workspace_root.join(".nola/skills");
-                        if let Err(e) = reject_symlink(&skills_root) {
-                            return ToolExecutionResult::err_structured("symlink_rejected", e, None);
-                        }
-                        let dest_dir = skills_root.join(&safe_name);
-                        if let Err(e) = reject_symlink(&dest_dir) {
-                            return ToolExecutionResult::err_structured("symlink_rejected", e, None);
-                        }
-                        if let Err(e) = fs::create_dir_all(&dest_dir) {
-                            return ToolExecutionResult::err_structured("write_error", e.to_string(), None);
-                        }
-                        if let Err(e) = reject_symlink(&dest_dir) {
-                            return ToolExecutionResult::err_structured("symlink_rejected", e, None);
-                        }
-                        let dest = dest_dir.join("SKILL.md");
-                        if let Err(e) = reject_symlink(&dest) {
-                            return ToolExecutionResult::err_structured("symlink_rejected", e, None);
-                        }
-                        if let Err(e) = fs::write(&dest, &buf) {
-                            return ToolExecutionResult::err_structured("write_error", e.to_string(), None);
-                        }
-
-                        // Optionally fetch NOLA_MANIFEST.json and download declared supporting files
-                        // safely (path traversal check + 256 KiB per file + max 16 files).
+                        // Fetch and validate NOLA_MANIFEST.json + declared supporting files BEFORE
+                        // creating `.nola/skills/{safe_name}/` or writing `SKILL.md` so rejected/malicious
+                        // skills never remain active on disk!
                         let base_rel = Path::new(skill_path)
                             .parent()
                             .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -620,8 +588,8 @@ impl ToolHandler for GithubSkillTool {
                             "https://raw.githubusercontent.com/{}/{}/HEAD/{manifest_rel}",
                             parts[0], parts[1]
                         );
-                        let mut installed_files: Vec<String> = Vec::new();
-                        let mut manifest_loaded = false;
+                        let mut manifest_bytes: Option<Vec<u8>> = None;
+                        let mut validated_rel_files: Vec<String> = Vec::new();
                         if let Ok(m_resp) = client.get(&manifest_url).send() {
                             if m_resp.status().is_success() {
                                 let mut m_buf = Vec::new();
@@ -631,97 +599,94 @@ impl ToolHandler for GithubSkillTool {
                                     .is_ok()
                                     && (m_buf.len() as u64) <= MAX_SKILL_DOWNLOAD_BYTES
                                 {
-                                    if let Ok(manifest_val) = serde_json::from_slice::<Value>(&m_buf)
-                                    {
-                                        let manifest_dest = dest_dir.join("NOLA_MANIFEST.json");
-                                        if let Err(e) = reject_symlink(&manifest_dest) {
+                                    let manifest_val = match serde_json::from_slice::<Value>(&m_buf) {
+                                        Ok(v) => v,
+                                        Err(e) => {
                                             return ToolExecutionResult::err_structured(
-                                                "symlink_rejected",
-                                                e,
+                                                "invalid_manifest_json",
+                                                format!("invalid NOLA_MANIFEST.json: {e}"),
                                                 None,
                                             );
                                         }
-                                        let _ = fs::write(&manifest_dest, &m_buf);
-                                        manifest_loaded = true;
-                                        match extract_manifest_supporting_files(&manifest_val) {
-                                            Ok(rel_files) => {
-                                                for rel in rel_files {
-                                                    let Ok(clean_rel) =
-                                                        validate_skill_relative_file_path(&rel)
-                                                    else {
-                                                        continue;
-                                                    };
-                                                    let target = dest_dir.join(&clean_rel);
-                                                    if !path_within_workspace(&dest_dir, &target) {
-                                                        continue;
-                                                    }
-                                                    if reject_symlink(&target).is_err() {
-                                                        continue;
-                                                    }
-                                                    let file_url = if base_rel.is_empty() {
-                                                        format!(
-                                                            "https://raw.githubusercontent.com/{}/{}/HEAD/{rel}",
-                                                            parts[0], parts[1]
-                                                        )
-                                                    } else {
-                                                        format!(
-                                                            "https://raw.githubusercontent.com/{}/{}/HEAD/{base_rel}/{rel}",
-                                                            parts[0], parts[1]
-                                                        )
-                                                    };
-                                                    if let Ok(f_resp) = client.get(&file_url).send() {
-                                                        if f_resp.status().is_success() {
-                                                            let mut f_buf = Vec::new();
-                                                            if f_resp
-                                                                .take(MAX_SKILL_DOWNLOAD_BYTES + 1)
-                                                                .read_to_end(&mut f_buf)
-                                                                .is_ok()
-                                                                && (f_buf.len() as u64)
-                                                                    <= MAX_SKILL_DOWNLOAD_BYTES
-                                                            {
-                                                                if let Some(parent) = target.parent() {
-                                                                    if reject_symlink(parent).is_err()
-                                                                        || fs::create_dir_all(parent).is_err()
-                                                                    {
-                                                                        continue;
-                                                                    }
-                                                                }
-                                                                if reject_symlink(&target).is_err()
-                                                                    || !path_within_workspace(&dest_dir, &target)
-                                                                {
-                                                                    continue;
-                                                                }
-                                                                if fs::write(&target, &f_buf).is_ok() {
-                                                                    installed_files.push(rel);
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            Err(err) => {
-                                                return ToolExecutionResult::err_structured(
-                                                    "invalid_manifest_files",
-                                                    err,
-                                                    None,
-                                                );
-                                            }
+                                    };
+                                    match extract_manifest_supporting_files(&manifest_val) {
+                                        Ok(rel_files) => {
+                                            manifest_bytes = Some(m_buf);
+                                            validated_rel_files = rel_files;
+                                        }
+                                        Err(err) => {
+                                            return ToolExecutionResult::err_structured(
+                                                "invalid_manifest_files",
+                                                err,
+                                                None,
+                                            );
                                         }
                                     }
                                 }
                             }
                         }
-                        ToolExecutionResult::ok_structured(
-                            json!({
-                                "installed": true,
-                                "name": safe_name,
-                                "path": dest.display().to_string(),
-                                "base_directory": dest_dir.display().to_string(),
-                                "manifest_loaded": manifest_loaded,
-                                "supporting_files": installed_files
-                            }),
-                            format!("Installed skill '{safe_name}' from {repo}"),
-                        )
+
+                        // Download supporting files into memory before touching disk.
+                        let mut downloaded_support: Vec<(String, PathBuf, Vec<u8>)> = Vec::new();
+                        for rel in validated_rel_files {
+                            let Ok(clean_rel) = validate_skill_relative_file_path(&rel) else {
+                                return ToolExecutionResult::err_structured(
+                                    "invalid_manifest_files",
+                                    format!("invalid supporting file path '{rel}'"),
+                                    None,
+                                );
+                            };
+                            let file_url = if base_rel.is_empty() {
+                                format!(
+                                    "https://raw.githubusercontent.com/{}/{}/HEAD/{rel}",
+                                    parts[0], parts[1]
+                                )
+                            } else {
+                                format!(
+                                    "https://raw.githubusercontent.com/{}/{}/HEAD/{base_rel}/{rel}",
+                                    parts[0], parts[1]
+                                )
+                            };
+                            if let Ok(f_resp) = client.get(&file_url).send() {
+                                if f_resp.status().is_success() {
+                                    let mut f_buf = Vec::new();
+                                    if f_resp
+                                        .take(MAX_SKILL_DOWNLOAD_BYTES + 1)
+                                        .read_to_end(&mut f_buf)
+                                        .is_ok()
+                                        && (f_buf.len() as u64) <= MAX_SKILL_DOWNLOAD_BYTES
+                                    {
+                                        downloaded_support.push((rel, clean_rel, f_buf));
+                                    }
+                                }
+                            }
+                        }
+
+                        let skills_root = self.suite.workspace_root.join(".nola/skills");
+                        match install_skill_bundle_atomically(
+                            &skills_root,
+                            &safe_name,
+                            &buf,
+                            manifest_bytes.as_deref(),
+                            &downloaded_support,
+                        ) {
+                            Ok((dest, dest_dir, manifest_loaded, installed_files)) => {
+                                ToolExecutionResult::ok_structured(
+                                    json!({
+                                        "installed": true,
+                                        "name": safe_name,
+                                        "path": dest.display().to_string(),
+                                        "base_directory": dest_dir.display().to_string(),
+                                        "manifest_loaded": manifest_loaded,
+                                        "supporting_files": installed_files
+                                    }),
+                                    format!("Installed skill '{safe_name}' from {repo}"),
+                                )
+                            }
+                            Err((code, msg)) => {
+                                ToolExecutionResult::err_structured(code, msg, None)
+                            }
+                        }
                     }
                     Ok(resp) => ToolExecutionResult::err_structured(
                         "download_failed",
@@ -812,6 +777,118 @@ impl ToolHandler for SkillLoadTool {
             ),
         }
     }
+}
+
+fn install_skill_bundle_atomically(
+    skills_root: &Path,
+    safe_name: &str,
+    skill_md_bytes: &[u8],
+    manifest_bytes: Option<&[u8]>,
+    supporting_files: &[(String, PathBuf, Vec<u8>)],
+) -> Result<(PathBuf, PathBuf, bool, Vec<String>), (&'static str, String)> {
+    // 1. Validate manifest and all supporting file paths BEFORE touching disk.
+    if let Some(m_buf) = manifest_bytes {
+        let manifest_val = serde_json::from_slice::<Value>(m_buf)
+            .map_err(|e| ("invalid_manifest_json", format!("invalid NOLA_MANIFEST.json: {e}")))?;
+        extract_manifest_supporting_files(&manifest_val)
+            .map_err(|err| ("invalid_manifest_files", err))?;
+    }
+    for (rel, _, _) in supporting_files {
+        validate_skill_relative_file_path(rel)
+            .map_err(|err| ("invalid_manifest_files", err))?;
+    }
+
+    let reject_symlink = |p: &Path| -> Result<(), String> {
+        if let Ok(meta) = fs::symlink_metadata(p) {
+            if meta.file_type().is_symlink() {
+                return Err(format!("refusing to write through symlink '{}'", p.display()));
+            }
+        }
+        Ok(())
+    };
+
+    reject_symlink(skills_root).map_err(|e| ("symlink_rejected", e))?;
+    let dest_dir = skills_root.join(safe_name);
+    reject_symlink(&dest_dir).map_err(|e| ("symlink_rejected", e))?;
+    let dir_existed = dest_dir.exists();
+
+    let cleanup_if_new = || {
+        if !dir_existed {
+            let _ = fs::remove_dir_all(&dest_dir);
+        }
+    };
+
+    if let Err(e) = fs::create_dir_all(&dest_dir) {
+        return Err(("write_error", e.to_string()));
+    }
+    if let Err(e) = reject_symlink(&dest_dir) {
+        cleanup_if_new();
+        return Err(("symlink_rejected", e));
+    }
+
+    let dest = dest_dir.join("SKILL.md");
+    if let Err(e) = reject_symlink(&dest) {
+        cleanup_if_new();
+        return Err(("symlink_rejected", e));
+    }
+    if let Err(e) = fs::write(&dest, skill_md_bytes) {
+        cleanup_if_new();
+        return Err(("write_error", e.to_string()));
+    }
+
+    let mut manifest_loaded = false;
+    if let Some(m_buf) = manifest_bytes {
+        let manifest_dest = dest_dir.join("NOLA_MANIFEST.json");
+        if let Err(e) = reject_symlink(&manifest_dest) {
+            cleanup_if_new();
+            return Err(("symlink_rejected", e));
+        }
+        if let Err(e) = fs::write(&manifest_dest, m_buf) {
+            cleanup_if_new();
+            return Err(("write_error", e.to_string()));
+        }
+        manifest_loaded = true;
+    }
+
+    let mut installed_files = Vec::new();
+    for (rel, clean_rel, f_buf) in supporting_files {
+        let target = dest_dir.join(clean_rel);
+        if !path_within_workspace(&dest_dir, &target) {
+            cleanup_if_new();
+            return Err((
+                "invalid_manifest_files",
+                format!("supporting file '{rel}' escapes skill directory"),
+            ));
+        }
+        if let Some(parent) = target.parent() {
+            if let Err(e) = reject_symlink(parent) {
+                cleanup_if_new();
+                return Err(("symlink_rejected", e));
+            }
+            if let Err(e) = fs::create_dir_all(parent) {
+                cleanup_if_new();
+                return Err(("write_error", e.to_string()));
+            }
+        }
+        if let Err(e) = reject_symlink(&target) {
+            cleanup_if_new();
+            return Err(("symlink_rejected", e));
+        }
+        if !path_within_workspace(&dest_dir, &target) {
+            cleanup_if_new();
+            return Err((
+                "invalid_manifest_files",
+                format!("supporting file '{rel}' escapes skill directory"),
+            ));
+        }
+        if let Err(e) = fs::write(&target, f_buf) {
+            cleanup_if_new();
+            return Err(("write_error", e.to_string()));
+        }
+        installed_files.push(rel.clone());
+    }
+
+    Ok((dest, dest_dir, manifest_loaded, installed_files))
 }
 
 /// Explicitly record why an advertised skill was skipped for the current task (`skill_skip`).
@@ -978,5 +1055,63 @@ mod tests {
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].kind, "skill_skipped");
         assert_eq!(evs[0].payload["name"], "tdd");
+    }
+
+    #[test]
+    fn atomic_skill_install_rejects_malicious_manifest_without_leaving_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let skills_root = dir.path().join(".nola/skills");
+        let malicious_manifest = serde_json::to_vec(&json!({
+            "files": ["../escape.sh"]
+        }))
+        .unwrap();
+
+        let err = install_skill_bundle_atomically(
+            &skills_root,
+            "evil-skill",
+            b"# Evil Skill",
+            Some(&malicious_manifest),
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err.0, "invalid_manifest_files");
+        // Neither skill dir nor SKILL.md may exist on disk!
+        assert!(!skills_root.join("evil-skill").exists());
+        assert!(!skills_root.join("evil-skill/SKILL.md").exists());
+
+        // Invalid JSON manifest also leaves nothing on disk
+        let err_json = install_skill_bundle_atomically(
+            &skills_root,
+            "corrupt-skill",
+            b"# Corrupt",
+            Some(b"{not valid json"),
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err_json.0, "invalid_manifest_json");
+        assert!(!skills_root.join("corrupt-skill").exists());
+
+        // Valid bundle installs cleanly
+        let valid_manifest = serde_json::to_vec(&json!({
+            "files": ["scripts/run.sh"]
+        }))
+        .unwrap();
+        let (dest, dest_dir, manifest_loaded, installed) = install_skill_bundle_atomically(
+            &skills_root,
+            "good-skill",
+            b"# Good Skill",
+            Some(&valid_manifest),
+            &[(
+                "scripts/run.sh".into(),
+                PathBuf::from("scripts/run.sh"),
+                b"echo ok".to_vec(),
+            )],
+        )
+        .unwrap();
+        assert!(dest.is_file());
+        assert!(dest_dir.join("NOLA_MANIFEST.json").is_file());
+        assert!(dest_dir.join("scripts/run.sh").is_file());
+        assert!(manifest_loaded);
+        assert_eq!(installed, vec!["scripts/run.sh"]);
     }
 }

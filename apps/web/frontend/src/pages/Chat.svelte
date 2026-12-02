@@ -6,7 +6,7 @@
     import { copyTextToClipboard } from '../lib/clipboard';
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { isImeComposingKeyEvent } from '../lib/ime';
-    import { dequeueByRequestId, enqueueByRequestId } from '../lib/interactionQueue';
+    import { attachmentItemKey, dequeueByRequestId, enqueueByRequestId } from '../lib/interactionQueue';
     import { pushToast } from '../lib/toast';
     import { workspaceContentNavigationEvent, navigateWorkspace } from '../lib/workspaceNavigation';
     import { workspaceTabCloseEvent } from '../lib/workspacePageLocation';
@@ -74,6 +74,7 @@
         type V2AgentRoom,
         type V2Attachment,
         type V2ConversationPlan,
+        type V2ConversationRuntimeSnapshot,
         type V2Expert,
         type V2Message,
         type V2ModelChoice,
@@ -106,6 +107,35 @@
     let viewportWidth = $state(typeof window === 'undefined' ? 1280 : window.innerWidth);
     let sidebarOpen = $state(true);
     let inspectorOpen = $state(false);
+    let inspectorInitialTab = $state<'tasks' | undefined>(undefined);
+    let runtimeSnapshot = $state<V2ConversationRuntimeSnapshot | null>(null);
+    const activeBackgroundTaskCount = $derived.by(() => {
+        const tasks = runtimeSnapshot?.background_tasks ?? [];
+        return tasks.filter(
+            task =>
+                (task.kind ?? '').toLowerCase() !== 'todo' &&
+                (task.status === 'running' || task.status === 'queued' || task.status === 'waiting'),
+        ).length;
+    });
+    function refreshActiveRuntimeSnapshot() {
+        const convId = active?.conversationId;
+        if (!convId) return;
+        const serial = generation;
+        void getV2ConversationRuntimeSnapshot(convId)
+            .then(snap => {
+                if (serial === generation && active?.conversationId === convId) {
+                    runtimeSnapshot = snap;
+                }
+            })
+            .catch(() => {});
+    }
+
+    function closeInspector() {
+        inspectorPreview = null;
+        inspectorOpen = false;
+        refreshActiveRuntimeSnapshot();
+    }
+
     let listCategory = $state<'conversations' | 'resources'>('conversations');
     let conversationManager = $state<ChatConversationManager>();
     let confirmation = $state<ConfirmationHandle>();
@@ -196,7 +226,28 @@
     }
     let error = $state('');
     let statusNotice = $state('');
+    let statusNoticeTimer: ReturnType<typeof setTimeout> | undefined;
+    function setStatusNotice(text: string, autoClearMs?: number) {
+        if (statusNoticeTimer !== undefined) {
+            clearTimeout(statusNoticeTimer);
+            statusNoticeTimer = undefined;
+        }
+        statusNotice = text;
+        if (text && autoClearMs && autoClearMs > 0) {
+            statusNoticeTimer = setTimeout(() => {
+                statusNoticeTimer = undefined;
+                if (statusNotice === text) statusNotice = '';
+            }, autoClearMs);
+        }
+    }
     let needsModelConfig = $state(false);
+    type FailedPromptRecord = {
+        text: string;
+        attachments: V2Attachment[];
+        experts: V2Expert[];
+        uiAction?: V2UiActionPayload;
+    };
+    let lastFailedPrompt = $state<FailedPromptRecord | null>(null);
     let generation = $state(0);
     let streamController: AbortController | null = null;
     let transcriptEl = $state<HTMLDivElement>();
@@ -210,6 +261,7 @@
 
     // Model, strict 2-mode permission, and reasoning effort
     let modelChoices = $state<V2ModelChoice[]>([]);
+    let modelChoicesLoaded = $state(false);
     let selectedModelId = $state('');
     let permissionProfile = $state<V2PermissionProfile>('cautious');
     let permissionSaving = $state(false);
@@ -224,6 +276,17 @@
 
     // Inline Edit & Resend confirmation
     let confirmEditIndex = $state<number | null>(null);
+    let branching = $state(false);
+    let nextStagedAttachmentId = 0;
+    const stagedAttachmentKeys = new WeakMap<V2Attachment, number>();
+    function stagedAttachmentKey(att: V2Attachment): number {
+        let id = stagedAttachmentKeys.get(att);
+        if (id === undefined) {
+            id = ++nextStagedAttachmentId;
+            stagedAttachmentKeys.set(att, id);
+        }
+        return id;
+    }
 
     // Per-message cancellable 1800ms copy feedback
     let copiedMessageIds = $state<Record<string, boolean>>({});
@@ -402,6 +465,30 @@
     }
 
     const formattedError = $derived(error ? formatDisplayError(error) : '');
+    const lastUserMessageIndex = $derived.by(() => {
+        for (let i = messages.length - 1; i >= 0; i--) {
+            if (messages[i].role === 'user') return i;
+        }
+        return -1;
+    });
+    const canRetryError = $derived(
+        !streaming && !sending && !truncating && (lastFailedPrompt !== null || lastUserMessageIndex >= 0),
+    );
+
+    function formatToolArguments(args: unknown): string {
+        if (args === undefined || args === null) return '';
+        if (typeof args === 'string') return args.trim();
+        if (typeof args === 'object') {
+            if (Array.isArray(args) && args.length === 0) return '';
+            if (!Array.isArray(args) && Object.keys(args as Record<string, unknown>).length === 0) return '';
+            try {
+                return JSON.stringify(args, null, 2);
+            } catch {
+                return String(args);
+            }
+        }
+        return String(args);
+    }
 
     let contentTabs = $state<ConversationContentTabs>(emptyContentTabs());
     const tabViewports = new Map<string, { top: number }>();
@@ -415,28 +502,37 @@
         return conv?.conversationId ?? NEW_DRAFT_KEY;
     }
 
-    const draftSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const draftSyncTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; flush: () => void }>();
+
+    function cancelDraftSyncTimer(key: string) {
+        const pending = draftSyncTimers.get(key);
+        if (!pending) return;
+        clearTimeout(pending.timer);
+        draftSyncTimers.delete(key);
+    }
+
+    function flushAllDraftSyncTimers() {
+        for (const [key, pending] of draftSyncTimers.entries()) {
+            clearTimeout(pending.timer);
+            draftSyncTimers.delete(key);
+            pending.flush();
+        }
+    }
 
     function persistDraftToRuntime(key: string, text: string, immediate = false) {
         if (!key || key === NEW_DRAFT_KEY) return;
-        const existingTimer = draftSyncTimers.get(key);
-        if (existingTimer) {
-            clearTimeout(existingTimer);
-            draftSyncTimers.delete(key);
-        }
+        cancelDraftSyncTimer(key);
         const push = () => {
             void patchV2ConversationRuntimeState(key, { draft_text: text }).catch(() => {});
         };
         if (immediate) {
             push();
         } else {
-            draftSyncTimers.set(
-                key,
-                setTimeout(() => {
-                    draftSyncTimers.delete(key);
-                    push();
-                }, 350),
-            );
+            const timer = setTimeout(() => {
+                draftSyncTimers.delete(key);
+                push();
+            }, 350);
+            draftSyncTimers.set(key, { timer, flush: push });
         }
     }
 
@@ -584,10 +680,41 @@
 
     let scrollRafId = 0;
     let pendingForceScroll = false;
+    let lastScrollTop = 0;
+    let lastTouchY: number | null = null;
 
     function handleTranscriptScroll() {
         if (!transcriptEl) return;
-        isPinnedToBottom = transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight < 80;
+        const top = transcriptEl.scrollTop;
+        const distanceFromBottom = transcriptEl.scrollHeight - top - transcriptEl.clientHeight;
+        if (top < lastScrollTop - 2) {
+            isPinnedToBottom = false;
+            pendingForceScroll = false;
+        } else if (distanceFromBottom <= 24) {
+            isPinnedToBottom = true;
+        }
+        lastScrollTop = top;
+    }
+
+    function handleTranscriptWheel(event: WheelEvent) {
+        if (event.deltaY < 0) {
+            isPinnedToBottom = false;
+            pendingForceScroll = false;
+        }
+    }
+
+    function handleTranscriptTouchStart(event: TouchEvent) {
+        lastTouchY = event.touches[0]?.clientY ?? null;
+    }
+
+    function handleTranscriptTouchMove(event: TouchEvent) {
+        const y = event.touches[0]?.clientY;
+        if (y === undefined) return;
+        if (lastTouchY !== null && y > lastTouchY + 2) {
+            isPinnedToBottom = false;
+            pendingForceScroll = false;
+        }
+        lastTouchY = y;
     }
 
     async function scrollToBottom(force = false) {
@@ -603,6 +730,7 @@
             pendingForceScroll = false;
             if (shouldScroll && transcriptEl) {
                 transcriptEl.scrollTop = transcriptEl.scrollHeight;
+                lastScrollTop = transcriptEl.scrollTop;
             }
         });
     }
@@ -673,6 +801,8 @@
             }
         } catch {
             // Optional toolbar metadata.
+        } finally {
+            modelChoicesLoaded = true;
         }
     }
 
@@ -755,7 +885,7 @@
                     );
                     streaming = false;
                     reconnecting = false;
-                    statusNotice = '';
+                    setStatusNotice('');
                     await reloadActiveConversation(convId, serial).catch(() => {});
                 } else {
                     streaming = false;
@@ -765,7 +895,7 @@
             }
             reconnecting = true;
             streaming = true;
-            statusNotice = t($locale, 'chatInspector.reconnecting');
+            setStatusNotice(t($locale, 'chatInspector.reconnecting'));
             const assistantId = `obs-${Date.now()}`;
             const hasTrailingAssistant =
                 messages.length > 0 && messages[messages.length - 1].role === 'assistant' && !messages[messages.length - 1].seq;
@@ -819,6 +949,8 @@
                 }
             };
 
+            let freshPendingPerms: V2PermissionPrompt[] = [];
+            let freshPendingQuestions: V2UserQuestion[] = [];
             try {
                 await streamV2ConversationObserve(
                     convId,
@@ -921,7 +1053,7 @@
                         },
                         onCompacted: summary => {
                             if (serial !== generation) return;
-                            if (summary) statusNotice = summary;
+                            if (summary) setStatusNotice(summary);
                         },
                         onExpertReply: reply => {
                             if (serial !== generation) return;
@@ -948,7 +1080,16 @@
                 );
                 flushObservedDeltas();
                 if (serial === generation && active?.conversationId === convId) {
-                    await reloadActiveConversation(convId, serial).catch(() => {});
+                    const [, snapRes] = await Promise.allSettled([
+                        reloadActiveConversation(convId, serial),
+                        getV2ConversationRuntimeSnapshot(convId),
+                    ]);
+                    if (snapRes.status === 'fulfilled' && serial === generation && active?.conversationId === convId) {
+                        runtimeSnapshot = snapRes.value;
+                        const extracted = extractPendingInteractionsFromSnapshot(snapRes.value);
+                        freshPendingPerms = extracted.permissions;
+                        freshPendingQuestions = extracted.questions;
+                    }
                 }
             } finally {
                 flushObservedDeltas();
@@ -961,7 +1102,12 @@
                     }
                     streaming = false;
                     reconnecting = false;
-                    statusNotice = '';
+                    setStatusNotice('');
+                    pendingPermissions = freshPendingPerms;
+                    permissionSubmitting = false;
+                    pendingQuestions = freshPendingQuestions;
+                    questionSubmitting = false;
+                    if (freshPendingQuestions.length === 0) questionAnswerDraft = '';
                 }
             }
         } catch {
@@ -979,7 +1125,12 @@
                 }
                 streaming = false;
                 reconnecting = false;
-                statusNotice = '';
+                setStatusNotice('');
+                pendingPermissions = [];
+                permissionSubmitting = false;
+                pendingQuestions = [];
+                questionSubmitting = false;
+                questionAnswerDraft = '';
                 if (hadLiveState) {
                     await reloadActiveConversation(convId, serial).catch(() => {});
                 }
@@ -1171,7 +1322,8 @@
         reasoningOpenByMessage = {};
         restoreDraftForKey(conv.conversationId);
         error = '';
-        statusNotice = '';
+        lastFailedPrompt = null;
+        setStatusNotice('');
         needsModelConfig = false;
         pendingPermissions = [];
         permissionSaving = false;
@@ -1183,6 +1335,7 @@
         expertPickerOpen = false;
         expertTriggerRange = null;
         isPinnedToBottom = true;
+        lastScrollTop = 0;
         sessionUsage = emptyV2TokenUsage();
         if (conv.selectedModelId) selectedModelId = conv.selectedModelId;
         if (!preserveTab) {
@@ -1192,6 +1345,7 @@
             syncUrl(conv.conversationId);
         }
         loading = true;
+        runtimeSnapshot = null;
         conversationPlan = { enabled: false, status: 'idle', steps: [] };
         attachedRoom = availableRooms.find(r => r.sessionId === conv.conversationId) ?? null;
         try {
@@ -1220,6 +1374,7 @@
             }
             if (runtimeResult.status === 'fulfilled') {
                 const snap = runtimeResult.value;
+                runtimeSnapshot = snap;
                 const extracted = extractPendingInteractionsFromSnapshot(snap);
                 for (const p of extracted.permissions) {
                     pendingPermissions = enqueueByRequestId(pendingPermissions, p);
@@ -1232,6 +1387,9 @@
                 }
                 if (planResult.status !== 'fulfilled' && snap.control.plan_mode) {
                     conversationPlan = { ...conversationPlan, enabled: true };
+                }
+                if (snap.phase === 'failed' && snap.last_error) {
+                    error = snap.last_error;
                 }
                 if (
                     (snap.phase === 'running' || snap.phase === 'waiting_interaction') &&
@@ -1491,9 +1649,12 @@
     }
 
     function handleComposerDragOver(event: DragEvent) {
-        if (streaming) return;
         if (!event.dataTransfer?.types.includes('Files')) return;
         event.preventDefault();
+        if (streaming) {
+            if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+            return;
+        }
         if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
         isDragOver = true;
     }
@@ -1507,10 +1668,11 @@
 
     async function handleComposerDrop(event: DragEvent) {
         isDragOver = false;
-        if (streaming) return;
         const files = event.dataTransfer?.files;
-        if (!files?.length) return;
-        event.preventDefault();
+        if (files?.length || event.dataTransfer?.types.includes('Files')) {
+            event.preventDefault();
+        }
+        if (streaming || !files?.length) return;
         await addAttachmentFiles(files);
     }
 
@@ -1550,9 +1712,11 @@
         if ((!text && !attached.length && !uiAction) || streaming || sending) return;
         sending = true;
         const serial = generation;
+        let reconnectAfterSendConvId: string | null = null;
         try {
             error = '';
-            statusNotice = '';
+            lastFailedPrompt = null;
+            setStatusNotice('');
             needsModelConfig = false;
             confirmEditIndex = null;
             expertPickerOpen = false;
@@ -1564,7 +1728,7 @@
                 try {
                     const res = await compactV2Conversation(convId);
                     if (serial !== generation || active?.conversationId !== convId) return;
-                    statusNotice = res.summary || t($locale, 'chatPage.compactionRecord');
+                    setStatusNotice(res.summary || t($locale, 'chatPage.compactionRecord'));
                     if (!preserveDraft) {
                         draft = '';
                         conversationDrafts.set(convId, { text: '', attachments: [], experts: [] });
@@ -1630,6 +1794,7 @@
             const sentExperts = preserveDraft ? [] : [...selectedExperts];
             const preSendMessageCount = messages.length;
             let streamErrored = false;
+            let sawTerminalEvent = false;
             if (!preserveDraft) {
                 draft = '';
                 conversationDrafts.set(NEW_DRAFT_KEY, { text: '', attachments: [], experts: [] });
@@ -1713,7 +1878,7 @@
             };
 
             try {
-                await streamV2ChatMessage(
+                const streamResult = await streamV2ChatMessage(
                     conv.conversationId,
                     sentText,
                     {
@@ -1802,7 +1967,7 @@
                         },
                         onCompacted: summary => {
                             if (serial !== generation) return;
-                            if (summary) statusNotice = summary;
+                            if (summary) setStatusNotice(summary);
                         },
                         onExpertReply: reply => {
                             if (serial !== generation) return;
@@ -1815,6 +1980,8 @@
                         },
                         onTurnCompleted: (finalText, turnUsage) => {
                             if (serial !== generation) return;
+                            sawTerminalEvent = true;
+                            lastFailedPrompt = null;
                             flushStreamDeltas();
                             if (finalText) {
                                 updateAssistant(m => {
@@ -1833,11 +2000,19 @@
                         },
                         onError: msg => {
                             if (serial !== generation) return;
+                            sawTerminalEvent = true;
                             streamErrored = true;
                             flushStreamDeltas();
                             updateAssistant(markRunningToolCallsFailed);
                             if (msg.includes('model_not_configured') || msg.includes('no_model_configured')) {
                                 needsModelConfig = true;
+                            } else {
+                                lastFailedPrompt = {
+                                    text: sentText,
+                                    attachments: [...sentAttachments],
+                                    experts: [...sentExperts],
+                                    uiAction,
+                                };
                             }
                             error = msg;
                         },
@@ -1854,7 +2029,45 @@
                     },
                 );
                 flushStreamDeltas();
-                if (serial === generation) {
+                if (serial === generation && !sawTerminalEvent && !streamResult.sawTerminalEvent && !controller.signal.aborted) {
+                    try {
+                        const snap = await getV2ConversationRuntimeSnapshot(conv.conversationId);
+                        if (serial !== generation) return;
+                        runtimeSnapshot = snap;
+                        if (snap.phase === 'running' || snap.phase === 'waiting_interaction') {
+                            reconnectAfterSendConvId = conv.conversationId;
+                        } else if (snap.phase === 'failed' && snap.last_error) {
+                            streamErrored = true;
+                            error = snap.last_error;
+                            lastFailedPrompt = {
+                                text: sentText,
+                                attachments: [...sentAttachments],
+                                experts: [...sentExperts],
+                                uiAction,
+                            };
+                        } else {
+                            streamErrored = true;
+                            error = t($locale, 'chatPage.uncertain');
+                            lastFailedPrompt = {
+                                text: sentText,
+                                attachments: [...sentAttachments],
+                                experts: [...sentExperts],
+                                uiAction,
+                            };
+                        }
+                    } catch {
+                        if (serial !== generation) return;
+                        streamErrored = true;
+                        error = t($locale, 'chatPage.uncertain');
+                        lastFailedPrompt = {
+                            text: sentText,
+                            attachments: [...sentAttachments],
+                            experts: [...sentExperts],
+                            uiAction,
+                        };
+                    }
+                }
+                if (serial === generation && !reconnectAfterSendConvId) {
                     if (streamErrored) {
                         updateAssistant(markRunningToolCallsFailed);
                     }
@@ -1904,12 +2117,22 @@
                 flushStreamDeltas();
                 if (!controller.signal.aborted) {
                     const msg = errorMessage(cause);
+                    const isBusyConflict = cause instanceof ApiError && cause.status === 409;
                     const missingModel =
                         (cause instanceof ApiError &&
                             (cause.code === 'model_not_configured' || cause.code === 'no_model_configured')) ||
                         msg.includes('model_not_configured') ||
                         msg.includes('no_model_configured');
-                    if (missingModel) {
+                    if (isBusyConflict) {
+                        if (!preserveDraft) {
+                            draft = sentText;
+                            attachments = [...sentAttachments];
+                            selectedExperts = [...sentExperts];
+                            saveDraftForKey(conv.conversationId, sentText, sentAttachments, sentExperts);
+                        }
+                        messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
+                        reconnectAfterSendConvId = conv.conversationId;
+                    } else if (missingModel) {
                         needsModelConfig = true;
                         if (!preserveDraft) {
                             draft = sentText;
@@ -1920,6 +2143,12 @@
                         messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
                     } else {
                         error = msg;
+                        lastFailedPrompt = {
+                            text: sentText,
+                            attachments: [...sentAttachments],
+                            experts: [...sentExperts],
+                            uiAction,
+                        };
                         updateAssistant(markRunningToolCallsFailed);
                         const currentAssistant = messages.find(m => m.id === assistantId);
                         const hasAssistantOutput = currentAssistant
@@ -1970,7 +2199,9 @@
                 flushStreamDeltas();
                 if (streamController === controller) streamController = null;
                 if (serial === generation) {
-                    updateAssistant(markRunningToolCallsFailed);
+                    if (!reconnectAfterSendConvId) {
+                        updateAssistant(markRunningToolCallsFailed);
+                    }
                     const finalAssistant = messages.find(m => m.id === assistantId);
                     if (finalAssistant && isEmptyAssistantMessage(finalAssistant)) {
                         messages = messages.filter(m => m.id !== assistantId);
@@ -1985,6 +2216,9 @@
             }
         } finally {
             if (serial === generation) sending = false;
+        }
+        if (reconnectAfterSendConvId && serial === generation && active?.conversationId === reconnectAfterSendConvId) {
+            void reconnectActiveTurn(reconnectAfterSendConvId, serial);
         }
     }
 
@@ -2007,6 +2241,9 @@
             }
         } catch (cause) {
             if (serial === generation && active?.conversationId === convId) {
+                if (cause instanceof ApiError && (cause.status === 404 || cause.status === 409 || cause.status === 410)) {
+                    pendingPermissions = dequeueByRequestId(pendingPermissions, prompt.requestId);
+                }
                 error = errorMessage(cause);
             }
         } finally {
@@ -2029,6 +2266,10 @@
             }
         } catch (cause) {
             if (serial === generation && active?.conversationId === convId) {
+                if (cause instanceof ApiError && (cause.status === 404 || cause.status === 409 || cause.status === 410)) {
+                    pendingQuestions = dequeueByRequestId(pendingQuestions, q.requestId);
+                    questionAnswerDraft = '';
+                }
                 error = errorMessage(cause);
             }
         } finally {
@@ -2192,14 +2433,54 @@
         }
     }
 
+    async function retryFailedTurn() {
+        if (streaming || sending || truncating) return;
+        const failed = lastFailedPrompt;
+        const userIdx = lastUserMessageIndex;
+        const userMsg = userIdx >= 0 ? messages[userIdx] : null;
+        if (
+            active &&
+            userMsg &&
+            typeof userMsg.seq === 'number' &&
+            (!failed || userMsg.content === failed.text)
+        ) {
+            lastFailedPrompt = null;
+            await regenerateFrom(userIdx + 1);
+            return;
+        }
+        if (failed) {
+            lastFailedPrompt = null;
+            error = '';
+            const preserveCurrentDraft = draft.trim().length > 0 && draft.trim() !== failed.text;
+            if (!preserveCurrentDraft && failed.experts.length && selectedExperts.length === 0) {
+                selectedExperts = [...failed.experts];
+            }
+            await sendPrompt(failed.text, failed.attachments, failed.uiAction, {
+                preserveDraft: preserveCurrentDraft,
+            });
+            return;
+        }
+        if (userMsg) {
+            await regenerateFrom(userIdx + 1);
+        }
+    }
+
     async function branchActiveConversation() {
-        if (!active || streaming) return;
+        if (!active || streaming || branching) return;
+        const convId = active.conversationId;
+        const serial = generation;
+        branching = true;
         try {
-            const branched = await branchV2Conversation(active.conversationId);
+            const branched = await branchV2Conversation(convId);
+            if (serial !== generation) return;
             await openConversation(branched);
             void conversationManager?.refresh();
         } catch (cause) {
-            error = errorMessage(cause);
+            if (serial === generation) {
+                error = errorMessage(cause);
+            }
+        } finally {
+            branching = false;
         }
     }
 
@@ -2299,6 +2580,11 @@
             stopColorObserver();
             // Detach SSE reader on unmount WITHOUT killing the Host run!
             leaveConversation();
+            flushAllDraftSyncTimers();
+            if (statusNoticeTimer !== undefined) {
+                clearTimeout(statusNoticeTimer);
+                statusNoticeTimer = undefined;
+            }
             for (const timer of copyTimers.values()) clearTimeout(timer);
             copyTimers.clear();
         };
@@ -2321,9 +2607,14 @@
     }}
     onkeydown={event => {
         if (event.defaultPrevented) return;
-        if (expertPickerOpen && event.key === 'Escape') {
-            event.preventDefault();
-            closeExpertPicker(true);
+        if (event.key === 'Escape') {
+            if (expertPickerOpen) {
+                event.preventDefault();
+                closeExpertPicker(true);
+            } else if (confirmEditIndex !== null) {
+                event.preventDefault();
+                confirmEditIndex = null;
+            }
         }
     }}
 />
@@ -2388,6 +2679,7 @@
                         onselect={conv => void openConversation(conv)}
                         onchange={ev => {
                             if (ev.type === 'deleted') {
+                                cancelDraftSyncTimer(ev.conversationId);
                                 conversationDrafts.delete(ev.conversationId);
                                 if (ev.conversationId === active?.conversationId) {
                                     leaveConversation();
@@ -2498,7 +2790,7 @@
                             class="topbar-pill topbar-icon-pill branch-btn"
                             title={t($locale, 'chatInspector.branch')}
                             aria-label={t($locale, 'chatInspector.branch')}
-                            disabled={streaming || !messages.length}
+                            disabled={streaming || branching || !messages.length}
                             onclick={branchActiveConversation}
                         >
                             <svg class="topbar-svg-icon" aria-hidden="true" viewBox="0 0 16 16">
@@ -2510,6 +2802,22 @@
                             <span class="topbar-btn-label">{t($locale, 'chatInspector.branch')}</span>
                         </button>
                     {/if}
+                    {#if active && !inspectorOpen && activeBackgroundTaskCount > 0}
+                        <button
+                            type="button"
+                            class="topbar-pill topbar-icon-pill bg-tasks-pill"
+                            data-testid="bg-tasks-pill"
+                            title={t($locale, 'chatInspector.coordinatingTasks', { count: activeBackgroundTaskCount })}
+                            aria-label={t($locale, 'chatInspector.coordinatingTasks', { count: activeBackgroundTaskCount })}
+                            onclick={() => {
+                                inspectorInitialTab = 'tasks';
+                                inspectorOpen = true;
+                            }}
+                        >
+                            <span class="bg-tasks-dot" aria-hidden="true"></span>
+                            <span class="bg-tasks-count">{activeBackgroundTaskCount}</span>
+                        </button>
+                    {/if}
                     <button
                         type="button"
                         class="topbar-pill topbar-icon-pill inspector-toggle-btn"
@@ -2518,7 +2826,13 @@
                         title={t($locale, 'chatPage.details')}
                         aria-expanded={inspectorOpen}
                         aria-label={t($locale, 'chatPage.details')}
-                        onclick={() => (inspectorOpen = !inspectorOpen)}
+                        onclick={() => {
+                            if (inspectorOpen) {
+                                closeInspector();
+                            } else {
+                                inspectorOpen = true;
+                            }
+                        }}
                     >
                         <PrototypeIcon name="overview" size={14} />
                         <span class="topbar-btn-label">{t($locale, 'chatPage.details')}</span>
@@ -2541,6 +2855,9 @@
                         class="transcript"
                         bind:this={transcriptEl}
                         onscroll={handleTranscriptScroll}
+                        onwheel={handleTranscriptWheel}
+                        ontouchstart={handleTranscriptTouchStart}
+                        ontouchmove={handleTranscriptTouchMove}
                     >
                         {#if loading}
                             <p class="status-note muted" role="status">{t($locale, 'chatPage.loading')}</p>
@@ -2548,6 +2865,17 @@
                             <div class="empty-state">
                                 <h1>{t($locale, 'chatPage.welcome')}</h1>
                                 <p class="muted">{t($locale, 'chatPage.choose')}</p>
+                                {#if (modelChoicesLoaded && modelChoices.length === 0) || needsModelConfig}
+                                    <div class="empty-state-cta">
+                                        <button
+                                            type="button"
+                                            class="primary"
+                                            onclick={() => openManagementTab('/models')}
+                                        >
+                                            {t($locale, 'chatSession.configureModel')}
+                                        </button>
+                                    </div>
+                                {/if}
                             </div>
                         {:else}
                             <div class="messages-list">
@@ -2640,7 +2968,7 @@
 
                                         {#if msg.attachments?.length}
                                             <div class="attachment-chips">
-                                                {#each msg.attachments as att}
+                                                {#each msg.attachments as att, attIdx (attachmentItemKey(msg.id, attIdx, att.name))}
                                                     <button
                                                         type="button"
                                                         class="attachment-chip attachment-chip-btn"
@@ -2683,6 +3011,7 @@
                                             <div class="tool-calls">
                                                 {#each msg.toolCalls as tc (tc.callId)}
                                                     {@const inlinePreview = formatToolInlinePreview(tc)}
+                                                    {@const formattedArgs = formatToolArguments(tc.arguments)}
                                                     {@const isSubagentTool = tc.name === 'spawn_agent' || tc.name === 'delegate_expert' || tc.name === 'task_control'}
                                                     <details
                                                         class="tool-card"
@@ -2706,6 +3035,12 @@
                                                                 <path d="M4 6l4 4 4-4" />
                                                             </svg>
                                                         </summary>
+                                                        {#if formattedArgs}
+                                                            <div class="tool-detail-section">
+                                                                <span class="tool-detail-label">{t($locale, 'chatPage.toolInput')}</span>
+                                                                <pre class="interactive-args">{formattedArgs}</pre>
+                                                            </div>
+                                                        {/if}
                                                         {#if tc.summary}<pre class="tool-summary">{tc.summary}</pre>{/if}
                                                     </details>
                                                 {/each}
@@ -2720,7 +3055,19 @@
                                                         oninteraction={(input, requestId, submittedAtMs) =>
                                                             handleSurfaceInteraction(input, requestId, submittedAtMs)}
                                                         onrefresh={async () => {
-                                                            if (active) messages = await loadV2Messages(active.conversationId);
+                                                            const convId = active?.conversationId;
+                                                            if (!convId) return;
+                                                            const serial = generation;
+                                                            try {
+                                                                const loaded = await loadV2Messages(convId);
+                                                                if (serial === generation && active?.conversationId === convId) {
+                                                                    messages = loaded;
+                                                                }
+                                                            } catch (cause) {
+                                                                if (serial === generation && active?.conversationId === convId) {
+                                                                    error = errorMessage(cause);
+                                                                }
+                                                            }
                                                         }}
                                                     />
                                                 {/each}
@@ -2770,11 +3117,38 @@
                                 {/each}
 
                                 {#if pendingPermission && permissionSummary}
-                                    <div class="interactive-card permission-card" role="region" aria-label={t($locale, 'chatPermission.title')}>
+                                    {@const isHighRiskPermission = pendingPermission.riskLevel === 'high'}
+                                    {@const allowSessionGrant = pendingPermission.allowSessionGrant !== false}
+                                    {@const effectiveTarget = pendingPermission.targetPreview || permissionSummary.target}
+                                    <div
+                                        class="interactive-card permission-card"
+                                        class:is-danger={isHighRiskPermission}
+                                        role="region"
+                                        aria-label={t($locale, 'chatPermission.title')}
+                                    >
                                         <header class="interactive-head">
                                             <div class="permission-title-row">
-                                                <span class="permission-accent-dot" aria-hidden="true"></span>
-                                                <strong>{t($locale, 'chatPermission.title')}</strong>
+                                                <span
+                                                    class="interaction-icon-box"
+                                                    class:danger={isHighRiskPermission}
+                                                    class:warn={!isHighRiskPermission}
+                                                    aria-hidden="true"
+                                                >
+                                                    <svg viewBox="0 0 24 24">
+                                                        {#if isHighRiskPermission}
+                                                            <path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+                                                            <path d="M12 9v4M12 17h.01" />
+                                                        {:else}
+                                                            <path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z" />
+                                                            <path d="M12 9v4M12 16h.01" />
+                                                        {/if}
+                                                    </svg>
+                                                </span>
+                                                <strong class="interaction-title">
+                                                    {permissionSummary.headline && permissionSummary.headline !== pendingPermission.tool && permissionSummary.headline !== effectiveTarget
+                                                        ? permissionSummary.headline
+                                                        : t($locale, 'chatPermission.title')}
+                                                </strong>
                                                 <code class="permission-tool-badge">{pendingPermission.tool}</code>
                                                 {#if pendingPermissions.length > 1}
                                                     <span class="queue-count-badge" aria-label={`1 / ${pendingPermissions.length}`}>
@@ -2782,13 +3156,15 @@
                                                     </span>
                                                 {/if}
                                             </div>
-                                            {#if permissionSummary.headline && permissionSummary.headline !== pendingPermission.tool && permissionSummary.headline !== permissionSummary.target}
-                                                <p class="permission-headline">{permissionSummary.headline}</p>
+                                            {#if effectiveTarget}
+                                                <div class="permission-target">
+                                                    <span class="permission-target-prefix" aria-hidden="true">
+                                                        {pendingPermission.tool === 'bash' || pendingPermission.tool === 'pty_exec' ? '$' : isHighRiskPermission ? '!' : '→'}
+                                                    </span>
+                                                    <code>{effectiveTarget}</code>
+                                                </div>
                                             {/if}
-                                            {#if permissionSummary.target}
-                                                <code class="permission-target">{permissionSummary.target}</code>
-                                            {/if}
-                                            <span class="muted permission-reason">{formatPermissionReason(pendingPermission, $locale)}</span>
+                                            <p class="muted permission-reason">{formatPermissionReason(pendingPermission, $locale)}</p>
                                         </header>
                                         <details class="permission-raw-details">
                                             <summary>
@@ -2802,30 +3178,34 @@
                                         {#if permissionSubmitting}
                                             <p class="muted permission-status" role="status">{t($locale, 'chatPermission.submitting')}</p>
                                         {/if}
-                                        <div class="interactive-actions">
+                                        <div class="interactive-actions permission-footer">
                                             <button
                                                 type="button"
-                                                class="primary"
-                                                disabled={permissionSubmitting}
-                                                onclick={() => void handlePermissionDecision(true, 'once')}
-                                            >
-                                                {t($locale, 'chatPermission.allowOnce')}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                disabled={permissionSubmitting}
-                                                onclick={() => void handlePermissionDecision(true, 'session')}
-                                            >
-                                                {t($locale, 'chatPermission.allowConversation')}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                class="danger"
+                                                class={isHighRiskPermission ? 'danger-outline' : 'ghost-btn'}
                                                 disabled={permissionSubmitting}
                                                 onclick={() => void handlePermissionDecision(false)}
                                             >
                                                 {t($locale, 'chatPermission.deny')}
                                             </button>
+                                            <div class="interactive-actions-right">
+                                                {#if allowSessionGrant}
+                                                    <button
+                                                        type="button"
+                                                        disabled={permissionSubmitting}
+                                                        onclick={() => void handlePermissionDecision(true, 'session')}
+                                                    >
+                                                        {t($locale, 'chatPermission.allowConversation')}
+                                                    </button>
+                                                {/if}
+                                                <button
+                                                    type="button"
+                                                    class="primary"
+                                                    disabled={permissionSubmitting}
+                                                    onclick={() => void handlePermissionDecision(true, 'once')}
+                                                >
+                                                    {t($locale, 'chatPermission.allowOnce')}
+                                                </button>
+                                            </div>
                                         </div>
                                     </div>
                                 {/if}
@@ -2847,11 +3227,11 @@
                                                 {#each pendingQuestion.options as opt}
                                                     <button
                                                         type="button"
-                                                        class="topbar-pill"
+                                                        class="question-choice-row"
                                                         disabled={questionSubmitting}
                                                         onclick={() => void handleQuestionAnswer(opt)}
                                                     >
-                                                        {opt}
+                                                        <span>{opt}</span>
                                                     </button>
                                                 {/each}
                                             </div>
@@ -2963,19 +3343,52 @@
                             <p class="notice" role="status">{statusNotice}</p>
                         {/if}
                         {#if formattedError}
-                            <div class="notice error error-banner" role="alert">
-                                <svg class="error-banner-icon" viewBox="0 0 16 16" aria-hidden="true">
-                                    <circle cx="8" cy="8" r="6.5" />
-                                    <path d="M8 4.8v3.6M8 11.1h.01" />
-                                </svg>
-                                <span class="error-banner-text">{formattedError}</span>
-                                <button
-                                    type="button"
-                                    class="notice-dismiss"
-                                    title={t($locale, 'shell.dismiss')}
-                                    aria-label={t($locale, 'shell.dismiss')}
-                                    onclick={() => (error = '')}
-                                >×</button>
+                            <div class="notice error error-banner error-recovery-card" role="alert">
+                                <div class="error-recovery-head">
+                                    <span class="interaction-icon-box danger" aria-hidden="true">
+                                        <svg viewBox="0 0 24 24">
+                                            <circle cx="12" cy="12" r="9" />
+                                            <path d="M12 8v4M12 16h.01" />
+                                        </svg>
+                                    </span>
+                                    <span class="error-banner-text">{formattedError}</span>
+                                    <button
+                                        type="button"
+                                        class="notice-dismiss"
+                                        title={t($locale, 'shell.dismiss')}
+                                        aria-label={t($locale, 'shell.dismiss')}
+                                        onclick={() => {
+                                            error = '';
+                                            lastFailedPrompt = null;
+                                        }}
+                                    >×</button>
+                                </div>
+                                <div class="error-recovery-actions">
+                                    {#if canRetryError}
+                                        <button
+                                            type="button"
+                                            class="primary compact-recovery-btn"
+                                            onclick={() => void retryFailedTurn()}
+                                        >
+                                            {t($locale, 'chatOverview.retry')}
+                                        </button>
+                                    {/if}
+                                    <button
+                                        type="button"
+                                        class="ghost-btn compact-recovery-btn"
+                                        onclick={() => {
+                                            void copyTextToClipboard(error || formattedError).then(ok => {
+                                                if (ok) {
+                                                    setStatusNotice(t($locale, 'chatInspector.copied'), 2200);
+                                                } else {
+                                                    pushToast(t($locale, 'chatPage.copyFailed'), 'error');
+                                                }
+                                            });
+                                        }}
+                                    >
+                                        {t($locale, 'chatInspector.copy')}
+                                    </button>
+                                </div>
                             </div>
                         {/if}
 
@@ -3046,7 +3459,7 @@
                                                 >×</button>
                                             </span>
                                         {/each}
-                                        {#each attachments as att, idx}
+                                        {#each attachments as att, idx (stagedAttachmentKey(att))}
                                             <span class="attachment-chip" class:has-thumb={Boolean(att.dataUrl)}>
                                                 <button
                                                     type="button"
@@ -3088,11 +3501,15 @@
                                         />
                                         <button
                                             type="button"
-                                            class="toolbar-btn"
+                                            class="toolbar-btn composer-plus-btn"
+                                            title={t($locale, 'chatInspector.attach')}
+                                            aria-label={t($locale, 'chatInspector.attach')}
                                             disabled={streaming}
                                             onclick={() => fileInputEl?.click()}
                                         >
-                                            {t($locale, 'chatInspector.attach')}
+                                            <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24">
+                                                <path d="M12 5v14M5 12h14" />
+                                            </svg>
                                         </button>
                                         <button
                                             bind:this={expertToggleBtnEl}
@@ -3152,9 +3569,13 @@
                                             <button
                                                 type="submit"
                                                 class="primary composer-send-btn"
+                                                title={t($locale, 'chatPage.send')}
+                                                aria-label={t($locale, 'chatPage.send')}
                                                 disabled={(!draft.trim() && !attachments.length) || loading || sending || truncating}
                                             >
-                                                {t($locale, 'chatPage.send')}
+                                                <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24">
+                                                    <path d="M12 19V5M5 12l7-7 7 7" />
+                                                </svg>
                                             </button>
                                         {/if}
                                     </div>
@@ -3185,17 +3606,15 @@
                             {streaming}
                             width={inspectorOverlay ? undefined : panelLayout.inspector}
                             overlay={inspectorOverlay}
+                            initialTab={inspectorInitialTab}
                             plan={conversationPlan}
                             previewItem={inspectorPreview}
                             onclearpreview={() => (inspectorPreview = null)}
-                            onclose={() => {
-                                inspectorPreview = null;
-                                inspectorOpen = false;
-                            }}
+                            onclose={closeInspector}
                             onopenPage={openManagementTab}
                             onplanchange={next => (conversationPlan = next)}
                             oncompacted={summary => {
-                                statusNotice = summary;
+                                setStatusNotice(summary);
                                 if (active) {
                                     void reloadActiveConversation(active.conversationId, generation).catch(() => {});
                                 }
@@ -3247,14 +3666,14 @@
         min-width: 0;
         min-height: 0;
         overflow: visible;
-        border-right: 1px solid var(--border);
-        background: var(--rail);
-        padding: 10px 8px;
+        border-right: 1px solid var(--hairline);
+        background: var(--canvas);
+        padding: 12px 10px;
         gap: 10px;
     }
     .chat-shell.sidebar-collapsed .chat-sidebar {
         align-items: center;
-        padding: 10px 6px;
+        padding: 12px 6px;
     }
     .sidebar-top {
         display: flex;
@@ -3286,8 +3705,8 @@
         display: flex;
         flex-direction: column;
         gap: 4px;
-        padding-top: 8px;
-        border-top: 1px solid var(--border);
+        padding-top: 10px;
+        border-top: 1px solid var(--hairline);
     }
     .chat-shell.sidebar-collapsed .sidebar-footer {
         margin-top: auto;
@@ -3307,10 +3726,10 @@
         align-items: center;
         gap: 8px;
         width: 100%;
-        min-height: 36px;
-        padding: 6px 10px;
+        min-height: 38px;
+        padding: 6px 14px;
         border: 1px solid transparent;
-        border-radius: 8px;
+        border-radius: 999px;
         background: transparent;
         box-shadow: none;
         color: var(--content);
@@ -3332,11 +3751,11 @@
     .icon-btn {
         display: grid;
         place-items: center;
-        width: 32px;
-        height: 32px;
+        width: 34px;
+        height: 34px;
         padding: 0;
         border: 1px solid transparent;
-        border-radius: 7px;
+        border-radius: 999px;
         background: transparent;
         color: var(--muted);
         cursor: pointer;
@@ -3353,69 +3772,115 @@
         background: var(--canvas);
     }
     .workspace-topbar {
+        position: relative;
+        z-index: 15;
         display: flex;
         align-items: center;
-        min-height: var(--topbar-height, 48px);
-        padding: 4px 12px;
-        border-bottom: 1px solid var(--border);
-        background: var(--canvas);
+        min-height: var(--topbar-height, 52px);
+        padding: 10px 16px 12px;
+        border-bottom: 0;
+        background: var(--scrim-top);
         gap: 8px;
+    }
+    .workspace-topbar .icon-btn {
+        background: var(--glass-bg);
+        backdrop-filter: blur(22px);
+        -webkit-backdrop-filter: blur(22px);
+        border: 1px solid var(--glass-rim);
+        box-shadow: var(--shadow-float);
+        color: var(--content);
+        transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
     }
     .topbar-actions {
         margin-left: auto;
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 8px;
     }
     .topbar-pill {
         width: auto;
         max-width: 220px;
-        min-height: 30px;
+        min-height: 36px;
         min-width: 0;
-        padding: 4px 10px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        background: var(--panel);
+        padding: 4px 14px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 999px;
+        background: var(--glass-bg);
+        backdrop-filter: blur(22px);
+        -webkit-backdrop-filter: blur(22px);
+        box-shadow: var(--shadow-float);
         color: var(--content);
-        font-size: 12px;
+        font-size: 12.5px;
+        font-weight: 500;
         cursor: pointer;
+        transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
+    }
+    .workspace-topbar .icon-btn:not(:disabled):active,
+    .topbar-pill:not(:disabled):active {
+        transform: scale(0.94);
     }
     .toolbar-btn,
     .toolbar-select {
         width: auto;
         max-width: 200px;
-        height: 30px;
-        min-height: 30px;
+        height: 32px;
+        min-height: 32px;
         min-width: 0;
-        padding: 0 10px;
+        padding: 0 12px;
         border: 1px solid transparent;
-        border-radius: 8px;
+        border-radius: 999px;
         background-color: var(--composer-pill-bg, var(--surface-subtle));
         color: var(--content);
         font-size: 12px;
-        line-height: 28px;
+        line-height: 30px;
         white-space: nowrap;
         flex: 0 0 auto;
         cursor: pointer;
-        transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
+        transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
+    }
+    .composer-plus-btn {
+        width: 34px;
+        height: 34px;
+        min-width: 34px;
+        min-height: 34px;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--muted);
+    }
+    .composer-plus-btn:hover:not(:disabled) {
+        color: var(--content);
+    }
+    .composer-plus-btn:not(:disabled):active {
+        transform: scale(0.94);
+    }
+    .composer-icon-svg {
+        width: 17px;
+        height: 17px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 2.1;
+        stroke-linecap: round;
+        stroke-linejoin: round;
     }
     .toolbar-select {
-        padding: 0 26px 0 10px;
+        padding: 0 26px 0 12px;
         background-color: var(--composer-pill-bg, var(--surface-subtle));
         background-image: var(--select-chevron);
         background-repeat: no-repeat;
-        background-position: right 8px center;
+        background-position: right 9px center;
         background-size: 12px 12px;
     }
     .toolbar-btn:hover:not(:disabled),
     .toolbar-select:hover:not(:disabled) {
         background-color: var(--composer-pill-hover-bg);
-        border-color: var(--border);
+        border-color: var(--hairline);
     }
     .topbar-icon-pill {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
+        gap: 6px;
     }
     .topbar-svg-icon {
         width: 14px;
@@ -3429,14 +3894,51 @@
     }
     .inspector-toggle-btn.active,
     .toolbar-btn.active {
-        border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+        border-color: var(--glass-rim);
         background-color: var(--accent-subtle);
         color: var(--content);
-        font-weight: 550;
+        font-weight: 600;
     }
     .topbar-pill:hover:not(:disabled) {
         border-color: var(--outline);
-        background: var(--composer-pill-hover-bg);
+        background: var(--surface-elevated);
+    }
+    .bg-tasks-pill {
+        gap: 6px;
+        padding-inline: 10px;
+        font-variant-numeric: tabular-nums;
+        color: var(--content);
+        background: var(--surface-elevated);
+        border-color: var(--border);
+    }
+    .bg-tasks-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: var(--content);
+        opacity: 0.85;
+        animation: bgTasksPulse 1.8s ease-in-out infinite;
+    }
+    .bg-tasks-count {
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1;
+    }
+    @keyframes bgTasksPulse {
+        0%, 100% {
+            opacity: 0.35;
+            transform: scale(0.88);
+        }
+        50% {
+            opacity: 1;
+            transform: scale(1.08);
+        }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .bg-tasks-dot {
+            animation: none;
+            opacity: 0.9;
+        }
     }
     .chat-stage {
         flex: 1;
@@ -3494,15 +3996,17 @@
     }
     .scroll-latest-btn {
         pointer-events: auto;
-        min-height: 30px;
+        min-height: 32px;
         padding: 4px 14px;
         border-radius: 999px;
         font-size: 12px;
         font-weight: 550;
-        background: var(--surface-elevated);
-        border: 1px solid var(--border);
+        background: var(--glass-bg);
+        backdrop-filter: blur(22px);
+        -webkit-backdrop-filter: blur(22px);
+        border: 1px solid var(--glass-rim);
         color: var(--content);
-        box-shadow: 0 4px 14px rgb(0 0 0 / 0.14);
+        box-shadow: var(--shadow-float);
         transition: transform var(--motion-fast) ease, background-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
     }
     .scroll-latest-btn:hover {
@@ -3534,6 +4038,11 @@
         font-weight: 600;
         margin: 0 0 8px;
     }
+    .empty-state-cta {
+        margin-top: 16px;
+        display: flex;
+        justify-content: center;
+    }
     .messages-list {
         max-width: 780px;
         margin: 0 auto;
@@ -3557,17 +4066,20 @@
         max-width: min(84%, 640px);
         width: fit-content;
         padding: 11px 16px;
-        border-radius: 18px 18px 6px 18px;
+        border-radius: 20px 20px 6px 20px;
         border: 1px solid var(--user-bubble-border);
-        background: var(--user-bubble-bg);
+        background: var(--user-bubble);
+        color: var(--user-bubble-ink, var(--content));
+    }
+    .message.user .attachment-chip {
         color: var(--content);
     }
     .message.assistant {
         width: 100%;
-        padding: 4px 2px;
-        border: 0;
-        border-radius: 0;
-        background: transparent;
+        padding: 16px 18px;
+        border: 1px solid var(--hairline);
+        border-radius: var(--radius-message, 22px);
+        background: var(--surface);
     }
     .message-head {
         display: flex;
@@ -3613,10 +4125,13 @@
         top: -14px;
         right: 10px;
         padding: 2px;
-        border-radius: 8px;
-        border: 1px solid var(--border);
-        background: var(--surface-elevated);
-        box-shadow: 0 2px 10px rgb(0 0 0 / 0.08);
+        border-radius: 999px;
+        border: 1px solid var(--glass-rim);
+        background: var(--glass-bg);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        color: var(--content);
+        box-shadow: var(--shadow-float);
         opacity: 0;
         transition: opacity 130ms ease;
         z-index: 4;
@@ -3646,6 +4161,13 @@
         .assistant-hover-actions {
             opacity: 1;
         }
+        .message.user .user-floating-actions .msg-action {
+            color: color-mix(in srgb, var(--user-bubble-ink) 80%, transparent);
+        }
+        .message.user .user-floating-actions .msg-action:hover,
+        .message.user .user-floating-actions .msg-action:active {
+            color: var(--user-bubble-ink);
+        }
     }
     .msg-action {
         padding: 2px 8px;
@@ -3669,10 +4191,11 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        padding: 8px 10px;
-        border-radius: 8px;
+        padding: 8px 12px;
+        border-radius: 13px;
         border: 1px solid var(--warning);
-        background: var(--panel);
+        background: var(--surface);
+        color: var(--content);
         font-size: 12px;
     }
     .inline-confirm-actions {
@@ -3696,10 +4219,10 @@
     .reasoning-box,
     .tool-card,
     .permission-raw-details {
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 6px 11px;
-        background: var(--panel);
+        border: 1px solid var(--hairline);
+        border-radius: 13px;
+        padding: 6px 12px;
+        background: var(--surface-subtle);
         font-size: 13px;
     }
     .reasoning-box summary,
@@ -3752,6 +4275,22 @@
         overflow-wrap: anywhere;
         font-size: 12px;
         color: var(--muted);
+    }
+    .tool-summary,
+    .interactive-args {
+        max-height: 240px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+    .tool-detail-section {
+        margin-top: 6px;
+    }
+    .tool-detail-label {
+        display: block;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted);
+        margin-bottom: 2px;
     }
     .reasoning-box pre.reasoning-scroll {
         max-height: 180px;
@@ -3817,94 +4356,200 @@
         background: color-mix(in srgb, var(--danger) 12%, transparent);
     }
     .interactive-card {
-        border: 1px solid color-mix(in srgb, var(--warning) 44%, var(--border));
-        border-left: 3px solid var(--warning);
-        border-radius: 12px;
-        padding: 14px 16px;
-        background: color-mix(in srgb, var(--warning) 6%, var(--surface));
-        box-shadow: 0 4px 18px rgb(0 0 0 / 0.06);
+        border: 1px solid color-mix(in srgb, var(--warning) 26%, var(--hairline));
+        border-radius: var(--radius-message, 22px);
+        padding: 16px 18px;
+        background: var(--surface);
+        box-shadow: none;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 12px;
+    }
+    .interactive-card.is-danger {
+        border-color: color-mix(in srgb, var(--danger) 32%, var(--hairline));
     }
     .question-card {
-        border-color: color-mix(in srgb, var(--info) 42%, var(--border));
-        border-left-color: var(--info);
-        background: color-mix(in srgb, var(--info) 5%, var(--surface));
+        border-color: var(--hairline);
+        background: var(--surface);
     }
     .interactive-head {
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 8px;
     }
     .permission-title-row {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 9px;
         flex-wrap: wrap;
     }
-    .permission-accent-dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 999px;
-        background: var(--warning);
+    .interaction-icon-box {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
         flex: none;
+        display: inline-grid;
+        place-items: center;
+    }
+    .interaction-icon-box svg {
+        width: 15px;
+        height: 15px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.85;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+    }
+    .interaction-icon-box.warn {
+        background: color-mix(in srgb, var(--warning) 13%, transparent);
+        color: var(--warning);
+    }
+    .interaction-icon-box.danger {
+        background: color-mix(in srgb, var(--danger) 12%, transparent);
+        color: var(--danger);
+    }
+    .interaction-title {
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 20px;
+        color: var(--content);
+        letter-spacing: -0.15px;
     }
     .permission-tool-badge {
-        padding: 2px 8px;
+        padding: 2px 7px;
         border-radius: 6px;
-        background: var(--surface);
-        border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--border));
-        font-size: 12px;
-        color: var(--content);
+        background: var(--panel);
+        border: 1px solid var(--border);
+        font-size: 11px;
+        color: var(--muted);
     }
     .queue-count-badge {
         margin-inline-start: auto;
-        padding: 1px 7px;
-        border-radius: 999px;
-        background: var(--surface);
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: var(--panel);
         border: 1px solid var(--border);
         font-size: 11px;
-        font-weight: 600;
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
         color: var(--muted);
         white-space: nowrap;
     }
-    .permission-headline {
-        margin: 0;
-        font-size: 13px;
-        font-weight: 500;
-    }
     .permission-target {
-        display: block;
-        padding: 7px 10px;
-        border-radius: 8px;
-        background: var(--surface);
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 9px 12px;
+        border-radius: 9px;
+        background: var(--panel);
         border: 1px solid var(--border);
-        font-size: 12px;
+        font-size: 12.5px;
+        line-height: 18px;
         overflow-wrap: anywhere;
         white-space: pre-wrap;
+    }
+    .permission-target code {
+        flex: 1;
+        min-width: 0;
+        background: transparent;
+        padding: 0;
+        color: var(--content);
+    }
+    .permission-target-prefix {
+        color: var(--muted);
+        user-select: none;
+        flex: none;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
     .permission-reason,
     .permission-status {
         margin: 0;
-        font-size: 12px;
+        font-size: 13px;
+        line-height: 19px;
+    }
+    .permission-footer {
+        justify-content: space-between;
+        padding-top: 2px;
+    }
+    .permission-footer button {
+        border-radius: 13px;
+        padding: 9px 14px;
+        transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
+    }
+    .permission-footer button:not(:disabled):active {
+        transform: scale(0.985);
+    }
+    .interactive-actions-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-inline-start: auto;
+        flex-wrap: wrap;
+    }
+    .ghost-btn {
+        background: transparent;
+        border-color: var(--hairline);
+        color: var(--muted);
+    }
+    .ghost-btn:hover {
+        background: var(--surface-elevated);
+        border-color: var(--glass-rim);
+        color: var(--content);
+    }
+    .danger-outline {
+        background: transparent;
+        color: var(--danger);
+        border-color: color-mix(in srgb, var(--danger) 32%, var(--hairline));
+    }
+    .danger-outline:hover {
+        background: color-mix(in srgb, var(--danger) 10%, transparent);
     }
     .interactive-actions,
-    .question-options,
     .question-form {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: 8px;
     }
+    .question-options {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+    .question-choice-row {
+        width: 100%;
+        min-height: 42px;
+        padding: 11px 14px;
+        border-radius: 13px;
+        border: 1px dashed var(--dashed-border);
+        background: transparent;
+        color: var(--content);
+        font-size: 14px;
+        line-height: 1.4;
+        text-align: left;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        cursor: pointer;
+        transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+    }
+    .question-choice-row:hover:not(:disabled) {
+        border-style: solid;
+        border-color: var(--glass-rim);
+        background: var(--surface-elevated);
+    }
+    .question-choice-row:not(:disabled):active {
+        transform: scale(0.985);
+    }
     .question-form input {
         flex: 1;
         min-width: 180px;
-        min-height: 36px;
-        padding: 6px 10px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        background: var(--canvas);
+        min-height: 38px;
+        padding: 6px 12px;
+        border: 1px solid var(--hairline);
+        border-radius: 13px;
+        background: var(--surface-subtle);
         color: var(--content);
     }
     .attachment-chips {
@@ -3977,7 +4622,8 @@
         max-width: 820px;
         width: 100%;
         margin: 0 auto;
-        padding: 6px 20px max(16px, env(safe-area-inset-bottom));
+        padding: 10px 20px max(18px, env(safe-area-inset-bottom));
+        background: var(--scrim-bottom);
         display: flex;
         flex-direction: column;
         gap: 8px;
@@ -3988,12 +4634,12 @@
         justify-content: space-between;
         gap: 8px;
         padding-top: 8px;
-        border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+        border-top: 1px solid var(--hairline);
     }
     .composer-toolbar {
         flex: 1;
         min-width: 0;
-        height: 32px;
+        height: 34px;
         display: flex;
         flex-wrap: nowrap;
         align-items: center;
@@ -4006,8 +4652,8 @@
         display: none;
     }
     .composer-staged-chips {
-        padding-bottom: 4px;
-        border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+        padding-bottom: 8px;
+        border-bottom: 1px solid var(--hairline);
     }
     .composer-anchor {
         position: relative;
@@ -4085,11 +4731,11 @@
         color: var(--content);
     }
     .message.expert-styled {
-        padding: 14px 16px;
-        border-radius: 12px;
-        border: 1px solid var(--border);
+        padding: 16px 18px;
+        border-radius: var(--radius-message, 22px);
+        border: 1px solid var(--hairline);
         border-left: 3px solid var(--expert-accent, var(--info));
-        background: var(--expert-light, var(--panel));
+        background: var(--expert-light, var(--surface));
     }
     .expert-replies {
         display: flex;
@@ -4202,10 +4848,12 @@
         flex-direction: column;
         gap: 8px;
         padding: 12px 14px 10px;
-        border: 1px solid var(--composer-border);
-        border-radius: 16px;
-        background: var(--composer-bg);
-        box-shadow: var(--composer-shadow);
+        border: 1px solid var(--glass-rim);
+        border-radius: var(--radius-floating, 26px);
+        background: var(--glass-bg);
+        backdrop-filter: blur(26px);
+        -webkit-backdrop-filter: blur(26px);
+        box-shadow: var(--shadow-float);
         transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease;
     }
     .composer-box.drag-over {
@@ -4222,8 +4870,8 @@
         min-width: 0;
         min-height: 44px;
         max-height: 220px;
-        padding: 2px 2px 0;
-        resize: vertical;
+        padding: 2px 4px 0;
+        resize: none;
         border: none;
         background: transparent;
         box-shadow: none;
@@ -4243,15 +4891,32 @@
         align-items: center;
         gap: 6px;
     }
-    .composer-send-btn,
+    .composer-send-btn {
+        width: 34px;
+        height: 34px;
+        min-width: 34px;
+        min-height: 34px;
+        padding: 0;
+        border-radius: 999px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        white-space: nowrap;
+        transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
+    }
     .composer-stop-btn {
-        height: 32px;
-        min-height: 32px;
+        height: 34px;
+        min-height: 34px;
         padding: 0 14px;
-        border-radius: 10px;
+        border-radius: 999px;
         font-size: 12.5px;
         font-weight: 600;
         white-space: nowrap;
+        transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
+    }
+    .composer-send-btn:not(:disabled):active,
+    .composer-stop-btn:not(:disabled):active {
+        transform: scale(0.94);
     }
     .composer-send-btn:disabled {
         background: var(--composer-pill-bg);
@@ -4278,31 +4943,43 @@
         font-size: 13px;
     }
     .notice.error {
-        border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
-        background: color-mix(in srgb, var(--danger) 8%, var(--surface));
-        color: var(--danger);
+        border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
+        background: var(--surface);
+        color: var(--content);
+        border-radius: 14px;
+        padding: 13px 15px;
+        box-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px rgb(0 0 0 / 0.05);
     }
-    .error-banner {
+    .error-recovery-card {
         display: flex;
-        align-items: flex-start;
+        flex-direction: column;
         gap: 9px;
     }
-    .error-banner-icon {
-        width: 16px;
-        height: 16px;
-        margin-top: 2px;
-        flex: none;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.75;
-        stroke-linecap: round;
-        stroke-linejoin: round;
+    .error-recovery-head {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+    }
+    .error-recovery-actions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        padding-top: 2px;
+    }
+    .compact-recovery-btn {
+        min-height: 30px;
+        padding: 0 10px;
+        font-size: 12px;
+        border-radius: 7px;
     }
     .error-banner-text {
         flex: 1;
         min-width: 0;
-        line-height: 1.45;
+        font-size: 13px;
+        line-height: 1.5;
         overflow-wrap: anywhere;
+        padding-top: 3px;
     }
     .notice-dismiss {
         flex: none;
@@ -4384,11 +5061,11 @@
             justify-content: center;
         }
         .composer-wrap {
-            padding: 6px 12px max(12px, env(safe-area-inset-bottom));
+            padding: 8px 12px max(12px, env(safe-area-inset-bottom));
         }
         .composer-box {
             padding: 10px 12px 8px;
-            border-radius: 14px;
+            border-radius: var(--radius-floating, 26px);
         }
         .composer-toolbar {
             padding-bottom: 0;

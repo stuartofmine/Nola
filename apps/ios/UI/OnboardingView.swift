@@ -58,7 +58,7 @@ struct OnboardingView: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 36)
         }
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
                 Button(action: chooseModel) {
                     Text("onboarding.first_chat.choose_model")
@@ -79,6 +79,13 @@ struct OnboardingView: View {
             .frame(maxWidth: 480)
             .padding(.horizontal, 24)
             .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(DesignTokens.backgroundColor.ignoresSafeArea(edges: .bottom))
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(DesignTokens.borderColor)
+                    .frame(height: 0.5)
+            }
         }
         .background(DesignTokens.backgroundColor.ignoresSafeArea())
     }

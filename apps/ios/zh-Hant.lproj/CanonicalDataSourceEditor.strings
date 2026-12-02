@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+"editor.edit" = "編輯數據源";
+"editor.add" = "添加數據源";
+"editor.validate" = "驗證數據源";
+"editor.reopen_required" = "請重新打開此數據源後再保存，以便檢查其最新版本。";

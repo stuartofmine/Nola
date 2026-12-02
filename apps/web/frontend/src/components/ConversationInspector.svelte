@@ -56,6 +56,7 @@
         streaming = false,
         width,
         overlay = false,
+        initialTab = 'tasks',
         plan = null,
         previewItem = null,
         onclearpreview,
@@ -70,6 +71,7 @@
         streaming?: boolean;
         width?: number;
         overlay?: boolean;
+        initialTab?: InspectorTab;
         plan?: V2ConversationPlan | null;
         previewItem?: InspectorPreviewItem | null;
         onclearpreview?: () => void;
@@ -80,6 +82,9 @@
     } = $props();
 
     let activeTab = $state<InspectorTab>('tasks');
+    $effect(() => {
+        if (initialTab) activeTab = initialTab;
+    });
     let refreshToken = $state(0);
     let localPreview = $state<InspectorPreviewItem | null>(null);
     let previewCopied = $state(false);
@@ -185,15 +190,26 @@
     let goalSaving = $state(false);
     let goalError = $state('');
     let subagentTasks = $state<V2SubagentTask[]>([]);
-    let stoppingTaskId = $state<string | null>(null);
+    let stoppingTaskIds = $state<Set<string>>(new Set());
     let taskError = $state('');
 
     const effectivePlan = $derived(plan ?? localPlan);
     let selectedFocusTaskId = $state<string | null>(null);
     let showGoalEditor = $state(false);
 
+    function isActiveSubagentStatus(status: string): boolean {
+        return ['running', 'queued', 'waiting', 'in_progress', 'executing'].includes(status.toLowerCase());
+    }
+
+    function isStoppableTask(task: V2SubagentTask): boolean {
+        return (task.kind ?? '').toLowerCase() !== 'todo' && isActiveSubagentStatus(task.status);
+    }
+
+    const realSubagentTasks = $derived.by(() =>
+        displayedTasks.filter(t => (t.kind ?? '').toLowerCase() !== 'todo'),
+    );
     const activeSubagentTasks = $derived.by(() =>
-        displayedTasks.filter(t => ['running', 'queued', 'waiting', 'in_progress', 'executing'].includes(t.status.toLowerCase())),
+        realSubagentTasks.filter(t => isActiveSubagentStatus(t.status)),
     );
     const activePlanStep = $derived.by(
         () =>
@@ -265,6 +281,7 @@
     let tabController: AbortController | null = null;
     let tasksSseController: AbortController | null = null;
     let actionController: AbortController | null = null;
+    let dataSourcesSaveController: AbortController | null = null;
 
     const actionTokens = {
         goalLoad: 0,
@@ -283,6 +300,8 @@
     function resetConversationTransientState() {
         actionController?.abort();
         actionController = null;
+        dataSourcesSaveController?.abort();
+        dataSourcesSaveController = null;
         actionTokens.goalLoad++;
         actionTokens.plan++;
         actionTokens.goalSave++;
@@ -297,7 +316,7 @@
         goalLoading = false;
         planBusy = false;
         goalSaving = false;
-        stoppingTaskId = null;
+        stoppingTaskIds = new Set();
         diffLoading = false;
         diffBusy = false;
         compacting = false;
@@ -352,6 +371,8 @@
         tasksSseController = null;
         actionController?.abort();
         actionController = null;
+        dataSourcesSaveController?.abort();
+        dataSourcesSaveController = null;
     });
 
     const fallbackToolTasks = $derived.by(() => {
@@ -470,10 +491,11 @@
     }
 
     async function handleStopTask(task: V2SubagentTask) {
-        if (!conversationId || stoppingTaskId) return;
+        if (!conversationId || stoppingTaskIds.has(task.id)) return;
         const convId = conversationId;
-        const token = ++actionTokens.stopTask;
-        stoppingTaskId = task.id;
+        const nextStopping = new Set(stoppingTaskIds);
+        nextStopping.add(task.id);
+        stoppingTaskIds = nextStopping;
         taskError = '';
         try {
             await stopV2ConversationTask(convId, task.id);
@@ -485,7 +507,11 @@
         } catch (cause) {
             if (!disposed && conversationId === convId) taskError = errorMessage(cause);
         } finally {
-            if (!disposed && actionTokens.stopTask === token) stoppingTaskId = null;
+            if (!disposed && conversationId === convId) {
+                const remaining = new Set(stoppingTaskIds);
+                remaining.delete(task.id);
+                stoppingTaskIds = remaining;
+            }
         }
     }
 
@@ -658,9 +684,11 @@
         dataSources = next;
         dataSourcesSaving = true;
         dataSourcesError = '';
-        actionController?.abort();
-        actionController = new AbortController();
-        const signal = actionController.signal;
+        dataSourcesSaveController?.abort();
+        const controller = new AbortController();
+        dataSourcesSaveController = controller;
+        const signal = controller.signal;
+        let saved = false;
         try {
             const enabledIds = next
                 .filter(item => !item.blocked && item.accessPolicy !== 'blocked' && item.enabled)
@@ -669,28 +697,37 @@
                 .filter(item => !item.blocked && item.accessPolicy !== 'blocked' && !item.enabled)
                 .map(item => item.id);
             await saveV2ConversationDataSources(convId, enabledIds, disabledIds, signal);
+            if (!disposed && !signal.aborted && conversationId === convId) {
+                saved = true;
+            }
         } catch (cause) {
             if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
-                dataSources = previous;
                 dataSourcesError = errorMessage(cause);
             }
         } finally {
+            if (!saved && !disposed && conversationId === convId && actionTokens.dataSourcesSave === token) {
+                dataSources = previous;
+            }
+            if (dataSourcesSaveController === controller) {
+                dataSourcesSaveController = null;
+            }
             if (!disposed && actionTokens.dataSourcesSave === token) dataSourcesSaving = false;
         }
     }
 
     async function handleIndexDataSource(src: V2DataSourceItem) {
-        if (indexingSourceIds[src.id]) return;
+        if (!conversationId || indexingSourceIds[src.id]) return;
+        const convId = conversationId;
         indexingSourceIds = { ...indexingSourceIds, [src.id]: true };
         dataSourcesError = '';
         dataSourcesNotice = '';
         try {
             const res = await indexV2DataSource(src.id);
-            if (disposed) return;
+            if (disposed || conversationId !== convId) return;
             const chunksNote = typeof res.indexedChunks === 'number' ? ` (${res.indexedChunks})` : '';
             dataSourcesNotice = res.message || `${src.name}: ${t($locale, 'chatInspector.indexed')}${chunksNote}`;
         } catch (cause) {
-            if (!disposed) dataSourcesError = errorMessage(cause);
+            if (!disposed && conversationId === convId) dataSourcesError = errorMessage(cause);
         } finally {
             if (!disposed) {
                 const copy = { ...indexingSourceIds };
@@ -852,6 +889,10 @@
         trapTab(event);
         if (event.defaultPrevented) return;
         if (event.key === 'Escape' && !document.querySelector('dialog:modal')) {
+            const focusInsideDrawer = Boolean(
+                drawerEl && document.activeElement instanceof Node && drawerEl.contains(document.activeElement),
+            );
+            if (!overlay && !activePreview && !focusInsideDrawer) return;
             event.preventDefault();
             if (activePreview) {
                 closeInlinePreview();
@@ -1037,9 +1078,20 @@
                     </span>
                 </div>
                 <strong class="focus-title">{currentFocusHeadline}</strong>
-                {#if focusedTask?.agent}
+                {#if focusedTask && (focusedTask.agent || focusedTask.activeTool || focusedTask.branch || (typeof focusedTask.steps === 'number' && focusedTask.steps > 0) || selectedFocusTaskId)}
                     <div class="focus-meta-row">
-                        <span class="focus-agent-pill">@{focusedTask.agent}</span>
+                        {#if focusedTask.agent}
+                            <span class="focus-agent-pill">@{focusedTask.agent}</span>
+                        {/if}
+                        {#if focusedTask.activeTool}
+                            <span class="task-meta-badge task-tool-badge">{focusedTask.activeTool}</span>
+                        {/if}
+                        {#if typeof focusedTask.steps === 'number' && focusedTask.steps > 0}
+                            <span class="task-meta-badge task-steps-badge">#{focusedTask.steps}</span>
+                        {/if}
+                        {#if focusedTask.branch}
+                            <span class="task-meta-badge task-branch-badge">⎇ {focusedTask.branch}</span>
+                        {/if}
                         {#if selectedFocusTaskId}
                             <button type="button" class="link-mini" onclick={() => (selectedFocusTaskId = null)}>
                                 {t($locale, 'chatInspector.autoFollow')}
@@ -1061,12 +1113,12 @@
                         <span class="focus-progress-count">{completedPlanSteps} / {effectivePlan.steps.length}</span>
                     </div>
                 {/if}
-                {#if focusedTask && ['running', 'queued', 'waiting'].includes(focusedTask.status.toLowerCase())}
+                {#if focusedTask && isStoppableTask(focusedTask)}
                     <div class="inspector-btn-row">
                         <button
                             type="button"
                             class="task-stop-btn danger"
-                            disabled={stoppingTaskId === focusedTask.id}
+                            disabled={stoppingTaskIds.has(focusedTask.id)}
                             onclick={() => void handleStopTask(focusedTask)}
                         >
                             {t($locale, 'chatInspector.stopTask')}
@@ -1084,7 +1136,7 @@
                             {activeSubagentTasks.length > 0
                                 ? t($locale, 'chatInspector.delegationActiveSummary', {
                                       active: activeSubagentTasks.length,
-                                      total: displayedTasks.length,
+                                      total: realSubagentTasks.length,
                                   })
                                 : `${displayedTasks.length}`}
                         </span>
@@ -1152,6 +1204,15 @@
                                                 {#if item.agent}
                                                     <span class="focus-agent-pill">@{item.agent}</span>
                                                 {/if}
+                                                {#if item.activeTool}
+                                                    <span class="task-meta-badge task-tool-badge">{item.activeTool}</span>
+                                                {/if}
+                                                {#if typeof item.steps === 'number' && item.steps > 0}
+                                                    <span class="task-meta-badge task-steps-badge">#{item.steps}</span>
+                                                {/if}
+                                                {#if item.branch}
+                                                    <span class="task-meta-badge task-branch-badge">⎇ {item.branch}</span>
+                                                {/if}
                                                 <span class="node-edge-tag">
                                                     {t($locale, 'chatInspector.delegatedFromMain')}
                                                 </span>
@@ -1160,11 +1221,11 @@
                                                 <small class="inspector-muted">{item.detail.slice(0, 140)}</small>
                                             {/if}
                                         </div>
-                                        {#if item.status === 'running' || item.status === 'queued' || item.status === 'waiting'}
+                                        {#if isStoppableTask(item)}
                                             <button
                                                 type="button"
                                                 class="task-stop-btn danger"
-                                                disabled={stoppingTaskId === item.id}
+                                                disabled={stoppingTaskIds.has(item.id)}
                                                 onclick={e => {
                                                     e.stopPropagation();
                                                     void handleStopTask(item);
@@ -1189,16 +1250,32 @@
                                                                     {localizeTaskStatus(child.status, $locale)}
                                                                 </span>
                                                             </div>
+                                                            {#if child.activeTool || child.branch || (typeof child.steps === 'number' && child.steps > 0)}
+                                                                <div class="node-meta-row">
+                                                                    {#if child.activeTool}
+                                                                        <span class="task-meta-badge task-tool-badge">{child.activeTool}</span>
+                                                                    {/if}
+                                                                    {#if typeof child.steps === 'number' && child.steps > 0}
+                                                                        <span class="task-meta-badge task-steps-badge">#{child.steps}</span>
+                                                                    {/if}
+                                                                    {#if child.branch}
+                                                                        <span class="task-meta-badge task-branch-badge">⎇ {child.branch}</span>
+                                                                    {/if}
+                                                                </div>
+                                                            {/if}
                                                             {#if child.detail}
                                                                 <small class="inspector-muted">{child.detail.slice(0, 100)}</small>
                                                             {/if}
                                                         </div>
-                                                        {#if child.status === 'running' || child.status === 'queued'}
+                                                        {#if isStoppableTask(child)}
                                                             <button
                                                                 type="button"
                                                                 class="task-stop-btn danger"
-                                                                disabled={stoppingTaskId === child.id}
-                                                                onclick={() => void handleStopTask(child)}
+                                                                disabled={stoppingTaskIds.has(child.id)}
+                                                                onclick={e => {
+                                                                    e.stopPropagation();
+                                                                    void handleStopTask(child);
+                                                                }}
                                                             >
                                                                 {t($locale, 'chatInspector.stopTask')}
                                                             </button>
@@ -1297,7 +1374,7 @@
                     {:else if !showGoalEditor}
                         <p class="inspector-muted">{t($locale, 'chatInspector.noGoal')}</p>
                     {/if}
-                    {#if showGoalEditor || !goal}
+                    {#if showGoalEditor}
                         <form
                             class="inspector-form"
                             onsubmit={e => {
@@ -1339,7 +1416,7 @@
         {:else if activeTab === 'artifacts'}
             <InspectorArtifactsPanel {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
         {:else if activeTab === 'recall'}
-            <InspectorRecallPanel {conversationId} />
+            <InspectorRecallPanel {conversationId} onjump={() => { if (overlay) onclose(); }} />
         {:else if activeTab === 'diff'}
             <section class="inspector-section">
                 <div class="section-row">
@@ -2267,6 +2344,25 @@
         background: var(--accent-subtle);
         color: var(--content);
         border: 1px solid var(--border);
+    }
+    .task-meta-badge {
+        display: inline-flex;
+        align-items: center;
+        max-width: 140px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 500;
+        font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+        background: var(--surface-elevated);
+        color: var(--muted);
+        border: 1px solid var(--border);
+    }
+    .task-tool-badge {
+        color: var(--content);
     }
     .node-edge-tag {
         font-size: 10.5px;

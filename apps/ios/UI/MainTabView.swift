@@ -49,11 +49,13 @@ struct MainTabView: View {
             if horizontalSizeClass == .compact {
                 IOSCompactTabContainer(selection: selectedTabBinding.wrappedValue,
                     contentRevision: "\(colorScheme)-\(dynamicTypeSize)-\(locale.identifier)-\(layoutDirection)-\(selectedTabBinding.wrappedValue.rawValue)") { tab in
-                    AnyView(VStack(spacing: 0) {
-                        tabContent(tab, compact: true)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        if tab != .chat { compactNavigation(for: selectedTabBinding.wrappedValue) }
-                    }
+                    AnyView(tabContent(tab, compact: true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            if tab != .chat {
+                                compactNavigation(for: selectedTabBinding.wrappedValue)
+                            }
+                        }
                         .environmentObject(container)
                         .environment(\.colorScheme, colorScheme)
                         .environment(\.dynamicTypeSize, dynamicTypeSize)
@@ -170,7 +172,11 @@ struct MainTabView: View {
 
     private func compactNavigation(for tab: NolaTab) -> some View {
         IOSKeyboardAwareBottomBar {
-            MainTabBottomBar(selectedTab: tab, selectedTabBinding: selectedTabBinding)
+            MainTabBottomBar(
+                selectedTab: tab,
+                selectedTabBinding: selectedTabBinding,
+                tabPillNamespace: tabPillNamespace
+            )
         }
     }
 
@@ -338,9 +344,9 @@ private struct IOSKeyboardAwareBottomBar<Content: View>: View {
 private struct MainTabBottomBar: View {
     let selectedTab: NolaTab
     let selectedTabBinding: Binding<NolaTab>
+    let tabPillNamespace: Namespace.ID
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var tabPillNamespace
 
     var body: some View {
         HStack(spacing: 4) {
@@ -351,22 +357,27 @@ private struct MainTabBottomBar: View {
                         selectedTabBinding.wrappedValue = tab
                     }
                 } label: {
-                    VStack(spacing: 3) {
+                    VStack(spacing: 2) {
                         Image(tab.icon).renderingMode(.template).resizable().scaledToFit()
                             .frame(width: 20, height: 20)
                         Text(tab.title)
-                            .font(.caption2.weight(isSelected ? .semibold : .medium))
+                            .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                     }
                     .foregroundStyle(isSelected ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .padding(.vertical, 3)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background {
                         if isSelected {
-                            let pillFill = colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
+                            let pillFill = colorScheme == .dark
+                                ? Color(red: 42 / 255, green: 42 / 255, blue: 45 / 255)
+                                : Color.black.opacity(0.07)
                             let pill = Capsule(style: .continuous)
                                 .fill(pillFill)
+                                .overlay {
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5)
+                                }
                             if reduceMotion {
                                 pill
                             } else {
@@ -374,24 +385,34 @@ private struct MainTabBottomBar: View {
                             }
                         }
                     }
-                    .contentShape(Rectangle())
+                    .contentShape(Capsule(style: .continuous))
                 }
+                .buttonStyle(.nolaTactileControl)
                 .accessibilityLabel(Text(tab.title))
                 .accessibilityIdentifier("main.tab.\(tab.rawValue)")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: selectedTab)
-        .buttonStyle(.plain)
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 5)
-        .background(.ultraThinMaterial, ignoresSafeAreaEdges: .bottom)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
-                .frame(height: 0.5)
-        }
+        .padding(5)
+        .frame(height: 56)
+        .glassSurface(in: Capsule(style: .continuous), strong: true)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+        .background(
+            LinearGradient(
+                stops: [
+                    .init(color: DesignTokens.backgroundColor.opacity(0), location: 0),
+                    .init(color: DesignTokens.backgroundColor.opacity(0.75), location: 0.55),
+                    .init(color: DesignTokens.backgroundColor.opacity(0.96), location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+        )
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
     }

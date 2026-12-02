@@ -871,8 +871,8 @@ internal fun ExpertManagementPanel(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    placeholder = { Text(stringResource(R.string.expert_manage)) },
+                    shape = RoundedCornerShape(14.dp),
+                    placeholder = { Text(stringResource(R.string.common_search)) },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
@@ -967,7 +967,9 @@ internal fun ExpertManagementPanel(
                         {
                             Button(
                                 onClick = startCreateExpert,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) {
                                 Text(stringResource(R.string.room_create_agent))
                             }

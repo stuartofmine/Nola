@@ -30,6 +30,10 @@
     }
     let loadingDetail = $state(isMobileDetail(initialLocation));
     let path = $state(initialLocation.pathname);
+    let currentSearch = $state(initialLocation.search);
+    const activePluginPageId = $derived(
+        path === '/plugin-page' ? new URLSearchParams(currentSearch).get('id') : null,
+    );
     let routeVersion = $state(0);
     import { darkAppearance, toggleAppearance, initializeAppearance } from './lib/appearance';
     import { dismissKeyboardOnBackgroundTap } from './lib/touchKeyboard';
@@ -55,7 +59,7 @@
         return false;
     }
     function show(target: URL) {
-        path = target.pathname; loadingDetail = isMobileDetail(target); routeVersion++;
+        path = target.pathname; currentSearch = target.search; loadingDetail = isMobileDetail(target); routeVersion++;
         page = loadPage(path);
         window.scrollTo(0, 0);
     }
@@ -148,7 +152,7 @@
 <ToastHost hasMobileNav={path !== '/chat' && path !== '/login'} />
 <a class="skip-content" href="#page-main" onclick={event => { event.preventDefault(); (document.getElementById('page-main') ?? content)?.focus(); }}>{t($locale, 'shell.skipContent')}</a>
 <div bind:this={content} tabindex="-1" class="workspace-content" class:with-mobile-navigation={path !== '/chat' && path !== '/login'}>
-{#if primaryRoot}<div class="mobile-brand-bar"><a href="/today" aria-label="Nola"><span class="nola-mark">n</span><strong>Nola</strong></a><button type="button" aria-label={t($locale, 'shell.toggleAppearance')} onclick={toggleAppearance}><svg aria-hidden="true" viewBox="0 0 24 24">{#if $darkAppearance}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>{:else}<path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10Z"/>{/if}</svg></button></div>{/if}
+{#if primaryRoot}<div class="mobile-brand-bar"><a href="/conversations" aria-label="Nola"><span class="nola-mark">n</span><strong>Nola</strong></a><button type="button" aria-label={t($locale, 'shell.toggleAppearance')} onclick={toggleAppearance}><svg aria-hidden="true" viewBox="0 0 24 24">{#if $darkAppearance}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>{:else}<path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10Z"/>{/if}</svg></button></div>{/if}
 {#if path === '/login' || path === '/chat' || path === '/conversations' || path === '/today'}
     {@render pageContent()}
 {:else}
@@ -157,7 +161,7 @@
         <button type="button" aria-label={t($locale, 'shell.back')} onclick={() => {
             if (path === '/data-sources' && new URL(window.location.href).searchParams.has('tab')) window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, {detail: '/data-sources', cancelable: true}));
             else if ((history.state?.nolaWorkspaceIndex ?? 0) > 0) history.back();
-            else window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, {detail: viewportWidth > 760 ? '/chat' : '/today', cancelable: true}));
+            else window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, {detail: viewportWidth > 760 ? '/chat' : '/conversations', cancelable: true}));
         }}><PrototypeIcon name="back" size={18} /></button>
         <div class="management-nav-links">
             {#if $desktopPluginCatalog.pages.length}
@@ -165,7 +169,7 @@
                     {#each $desktopPluginCatalog.pages as pluginPage (pluginPage.id)}
                         <a
                             href={desktopPluginPath(pluginPage.id)}
-                            aria-current={path === '/plugin-page' && new URL(window.location.href).searchParams.get('id') === pluginPage.id ? 'page' : undefined}
+                            aria-current={activePluginPageId === pluginPage.id ? 'page' : undefined}
                         >
                             {pluginPage.title}
                         </a>
@@ -197,26 +201,79 @@
         .mobile-brand-bar a { display:flex; align-items:center; gap:14px; color:var(--content); }
         .mobile-brand-bar strong { font-size:22px; font-weight:600; letter-spacing:-.5px; }
         .nola-mark { font: bold 34px Georgia,serif; }
-        .mobile-brand-bar button { width:44px; height:44px; padding:10px; border:0; background:transparent; color:var(--muted); }
+        .mobile-brand-bar button { width:44px; height:44px; padding:10px; border:0; background:transparent; color:var(--muted); -webkit-tap-highlight-color:transparent; transition:transform 140ms var(--motion-spring), background-color 160ms ease; }
+        .mobile-brand-bar button:active { transform:scale(0.93); }
         .mobile-brand-bar svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.5; }
     }
     @media(max-width:359px) { .mobile-brand-bar { padding-inline:16px; } }
 
     .mobile-primary-navigation { display: none; }
     @media (max-width: 760px) {
-        .with-mobile-navigation { display: flex; flex-direction: column; min-height: 100dvh; padding-bottom: calc(58px + max(7px, env(safe-area-inset-bottom, 0px))); }
+        .with-mobile-navigation { display: flex; flex-direction: column; min-height: 100dvh; padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+        .with-mobile-navigation::after {
+            content: '';
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            height: calc(108px + env(safe-area-inset-bottom, 0px));
+            z-index: 25;
+            pointer-events: none;
+            background: linear-gradient(0deg, var(--canvas) 0%, color-mix(in srgb, var(--canvas) 82%, transparent) 62%, transparent 100%);
+        }
         .with-mobile-navigation .management-shell { flex: 1; min-height: 0; }
-        .mobile-primary-navigation { position: fixed; inset: auto 0 0; z-index: 30; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 5px 12px max(7px, env(safe-area-inset-bottom, 0px)); background: var(--canvas); border-top: 1px solid var(--border); }
-        .mobile-primary-navigation a { min-width: 0; min-height: 52px; display: flex; flex-direction: column; gap: 4px; align-items: center; justify-content: center; padding: 4px 2px; font-size: 12px; line-height: 16px; color: var(--muted); text-decoration: none; border: 1px solid transparent; border-radius: 8px; }
-        .mobile-primary-navigation a[aria-current] { color: var(--content); font-weight: 600; background: var(--panel); }
+        .mobile-primary-navigation {
+            position: fixed;
+            left: 14px;
+            right: 14px;
+            bottom: max(12px, env(safe-area-inset-bottom, 0px));
+            z-index: 30;
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 4px;
+            padding: 5px;
+            border-radius: 999px;
+            background: color-mix(in srgb, var(--surface) 92%, transparent);
+            backdrop-filter: blur(28px);
+            -webkit-backdrop-filter: blur(28px);
+            border: 1px solid var(--glass-rim);
+            box-shadow: var(--shadow-float);
+        }
+        .mobile-primary-navigation a {
+            min-width: 0;
+            min-height: 48px;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            align-items: center;
+            justify-content: center;
+            padding: 4px 6px;
+            font-size: 11.5px;
+            line-height: 15px;
+            color: var(--muted);
+            text-decoration: none;
+            border: 1px solid transparent;
+            border-radius: 999px;
+            -webkit-tap-highlight-color: transparent;
+            transition: transform 140ms var(--motion-spring), background-color 160ms ease;
+        }
+        .mobile-primary-navigation a:active {
+            transform: scale(0.93);
+        }
+        .mobile-primary-navigation a[aria-current] {
+            color: var(--content);
+            font-weight: 600;
+            background: var(--accent-subtle);
+            border-color: var(--hairline);
+        }
     }
 
-    @media (max-width: 359px) { .mobile-primary-navigation { padding-inline: 8px; } }
+    @media (max-width: 359px) { .mobile-primary-navigation { left: 10px; right: 10px; padding: 4px; } }
     .mobile-primary-navigation span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .workspace-content:focus, #page-main:focus { outline: none; }
     .management-shell { display: flex; flex-direction: column; min-height: 100dvh; }
     .management-shell > main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-    .management-navigation { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: env(safe-area-inset-top, 0px) 16px 0; border-bottom: 1px solid var(--border); }
+    .management-navigation { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: env(safe-area-inset-top, 0px) 16px 0; border-bottom: 1px solid var(--hairline); }
     .management-navigation button, .management-navigation a { min-height: 44px; display: flex; align-items: center; color: var(--muted); }
     .management-navigation button { min-width: 44px; justify-content: center; border: 0; background: transparent; }
     .management-navigation a { text-decoration: none; font-size: .875rem; }

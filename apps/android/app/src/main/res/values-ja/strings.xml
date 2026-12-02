@@ -1543,4 +1543,20 @@
     <string name="chat_prompt_template_add">新規テンプレート</string>
     <string name="chat_prompt_template_name">テンプレート名</string>
     <string name="chat_prompt_template_content">システムプロンプト内容</string>
+    <string name="expert_plain_text_only">エキスパート専用メッセージは現在プレーンテキストのみに対応しています。添付ファイルを削除して再試行してください。</string>
+    <string name="expert_retrying_original_selection">元のエキスパート選択でこのメッセージを再試行しています。</string>
+    <string name="expert_messages_unconfirmed">エキスパートメッセージを確認できませんでした</string>
+    <string name="expert_message_awaiting_confirmation_retry">確認待ちのエキスパートメッセージがあります。元のテキストを復元し、該当するエキスパートを選択して再試行してください。</string>
+    <string name="chat_save_failed_detail">保存に失敗しました：%1$s</string>
+    <string name="common_open_link_failed">リンクまたはファイルを開けません。</string>
+    <string name="settings_system_language">システムの言語設定</string>
+    <string name="settings_system_language_failed">システムの言語設定を開けません。</string>
+    <string name="models_custom_url_publisher">カスタム URL</string>
+    <string name="software_update_error_missing_version">更新メタデータにリリースバージョンがありません</string>
+    <string name="software_update_error_missing_build">更新メタデータにリリースビルドがありません</string>
+    <string name="software_update_error_missing_artifact">更新メタデータにリリースアーティファクトがありません</string>
+    <string name="software_update_error_missing_artifact_kind">更新メタデータにアーティファクト種別がありません</string>
+    <string name="software_update_error_missing_store_url">更新メタデータにストア URL がありません</string>
+    <string name="software_update_error_missing_release_id">更新メタデータにリリース ID がありません</string>
+    <string name="software_update_error_unsupported_url_scheme">サポートされていない URL スキーム</string>
 </resources>

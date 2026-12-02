@@ -758,6 +758,7 @@ struct ChatComposer<ModelControl: View>: View {
     @State private var showPhotosPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var attachmentCompletion: ((Result<[URL], Error>) -> Void)?
+    @State private var photoTransferTask: Task<Void, Never>?
     @State private var hasMarkedText = false
     private let composerButtonSize: CGFloat = 44
 
@@ -766,14 +767,21 @@ struct ChatComposer<ModelControl: View>: View {
     }
 
     private var canSend: Bool {
-        inputText.hasPrefix("/") || isGenerating || (!isImportingAttachments && ((!inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty) && isEditable))
+        isGenerating || (!isImportingAttachments && isEditable && (inputText.hasPrefix("/") || !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty))
     }
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 0) {
             if !attachments.isEmpty {
                 attachmentTray
+                    .padding(.horizontal, 10)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
                     .transition(.opacity)
+                Rectangle()
+                    .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
+                    .frame(height: 0.5)
+                    .padding(.horizontal, 12)
             }
 
             if let attachmentMessage, !attachmentMessage.isEmpty {
@@ -781,7 +789,9 @@ struct ChatComposer<ModelControl: View>: View {
                     .font(.footnote)
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 2)
                     .transition(.opacity)
             }
 
@@ -789,8 +799,8 @@ struct ChatComposer<ModelControl: View>: View {
                 if showsModelControl {
                     VStack(spacing: 2) {
                         messageEditor
-                            .padding(.horizontal, 12)
-                            .padding(.top, 5)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 6)
                         HStack(spacing: 4) {
                             attachmentButton
                             modelControl
@@ -800,51 +810,31 @@ struct ChatComposer<ModelControl: View>: View {
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .fill(DesignTokens.surfaceColor)
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                    .strokeBorder(composerBorderColor, lineWidth: focus.wrappedValue ? 1.0 : 0.5)
-                            }
-                            .shadow(
-                                color: focus.wrappedValue
-                                    ? Color.black.opacity(colorScheme == .dark ? 0.42 : 0.09)
-                                    : Color.black.opacity(colorScheme == .dark ? 0.30 : 0.05),
-                                radius: focus.wrappedValue ? (colorScheme == .dark ? 18 : 14) : (colorScheme == .dark ? 14 : 10),
-                                y: focus.wrappedValue ? 5 : 3
-                            )
-                            .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: focus.wrappedValue)
-                    )
                 } else {
                     HStack(alignment: .bottom, spacing: 6) {
                         attachmentButton
                         messageEditor
-                            .padding(.horizontal, 14)
+                            .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(
-                                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                    .fill(DesignTokens.surfaceColor)
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                            .strokeBorder(composerBorderColor, lineWidth: focus.wrappedValue ? 1.0 : 0.5)
-                                    }
-                                    .shadow(
-                                        color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.05),
-                                        radius: colorScheme == .dark ? 12 : 8,
-                                        y: 2
-                                    )
-                                    .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: focus.wrappedValue)
-                            )
                         sendButton
                     }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 5)
                 }
             }
         }
-        .padding(.horizontal, 12)
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_floating, style: .continuous))
+        .glassSurface(
+            in: RoundedRectangle(cornerRadius: DesignTokens.radius_floating, style: .continuous),
+            strong: true,
+            borderColor: composerBorderColor,
+            borderWidth: 1
+        )
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: focus.wrappedValue)
+        .padding(.horizontal, 14)
         .tint(DesignTokens.actionColor)
         .padding(.top, 4)
-        .padding(.bottom, 8)
+        .padding(.bottom, 10)
         .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: attachments.count)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: attachmentMessage)
         .onDisappear(perform: cancelAttachmentPicker)
@@ -870,25 +860,44 @@ struct ChatComposer<ModelControl: View>: View {
             maxSelectionCount: 10,
             matching: .images
         )
+        .onChange(of: showPhotosPicker) { _, isPresented in
+            if !isPresented && selectedPhotoItems.isEmpty && photoTransferTask == nil && attachmentCompletion != nil {
+                cancelAttachmentPicker()
+            }
+        }
         .onChange(of: selectedPhotoItems) { _, items in
             guard !items.isEmpty else { return }
             let picked = items
             selectedPhotoItems = []
             let completion = attachmentCompletion ?? onBeginAttachFiles()
             attachmentCompletion = nil
-            Task {
+            photoTransferTask?.cancel()
+            photoTransferTask = Task {
                 var urls: [URL] = []
                 for item in picked {
+                    if Task.isCancelled { break }
                     if let data = try? await item.loadTransferable(type: Data.self) {
+                        if Task.isCancelled { break }
                         let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
                         let tempURL = FileManager.default.temporaryDirectory
                             .appendingPathComponent("photo-\(UUID().uuidString).\(ext)")
-                        if (try? data.write(to: tempURL)) != nil {
+                        if (try? data.write(to: tempURL, options: .atomic)) != nil {
                             urls.append(tempURL)
                         }
                     }
                 }
+                if Task.isCancelled {
+                    for url in urls {
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                    await MainActor.run {
+                        photoTransferTask = nil
+                        completion(.failure(CocoaError(.userCancelled)))
+                    }
+                    return
+                }
                 await MainActor.run {
+                    photoTransferTask = nil
                     if urls.isEmpty {
                         completion(.failure(CocoaError(.fileReadUnknown)))
                     } else {
@@ -952,7 +961,7 @@ struct ChatComposer<ModelControl: View>: View {
         }
         .frame(width: composerButtonSize, height: composerButtonSize)
         .contentShape(Rectangle())
-        .buttonStyle(ComposerSendButtonStyle())
+        .buttonStyle(.nolaTactileControl)
         .disabled(!canSend)
         .animation(reduceMotion ? nil : DesignTokens.streamRevealAnimation, value: canSend)
         .animation(reduceMotion ? nil : DesignTokens.streamRevealAnimation, value: isGenerating)
@@ -969,6 +978,8 @@ struct ChatComposer<ModelControl: View>: View {
     }
 
     private func cancelAttachmentPicker() {
+        photoTransferTask?.cancel()
+        photoTransferTask = nil
         let completion = attachmentCompletion
         attachmentCompletion = nil
         completion?(.failure(CocoaError(.userCancelled)))
@@ -978,7 +989,7 @@ struct ChatComposer<ModelControl: View>: View {
         if focus.wrappedValue {
             return DesignTokens.focusBorderColor(for: colorScheme)
         }
-        return DesignTokens.hairlineBorderColor(for: colorScheme)
+        return DesignTokens.glassRimColor(for: colorScheme)
     }
 
     private var disabledSendFill: Color {
@@ -1002,9 +1013,10 @@ struct ChatComposer<ModelControl: View>: View {
         Menu {
             Button {
                 guard !showPhotosPicker, !isImportingAttachments else { return }
+                attachmentCompletion = onBeginAttachFiles()
                 dismissKeyboardForPicker()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                    guard !isImportingAttachments else { return }
+                    guard attachmentCompletion != nil, !isImportingAttachments else { return }
                     showPhotosPicker = true
                 }
             } label: {
@@ -1047,7 +1059,7 @@ struct ChatComposer<ModelControl: View>: View {
             )
             .frame(width: composerButtonSize, height: composerButtonSize)
         }
-        .buttonStyle(NolaPressableButtonStyle())
+        .buttonStyle(.nolaTactileControl)
         .disabled(!isEditable || isImportingAttachments)
         .accessibilityLabel(
             tr(
@@ -1218,18 +1230,5 @@ private struct ChatAttachmentThumbnailView: View {
         .task(id: "\(id):\(base64.count)") {
             thumb = await ChatAttachmentThumbnailCache.loadImage(id: id, base64: base64)
         }
-    }
-}
-
-private struct ComposerSendButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.82 : 1)
-            .animation(
-                reduceMotion ? nil : .easeOut(duration: DesignTokens.motionFast),
-                value: configuration.isPressed
-            )
     }
 }

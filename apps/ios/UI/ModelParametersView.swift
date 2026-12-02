@@ -135,6 +135,7 @@ struct ModelParametersView: View {
         .navigationTitle(L10n.format("model.parameters.navigation_title_format", displayName))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
+        .background { ChatNavigationGestureBridge(isEnabled: !hasUnsavedChanges).frame(width: 0, height: 0) }
         .task(id: modelID) {
             await reloadParametersAsync()
         }
@@ -170,12 +171,12 @@ struct ModelParametersView: View {
             NolaSectionTitle(
                 icon: isLocal ? "iphone" : "cloud.fill",
                 title: isLocal
-                    ? NSLocalizedString("model.parameters.local_title", value: "本地模型参数", comment: "Local model params title")
-                    : NSLocalizedString("model.parameters.cloud_title", value: "云端模型参数", comment: "Cloud model params title")
+                    ? NSLocalizedString("model.parameters.local_title", value: "Local Model Parameters", comment: "Local model params title")
+                    : NSLocalizedString("model.parameters.cloud_title", value: "Cloud Model Parameters", comment: "Cloud model params title")
             )
             Text(isLocal
-                 ? NSLocalizedString("model.parameters.local_hint", value: "这些参数会直接用于本地 MLX 推理；未被本地引擎支持的高级项会保留为配置。", comment: "Local model params hint")
-                 : NSLocalizedString("model.parameters.cloud_hint", value: "这些参数会写入 OpenAI 兼容请求，适合按任务调整稳定性、创造性和输出长度。", comment: "Cloud model params hint"))
+                 ? NSLocalizedString("model.parameters.local_hint", value: "These parameters are used directly for local MLX inference; advanced options unsupported by the local engine are preserved in config.", comment: "Local model params hint")
+                 : NSLocalizedString("model.parameters.cloud_hint", value: "These parameters are included in OpenAI-compatible requests to tune stability, creativity, and output length.", comment: "Cloud model params hint"))
                 .font(.subheadline)
                 .foregroundColor(.secondary)
             Text(NSLocalizedString("chat.more_settings.model_output.footer", value: "Advanced defaults are saved for the selected model and apply to every conversation using it.", comment: "Section footer for model and output settings"))
@@ -187,7 +188,7 @@ struct ModelParametersView: View {
 
     private var limitsCard: some View {
         NolaCard {
-            NolaSectionTitle(icon: "text.alignleft", title: NSLocalizedString("model.parameters.limits", value: "上下文与输出", comment: "Limits section"))
+            NolaSectionTitle(icon: "text.alignleft", title: NSLocalizedString("model.parameters.limits", value: "Context & Output", comment: "Limits section"))
             integerFieldRow(
                 field: .context,
                 title: L10n.modelParametersMaxLength,
@@ -207,7 +208,7 @@ struct ModelParametersView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
-            integerFieldRow(field: .output, title: NSLocalizedString("model.parameters.max_output", value: "最大输出", comment: "Max output tokens"), value: $maxOutputTokens, range: ModelParameterLimits.outputTokens, unit: "tokens")
+            integerFieldRow(field: .output, title: NSLocalizedString("model.parameters.max_output", value: "Max Output", comment: "Max output tokens"), value: $maxOutputTokens, range: ModelParameterLimits.outputTokens, unit: "tokens")
         }
     }
 
@@ -224,7 +225,7 @@ struct ModelParametersView: View {
 
     private var behaviorCard: some View {
         NolaCard {
-            NolaSectionTitle(icon: "dial.low", title: NSLocalizedString("model.parameters.behavior", value: "重复与惩罚", comment: "Behavior section"))
+            NolaSectionTitle(icon: "dial.low", title: NSLocalizedString("model.parameters.behavior", value: "Repetition & Penalties", comment: "Behavior section"))
             decimalFieldRow(field: .presence, title: NSLocalizedString("model.parameters.presence_penalty", value: "Presence Penalty", comment: "Presence penalty"), value: $presencePenalty, range: -2.0...2.0, decimals: 2, hint: NSLocalizedString("model.parameters.presence_penalty.hint", value: "Encourages the model to introduce new topics.", comment: "Presence penalty hint"))
             decimalFieldRow(field: .frequency, title: NSLocalizedString("model.parameters.frequency_penalty", value: "Frequency Penalty", comment: "Frequency penalty"), value: $frequencyPenalty, range: -2.0...2.0, decimals: 2, hint: NSLocalizedString("model.parameters.frequency_penalty.hint", value: "Reduces repeated words and phrases.", comment: "Frequency penalty hint"))
             if isLocal {
@@ -235,14 +236,14 @@ struct ModelParametersView: View {
 
     private var outputCard: some View {
         NolaCard {
-            NolaSectionTitle(icon: "terminal", title: NSLocalizedString("model.parameters.output", value: "输出控制", comment: "Output controls"))
-            Picker(NSLocalizedString("model.parameters.response_style", value: "回复风格", comment: "Response style picker"), selection: $responseStyle) {
+            NolaSectionTitle(icon: "terminal", title: NSLocalizedString("model.parameters.output", value: "Output Controls", comment: "Output controls"))
+            Picker(NSLocalizedString("model.parameters.response_style", value: "Response Style", comment: "Response style picker"), selection: $responseStyle) {
                 ForEach(PromptResponseStyle.allCases) { style in
                     Text(style.displayName).tag(style)
                 }
             }
             .pickerStyle(.segmented)
-            Text(NSLocalizedString("model.parameters.response_style.hint", value: "系统提示只会注入当前选择的语言风格 prompt。新对话中也可临时切换。", comment: "Response style hint"))
+            Text(NSLocalizedString("model.parameters.response_style.hint", value: "Only the selected response style prompt is injected into the system prompt. You can also switch it temporarily in a new chat.", comment: "Response style hint"))
                 .font(.caption)
                 .foregroundColor(.secondary)
             TextEditor(text: $customSystemPrompt)

@@ -245,10 +245,24 @@ struct MacNotificationCenterView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
 
-            TextField(macNotificationText("mac.notifications.search", "Search notifications"), text: $query)
-                .textFieldStyle(.roundedBorder)
-                .focused($searchFocused)
-                .accessibilityIdentifier("mac.notifications.search")
+            HStack(spacing: 6) {
+                TextField(macNotificationText("mac.notifications.search", "Search notifications"), text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($searchFocused)
+                    .accessibilityIdentifier("mac.notifications.search")
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        searchFocused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(MacInlineIconButtonStyle(size: 24))
+                    .accessibilityIdentifier("mac.notifications.search.clear")
+                    .accessibilityLabel(String(localized: "Clear Search"))
+                }
+            }
 
             List {
                 if needsAuthorizationAttention {
@@ -268,9 +282,14 @@ struct MacNotificationCenterView: View {
                         }
                     }
                 }
-                if showsEmptyState, matchingItems.isEmpty, !store.isLoading {
-                    notificationEmptyState
-                        .listRowBackground(Color.clear)
+                if matchingItems.isEmpty, !store.isLoading {
+                    if showsEmptyState {
+                        notificationEmptyState
+                            .listRowBackground(Color.clear)
+                    } else {
+                        compactSidebarEmptyState
+                            .listRowBackground(Color.clear)
+                    }
                 }
             }
             .listStyle(.sidebar)
@@ -391,6 +410,27 @@ struct MacNotificationCenterView: View {
                 .accessibilityIdentifier("mac.notifications.resetFilters")
             }
         }
+    }
+
+    private var compactSidebarEmptyState: some View {
+        let isUnfilteredEmpty = store.items.isEmpty
+            && filter == .all
+            && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(spacing: 6) {
+            Image(systemName: isUnfilteredEmpty ? "bell.slash" : "line.3.horizontal.decrease.circle")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(
+                isUnfilteredEmpty
+                    ? macNotificationText("mac.notifications.empty.title", "No Notifications")
+                    : macNotificationText("mac.notifications.empty.filtered.title", "No Matching Notifications")
+            )
+            .font(.callout.weight(.medium))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
     }
 
     private func notificationIdentity(_ item: MacNotificationInboxItem) -> some View {

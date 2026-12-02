@@ -1,7 +1,9 @@
 package com.nola.ui.screen.home
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nola.R
 import com.nola.data.health.AndroidHealthAvailability
 import com.nola.data.health.AndroidHealthDataSource
 import com.nola.data.health.AndroidHealthPermissionState
@@ -11,7 +13,9 @@ import com.nola.data.repository.AndroidDataSourceRepository
 import com.nola.domain.model.CustomDataSourceConfig
 import com.nola.domain.model.DataSourceUsageRecord
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -41,28 +45,38 @@ data class DataSourcesUiState(
 @HiltViewModel
 class DataSourcesViewModel internal constructor(
     private val operations: DataSourcesUiOperations,
-    private val ioDispatcher: CoroutineDispatcher
+    private val ioDispatcher: CoroutineDispatcher,
+    private val fallbackErrorMessage: () -> String = { "Unknown error" }
 ) : ViewModel() {
     @Inject
     constructor(
+        @ApplicationContext context: Context,
         healthDataSource: AndroidHealthDataSource,
         memoryProfileDataStore: MemoryProfileDataStore,
         dataSourceRepository: AndroidDataSourceRepository
     ) : this(
         DataSourcesUiOperations(
             load = { refreshSources, previous ->
-                loadDataSourcesSnapshot(healthDataSource, memoryProfileDataStore,
-                    dataSourceRepository, refreshSources, previous)
+                loadDataSourcesSnapshot(
+                    healthDataSource,
+                    memoryProfileDataStore,
+                    dataSourceRepository,
+                    refreshSources,
+                    previous,
+                    fallbackErrorMessage = { context.getString(R.string.common_unknown_error) }
+                )
             },
             save = { dataSourceRepository.validateAndUpsert(it); Unit },
             delete = { dataSourceRepository.delete(it) },
             setEnabled = { id, enabled -> dataSourceRepository.setEnabled(id, enabled) }
         ),
-        Dispatchers.IO
+        Dispatchers.IO,
+        fallbackErrorMessage = { context.getString(R.string.common_unknown_error) }
     )
 
     private val _uiState = MutableStateFlow(DataSourcesUiState())
     val uiState = _uiState.asStateFlow()
+    private val errorGeneration = AtomicLong(0L)
     private var reloadPending = false
     private var sourceReadPending = false
 
@@ -74,6 +88,9 @@ class DataSourcesViewModel internal constructor(
         loadData(refreshSources = true)
     }
 
+    private fun Throwable.displayMessage(): String =
+        localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage()
+
     private fun loadData(refreshSources: Boolean) {
         if (!viewModelScope.isActive) return
         if (_uiState.value.isRefreshing) {
@@ -81,6 +98,7 @@ class DataSourcesViewModel internal constructor(
             sourceReadPending = sourceReadPending || refreshSources
             return
         }
+        val loadErrorGeneration = errorGeneration.get()
         _uiState.update { it.copy(isRefreshing = true) }
         viewModelScope.launch {
             val previous = _uiState.value
@@ -89,13 +107,18 @@ class DataSourcesViewModel internal constructor(
                     sourceOperation { operations.load(refreshSources, previous) }
                 }
                 _uiState.update { current ->
-                    val resolvedError = outcome.exceptionOrNull()?.let { it.localizedMessage ?: it.javaClass.simpleName }
-                        ?: outcome.getOrNull()?.operationError
+                    val resolvedError = outcome.exceptionOrNull()?.displayMessage()
+                        ?: outcome.getOrNull()?.operationError?.takeIf { it.isNotBlank() }
+                    val errorChangedDuringLoad = errorGeneration.get() != loadErrorGeneration
                     outcome.getOrElse { current }.copy(
                         isRefreshing = false,
                         validatingSourceId = current.validatingSourceId,
                         busySourceIds = current.busySourceIds,
-                        operationError = if (refreshSources) resolvedError else (resolvedError ?: current.operationError)
+                        operationError = when {
+                            errorChangedDuringLoad -> current.operationError ?: resolvedError
+                            refreshSources -> resolvedError
+                            else -> resolvedError ?: current.operationError
+                        }
                     )
                 }
             } finally {
@@ -113,6 +136,7 @@ class DataSourcesViewModel internal constructor(
     fun validateAndSave(source: CustomDataSourceConfig, onComplete: (Boolean) -> Unit = {}) {
         if (!viewModelScope.isActive) return
         if (_uiState.value.validatingSourceId != null) return
+        errorGeneration.incrementAndGet()
         _uiState.update { it.copy(validatingSourceId = source.id, operationError = null) }
         viewModelScope.launch {
             val result = try {
@@ -120,13 +144,11 @@ class DataSourcesViewModel internal constructor(
             } finally {
                 _uiState.update { it.copy(validatingSourceId = null) }
             }
+            errorGeneration.incrementAndGet()
             _uiState.update {
                 it.copy(
                     validatingSourceId = null,
-                    operationError = result.exceptionOrNull()?.let { error ->
-                        error.localizedMessage?.takeIf { message -> message.isNotBlank() }
-                            ?: error::class.java.simpleName
-                    }
+                    operationError = result.exceptionOrNull()?.displayMessage()
                 )
             }
             loadData(refreshSources = false)
@@ -145,6 +167,7 @@ class DataSourcesViewModel internal constructor(
     private fun mutate(sourceId: String, operation: suspend () -> Unit) {
         if (!viewModelScope.isActive) return
         if (sourceId in _uiState.value.busySourceIds) return
+        errorGeneration.incrementAndGet()
         _uiState.update {
             it.copy(
                 busySourceIds = it.busySourceIds + sourceId,
@@ -157,20 +180,24 @@ class DataSourcesViewModel internal constructor(
             } finally {
                 _uiState.update { it.copy(busySourceIds = it.busySourceIds - sourceId) }
             }
+            errorGeneration.incrementAndGet()
             _uiState.update {
                 it.copy(
                     busySourceIds = it.busySourceIds - sourceId,
-                    operationError = result.exceptionOrNull()?.let { error ->
-                        error.localizedMessage?.takeIf { message -> message.isNotBlank() }
-                            ?: error::class.java.simpleName
-                    }
+                    operationError = result.exceptionOrNull()?.displayMessage()
                 )
             }
             loadData(refreshSources = false)
         }
     }
 
+    fun reportOperationError(message: String) {
+        errorGeneration.incrementAndGet()
+        _uiState.update { it.copy(operationError = message) }
+    }
+
     fun clearOperationError() {
+        errorGeneration.incrementAndGet()
         _uiState.update { it.copy(operationError = null) }
     }
 }
@@ -187,7 +214,8 @@ private suspend fun loadDataSourcesSnapshot(
     memoryProfileDataStore: MemoryProfileDataStore,
     dataSourceRepository: AndroidDataSourceRepository,
     refreshSources: Boolean,
-    previous: DataSourcesUiState
+    previous: DataSourcesUiState,
+    fallbackErrorMessage: () -> String
 ): DataSourcesUiState {
                 val refreshResult = sourceOperation {
                     if (refreshSources) dataSourceRepository.refreshAll()
@@ -205,7 +233,7 @@ private suspend fun loadDataSourcesSnapshot(
                         } else {
                             AndroidHealthPermissionState.Unavailable
                         },
-                        error = error.localizedMessage ?: error.javaClass.simpleName
+                        error = error.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage()
                     )
                 }
                 return DataSourcesUiState(
@@ -230,7 +258,9 @@ private suspend fun loadDataSourcesSnapshot(
                         ?: previous.recentUsage,
                     validatingSourceId = previous.validatingSourceId,
                     busySourceIds = previous.busySourceIds,
-                    operationError = (refreshResult.exceptionOrNull() ?: profileResult.exceptionOrNull())?.localizedMessage
+                    operationError = (refreshResult.exceptionOrNull() ?: profileResult.exceptionOrNull())?.let { error ->
+                        error.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage()
+                    }
                 )
 }
 

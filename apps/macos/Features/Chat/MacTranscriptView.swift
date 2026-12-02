@@ -245,6 +245,17 @@ struct MacTranscriptView: View {
                 scrollController.contentChanged()
             }
             .onChange(of: messages.map(\.id), initial: true) { _, ids in
+                if knownMessageConversationID == conversationID,
+                   let previousIDs = knownMessageIDs,
+                   ids.last != previousIDs.last {
+                    let previousSet = Set(previousIDs)
+                    let appendedNewUserMessage = messages.contains {
+                        !previousSet.contains($0.id) && $0.role == .user
+                    }
+                    if appendedNewUserMessage {
+                        scrollController.returnToLatest()
+                    }
+                }
                 knownMessageIDs = ids
                 knownMessageConversationID = conversationID
             }

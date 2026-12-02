@@ -3499,3 +3499,8 @@
 "model.local.search_hint" = "Поиск моделей MLX или вставка owner/repo";
 "model.local.search_empty" = "Подходящие модели MLX не найдены.";
 "model.local.device_memory" = "Память устройства: %.1f ГБ";
+
+"model.local.downloads_count" = "%@ загрузок";
+"chat.more_settings.select_conversation_first" = "Выберите диалог перед редактированием параметров";
+"chat.context.reload_memory_before_saving" = "Перезагрузите профиль памяти перед сохранением";
+"chat.more_settings.conversation_model_limits.invalid" = "Введите допустимые лимиты токенов (контекст: 512–4 000 000, вывод: 64–1 000 000).";

@@ -267,8 +267,14 @@ struct MacInspectorProgressView: View {
                     constraints = pending.control.constraints?.joined(separator: "\n") ?? ""
                 }
                 guard !Task.isCancelled, model.selectedConversationID == requestedOwner else { return }
-                let decodedTasks = taskProjection.map { value in value.order.compactMap { value.tasks[$0] }
-                    .filter { $0.owner_session_id == requestedOwner } } ?? []
+                let decodedTasks = taskProjection.map { value in
+                    value.order.compactMap { value.tasks[$0] }
+                        .filter {
+                            $0.owner_session_id == requestedOwner
+                                || $0.owner_session_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || $0.kind?.lowercased() == "agent"
+                        }
+                } ?? []
                 // Identical polling results must not invalidate the visible content.
                 if snapshot != decoded { snapshot = decoded }
                 if todos != decodedTodos { todos = decodedTodos }
@@ -280,7 +286,9 @@ struct MacInspectorProgressView: View {
                 return
             }
             // Message and execution changes still request an immediate refresh.
-            do { try await Task.sleep(for: .seconds(model.inspectorSelectedConversationIsRunning ? 3 : 15)) } catch { return }
+            let hasActiveBackgroundTask = tasks.contains(where: { $0.isActive })
+            let pollSeconds: Int = hasActiveBackgroundTask ? 2 : (model.inspectorSelectedConversationIsRunning ? 3 : 15)
+            do { try await Task.sleep(for: .seconds(pollSeconds)) } catch { return }
             } while !Task.isCancelled && model.selectedConversationID == requestedOwner
         }
     }
@@ -453,6 +461,13 @@ struct MacInspectorProgressContent: View, Equatable {
     var mainSessionRunning: Bool = false
 
     @State private var expandedTaskIDs: Set<String> = []
+    @State private var selectedFocusTaskID: String?
+
+    private struct DelegationTreeNode: Identifiable {
+        let task: MacInspectorProgressSnapshot.Tasks.Item
+        let depth: Int
+        var id: String { task.id }
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.snapshot == rhs.snapshot
@@ -462,8 +477,16 @@ struct MacInspectorProgressContent: View, Equatable {
             && lhs.mainSessionRunning == rhs.mainSessionRunning
     }
 
+    private var focusedTask: MacInspectorProgressSnapshot.Tasks.Item? {
+        if let selectedFocusTaskID,
+           let matched = tasks.first(where: { $0.id == selectedFocusTaskID }) {
+            return matched
+        }
+        return tasks.first(where: { $0.isActive })
+    }
+
     private var activeTask: MacInspectorProgressSnapshot.Tasks.Item? {
-        tasks.first(where: { $0.isActive }) ?? tasks.last
+        focusedTask ?? tasks.last
     }
 
     private var activeTodo: MacInspectorProgressSnapshot.Todo? {
@@ -487,16 +510,32 @@ struct MacInspectorProgressContent: View, Equatable {
         tasks.filter { $0.lineage?.parent_task_id == parentID }
     }
 
+    private var delegationNodes: [DelegationTreeNode] {
+        var result: [DelegationTreeNode] = []
+        var visited: Set<String> = []
+        func visit(_ task: MacInspectorProgressSnapshot.Tasks.Item, depth: Int) {
+            guard depth <= 4, visited.insert(task.id).inserted else { return }
+            result.append(DelegationTreeNode(task: task, depth: depth))
+            for child in childTasks(of: task.id) {
+                visit(child, depth: depth + 1)
+            }
+        }
+        for root in rootTasks {
+            visit(root, depth: 0)
+        }
+        return result
+    }
+
     private var focusSummary: (eyebrow: String, title: String, subtitle: String?, state: String, badge: String?)? {
-        if let running = tasks.first(where: { $0.isActive }) {
-            let expertLabel = running.expert_name?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let headline = Self.taskDisplayTitle(running)
-            let step = running.current_step?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let focused = focusedTask {
+            let expertLabel = focused.expert_name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let headline = Self.taskDisplayTitle(focused)
+            let step = focused.current_step?.trimmingCharacters(in: .whitespacesAndNewlines)
             return (
                 eyebrow: String(localized: "Focus · Subagent"),
                 title: headline,
                 subtitle: (step != nil && step != headline) ? step : nil,
-                state: running.state,
+                state: focused.state,
                 badge: expertLabel.flatMap { $0.isEmpty ? nil : "@\($0)" }
             )
         }
@@ -743,13 +782,10 @@ struct MacInspectorProgressContent: View, Equatable {
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
 
                 // Delegated Subagent Child Branches
-                if !rootTasks.isEmpty {
+                if !delegationNodes.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(rootTasks) { task in
-                            delegatedSubagentNode(task, depth: 0)
-                            ForEach(childTasks(of: task.id)) { child in
-                                delegatedSubagentNode(child, depth: 1)
-                            }
+                        ForEach(delegationNodes) { node in
+                            delegatedSubagentNode(node.task, depth: node.depth)
                         }
                     }
                     .padding(.leading, 12)
@@ -769,16 +805,18 @@ struct MacInspectorProgressContent: View, Equatable {
 
     private func delegatedSubagentNode(_ task: MacInspectorProgressSnapshot.Tasks.Item, depth: Int) -> some View {
         let isExpanded = expandedTaskIDs.contains(task.id)
+        let isFocused = focusedTask?.id == task.id
         let title = Self.taskDisplayTitle(task)
         let expertName = task.expert_name?.trimmingCharacters(in: .whitespacesAndNewlines)
         let stepText = task.current_step?.trimmingCharacters(in: .whitespacesAndNewlines)
         return HStack(alignment: .top, spacing: 8) {
             Rectangle()
                 .fill(MacDesignColor.controlOutline)
-                .frame(width: depth > 0 ? 18 : 10, height: 1.5)
+                .frame(width: CGFloat(10 + min(depth, 4) * 10), height: 1.5)
                 .padding(.top, 16)
 
             Button {
+                selectedFocusTaskID = task.id
                 if isExpanded { expandedTaskIDs.remove(task.id) }
                 else { expandedTaskIDs.insert(task.id) }
             } label: {
@@ -809,13 +847,25 @@ struct MacInspectorProgressContent: View, Equatable {
                             .lineLimit(isExpanded ? 8 : 2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    if task.isActive, let rawProgress = task.progress {
+                        let clamped = min(max(rawProgress, 0.0), 1.0)
+                        ProgressView(value: clamped)
+                            .progressViewStyle(.linear)
+                            .controlSize(.small)
+                            .tint(MacDesignColor.brand)
+                    }
                 }
                 .padding(9)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(task.isActive ? MacDesignColor.brand.opacity(0.35) : MacDesignColor.controlOutline, lineWidth: 0.75)
+                        .stroke(
+                            isFocused
+                                ? MacDesignColor.brand.opacity(0.6)
+                                : (task.isActive ? MacDesignColor.brand.opacity(0.35) : MacDesignColor.controlOutline),
+                            lineWidth: isFocused ? 1.25 : 0.75
+                        )
                 )
             }
             .buttonStyle(.plain)

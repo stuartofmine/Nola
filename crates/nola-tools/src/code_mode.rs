@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::sync::Arc;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -79,11 +79,16 @@ impl ToolHandler for CodeExecTool {
             rt.set_max_stack_size(512 * 1024);
             let started = Instant::now();
             let cancel = ctx.cancel.clone();
+            let paused_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let paused_ms_int = Arc::clone(&paused_ms);
+            let paused_ms_cb = Arc::clone(&paused_ms);
             rt.set_interrupt_handler(Some(Box::new(move || {
+                let active_ms = (started.elapsed().as_millis() as u64)
+                    .saturating_sub(paused_ms_int.load(Ordering::Relaxed));
                 cancel
                     .as_ref()
                     .is_some_and(|c| c.load(Ordering::Relaxed))
-                    || started.elapsed() > Duration::from_secs(JS_CPU_TIMEOUT_SECS)
+                    || active_ms > JS_CPU_TIMEOUT_SECS * 1000
             })));
             let context = match Context::full(&rt) {
                 Ok(c) => c,
@@ -166,7 +171,11 @@ Object.defineProperty(globalThis, 'tools', {{
                                 }
                             }
                         };
-                        match dispatch(&name, parsed_args) {
+                        let host_start = Instant::now();
+                        let res = dispatch(&name, parsed_args);
+                        paused_ms_cb
+                            .fetch_add(host_start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                        match res {
                             Ok(val) => json!({"__nola_ok": val}).to_string(),
                             Err(e) => json!({"__nola_err": e}).to_string(),
                         }

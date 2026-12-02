@@ -20,7 +20,13 @@
     // Keep one mounted editor per tab. Section/query changes update only its
     // own location, not the top-level route or the conversation's owner.
     const load = pageLoader(initial.pathname);
-    const page = load?.();
+    let page = $state(load?.());
+    function retryLoad() {
+        loaded = false;
+        const next = load?.();
+        page = next;
+        void Promise.resolve(next).then(async () => { await tick(); if (alive && page === next) loaded = true; }, () => {});
+    }
     setContext<WorkspacePageLocation>(workspacePageLocationContext, {
         key: untrack(() => ownerKey),
         scope,
@@ -35,7 +41,12 @@
 <div class="page-tab" use:scope.mount bind:this={scroller} inert={!active} onscroll={() => { if (active && loaded) reading.top = scroller.scrollTop; }}>
     {#await page}<p role="status">{t($locale, 'shell.pageLoading')}</p>
     {:then module}{#if module}<module.default />{:else}<p role="alert">{t($locale, 'shell.pageLoadFailed')}</p>{/if}
-    {:catch}<p role="alert">{t($locale, 'shell.pageLoadFailed')}</p>{/await}
+    {:catch}
+        <div class="content" role="alert">
+            <p>{t($locale, 'shell.pageLoadFailed')}</p>
+            <button type="button" onclick={retryLoad}>{t($locale, 'shell.retry')}</button>
+        </div>
+    {/await}
 </div>
 <style>
     .page-tab { min-width: 0; width: 100%; flex: 1 1 auto; align-self: stretch; height: 100%; overflow: auto; }

@@ -2,6 +2,7 @@
     import { onDestroy } from 'svelte';
     import { errorMessage } from '../lib/api';
     import { locale, t } from '../lib/i18n';
+    import { localizedKindLabel, localizedRoleLabel } from '../lib/inspectorLabels';
     import {
         searchV2ConversationRecall,
         searchV2Documents,
@@ -10,7 +11,7 @@
     } from '../lib/v2Chat';
     import ChatTextReaderDialog, { type TextReaderSnapshot } from './ChatTextReaderDialog.svelte';
 
-    let { conversationId }: { conversationId: string } = $props();
+    let { conversationId, onjump }: { conversationId: string; onjump?: () => void } = $props();
 
     // Section 1: Conversation Recall
     let recallQuery = $state('');
@@ -123,6 +124,7 @@
             [{ backgroundColor: 'var(--accent-subtle)' }, { backgroundColor: 'transparent' }],
             { duration: 1500, easing: 'ease-out' },
         );
+        onjump?.();
     }
 </script>
 
@@ -158,7 +160,7 @@
                 {#each recallHits as hit (hit.messageId + ':' + (hit.ordinal ?? 0))}
                     <li>
                         <button type="button" class="hit-card" onclick={() => jumpToMessage(hit.messageId)}>
-                            <small>#{hit.ordinal ?? '—'} · {hit.role}{hit.timestamp ? ` · ${hit.timestamp}` : ''}</small>
+                            <small>#{hit.ordinal ?? '—'} · {localizedRoleLabel($locale, hit.role)}{hit.timestamp ? ` · ${hit.timestamp}` : ''}</small>
                             <span class="hit-snippet">{hit.snippet}</span>
                         </button>
                     </li>
@@ -198,7 +200,7 @@
                     <li class="doc-hit-card">
                         <div class="doc-hit-head">
                             <strong>{hit.title}</strong>
-                            <span class="doc-badge">{hit.kind}</span>
+                            <span class="doc-badge">{localizedKindLabel($locale, hit.kind)}</span>
                         </div>
                         {#if hit.path && hit.path !== hit.title}
                             <code class="doc-path">{hit.path}</code>
@@ -212,7 +214,7 @@
                                     onclick={() =>
                                         (readerSnapshot = {
                                             title: hit.title,
-                                            subtitle: hit.path || hit.kind,
+                                            subtitle: hit.path || localizedKindLabel($locale, hit.kind),
                                             text: hit.snippet ?? '',
                                         })}
                                 >

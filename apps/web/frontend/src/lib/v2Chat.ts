@@ -1,4 +1,4 @@
-import { api, apiResponse, ApiError } from './api';
+import { api, apiResponse, ApiError, extractErrorText } from './api';
 import {
     parseChatConversation,
     parseChatConversations,
@@ -42,6 +42,9 @@ export interface V2PermissionPrompt {
     tool: string;
     reason: string;
     arguments: unknown;
+    riskLevel?: 'normal' | 'high';
+    allowSessionGrant?: boolean;
+    targetPreview?: string;
 }
 
 export interface V2UserQuestion {
@@ -221,6 +224,12 @@ export interface V2SubagentTask {
     detail?: string;
     progress?: number;
     updatedAt?: string;
+    childSessionId?: string;
+    worktreePath?: string;
+    branch?: string;
+    activeTool?: string;
+    steps?: number;
+    updatedAtMs?: number;
 }
 
 export interface V2GitWorktree {
@@ -317,6 +326,7 @@ export interface V2Message {
     expertColor?: string;
     expertReplies?: V2ExpertReply[];
     createdAtMs?: number;
+    streaming?: boolean;
 }
 
 export interface V2ModelChoice {
@@ -1235,6 +1245,9 @@ export function dispatchV2StreamFrame(
                     tool: String(ev.tool ?? 'tool'),
                     reason: typeof ev.reason === 'string' ? ev.reason : '',
                     arguments: ev.arguments,
+                    riskLevel: ev.risk_level === 'high' ? 'high' : ev.risk_level === 'normal' ? 'normal' : undefined,
+                    allowSessionGrant: typeof ev.allow_session_grant === 'boolean' ? ev.allow_session_grant : undefined,
+                    targetPreview: typeof ev.target_preview === 'string' && ev.target_preview.trim() ? ev.target_preview : undefined,
                 });
             }
             break;
@@ -1275,7 +1288,7 @@ export function dispatchV2StreamFrame(
             );
             break;
         case 'error':
-            callbacks.onError?.(String(ev.message ?? ev.error ?? 'Unknown error'));
+            callbacks.onError?.(extractErrorText(ev.message ?? ev.error, 'Unknown error'));
             break;
     }
 }
@@ -1286,7 +1299,7 @@ export async function streamV2ChatMessage(
     callbacks: V2StreamCallbacks,
     signal?: AbortSignal,
     options: V2SendOptions = {},
-): Promise<void> {
+): Promise<{ sawTerminalEvent: boolean }> {
     const response = await apiResponse(`${conversationUrl(conversationId)}/messages`, {
         method: 'POST',
         body: JSON.stringify({
@@ -1306,18 +1319,36 @@ export async function streamV2ChatMessage(
     });
     if (!response.ok) {
         const body = await response.json().catch(() => ({} as Record<string, unknown>));
+        const errObj = body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>) : undefined;
         throw new ApiError(
             response.status,
-            String(body.error || body.detail || `HTTP ${response.status}`),
-            typeof body.code === 'string' ? body.code : undefined,
+            extractErrorText(body.error ?? body.detail ?? body.message ?? body, `HTTP ${response.status}`),
+            typeof body.code === 'string'
+                ? body.code
+                : typeof errObj?.code === 'string'
+                  ? errObj.code
+                  : undefined,
         );
     }
     const reader = response.body?.getReader();
-    if (!reader) return;
+    if (!reader) return { sawTerminalEvent: false };
     const decoder = new TextDecoder();
     let buffer = '';
+    let sawTerminalEvent = false;
 
-    const handleFrame = (frame: string) => dispatchV2StreamFrame(frame, callbacks, false);
+    const trackedCallbacks: V2StreamCallbacks = {
+        ...callbacks,
+        onTurnCompleted: (finalText, usage) => {
+            sawTerminalEvent = true;
+            callbacks.onTurnCompleted?.(finalText, usage);
+        },
+        onError: msg => {
+            sawTerminalEvent = true;
+            callbacks.onError?.(msg);
+        },
+    };
+
+    const handleFrame = (frame: string) => dispatchV2StreamFrame(frame, trackedCallbacks, false);
 
     try {
         while (true) {
@@ -1332,6 +1363,7 @@ export async function streamV2ChatMessage(
     } finally {
         reader.releaseLock();
     }
+    return { sawTerminalEvent };
 }
 
 function parseExpertItem(raw: unknown): V2Expert | null {
@@ -1998,19 +2030,19 @@ export async function updateV2ConversationPlan(
     return parsePlanResponse(res);
 }
 
-function normalizeSubagentTaskStatus(rawStatus: unknown, fallback: V2SubagentTask['status'] = 'queued'): V2SubagentTask['status'] {
+export function normalizeSubagentTaskStatus(rawStatus: unknown, fallback: V2SubagentTask['status'] = 'queued'): V2SubagentTask['status'] {
     const st = String(rawStatus ?? '').trim().toLowerCase();
     if (!st) return fallback;
     if (st === 'completed' || st === 'done' || st === 'succeeded' || st === 'finished') return 'completed';
-    if (st === 'failed' || st === 'error') return 'failed';
+    if (st === 'failed' || st === 'error' || st === 'interrupted') return 'failed';
     if (st === 'cancelled' || st === 'canceled' || st === 'stopped') return 'cancelled';
     if (st === 'queued' || st === 'pending' || st === 'todo' || st === 'open') return 'queued';
     if (st === 'waiting' || st === 'waiting_input' || st === 'waiting_for_input') return 'waiting';
-    if (st === 'running' || st === 'in_progress' || st === 'active' || st === 'working' || st === 'started') return 'running';
+    if (st === 'running' || st === 'in_progress' || st === 'executing' || st === 'active' || st === 'working' || st === 'started') return 'running';
     return fallback;
 }
 
-function parseSubagentTask(raw: unknown, idx: number): V2SubagentTask | null {
+export function parseSubagentTask(raw: unknown, idx = 0): V2SubagentTask | null {
     if (!raw || typeof raw !== 'object') return null;
     const o = raw as Record<string, unknown>;
     const rawId = o.id ?? o.task_id ?? o.taskId ?? o.subagent_id ?? o.call_id ?? o.callId;
@@ -2019,24 +2051,71 @@ function parseSubagentTask(raw: unknown, idx: number): V2SubagentTask | null {
     const title = String(rawTitle ?? '').trim();
     if (!id || !title) return null;
     const status = normalizeSubagentTaskStatus(o.status ?? o.state, 'queued');
+    const updatedAtMs =
+        typeof o.updated_at_ms === 'number' && Number.isFinite(o.updated_at_ms)
+            ? o.updated_at_ms
+            : typeof o.updatedAtMs === 'number' && Number.isFinite(o.updatedAtMs)
+              ? o.updatedAtMs
+              : undefined;
+    const parentId =
+        typeof o.parent_task_id === 'string' && o.parent_task_id.trim()
+            ? o.parent_task_id
+            : typeof o.parentTaskId === 'string' && o.parentTaskId.trim()
+              ? o.parentTaskId
+              : typeof o.parent_id === 'string' && o.parent_id.trim()
+                ? o.parent_id
+                : typeof o.parentId === 'string' && o.parentId.trim()
+                  ? o.parentId
+                  : undefined;
+    const childSessionId =
+        typeof o.child_session_id === 'string' && o.child_session_id.trim()
+            ? o.child_session_id
+            : typeof o.childSessionId === 'string' && o.childSessionId.trim()
+              ? o.childSessionId
+              : undefined;
+    const worktreePath =
+        typeof o.worktree_path === 'string' && o.worktree_path.trim()
+            ? o.worktree_path
+            : typeof o.worktreePath === 'string' && o.worktreePath.trim()
+              ? o.worktreePath
+              : undefined;
+    const branch = typeof o.branch === 'string' && o.branch.trim() ? o.branch : undefined;
+    const activeTool =
+        typeof o.active_tool === 'string' && o.active_tool.trim()
+            ? o.active_tool
+            : typeof o.activeTool === 'string' && o.activeTool.trim()
+              ? o.activeTool
+              : undefined;
+    const steps = typeof o.steps === 'number' && Number.isFinite(o.steps) ? o.steps : undefined;
     return {
         id,
-        parentId: typeof o.parent_id === 'string' ? o.parent_id : typeof o.parentId === 'string' ? o.parentId : undefined,
+        parentId,
         title,
         status,
         kind: typeof o.kind === 'string' ? o.kind : typeof o.type === 'string' ? o.type : undefined,
-        agent: typeof o.agent === 'string' ? o.agent : typeof o.expert === 'string' ? o.expert : undefined,
+        agent:
+            typeof o.agent === 'string'
+                ? o.agent
+                : typeof o.expert === 'string'
+                  ? o.expert
+                  : typeof o.role === 'string'
+                    ? o.role
+                    : undefined,
         detail: typeof o.detail === 'string' ? o.detail : typeof o.summary === 'string' ? o.summary : typeof o.message === 'string' ? o.message : undefined,
         progress: typeof o.progress === 'number' ? o.progress : undefined,
         updatedAt: typeof o.updated_at === 'string'
             ? o.updated_at
             : typeof o.updatedAt === 'string'
               ? o.updatedAt
-              : typeof o.updated_at_ms === 'number'
-                ? new Date(o.updated_at_ms).toLocaleTimeString()
-                : typeof o.updatedAtMs === 'number'
-                  ? new Date(o.updatedAtMs).toLocaleTimeString()
-                  : undefined,
+              : updatedAtMs !== undefined
+                ? new Date(updatedAtMs).toLocaleTimeString()
+                : undefined,
+        childSessionId,
+        worktreePath,
+        branch,
+        activeTool,
+        steps,
+        updatedAtMs,
     };
 }
 
@@ -2105,20 +2184,33 @@ function parseTaskEventFrame(ev: Record<string, unknown>): { tasks?: V2SubagentT
         update: {
             id,
             parentId:
-                typeof payload.parent_id === 'string'
-                    ? payload.parent_id
-                    : typeof payload.parentId === 'string'
-                      ? payload.parentId
-                      : undefined,
+                typeof payload.parent_task_id === 'string'
+                    ? payload.parent_task_id
+                    : typeof payload.parentTaskId === 'string'
+                      ? payload.parentTaskId
+                      : typeof payload.parent_id === 'string'
+                        ? payload.parent_id
+                        : typeof payload.parentId === 'string'
+                          ? payload.parentId
+                          : undefined,
             title,
             status: inferredStatus,
-            kind: kind.startsWith('tool_') ? 'tool' : kind.startsWith('subagent_') ? 'subagent' : 'task',
+            kind:
+                typeof payload.kind === 'string'
+                    ? payload.kind
+                    : kind.startsWith('tool_')
+                      ? 'tool'
+                      : kind.startsWith('subagent_')
+                        ? 'subagent'
+                        : 'task',
             agent:
                 typeof payload.agent === 'string'
                     ? payload.agent
                     : typeof payload.expert === 'string'
                       ? payload.expert
-                      : undefined,
+                      : typeof payload.role === 'string'
+                        ? payload.role
+                        : undefined,
             detail:
                 typeof payload.summary === 'string'
                     ? payload.summary
@@ -2129,6 +2221,27 @@ function parseTaskEventFrame(ev: Record<string, unknown>): { tasks?: V2SubagentT
                         : undefined,
             progress: typeof payload.progress === 'number' ? payload.progress : undefined,
             updatedAt: createdMs !== undefined ? new Date(createdMs).toLocaleTimeString() : undefined,
+            childSessionId:
+                typeof payload.child_session_id === 'string'
+                    ? payload.child_session_id
+                    : typeof payload.childSessionId === 'string'
+                      ? payload.childSessionId
+                      : undefined,
+            worktreePath:
+                typeof payload.worktree_path === 'string'
+                    ? payload.worktree_path
+                    : typeof payload.worktreePath === 'string'
+                      ? payload.worktreePath
+                      : undefined,
+            branch: typeof payload.branch === 'string' ? payload.branch : undefined,
+            activeTool:
+                typeof payload.active_tool === 'string'
+                    ? payload.active_tool
+                    : typeof payload.activeTool === 'string'
+                      ? payload.activeTool
+                      : undefined,
+            steps: typeof payload.steps === 'number' && Number.isFinite(payload.steps) ? payload.steps : undefined,
+            updatedAtMs: createdMs,
         },
     };
 }
@@ -2250,19 +2363,11 @@ export async function stopV2ConversationTask(
     taskId: string,
     signal?: AbortSignal,
 ): Promise<void> {
-    try {
-        await api(`${conversationUrl(conversationId)}/tasks/${encodeURIComponent(taskId)}/stop`, {
-            method: 'POST',
-            body: JSON.stringify({ task_id: taskId }),
-            signal,
-        });
-    } catch (cause) {
-        if (cause instanceof ApiError && (cause.status === 404 || cause.status === 405)) {
-            await cancelV2Turn(conversationId);
-        } else {
-            throw cause;
-        }
-    }
+    await api(`${conversationUrl(conversationId)}/tasks/${encodeURIComponent(taskId)}/stop`, {
+        method: 'POST',
+        body: JSON.stringify({ task_id: taskId }),
+        signal,
+    });
 }
 
 function parseWorktreeItem(raw: unknown, idx: number): V2GitWorktree | null {
@@ -2618,6 +2723,9 @@ export interface V2RuntimePendingInteraction {
     conversation_id: string;
     tool_name?: string;
     reason?: string;
+    risk_level?: 'normal' | 'high';
+    allow_session_grant?: boolean;
+    target_preview?: string;
     arguments?: unknown;
     question?: string;
     options?: string[];
@@ -2645,6 +2753,22 @@ export interface V2LiveTurnSnapshot {
     updated_at_ms: number;
 }
 
+export interface BackgroundTaskSummary {
+    id: string;
+    title: string;
+    role: string;
+    status: V2SubagentTask['status'];
+    kind: string;
+    summary?: string;
+    active_tool?: string;
+    steps: number;
+    parent_task_id?: string;
+    child_session_id?: string;
+    worktree_path?: string;
+    branch?: string;
+    updated_at_ms: number;
+}
+
 export interface V2ConversationRuntimeSnapshot {
     schema_version: number;
     conversation_id: string;
@@ -2654,6 +2778,7 @@ export interface V2ConversationRuntimeSnapshot {
     live_turn?: V2LiveTurnSnapshot | null;
     pending_interactions: V2RuntimePendingInteraction[];
     control: V2ConversationControlState;
+    background_tasks: BackgroundTaskSummary[];
     last_error?: string | null;
     updated_at_ms: number;
 }
@@ -2674,6 +2799,9 @@ export function extractPendingInteractionsFromSnapshot(
                 tool: item.tool_name ?? 'tool',
                 reason: item.reason ?? '',
                 arguments: item.arguments ?? {},
+                riskLevel: item.risk_level === 'high' ? 'high' : item.risk_level === 'normal' ? 'normal' : undefined,
+                allowSessionGrant: typeof item.allow_session_grant === 'boolean' ? item.allow_session_grant : undefined,
+                targetPreview: typeof item.target_preview === 'string' && item.target_preview.trim() ? item.target_preview : undefined,
             });
         } else if (item.kind === 'user_question') {
             questions.push({
@@ -2743,12 +2871,67 @@ export function parseRuntimeSnapshot(
                 conversation_id: String(o.conversation_id ?? fallbackConversationId),
                 tool_name: typeof o.tool_name === 'string' ? o.tool_name : undefined,
                 reason: typeof o.reason === 'string' ? o.reason : undefined,
+                risk_level: o.risk_level === 'high' ? 'high' : o.risk_level === 'normal' ? 'normal' : undefined,
+                allow_session_grant: typeof o.allow_session_grant === 'boolean' ? o.allow_session_grant : undefined,
+                target_preview: typeof o.target_preview === 'string' && o.target_preview.trim() ? o.target_preview : undefined,
                 arguments: o.arguments,
                 question: typeof o.question === 'string' ? o.question : undefined,
                 options: Array.isArray(o.options) ? o.options.map(String) : undefined,
                 expires_at_ms: typeof o.expires_at_ms === 'number' ? o.expires_at_ms : undefined,
             });
         }
+    }
+    const bgRaw = Array.isArray(raw.background_tasks)
+        ? raw.background_tasks
+        : Array.isArray(raw.backgroundTasks)
+          ? raw.backgroundTasks
+          : [];
+    const background_tasks: BackgroundTaskSummary[] = [];
+    for (const item of bgRaw) {
+        if (!item || typeof item !== 'object') continue;
+        const o = item as Record<string, unknown>;
+        const id = String(o.id ?? o.task_id ?? o.taskId ?? '').trim();
+        const title = String(o.title ?? o.label ?? o.name ?? '').trim();
+        if (!id || !title) continue;
+        const rawSteps = Number(o.steps ?? 0);
+        const rawUpdatedMs = Number(o.updated_at_ms ?? o.updatedAtMs ?? 0);
+        background_tasks.push({
+            id,
+            title,
+            role: typeof o.role === 'string' ? o.role : typeof o.agent === 'string' ? o.agent : '',
+            status: normalizeSubagentTaskStatus(o.status ?? o.state, 'queued'),
+            kind: typeof o.kind === 'string' ? o.kind : 'subagent',
+            summary: typeof o.summary === 'string' ? o.summary : typeof o.detail === 'string' ? o.detail : undefined,
+            active_tool:
+                typeof o.active_tool === 'string'
+                    ? o.active_tool
+                    : typeof o.activeTool === 'string'
+                      ? o.activeTool
+                      : undefined,
+            steps: Number.isFinite(rawSteps) ? Math.max(0, Math.round(rawSteps)) : 0,
+            parent_task_id:
+                typeof o.parent_task_id === 'string'
+                    ? o.parent_task_id
+                    : typeof o.parentTaskId === 'string'
+                      ? o.parentTaskId
+                      : typeof o.parent_id === 'string'
+                        ? o.parent_id
+                        : undefined,
+            child_session_id:
+                typeof o.child_session_id === 'string'
+                    ? o.child_session_id
+                    : typeof o.childSessionId === 'string'
+                      ? o.childSessionId
+                      : undefined,
+            worktree_path:
+                typeof o.worktree_path === 'string'
+                    ? o.worktree_path
+                    : typeof o.worktreePath === 'string'
+                      ? o.worktreePath
+                      : undefined,
+            branch: typeof o.branch === 'string' ? o.branch : undefined,
+            updated_at_ms: Number.isFinite(rawUpdatedMs) ? rawUpdatedMs : 0,
+        });
     }
     return {
         schema_version: Number(raw.schema_version ?? 1),
@@ -2771,6 +2954,7 @@ export function parseRuntimeSnapshot(
             reasoning_effort: typeof ctrlRaw.reasoning_effort === 'string' ? ctrlRaw.reasoning_effort : null,
             updated_at_ms: Number(ctrlRaw.updated_at_ms ?? 0),
         },
+        background_tasks,
         last_error: typeof raw.last_error === 'string' ? raw.last_error : null,
         updated_at_ms: Number(raw.updated_at_ms ?? 0),
     };

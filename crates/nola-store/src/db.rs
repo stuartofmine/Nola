@@ -694,6 +694,11 @@ impl Store {
         let current_run_key = format!("current_run:{id}");
         let in_place_resend_key = format!("prepared_in_place_resend:{id}");
         let edited_resend_key = format!("prepared_edited_resend:{id}");
+        let draft_key = format!("session_draft:{id}");
+        let meta_key = format!("session_meta:{id}");
+        let plan_mode_key = format!("plan_mode:{id}");
+        let conv_perm_key = format!("conv_perm:{id}");
+        let conv_settings_key = format!("conv_settings:{id}");
         let exact_run_prefix = format!("exact_run_invocation:{id}:");
         let exact_run_upper = format!("{exact_run_prefix}\u{10FFFF}");
         let msg_admission_prefix = format!("msg_admission:{id}:");
@@ -714,7 +719,7 @@ impl Store {
                 params![id, proj_scope],
             )?;
             tx.execute(
-                "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     state_key,
                     todos_key,
@@ -722,7 +727,12 @@ impl Store {
                     host_session_key,
                     current_run_key,
                     in_place_resend_key,
-                    edited_resend_key
+                    edited_resend_key,
+                    draft_key,
+                    meta_key,
+                    plan_mode_key,
+                    conv_perm_key,
+                    conv_settings_key
                 ],
             )?;
             tx.execute(
@@ -3209,6 +3219,11 @@ mod tests {
         store.set_kv(&format!("prepared_edited_resend:{sid}"), &serde_json::json!({"ok": true})).unwrap();
         store.set_kv(&format!("exact_run_invocation:{sid}:inv1"), &serde_json::json!({"ok": true})).unwrap();
         store.set_kv(&format!("msg_admission:{sid}:m1"), &serde_json::json!({"ok": true})).unwrap();
+        store.set_kv(&format!("session_draft:{sid}"), &serde_json::json!({"draft_text": "hi"})).unwrap();
+        store.set_kv(&format!("session_meta:{sid}"), &serde_json::json!({"permissionProfile": "cautious"})).unwrap();
+        store.set_kv(&format!("plan_mode:{sid}"), &serde_json::json!(true)).unwrap();
+        store.set_kv(&format!("conv_perm:{sid}"), &serde_json::json!("cautious")).unwrap();
+        store.set_kv(&format!("conv_settings:{sid}"), &serde_json::json!("{}")).unwrap();
         // Unrelated session key must survive
         store.set_kv("msg_admission:other_sess:m1", &serde_json::json!({"keep": true})).unwrap();
 
@@ -3221,6 +3236,11 @@ mod tests {
         assert!(store.get_kv(&format!("prepared_edited_resend:{sid}")).unwrap().is_none());
         assert!(store.get_kv(&format!("exact_run_invocation:{sid}:inv1")).unwrap().is_none());
         assert!(store.get_kv(&format!("msg_admission:{sid}:m1")).unwrap().is_none());
+        assert!(store.get_kv(&format!("session_draft:{sid}")).unwrap().is_none());
+        assert!(store.get_kv(&format!("session_meta:{sid}")).unwrap().is_none());
+        assert!(store.get_kv(&format!("plan_mode:{sid}")).unwrap().is_none());
+        assert!(store.get_kv(&format!("conv_perm:{sid}")).unwrap().is_none());
+        assert!(store.get_kv(&format!("conv_settings:{sid}")).unwrap().is_none());
         assert!(store.get_kv("msg_admission:other_sess:m1").unwrap().is_some());
     }
 }

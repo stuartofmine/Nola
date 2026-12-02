@@ -21,6 +21,7 @@ struct MacPromptLibraryView: View {
     @State private var showsEditor = false
     @State private var showsImporter = false
     @State private var errorMessage: String?
+    @State private var dismissedCatalogError: String?
     @State private var query = ""
     @State private var pendingDeletion: PromptTemplate?
     @State private var compactDetailIsPresented = false
@@ -36,12 +37,18 @@ struct MacPromptLibraryView: View {
         VStack(spacing: 0) {
             promptLibraryHeader
 
-            if let errorMessage = errorMessage ?? service.catalogLoadError {
+            if let bannerError = errorMessage ?? (service.catalogLoadError == dismissedCatalogError ? nil : service.catalogLoadError) {
                 MacInlineNotice(
                     title: String(localized: "Prompt Template Error"),
-                    message: errorMessage,
+                    message: bannerError,
                     kind: .failure,
-                    dismiss: { self.errorMessage = nil }
+                    dismiss: {
+                        if self.errorMessage != nil {
+                            self.errorMessage = nil
+                        } else {
+                            self.dismissedCatalogError = service.catalogLoadError
+                        }
+                    }
                 )
                 .padding(.horizontal, MacDesignTokens.Spacing.lg)
                 .padding(.top, MacDesignTokens.Spacing.sm)
@@ -59,6 +66,11 @@ struct MacPromptLibraryView: View {
         .task {
             await Task.yield()
             if selectedID == nil { selectedID = service.templates.first?.id }
+        }
+        .onChange(of: service.catalogLoadError) { _, newValue in
+            if newValue != dismissedCatalogError {
+                dismissedCatalogError = nil
+            }
         }
         .onChange(of: filteredTemplates.map(\.id)) { _, ids in
             guard let selectedID, !ids.contains(selectedID) else { return }
@@ -86,7 +98,10 @@ struct MacPromptLibraryView: View {
                 try service.addTemplate(template)
                 selectedID = template.id
             } catch {
-                errorMessage = error.localizedDescription
+                let nsError = error as NSError
+                if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
+                    errorMessage = error.localizedDescription
+                }
             }
         }
         .confirmationDialog(String(localized: "Delete Prompt Template?"), isPresented: Binding(

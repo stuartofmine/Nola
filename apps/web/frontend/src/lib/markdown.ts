@@ -1879,3 +1879,26 @@ export function renderMathExpression(tex: string): string {
     if (!tex) return '';
     return formatMathRange(tex, 0, tex.length, 0);
 }
+
+function inlineNodesPlainText(nodes: InlineNode[]): string {
+    let out = '';
+    for (const node of nodes) {
+        if (node.kind === 'text' || node.kind === 'code' || node.kind === 'math' || node.kind === 'image') {
+            out += node.text;
+        } else if (node.kind === 'strong' || node.kind === 'em' || node.kind === 'del' || node.kind === 'link') {
+            out += inlineNodesPlainText(node.children);
+        }
+    }
+    return out;
+}
+
+/**
+ * Returns true only for compact inline citation links such as `[1]`, `1`, `[source]`, or `[ref 2]`.
+ * Normal HTTP/HTTPS web links return false so they render with standard readable link styling.
+ */
+export function isInlineReferenceLink(href: string | undefined, children: InlineNode[]): boolean {
+    if (!href || !/^https?:/i.test(href)) return false;
+    const label = inlineNodesPlainText(children).trim();
+    if (!label) return false;
+    return /^(?:\[\s*(?:\d{1,3}|source|ref(?:\s*\d{1,3})?)\s*\]|\d{1,3}|source|ref(?:\s*\d{1,3})?)$/i.test(label);
+}

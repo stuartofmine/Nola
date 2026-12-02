@@ -11,19 +11,31 @@
     const acceptsWorkspaceUnload = workspaceUnloadScope();
     import { workspacePageLocation } from '../lib/workspacePageLocation';
     const pageLocation = workspacePageLocation();
-    import { onMount, tick } from 'svelte';
+    import { onMount, tick, untrack } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { builtin, capabilitySnapshot, capabilityName, capabilityDraft, capabilityMutation, updatedCapability, capabilityCatalog, capabilitySections, restoredSkill, stdioMcp, CapabilityValidationError } from '../lib/capabilities';
     import { locale, t } from '../lib/i18n';
     import type { Capability, CapabilityMode, CapabilitySettings } from '../lib/capabilities';
     import HarnessPlugins from '../components/HarnessPlugins.svelte';
-    const initialTab = pageLocation.read().searchParams.get('tab');
-    let activeTab = $state<'skills' | 'mcp' | 'plugins'>(initialTab === 'plugins' ? 'plugins' : initialTab === 'mcp' ? 'mcp' : 'skills');
+    const requestedTab = $derived.by((): 'skills' | 'mcp' | 'plugins' => {
+        const raw = pageLocation.read().searchParams.get('tab');
+        return raw === 'plugins' ? 'plugins' : raw === 'mcp' ? 'mcp' : 'skills';
+    });
+    let activeTab = $state<'skills' | 'mcp' | 'plugins'>(untrack(() => requestedTab));
     const plugins = $derived(activeTab === 'plugins');
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     let confirmation = $state<ConfirmationHandle>(null!);
-    let mode = $state<CapabilityMode>(initialTab === 'mcp' ? 'mcp' : 'skills');
+    let mode = $state<CapabilityMode>(untrack(() => (requestedTab === 'mcp' ? 'mcp' : 'skills')));
+    $effect(() => {
+        const next = requestedTab;
+        if (next !== activeTab) {
+            activeTab = next;
+            if (next !== 'plugins') {
+                mode = next;
+            }
+        }
+    });
     let settings = $state<CapabilitySettings>();
     let executionBackends = $state<Array<{id:string; display_name:string; capabilities:{supports_permission_bridge:boolean}}>>([]);
     let skillReview = $state<{ expected_revision: number; pending: boolean; previous: unknown; current: Capability[] }>();
@@ -50,10 +62,23 @@
     function isBuiltIn(item: Capability): boolean {
         return builtin(item) || item.isBuiltIn === true || item.source === 'built-in';
     }
+    const builtinDescKeys: Record<string, string> = {
+        'code-review': 'capability.builtinDesc.code-review',
+        'debugging': 'capability.builtinDesc.debugging',
+        'tdd': 'capability.builtinDesc.tdd',
+    };
+    function displayDescription(item: Capability): string {
+        if (mode === 'skills' && isBuiltIn(item)) {
+            const key = builtinDescKeys[String(item.id || item.name || '').trim().toLowerCase()]
+                ?? builtinDescKeys[String(item.name || '').trim().toLowerCase()];
+            if (key) return t($locale, key);
+        }
+        return String(item.description || item.summary || t($locale, 'capability.noDescription'));
+    }
     const items = $derived(settings ? mode === 'skills' ? settings.skills : settings.mcp_servers : []);
     const filtered = $derived(items.map((item, index) => ({ item, index })).filter(({ item }) =>
         (source === 'all' || (source === 'builtin') === isBuiltIn(item)) &&
-        `${capabilityName(item)} ${item.description || item.summary || ''} ${item.category_name || ''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
+        `${capabilityName(item)} ${displayDescription(item)} ${item.description || item.summary || ''} ${item.category_name || ''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
     const dirty = $derived(!!original && JSON.stringify(draft) !== JSON.stringify(capabilityDraft(original)));
     const sections = $derived.by(() => {
         if (mode === 'mcp') return capabilitySections(filtered, mode);
@@ -257,7 +282,7 @@
                             <strong>{displayName(item)}</strong>
                             <span class="capability-badge" data-builtin={isBuiltIn(item) || undefined}>{t($locale, isBuiltIn(item) ? 'capability.builtin' : 'capability.custom')}</span>
                         </span>
-                        <span class="summary muted">{String(item.description || item.summary || t($locale, 'capability.noDescription'))}</span>
+                        <span class="summary muted">{displayDescription(item)}</span>
                         {#if item.category_name}<span class="capability-category muted">{item.category_name}</span>{/if}
                     </button>
                     <label class="capability-switch">
@@ -327,8 +352,8 @@
     .retained-settings:has(button) { margin-bottom: 16px; }
     .notice button[aria-disabled="true"] { color: var(--muted); background: var(--panel); border-color: var(--border); cursor: progress; }
     .category { display: grid; gap: 12px; margin-bottom: 24px; }
-    .gallery { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; border-bottom: 1px solid var(--border); }
-    .capability { text-align: start; min-width: 0; overflow-wrap: anywhere; background: transparent; border: 0; border-top: 1px solid var(--border); border-radius: 0; padding: 16px 8px; gap: 6px; }
+    .gallery { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+    .capability { text-align: start; min-width: 0; overflow-wrap: anywhere; padding: 16px 20px; gap: 6px; }
     .capability-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
     .capability-open { display: grid; gap: 6px; flex: 1; min-width: 0; text-align: start; border: 0; background: transparent; box-shadow: none; padding: 2px 0; min-height: 0; }
     .capability-open:hover:not(:disabled) { background: transparent; border-color: transparent; }

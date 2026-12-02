@@ -103,10 +103,14 @@ final class MacAttachmentPasteTextView: NSTextView {
         let editingModifiers = event.modifierFlags.intersection([.shift, .option, .control, .command])
         // Holding Return must not accept another candidate or send another turn.
         // Marked text still belongs to the input method, including its repeats.
-        if isReturn, editingModifiers.isEmpty, !hasMarkedText(), event.isARepeat { return }
+        if isReturn, (editingModifiers.isEmpty || editingModifiers == .command), !hasMarkedText(), event.isARepeat { return }
         if editingModifiers.isEmpty, !hasMarkedText(),
            let command = [126: "up", 125: "down", 53: "dismiss", 48: "accept", 36: "accept", 76: "accept"][Int(event.keyCode)],
            mentionHandler?(command) == true { return }
+        if isReturn, editingModifiers == .command, !hasMarkedText(), !event.isARepeat {
+            submitHandler?()
+            return
+        }
         if submitsReturn, isReturn, editingModifiers.isEmpty, !hasMarkedText() {
             submitHandler?()
             return
@@ -351,7 +355,10 @@ struct MacComposerTextEditor: NSViewRepresentable {
                 context.coordinator.styledText = textView.string
                 context.coordinator.styledMentions = mentionEditor.mentions
                 layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: textView.string.utf16.count))
-                let mentionAccent = NSColor(named: "AccentColor") ?? .controlAccentColor
+                let mentionAccent = MacDesignTokens.Palette.fallbackNSColor(
+                    light: MacDesignTokens.Palette.Light.info,
+                    dark: MacDesignTokens.Palette.Dark.info
+                )
                 for mention in mentionEditor.mentions where NSMaxRange(mention.range) <= textView.string.utf16.count {
                     layout.addTemporaryAttributes([.foregroundColor: mentionAccent], forCharacterRange: mention.range)
                 }
@@ -632,26 +639,30 @@ struct MacComposerView: View {
     }
 
     private var inputSurface: some View {
-        VStack(spacing: 0) {
+        let composerShape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.floating, style: .continuous)
+        return VStack(spacing: 0) {
             attachmentTray
             inputRow
             bottomToolbar
         }
-        .background(
-            MacDesignColor.panel,
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
+        .background {
+            composerShape
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    composerShape.fill(MacDesignColor.glassSurfaceStrong)
+                }
+        }
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(composerStrokeColor, lineWidth: (dropTargeted || composerFocused.wrappedValue) ? 1.5 : 1)
+            composerShape
+                .strokeBorder(composerStrokeColor, lineWidth: (dropTargeted || composerFocused.wrappedValue) ? 1.25 : 1)
                 .allowsHitTesting(false)
         }
         .shadow(
             color: composerFocused.wrappedValue
-                ? Color.black.opacity(colorScheme == .dark ? 0.48 : 0.08)
-                : Color.black.opacity(colorScheme == .dark ? 0.36 : 0.05),
-            radius: composerFocused.wrappedValue ? (colorScheme == .dark ? 18 : 12) : (colorScheme == .dark ? 14 : 8),
-            y: composerFocused.wrappedValue ? (colorScheme == .dark ? 6 : 3) : (colorScheme == .dark ? 5 : 2)
+                ? Color.black.opacity(colorScheme == .dark ? 0.58 : 0.10)
+                : Color.black.opacity(colorScheme == .dark ? 0.44 : 0.06),
+            radius: composerFocused.wrappedValue ? (colorScheme == .dark ? 24 : 16) : (colorScheme == .dark ? 18 : 12),
+            y: composerFocused.wrappedValue ? (colorScheme == .dark ? 10 : 6) : (colorScheme == .dark ? 8 : 4)
         )
         .onHover { isInputHovered = $0 }
         .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: dropTargeted)
@@ -866,8 +877,8 @@ struct MacComposerView: View {
             .frame(minHeight: 30, maxHeight: 132, alignment: .bottom)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 12)
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
         .padding(.bottom, 8)
     }
 
@@ -884,7 +895,7 @@ struct MacComposerView: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(MacCircularComposerButtonStyle(
-                baseFill: colorScheme == .dark ? Color.white.opacity(0.06) : Color.primary.opacity(0.055)
+                baseFill: colorScheme == .dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.06)
             ))
             .help("Attach Files")
             .accessibilityLabel(String(localized: "Attach Files"))
@@ -899,8 +910,8 @@ struct MacComposerView: View {
                 sendOrStopButton
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 9)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
         .padding(.top, 2)
     }
 
@@ -1050,13 +1061,15 @@ struct MacComposerView: View {
     private var composerStrokeColor: Color {
         if dropTargeted { return MacDesignColor.info }
         if composerFocused.wrappedValue {
-            return colorScheme == .dark ? Color.white.opacity(0.26) : Color.black.opacity(0.24)
+            return colorScheme == .dark ? Color.white.opacity(0.24) : Color.black.opacity(0.18)
         }
-        if colorScheme == .dark {
-            if contrast == .increased { return Color.white.opacity(0.28) }
-            return isInputHovered ? Color.white.opacity(0.16) : Color.white.opacity(0.10)
+        if contrast == .increased {
+            return colorScheme == .dark ? Color.white.opacity(0.28) : Color.black.opacity(0.22)
         }
-        return contrast == .increased || isInputHovered ? MacDesignColor.controlOutline : MacDesignColor.borderSubtle
+        if isInputHovered {
+            return colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.14)
+        }
+        return MacDesignColor.glassRim
     }
 
     private func attachmentAccessibilityStatus(_ attachment: MacAttachment) -> String {

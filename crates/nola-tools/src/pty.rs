@@ -8,13 +8,16 @@ use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::path::PathBuf;
 #[cfg(unix)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(unix)]
 use std::sync::{Arc, Mutex};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
-use nola_types::PermissionProfile;
+use nola_types::{now_ms, PermissionProfile};
 use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
+use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use serde_json::json;
 use serde_json::Value;
@@ -29,6 +32,8 @@ use crate::{ToolContext, ToolHandler};
 
 #[cfg(unix)]
 const MAX_PTY_SESSIONS: usize = 8;
+#[cfg(unix)]
+const MAX_RETAINED_EXITED_PTY_SESSIONS: usize = MAX_PTY_SESSIONS;
 #[cfg(unix)]
 const DEFAULT_COLS: u16 = 120;
 #[cfg(unix)]
@@ -48,17 +53,35 @@ pub struct PtySize {
     pub pixel_height: u16,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PtySessionInfo {
+    pub session_id: String,
+    pub command: String,
+    pub cwd: String,
+    pub running: bool,
+    pub exit_code: Option<i32>,
+    pub cols: u16,
+    pub rows: u16,
+    pub started_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_session_id: Option<String>,
+}
+
 /// Thread-safe manager for interactive PTY terminal sessions.
 #[derive(Default)]
 pub struct PtyManager {
     #[cfg(unix)]
     sessions: Mutex<BTreeMap<String, Arc<unix_pty::PtySession>>>,
     #[cfg(unix)]
+    reserved_slots: AtomicUsize,
+    #[cfg(unix)]
     next_id: Mutex<u64>,
 }
 
 impl PtyManager {
-    pub fn list_sessions(&self) -> Vec<Value> {
+    pub fn list_session_infos(&self) -> Vec<PtySessionInfo> {
         #[cfg(unix)]
         {
             let Ok(guard) = self.sessions.lock() else {
@@ -67,14 +90,19 @@ impl PtyManager {
             guard
                 .iter()
                 .map(|(id, s)| {
-                    json!({
-                        "session_id": id,
-                        "cwd": s.cwd.display().to_string(),
-                        "running": s.is_running(),
-                        "exit_code": s.exit_code(),
-                        "cols": s.size().cols,
-                        "rows": s.size().rows,
-                    })
+                    let sz = s.size();
+                    PtySessionInfo {
+                        session_id: id.clone(),
+                        command: s.command.clone(),
+                        cwd: s.cwd.display().to_string(),
+                        running: s.is_running(),
+                        exit_code: s.exit_code(),
+                        cols: sz.cols,
+                        rows: sz.rows,
+                        started_at_ms: s.started_at_ms,
+                        ended_at_ms: s.ended_at_ms(),
+                        owner_session_id: s.owner_session_id.clone(),
+                    }
                 })
                 .collect()
         }
@@ -82,6 +110,13 @@ impl PtyManager {
         {
             Vec::new()
         }
+    }
+
+    pub fn list_sessions(&self) -> Vec<Value> {
+        self.list_session_infos()
+            .into_iter()
+            .filter_map(|info| serde_json::to_value(info).ok())
+            .collect()
     }
 
     pub fn close_all(&self) {
@@ -101,6 +136,35 @@ impl PtyManager {
         *n += 1;
         format!("pty_{}", *n)
     }
+
+    #[cfg(unix)]
+    fn prune_exited_locked(sessions: &mut BTreeMap<String, Arc<unix_pty::PtySession>>) {
+        let mut exited: Vec<(i64, i64, u64, String)> = sessions
+            .iter()
+            .filter(|(_, s)| !s.is_running())
+            .map(|(id, s)| {
+                let ended = s.ended_at_ms().unwrap_or(s.started_at_ms);
+                let seq = id
+                    .strip_prefix("pty_")
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .unwrap_or(u64::MAX);
+                (ended, s.started_at_ms, seq, id.clone())
+            })
+            .collect();
+        if exited.len() <= MAX_RETAINED_EXITED_PTY_SESSIONS {
+            return;
+        }
+        exited.sort_unstable_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+        let to_evict = exited.len() - MAX_RETAINED_EXITED_PTY_SESSIONS;
+        for (_, _, _, id) in exited.into_iter().take(to_evict) {
+            sessions.remove(&id);
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -116,18 +180,52 @@ mod unix_pty {
     /// Bounded append-only PTY output log (up to 2 MiB in-memory) supporting
     /// non-destructive offset-based reads without losing unread bytes.
     #[derive(Default)]
-    struct PtyOutputLog {
+    pub(super) struct PtyOutputLog {
         /// ANSI-stripped UTF-8 text buffer.
         buf: String,
         /// Monotonic byte offset of `buf[0]`.
         base_offset: usize,
         /// Cursor for callers omitting an explicit `offset`.
         default_cursor: usize,
+        /// Incomplete trailing UTF-8 bytes carried across `read()` chunks.
+        pending_utf8: Vec<u8>,
     }
 
     impl PtyOutputLog {
-        fn append(&mut self, raw: &[u8]) {
-            let cleaned = crate::shell_pipeline::strip_ansi(&String::from_utf8_lossy(raw));
+        pub(super) fn append(&mut self, raw: &[u8]) {
+            let mut data = Vec::with_capacity(self.pending_utf8.len() + raw.len());
+            data.extend_from_slice(&self.pending_utf8);
+            data.extend_from_slice(raw);
+            self.pending_utf8.clear();
+
+            let mut decoded = String::with_capacity(data.len());
+            let mut pos = 0usize;
+            while pos < data.len() {
+                match std::str::from_utf8(&data[pos..]) {
+                    Ok(valid) => {
+                        decoded.push_str(valid);
+                        break;
+                    }
+                    Err(err) => {
+                        let valid_len = err.valid_up_to();
+                        if valid_len > 0 {
+                            if let Ok(valid) = std::str::from_utf8(&data[pos..pos + valid_len]) {
+                                decoded.push_str(valid);
+                            }
+                            pos += valid_len;
+                        }
+                        if let Some(err_len) = err.error_len() {
+                            decoded.push('\u{FFFD}');
+                            pos += err_len;
+                        } else {
+                            self.pending_utf8.extend_from_slice(&data[pos..]);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let cleaned = crate::shell_pipeline::strip_ansi(&decoded);
             if cleaned.is_empty() {
                 return;
             }
@@ -146,11 +244,22 @@ mod unix_pty {
             }
         }
 
+        pub(super) fn flush_pending(&mut self) {
+            if self.pending_utf8.is_empty() {
+                return;
+            }
+            let leftover = std::mem::take(&mut self.pending_utf8);
+            let cleaned = crate::shell_pipeline::strip_ansi(&String::from_utf8_lossy(&leftover));
+            if !cleaned.is_empty() {
+                self.buf.push_str(&cleaned);
+            }
+        }
+
         fn total_bytes(&self) -> usize {
             self.base_offset.saturating_add(self.buf.len())
         }
 
-        fn read_slice(&mut self, offset: Option<usize>, max_bytes: usize) -> Value {
+        pub(super) fn read_slice(&mut self, offset: Option<usize>, max_bytes: usize) -> Value {
             let total = self.total_bytes();
             let requested = offset.unwrap_or(self.default_cursor);
             let clamped = requested.max(self.base_offset).min(total);
@@ -188,7 +297,11 @@ mod unix_pty {
     }
 
     pub struct PtySession {
+        pub command: String,
         pub cwd: PathBuf,
+        pub started_at_ms: i64,
+        ended_at_ms: Arc<Mutex<Option<i64>>>,
+        pub owner_session_id: Option<String>,
         pid: libc::pid_t,
         master_writer: Mutex<File>,
         parser: Arc<Mutex<vt100::Parser>>,
@@ -200,7 +313,13 @@ mod unix_pty {
     }
 
     impl PtySession {
-        pub fn spawn(command: &str, cwd: PathBuf, cols: u16, rows: u16) -> Result<Self, String> {
+        pub fn spawn(
+            command: &str,
+            cwd: PathBuf,
+            cols: u16,
+            rows: u16,
+            owner_session_id: Option<String>,
+        ) -> Result<Self, String> {
             if !cwd.is_dir() {
                 return Err(format!("pty cwd is not a directory: {}", cwd.display()));
             }
@@ -299,12 +418,15 @@ mod unix_pty {
             let running = Arc::new(AtomicBool::new(true));
             let reaped = Arc::new(Mutex::new(false));
             let exit_code = Arc::new(Mutex::new(None));
+            let started_at_ms = now_ms();
+            let ended_at_ms = Arc::new(Mutex::new(None));
 
             let p_bg = Arc::clone(&parser);
             let log_bg = Arc::clone(&output_log);
             let run_bg = Arc::clone(&running);
             let reaped_bg = Arc::clone(&reaped);
             let ec_bg = Arc::clone(&exit_code);
+            let ended_bg = Arc::clone(&ended_at_ms);
             thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 while let Ok(n) = reader.read(&mut buf) {
@@ -318,21 +440,65 @@ mod unix_pty {
                         log.append(&buf[..n]);
                     }
                 }
-                let mut status: libc::c_int = 0;
-                waitpid_eintr(pid, &mut status);
-                let mut r_guard = reaped_bg.lock().unwrap();
-                *r_guard = true;
-                let code = if libc::WIFEXITED(status) {
-                    libc::WEXITSTATUS(status)
-                } else {
-                    -1
-                };
-                *ec_bg.lock().unwrap() = Some(code);
-                run_bg.store(false, Ordering::SeqCst);
+                if let Ok(mut log) = log_bg.lock() {
+                    log.flush_pending();
+                }
+                // Reap under `reaped_bg` lock using WNOHANG so `close()` can never race
+                // between `waitpid` and `reaped = true` and signal a recycled PID.
+                loop {
+                    let mut status: libc::c_int = 0;
+                    let done = {
+                        let mut r_guard = reaped_bg.lock().unwrap();
+                        if *r_guard {
+                            true
+                        } else {
+                            let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                            if rc == pid {
+                                *r_guard = true;
+                                let code = if libc::WIFEXITED(status) {
+                                    libc::WEXITSTATUS(status)
+                                } else {
+                                    -1
+                                };
+                                *ec_bg.lock().unwrap() = Some(code);
+                                *ended_bg.lock().unwrap() = Some(now_ms());
+                                run_bg.store(false, Ordering::SeqCst);
+                                true
+                            } else if rc < 0 {
+                                let err = std::io::Error::last_os_error().raw_os_error();
+                                if err == Some(libc::EINTR) {
+                                    false
+                                } else {
+                                    *r_guard = true;
+                                    let mut ec = ec_bg.lock().unwrap();
+                                    if ec.is_none() {
+                                        *ec = Some(-1);
+                                    }
+                                    let mut ended = ended_bg.lock().unwrap();
+                                    if ended.is_none() {
+                                        *ended = Some(now_ms());
+                                    }
+                                    run_bg.store(false, Ordering::SeqCst);
+                                    true
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                    };
+                    if done {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
             });
 
             Ok(Self {
+                command: command.to_string(),
                 cwd,
+                started_at_ms,
+                ended_at_ms,
+                owner_session_id,
                 pid,
                 master_writer: Mutex::new(writer),
                 parser,
@@ -383,9 +549,12 @@ mod unix_pty {
                 .map_err(|e| format!("pty write failed: {e}"))
         }
 
-        pub fn wait_yield(&self, yield_ms: u64) {
+        pub fn wait_yield(&self, yield_ms: u64, cancel: Option<&AtomicBool>) {
             let deadline = Instant::now() + Duration::from_millis(yield_ms.clamp(20, 30_000));
             while Instant::now() < deadline && self.is_running() {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
@@ -414,23 +583,96 @@ mod unix_pty {
             *self.exit_code.lock().unwrap()
         }
 
+        pub fn ended_at_ms(&self) -> Option<i64> {
+            *self.ended_at_ms.lock().unwrap()
+        }
+
+        #[cfg(test)]
+        pub fn pid_for_test(&self) -> libc::pid_t {
+            self.pid
+        }
+
+        #[cfg(test)]
+        pub fn is_reaped_for_test(&self) -> bool {
+            *self.reaped.lock().unwrap()
+        }
+
+        fn try_reap_locked(&self, reaped: &mut bool) -> bool {
+            if *reaped {
+                return true;
+            }
+            let mut status: libc::c_int = 0;
+            let rc = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
+            if rc == self.pid {
+                *reaped = true;
+                let code = if libc::WIFEXITED(status) {
+                    libc::WEXITSTATUS(status)
+                } else {
+                    -1
+                };
+                *self.exit_code.lock().unwrap() = Some(code);
+                *self.ended_at_ms.lock().unwrap() = Some(now_ms());
+                self.running.store(false, Ordering::SeqCst);
+                true
+            } else if rc < 0
+                && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+            {
+                *reaped = true;
+                let mut ec = self.exit_code.lock().unwrap();
+                if ec.is_none() {
+                    *ec = Some(-1);
+                }
+                let mut ended = self.ended_at_ms.lock().unwrap();
+                if ended.is_none() {
+                    *ended = Some(now_ms());
+                }
+                self.running.store(false, Ordering::SeqCst);
+                true
+            } else {
+                false
+            }
+        }
+
         pub fn close(&self) {
-            let reaped = self.reaped.lock().unwrap();
-            if *reaped || !self.is_running() {
-                return;
+            {
+                let mut reaped = self.reaped.lock().unwrap();
+                if self.try_reap_locked(&mut reaped) || !self.is_running() {
+                    return;
+                }
+                unsafe {
+                    libc::kill(-self.pid, libc::SIGTERM);
+                    libc::kill(self.pid, libc::SIGTERM);
+                }
             }
-            unsafe {
-                libc::kill(-self.pid, libc::SIGTERM);
-                libc::kill(self.pid, libc::SIGTERM);
+            let term_deadline = Instant::now() + Duration::from_millis(50);
+            while Instant::now() < term_deadline {
+                {
+                    let mut reaped = self.reaped.lock().unwrap();
+                    if self.try_reap_locked(&mut reaped) || !self.is_running() {
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
             }
-            drop(reaped);
-            std::thread::sleep(Duration::from_millis(50));
-            let reaped = self.reaped.lock().unwrap();
-            if !*reaped && self.is_running() {
+            {
+                let mut reaped = self.reaped.lock().unwrap();
+                if self.try_reap_locked(&mut reaped) || !self.is_running() {
+                    return;
+                }
                 unsafe {
                     libc::kill(-self.pid, libc::SIGKILL);
                     libc::kill(self.pid, libc::SIGKILL);
                 }
+            }
+            let kill_deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < kill_deadline {
+                {
+                    let mut reaped = self.reaped.lock().unwrap();
+                    if self.try_reap_locked(&mut reaped) || !self.is_running() {
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
             }
         }
     }
@@ -521,23 +763,38 @@ impl ToolHandler for PtyExecTool {
                             None,
                         );
                     }
-                    let running_count = ctx
-                        .pty
-                        .sessions
-                        .lock()
-                        .unwrap()
-                        .values()
-                        .filter(|s| s.is_running())
-                        .count();
-                    if running_count >= MAX_PTY_SESSIONS {
-                        return ToolExecutionResult::err_structured(
-                            "pty_limit",
-                            format!(
-                                "maximum {MAX_PTY_SESSIONS} concurrent running PTY sessions reached"
-                            ),
-                            None,
-                        );
+                    struct PtySlotGuard<'a> {
+                        mgr: &'a PtyManager,
+                        active: bool,
                     }
+                    impl Drop for PtySlotGuard<'_> {
+                        fn drop(&mut self) {
+                            if self.active {
+                                self.mgr.reserved_slots.fetch_sub(1, Ordering::SeqCst);
+                            }
+                        }
+                    }
+
+                    let mut slot_guard = {
+                        let guard = ctx.pty.sessions.lock().unwrap();
+                        let running_count = guard.values().filter(|s| s.is_running()).count();
+                        if running_count + ctx.pty.reserved_slots.load(Ordering::SeqCst)
+                            >= MAX_PTY_SESSIONS
+                        {
+                            return ToolExecutionResult::err_structured(
+                                "pty_limit",
+                                format!(
+                                    "maximum {MAX_PTY_SESSIONS} concurrent running PTY sessions reached"
+                                ),
+                                None,
+                            );
+                        }
+                        ctx.pty.reserved_slots.fetch_add(1, Ordering::SeqCst);
+                        PtySlotGuard {
+                            mgr: &ctx.pty,
+                            active: true,
+                        }
+                    };
                     let cwd = args
                         .get("cwd")
                         .and_then(|v| v.as_str())
@@ -563,19 +820,36 @@ impl ToolHandler for PtyExecTool {
                         .unwrap_or(DEFAULT_ROWS as u64)
                         .clamp(5, 120) as u16;
                     let yield_ms = args.get("yield_ms").and_then(|v| v.as_u64()).unwrap_or(500);
-                    match unix_pty::PtySession::spawn(command, cwd, cols, rows) {
+                    let owner_session_id = if ctx.session_id.trim().is_empty() {
+                        None
+                    } else {
+                        Some(ctx.session_id.clone())
+                    };
+                    match unix_pty::PtySession::spawn(command, cwd, cols, rows, owner_session_id) {
                         Ok(session) => {
                             let session = Arc::new(session);
-                            session.wait_yield(yield_ms);
                             let id = ctx.pty.alloc_id();
+                            {
+                                let mut guard = ctx.pty.sessions.lock().unwrap();
+                                guard.insert(id.clone(), Arc::clone(&session));
+                                PtyManager::prune_exited_locked(&mut guard);
+                                slot_guard.active = false;
+                                ctx.pty.reserved_slots.fetch_sub(1, Ordering::SeqCst);
+                            }
+                            session.wait_yield(yield_ms, ctx.cancel.as_deref());
                             let screen = session.screen_text();
                             let log_slice = session.read_log(offset, max_bytes);
                             let running = session.is_running();
                             let exit_code = session.exit_code();
-                            ctx.pty.sessions.lock().unwrap().insert(id.clone(), session);
+                            if !running {
+                                let mut guard = ctx.pty.sessions.lock().unwrap();
+                                PtyManager::prune_exited_locked(&mut guard);
+                            }
                             ToolExecutionResult::ok_structured(
                                 json!({
                                     "session_id": id,
+                                    "command": command,
+                                    "started_at_ms": session.started_at_ms,
                                     "running": running,
                                     "exit_code": exit_code,
                                     "cols": cols,
@@ -614,7 +888,7 @@ impl ToolHandler for PtyExecTool {
                     if let Err(e) = session.write_input(input) {
                         return ToolExecutionResult::err_structured("pty_write_error", e, None);
                     }
-                    session.wait_yield(yield_ms);
+                    session.wait_yield(yield_ms, ctx.cancel.as_deref());
                     let log_slice = session.read_log(offset, max_bytes);
                     ToolExecutionResult::ok_structured(
                         json!({
@@ -782,5 +1056,358 @@ impl ToolHandler for PtyExecTool {
                 ),
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn pty_output_log_buffers_split_multibyte_utf8_across_chunks() {
+        let sample = "你好世界🚀\n";
+        let bytes = sample.as_bytes();
+        let mut log = unix_pty::PtyOutputLog::default();
+        // Feed 1 byte at a time to force split UTF-8 sequences at every boundary.
+        for chunk in bytes.chunks(1) {
+            log.append(chunk);
+        }
+        log.flush_pending();
+        let slice = log.read_slice(Some(0), 1024);
+        assert_eq!(slice["content"].as_str(), Some(sample));
+    }
+
+    #[test]
+    fn pty_wait_yield_breaks_immediately_on_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let session =
+            unix_pty::PtySession::spawn("sleep 5", dir.path().to_path_buf(), 80, 24, None).unwrap();
+        let cancel = AtomicBool::new(true);
+        let started = std::time::Instant::now();
+        session.wait_yield(5_000, Some(&cancel));
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        session.close();
+    }
+
+    #[test]
+    fn pty_list_sessions_exposes_command_started_at_ms_and_owner_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path()).with_session_id("conv_pty_owner");
+        let tool = PtyExecTool;
+        let res = tool.execute(
+            &ctx,
+            json!({
+                "action": "exec",
+                "command": "sleep 2",
+                "yield_ms": 50
+            }),
+        );
+        assert!(!res.is_error, "pty exec failed: {:?}", res.payload);
+        let infos = ctx.pty.list_session_infos();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].command, "sleep 2");
+        assert!(infos[0].started_at_ms > 0);
+        assert_eq!(infos[0].owner_session_id.as_deref(), Some("conv_pty_owner"));
+
+        let listed = ctx.pty.list_sessions();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["command"], json!("sleep 2"));
+        assert!(listed[0]["started_at_ms"].as_i64().unwrap_or(0) > 0);
+        ctx.pty.close_all();
+    }
+
+    #[test]
+    fn stress_concurrent_pty_coding_harnesses_metadata_io_and_isolated_close() {
+        use std::collections::HashSet;
+        use std::sync::Barrier;
+        use std::thread;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base_ctx = ToolContext::new(dir.path());
+        let harness_count = 4usize;
+        let barrier = Arc::new(Barrier::new(harness_count));
+
+        // Spawn 4 real concurrent OS PTY processes from 4 threads simultaneously with distinct owner_session_id.
+        let mut handles = Vec::with_capacity(harness_count);
+        for i in 1..=harness_count {
+            let ctx = base_ctx
+                .clone()
+                .with_session_id(format!("conv_harness_{i}"));
+            let b = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                let tool = PtyExecTool;
+                let cmd = format!("sh -c 'echo HARNESS_{i}; sleep 20'");
+                b.wait();
+                let res = tool.execute(
+                    &ctx,
+                    json!({
+                        "action": "exec",
+                        "command": cmd,
+                        "yield_ms": 250
+                    }),
+                );
+                assert!(
+                    !res.is_error,
+                    "concurrent PTY exec #{i} failed: {:?}",
+                    res.payload
+                );
+                let payload = res.payload.to_model_value();
+                let sid = payload
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .expect("session_id must be present")
+                    .to_string();
+                (i, sid, cmd)
+            }));
+        }
+
+        let mut spawned = Vec::with_capacity(harness_count);
+        for h in handles {
+            spawned.push(h.join().unwrap());
+        }
+        spawned.sort_by_key(|(i, _, _)| *i);
+
+        // Snapshot underlying Arc<PtySession> handles so we can verify running==false and OS PID reaping.
+        let raw_sessions: Vec<(usize, String, Arc<unix_pty::PtySession>)> = {
+            let guard = base_ctx.pty.sessions.lock().unwrap();
+            spawned
+                .iter()
+                .map(|(i, sid, _)| (*i, sid.clone(), Arc::clone(guard.get(sid).unwrap())))
+                .collect()
+        };
+
+        // Verify list_session_infos() returns all 4 running with distinct command, started_at_ms > 0, and owner_session_id.
+        let infos = base_ctx.pty.list_session_infos();
+        assert_eq!(infos.len(), harness_count);
+        let mut commands = HashSet::new();
+        let mut owners = HashSet::new();
+        for info in &infos {
+            assert!(
+                info.running,
+                "PTY {} should be running",
+                info.session_id
+            );
+            assert!(
+                info.started_at_ms > 0,
+                "PTY {} should have started_at_ms > 0",
+                info.session_id
+            );
+            assert!(commands.insert(info.command.clone()));
+            let owner = info
+                .owner_session_id
+                .clone()
+                .expect("owner_session_id must be populated");
+            assert!(owners.insert(owner));
+        }
+        assert_eq!(commands.len(), harness_count);
+        assert_eq!(owners.len(), harness_count);
+
+        // Verify real I/O: wait briefly until all 4 PTYs have emitted their HARNESS_i banner.
+        let tool = PtyExecTool;
+        let io_deadline = Instant::now() + Duration::from_secs(5);
+        for (i, sid, _) in &spawned {
+            let expected = format!("HARNESS_{i}");
+            loop {
+                let read_res = tool.execute(
+                    &base_ctx,
+                    json!({
+                        "action": "read",
+                        "session_id": sid,
+                        "offset": 0,
+                        "max_bytes": 4096
+                    }),
+                );
+                assert!(!read_res.is_error);
+                let read_payload = read_res.payload.to_model_value();
+                let content = read_payload
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if content.contains(&expected) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < io_deadline,
+                    "timed out waiting for {expected} in PTY {sid} output (got: {content:?})"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        // Close 1 specific PTY session (HARNESS_1) and verify isolated termination.
+        let (_, victim_sid, victim_session) = &raw_sessions[0];
+        let close_res = tool.execute(
+            &base_ctx,
+            json!({
+                "action": "close",
+                "session_id": victim_sid
+            }),
+        );
+        assert!(!close_res.is_error, "closing victim PTY failed: {:?}", close_res.payload);
+        assert!(
+            !victim_session.is_running(),
+            "closed victim PTY must report running == false immediately after close"
+        );
+        assert!(
+            victim_session.ended_at_ms().is_some(),
+            "closed victim PTY must have ended_at_ms recorded"
+        );
+
+        // Verify the other 3 PTYs remain alive and readable.
+        let remaining_infos = base_ctx.pty.list_session_infos();
+        assert_eq!(remaining_infos.len(), harness_count - 1);
+        for info in &remaining_infos {
+            assert_ne!(&info.session_id, victim_sid);
+            assert!(
+                info.running,
+                "surviving PTY {} must remain running",
+                info.session_id
+            );
+        }
+        for (i, sid, _) in &spawned[1..] {
+            let read_res = tool.execute(
+                &base_ctx,
+                json!({
+                    "action": "read",
+                    "session_id": sid,
+                    "offset": 0,
+                    "max_bytes": 4096
+                }),
+            );
+            assert!(!read_res.is_error);
+            let payload = read_res.payload.to_model_value();
+            assert_eq!(payload["running"], json!(true));
+            assert!(
+                payload["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(&format!("HARNESS_{i}"))
+            );
+        }
+
+        // Close all remaining PTYs and verify all 4 are reaped cleanly with zero zombies!
+        base_ctx.pty.close_all();
+        assert!(base_ctx.pty.list_session_infos().is_empty());
+
+        for (_, sid, session) in &raw_sessions {
+            assert!(
+                !session.is_running(),
+                "PTY {sid} must report running == false after close_all()"
+            );
+            assert!(
+                session.ended_at_ms().is_some(),
+                "PTY {sid} must have ended_at_ms after close_all()"
+            );
+            assert!(
+                session.is_reaped_for_test(),
+                "PTY {sid} must be reaped after close_all()"
+            );
+            let pid = session.pid_for_test();
+            // On Unix, kill(pid, 0) succeeds (0) for zombies and live processes, and fails with
+            // ESRCH only once the child is fully reaped and removed from the process table.
+            let rc = unsafe { libc::kill(pid, 0) };
+            let errno = std::io::Error::last_os_error().raw_os_error();
+            assert!(
+                rc != 0 && errno == Some(libc::ESRCH),
+                "PTY {sid} pid={pid} still present or zombie (kill rc={rc}, errno={errno:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn pty_manager_prunes_oldest_exited_sessions_when_cap_exceeded() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let tool = PtyExecTool;
+
+        // Start 1 long-running PTY that must NEVER be evicted by exited-session pruning.
+        let live_res = tool.execute(
+            &ctx,
+            json!({
+                "action": "exec",
+                "command": "sleep 20",
+                "yield_ms": 50
+            }),
+        );
+        assert!(!live_res.is_error, "live pty exec failed: {:?}", live_res.payload);
+        let live_id = live_res.payload.to_model_value()["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Run MAX_RETAINED_EXITED_PTY_SESSIONS + 4 short-lived commands to exceed the exited cap.
+        let total_exited = MAX_RETAINED_EXITED_PTY_SESSIONS + 4;
+        let mut exited_ids = Vec::with_capacity(total_exited);
+        for i in 0..total_exited {
+            let res = tool.execute(
+                &ctx,
+                json!({
+                    "action": "exec",
+                    "command": format!("echo done_{i}"),
+                    "yield_ms": 300
+                }),
+            );
+            assert!(!res.is_error, "short pty #{i} failed: {:?}", res.payload);
+            let sid = res.payload.to_model_value()["session_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            // Ensure the process has exited before spawning the next one so timestamps are ordered.
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let running = ctx
+                    .pty
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .get(&sid)
+                    .map(|s| s.is_running())
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "short pty {sid} did not exit");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            exited_ids.push(sid);
+        }
+
+        // Trigger one final prune check via list_session_infos after ensuring pruning ran.
+        {
+            let mut guard = ctx.pty.sessions.lock().unwrap();
+            PtyManager::prune_exited_locked(&mut guard);
+        }
+
+        let infos = ctx.pty.list_session_infos();
+        let live_infos: Vec<_> = infos.iter().filter(|i| i.running).collect();
+        let exited_infos: Vec<_> = infos.iter().filter(|i| !i.running).collect();
+
+        assert_eq!(live_infos.len(), 1, "running PTY must be preserved");
+        assert_eq!(live_infos[0].session_id, live_id);
+        assert_eq!(
+            exited_infos.len(),
+            MAX_RETAINED_EXITED_PTY_SESSIONS,
+            "exited PTY count must be capped at MAX_RETAINED_EXITED_PTY_SESSIONS"
+        );
+
+        let retained_exited_ids: std::collections::HashSet<&str> = exited_infos
+            .iter()
+            .map(|i| i.session_id.as_str())
+            .collect();
+        for old_id in &exited_ids[..4] {
+            assert!(
+                !retained_exited_ids.contains(old_id.as_str()),
+                "oldest exited PTY {old_id} should have been evicted"
+            );
+        }
+        for recent_id in &exited_ids[4..] {
+            assert!(
+                retained_exited_ids.contains(recent_id.as_str()),
+                "recent exited PTY {recent_id} should be retained"
+            );
+        }
+
+        ctx.pty.close_all();
     }
 }

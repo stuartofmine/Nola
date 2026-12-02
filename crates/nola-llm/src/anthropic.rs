@@ -50,6 +50,20 @@ fn anthropic_endpoint(base: &str) -> String {
     }
 }
 
+fn is_anthropic_thinking_block(block: &Value) -> bool {
+    matches!(
+        block.get("type").and_then(|v| v.as_str()),
+        Some("thinking" | "redacted_thinking")
+    )
+}
+
+fn order_assistant_blocks(blocks: Vec<Value>) -> Vec<Value> {
+    let (mut thinking, other): (Vec<Value>, Vec<Value>) =
+        blocks.into_iter().partition(is_anthropic_thinking_block);
+    thinking.extend(other);
+    thinking
+}
+
 fn push_or_merge_role(messages: &mut Vec<Value>, role: &str, mut new_blocks: Vec<Value>) {
     if new_blocks.is_empty() {
         return;
@@ -58,9 +72,15 @@ fn push_or_merge_role(messages: &mut Vec<Value>, role: &str, mut new_blocks: Vec
         if last.get("role").and_then(|v| v.as_str()) == Some(role) {
             if let Some(arr) = last.get_mut("content").and_then(|v| v.as_array_mut()) {
                 arr.append(&mut new_blocks);
+                if role == "assistant" {
+                    *arr = order_assistant_blocks(std::mem::take(arr));
+                }
                 return;
             }
         }
+    }
+    if role == "assistant" {
+        new_blocks = order_assistant_blocks(new_blocks);
     }
     messages.push(json!({
         "role": role,
@@ -157,15 +177,27 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                     continuation,
                     ..
                 } => {
-                    let blocks = if let Some(cont) = continuation.as_ref().filter(|c| {
+                    let blocks: Vec<Value> = if let Some(cont) = continuation.as_ref().filter(|c| {
                         c.protocol == ModelProtocol::AnthropicMessages
                             && c.model == route.model
                             && !c.items.is_empty()
                     }) {
-                        cont.items.clone()
+                        cont.items
+                            .iter()
+                            .filter(|b| {
+                                if b.get("type").and_then(|v| v.as_str()) == Some("text") {
+                                    b.get("text")
+                                        .and_then(|v| v.as_str())
+                                        .is_some_and(|t| !t.trim().is_empty())
+                                } else {
+                                    true
+                                }
+                            })
+                            .cloned()
+                            .collect()
                     } else {
                         let mut b = Vec::new();
-                        if !content.is_empty() {
+                        if !content.trim().is_empty() {
                             b.push(json!({"type": "text", "text": content}));
                         }
                         for tc in tool_calls {
@@ -503,7 +535,18 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                 .unwrap_or("");
             match kind {
                 "error" => {
-                    return Err(LlmError::Wire(format!("anthropic SSE error: {payload}")));
+                    let err_type = payload
+                        .get("error")
+                        .and_then(|e| e.get("type"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let body = format!("anthropic SSE error: {payload}");
+                    return match err_type {
+                        "overloaded_error" => Err(LlmError::Status { status: 529, body }),
+                        "rate_limit_error" => Err(LlmError::Status { status: 429, body }),
+                        "api_error" => Err(LlmError::Status { status: 500, body }),
+                        _ => Err(LlmError::Wire(body)),
+                    };
                 }
                 "message_stop" => {
                     saw_terminal = true;
@@ -706,5 +749,47 @@ fn parse_anthropic_usage(v: Option<&Value>) -> TokenUsage {
             .unwrap_or(0),
         reasoning_tokens: 0,
         usage_reported: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn anthropic_sse_transient_errors_map_to_retryable_status() {
+        let adapter = AnthropicMessagesAdapter;
+        let route = ModelRouteConfig {
+            connection_id: "test".into(),
+            endpoint: "https://api.anthropic.com".into(),
+            protocol: ModelProtocol::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            api_key: "test-key".into(),
+            context_window: 200_000,
+            max_output_tokens: Some(8_192),
+            temperature: None,
+            top_p: None,
+            capabilities: nola_types::ModelCapabilities::default(),
+            reasoning_effort: None,
+            prompt_cache_key: None,
+        };
+        for (err_type, expected_status) in [
+            ("overloaded_error", 529u16),
+            ("rate_limit_error", 429u16),
+            ("api_error", 500u16),
+        ] {
+            let sse = format!(
+                "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"type\":\"{err_type}\",\"message\":\"transient\"}}}}\n\n"
+            );
+            let mut cursor = Cursor::new(sse.into_bytes());
+            let err = adapter
+                .parse_sse_stream_cancellable(&route, &mut cursor, None, &mut |_| {})
+                .unwrap_err();
+            match err {
+                LlmError::Status { status, .. } => assert_eq!(status, expected_status),
+                other => panic!("expected LlmError::Status({expected_status}), got {other:?}"),
+            }
+        }
     }
 }

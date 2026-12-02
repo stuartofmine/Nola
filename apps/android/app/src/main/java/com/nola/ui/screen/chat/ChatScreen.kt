@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -62,6 +63,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
@@ -159,6 +161,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -231,6 +234,7 @@ import com.nola.domain.model.decodeAnswerSourcesFromMeta
 import com.nola.domain.model.decodeAgentThinkingFromMeta
 import com.nola.ui.components.HostToolCard
 import com.nola.ui.components.NolaColors
+import com.nola.ui.theme.nolaGlassSurface
 import com.nola.ui.theme.nolaSurface
 import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.NolaRadius
@@ -241,6 +245,7 @@ import com.nola.ui.components.SmoothStreamingMarkdownRenderer
 import com.nola.ui.components.ThinkingBlock
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
+import com.nola.ui.components.nolaTactilePress
 import com.nola.ui.components.rememberReduceMotionEnabled
 import com.nola.ui.screen.intelligence.IntelligenceEntryKind
 import com.nola.ui.screen.intelligence.IntelligenceViewModel
@@ -353,10 +358,11 @@ internal fun ChatScreen(
     var imSearch by rememberSaveable { mutableStateOf("") }
     var pendingScrollToMessageId by remember(state.conversationId) { mutableStateOf<String?>(null) }
     var showActions by remember { mutableStateOf(false) }
-    var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var renameDraft by remember { mutableStateOf("") }
-    var v2EditTarget by remember(state.conversationId) { mutableStateOf<ConversationMessage?>(null) }
-    var v2EditDraft by remember(state.conversationId) { mutableStateOf("") }
+    var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameDraft by rememberSaveable { mutableStateOf("") }
+    var v2EditTargetId by rememberSaveable(state.conversationId) { mutableStateOf<String?>(null) }
+    var v2EditDraft by rememberSaveable(state.conversationId) { mutableStateOf("") }
+    val v2EditTarget = v2EditTargetId?.let { id -> state.messages.firstOrNull { it.id == id } }
     var showExecutionBackendMenu by remember { mutableStateOf(false) }
     // Opening an inspector is navigation within this conversation. Its panel reloads
     // the authoritative content when the asynchronous Host binding becomes available.
@@ -383,10 +389,10 @@ internal fun ChatScreen(
             },
             onClose = { expertHistoryTarget = null }) }
     }
-    renameTarget?.let { (targetId, _) ->
+    renameTargetId?.let { targetId ->
         androidx.compose.material3.AlertDialog(
             modifier = Modifier.dismissImeOnBlankTap(),
-            onDismissRequest = { renameTarget = null },
+            onDismissRequest = { renameTargetId = null },
             title = { Text(stringResource(R.string.chat_rename_conversation)) },
             text = {
                 androidx.compose.material3.OutlinedTextField(
@@ -401,7 +407,7 @@ internal fun ChatScreen(
                 TextButton(
                     onClick = {
                         viewModel.renameConversation(targetId, renameDraft)
-                        renameTarget = null
+                        renameTargetId = null
                     },
                     enabled = renameDraft.trim().isNotEmpty()
                 ) {
@@ -409,7 +415,7 @@ internal fun ChatScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) {
+                TextButton(onClick = { renameTargetId = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -610,8 +616,8 @@ internal fun ChatScreen(
             } }
         )
     }
-    var learningMessage by remember { mutableStateOf<ConversationMessage?>(null) }
-    var actionMessage by remember { mutableStateOf<ConversationMessage?>(null) }
+    var actionMessageId by rememberSaveable(state.conversationId) { mutableStateOf<String?>(null) }
+    val actionMessage = actionMessageId?.let { id -> state.messages.firstOrNull { it.id == id } }
     val transcriptStates = rememberSaveableStateHolder()
     val isWebHostModel = state.currentModel?.source == ModelInfo.ModelSource.WebHost
     fun importAttachmentUris(uris: List<Uri>, target: ConversationComposerDraft = composerDraft) {
@@ -1158,23 +1164,32 @@ internal fun ChatScreen(
             state.conversationId,
             stringResource(R.string.chat_new_chat)
         )
+        val topBarCanvas = MaterialTheme.colorScheme.background
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f))
+                .background(
+                    Brush.verticalGradient(
+                        0f to topBarCanvas.copy(alpha = 0.94f),
+                        0.68f to topBarCanvas.copy(alpha = 0.70f),
+                        1f to Color.Transparent,
+                    )
+                )
                 .padding(horizontal = NolaSpacing.sm, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val backInteraction = remember { MutableInteractionSource() }
             NolaIconButton(
                 label = stringResource(R.string.common_back),
                 onClick = { dismissNavigationKeyboard(); viewModel.loadConversations(); setShowConversations(true) },
+                interactionSource = backInteraction,
                 modifier = Modifier.testTag("chat.conversation.back")
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+                        .size(40.dp)
+                        .nolaTactilePress(interactionSource = backInteraction)
+                        .nolaGlassSurface(radius = NolaRadius.pill, strong = false),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -1184,20 +1199,29 @@ internal fun ChatScreen(
                     )
                 }
             }
+            val titleInteraction = remember { MutableInteractionSource() }
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
+                    .padding(horizontal = 6.dp)
+                    .heightIn(min = 42.dp)
+                    .nolaTactilePress(
+                        interactionSource = titleInteraction,
+                        pressedScale = NolaMotion.tactileRowScale,
+                    )
                     .testTag("chat.topbar.title")
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { showActions = true }
-                    .padding(horizontal = NolaSpacing.sm),
+                    .nolaGlassSurface(radius = NolaRadius.pill, strong = false)
+                    .clickable(
+                        interactionSource = titleInteraction,
+                        indication = null,
+                    ) { showActions = true }
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
                     conversationTitle,
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, lineHeight = 20.sp),
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, lineHeight = 19.sp),
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -1222,17 +1246,19 @@ internal fun ChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val accessInteraction = remember { MutableInteractionSource() }
                 NolaIconButton(
                     label = stringResource(R.string.chat_access_title),
                     onClick = { showAccess = true },
                     enabled = presentationReady && !composerDrafts.initializing.value,
+                    interactionSource = accessInteraction,
                     modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("chat.topbar.access")
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+                            .size(40.dp)
+                            .nolaTactilePress(interactionSource = accessInteraction)
+                            .nolaGlassSurface(radius = NolaRadius.pill, strong = false),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -1243,16 +1269,18 @@ internal fun ChatScreen(
                         )
                     }
                 }
+                val searchInteraction = remember { MutableInteractionSource() }
                 NolaIconButton(
                     label = stringResource(R.string.chat_search_loaded_title),
                     onClick = { showIMSearch = true },
+                    interactionSource = searchInteraction,
                     modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("chat.topbar.search")
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+                            .size(40.dp)
+                            .nolaTactilePress(interactionSource = searchInteraction)
+                            .nolaGlassSurface(radius = NolaRadius.pill, strong = false),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -1264,16 +1292,18 @@ internal fun ChatScreen(
                     }
                 }
                 Box {
+                    val moreInteraction = remember { MutableInteractionSource() }
                     NolaIconButton(
                         label = stringResource(R.string.common_more),
                         onClick = { showActions = true },
+                        interactionSource = moreInteraction,
                         modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("chat.topbar.more")
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+                                .size(40.dp)
+                                .nolaTactilePress(interactionSource = moreInteraction)
+                                .nolaGlassSurface(radius = NolaRadius.pill, strong = false),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -1293,7 +1323,7 @@ internal fun ChatScreen(
                                 text = { Text(stringResource(R.string.chat_rename_conversation)) },
                                 enabled = draftWritable,
                                 onClick = {
-                                    renameTarget = activeConversationId to conversationTitle
+                                    renameTargetId = activeConversationId
                                     renameDraft = conversationTitle
                                     showActions = false
                                 }
@@ -1370,10 +1400,6 @@ internal fun ChatScreen(
 
             }
         }
-        HorizontalDivider(
-            thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-        )
 
         if (!presentationReady && state.processingState == ProcessingState.BuildingContext) {
             Box(Modifier.weight(1f).fillMaxWidth().testTag("chat.conversation.loading"), contentAlignment = Alignment.Center) {
@@ -1396,8 +1422,8 @@ internal fun ChatScreen(
             onResendEditedMessage = when {
                 state.expertContextOwner != null -> null
                 state.currentModel?.source == ModelInfo.ModelSource.WebHost -> { msg ->
-                    v2EditTarget = msg
-                    v2EditDraft = msg.text
+                    v2EditTargetId = msg.id
+                    v2EditDraft = visibleMessageDisplayText(msg)
                 }
                 else -> viewModel::beginMessageEdit
             },
@@ -1447,7 +1473,7 @@ internal fun ChatScreen(
                 }
             },
             onOpenModels = onOpenModels,
-            onLongPress = { actionMessage = it },
+            onLongPress = { actionMessageId = it.id },
             onResolveHostPermission = { request, allow, remember ->
                 if (hasCurrentDraftScope()) viewModel.resolvePermission(request, allow, remember)
             },
@@ -1460,7 +1486,7 @@ internal fun ChatScreen(
             onSubmitV2UiInteraction = { convId, interaction -> viewModel.submitV2UiInteraction(convId, interaction) },
             onDismissV2CompactionSummary = viewModel::dismissV2CompactionSummary,
             editingCurrentDraft = composerDraft.hasComposerContent,
-            onEditAndRetry = if (state.error != null && draftWritable && !state.processingState.blocksInput &&
+            onEditAndRetry = if (state.error != null && draftWritable && !state.processingState.isGenerating &&
                 state.expertContextOwner == null && state.taskChildOwner == null &&
                 (composerDraft.hasComposerContent || retryMessage != null)) {
                 {
@@ -1520,8 +1546,7 @@ internal fun ChatScreen(
             Spacer(Modifier.height(4.dp))
             commandError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp)) }
             val permissionStatus = state.permissionApplicationStatus
-            val hasTask = state.conversationId != null || state.processingState != ProcessingState.Idle
-            if (permissionStatus in setOf("saving", "pending", "failed") || (permissionStatus == "checking" && hasTask)) {
+            if (permissionStatus in setOf("saving", "pending", "failed")) {
                 TextButton(
                     onClick = {
                         viewModel.beginParameterEditing()
@@ -1835,7 +1860,7 @@ internal fun ChatScreen(
                 attachmentMessage = composerDrafts.initializationError.value ?: composerDraft.persistenceError.value
                     ?: attachmentMessage,
                 isImportingAttachments = isImportingAttachments || composerDraft.loading.value || composerDrafts.initializing.value,
-                enabled = !preparingExpertPicker && !state.processingState.blocksInput && !state.executionTeardownPending && !state.permissionSaving && !state.permissionSaveFailed && !composerDrafts.initializing.value,
+                enabled = !preparingExpertPicker && !state.processingState.blocksInput && !state.executionTeardownPending && !state.permissionSaving && !composerDrafts.initializing.value,
                 showGoalProgress = state.hostGoalInProgress,
                 isGenerating = presentationReady && state.processingState.isGenerating && !inputText.startsWith("/"),
                 onAttach = {
@@ -1899,7 +1924,7 @@ internal fun ChatScreen(
                         attachmentMessage = context.getString(R.string.expert_mention_needs_text)
                     } else if (state.currentModel == null) {
                         showModelMenu = true
-                    } else if (!state.processingState.blocksInput && !state.permissionSaving && !state.permissionSaveFailed) {
+                    } else if (!state.processingState.blocksInput && !state.permissionSaving) {
                         val trimmed = if (inlineMentions.isEmpty()) inputText.trim() else inputText
                         if (!isImportingAttachments && (trimmed.isNotBlank() || attachments.isNotEmpty())) {
                             viewModel.sendMessage(
@@ -1929,16 +1954,18 @@ internal fun ChatScreen(
     }
 
     actionMessage?.let { message ->
+        val displayText = visibleMessageDisplayText(message)
         ChatMessageActionSheet(
             message = message,
-            onDismiss = { actionMessage = null },
+            displayText = displayText,
+            onDismiss = { actionMessageId = null },
             onCopy = {
                 val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                     as android.content.ClipboardManager
                 clipboard.setPrimaryClip(
-                    android.content.ClipData.newPlainText("Nola message", message.text)
+                    android.content.ClipData.newPlainText("Nola message", displayText)
                 )
-                actionMessage = null
+                actionMessageId = null
             },
             onSaveLearning = if (message.role == ChatRole.assistant && !state.processingState.isGenerating) {
                 { statement, appliesToFuture ->
@@ -1953,7 +1980,7 @@ internal fun ChatScreen(
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                                 android.widget.Toast.makeText(
                                     appContext,
-                                    appContext.getString(R.string.chat_save_failed, detail),
+                                    appContext.getString(R.string.chat_save_failed_detail, detail),
                                     android.widget.Toast.LENGTH_LONG,
                                 ).show()
                             }
@@ -1966,7 +1993,7 @@ internal fun ChatScreen(
                             value = statement
                         )
                     }
-                    actionMessage = null
+                    actionMessageId = null
                 }
             } else {
                 null
@@ -1978,7 +2005,7 @@ internal fun ChatScreen(
         var submitting by remember(target.id) { mutableStateOf(false) }
         AlertDialog(
             modifier = Modifier.dismissImeOnBlankTap(),
-            onDismissRequest = { if (!submitting) v2EditTarget = null },
+            onDismissRequest = { if (!submitting) v2EditTargetId = null },
             title = { Text(stringResource(R.string.chat_edit_resend)) },
             text = {
                 OutlinedTextField(
@@ -1999,7 +2026,7 @@ internal fun ChatScreen(
                             submitting = true
                             scope.launch {
                                 try {
-                                    if (viewModel.truncateAndResendV2Message(target, v2EditDraft)) v2EditTarget = null
+                                    if (viewModel.truncateAndResendV2Message(target, v2EditDraft)) v2EditTargetId = null
                                 } finally {
                                     submitting = false
                                 }
@@ -2009,7 +2036,7 @@ internal fun ChatScreen(
                 ) { Text(stringResource(R.string.chat_edit_resend)) }
             },
             dismissButton = {
-                TextButton(enabled = !submitting, onClick = { v2EditTarget = null }) {
+                TextButton(enabled = !submitting, onClick = { v2EditTargetId = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             },
@@ -2535,8 +2562,11 @@ internal fun ChatTranscript(
                 )
             }
         }
+        val canScrollToBottom by remember(listState) {
+            derivedStateOf { listState.canScrollForward }
+        }
         androidx.compose.animation.AnimatedVisibility(
-            visible = !followsLatest && timelineMessages.isNotEmpty(),
+            visible = !followsLatest && canScrollToBottom && timelineMessages.isNotEmpty(),
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
             enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.base, reduceMotion)) +
                 androidx.compose.animation.slideInVertically(
@@ -2637,6 +2667,7 @@ internal fun ChatErrorRecoveryCard(
 ) {
     var expanded by remember(message) { mutableStateOf(false) }
     var truncated by remember(message) { mutableStateOf(false) }
+    var copied by remember(message) { mutableStateOf(false) }
     val context = LocalContext.current
     Card(
         modifier = Modifier
@@ -2663,7 +2694,7 @@ internal fun ChatErrorRecoveryCard(
                     onTextLayout = { if (!expanded) truncated = it.hasVisualOverflow },
                     modifier = Modifier.weight(1f)
                 )
-                if (onRefreshHost == null) IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = stringResource(R.string.chat_error_dismiss),
@@ -2678,9 +2709,13 @@ internal fun ChatErrorRecoveryCard(
                         Text(stringResource(if (editingCurrentDraft) R.string.chat_continue_draft else R.string.chat_error_edit_retry), color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
-                TextButton(onClick = onRefreshHost ?: onSwitchModel, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(stringResource(if (onRefreshHost != null) R.string.common_refresh else R.string.chat_error_switch_model),
-                        color = MaterialTheme.colorScheme.onSurface)
+                if (onRefreshHost != null) {
+                    TextButton(onClick = onRefreshHost, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(stringResource(R.string.common_refresh), color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+                TextButton(onClick = onSwitchModel, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.chat_error_switch_model), color = MaterialTheme.colorScheme.onSurface)
                 }
                 if (onStopHost != null) TextButton(onClick = onStopHost, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(stringResource(R.string.chat_stop))
@@ -2694,7 +2729,22 @@ internal fun ChatErrorRecoveryCard(
                     TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                         val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("Nola", message))
-                    }) { Text(stringResource(R.string.chat_message_action_copy), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        copied = true
+                    }) {
+                        if (copied) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text(
+                            stringResource(if (copied) R.string.chat_message_copied else R.string.chat_message_action_copy),
+                            color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
@@ -2961,54 +3011,74 @@ internal fun ChatComposerBar(
             }
         }
     }
+    val composerReduceMotion = rememberReduceMotionEnabled()
+    val composerBorder by animateColorAsState(
+        targetValue = if (inputFocused) NolaColors.composerBorderFocused else NolaColors.composerBorderUnfocused,
+        animationSpec = tween(
+            durationMillis = if (composerReduceMotion) 0 else NolaMotion.controlState,
+            easing = NolaMotion.disclosureEasing,
+        ),
+        label = "chat-composer-border",
+    )
+    val canSend = inputText.trim().isNotEmpty() || attachments.isNotEmpty()
+    val canKeyboardSend = !isGenerating && draftWritable &&
+        (inputText.startsWith("/") || (enabled && !isImportingAttachments && canSend))
     Column(
         modifier = modifier
             .testTag("chat.composer")
             .semantics { chatComposerGenerationActive = isGenerating }
             .fillMaxWidth()
-            .padding(horizontal = NolaSpacing.md, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (attachments.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                attachments.forEach { attachment ->
-                    AttachmentChip(
-                        attachment = attachment,
-                        enabled = draftWritable,
-                        onRemove = { onRemoveAttachment(attachment.id) }
-                    )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .nolaGlassSurface(
+                    radius = NolaRadius.floating,
+                    strong = true,
+                    border = composerBorder,
+                )
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+            if (attachments.isNotEmpty() || !attachmentMessage.isNullOrBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (attachments.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            attachments.forEach { attachment ->
+                                AttachmentChip(
+                                    attachment = attachment,
+                                    enabled = draftWritable,
+                                    onRemove = { onRemoveAttachment(attachment.id) }
+                                )
+                            }
+                        }
+                    }
+                    if (!attachmentMessage.isNullOrBlank()) {
+                        Text(
+                            attachmentMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isImportingAttachments) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
                 }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                    thickness = 0.5.dp,
+                    color = NolaColors.hairlineBorder,
+                )
             }
-        }
-        if (!attachmentMessage.isNullOrBlank()) {
-            Text(
-                attachmentMessage,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isImportingAttachments) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = 8.dp)
-            )
-        }
-
-        val composerReduceMotion = rememberReduceMotionEnabled()
-        val composerBorder by animateColorAsState(
-            targetValue = if (inputFocused) NolaColors.composerBorderFocused else NolaColors.composerBorderUnfocused,
-            animationSpec = tween(
-                durationMillis = if (composerReduceMotion) 0 else NolaMotion.controlState,
-                easing = NolaMotion.disclosureEasing,
-            ),
-            label = "chat-composer-border",
-        )
-        val canSend = inputText.trim().isNotEmpty() || attachments.isNotEmpty()
-        val canKeyboardSend = !isGenerating && draftWritable &&
-            (inputText.startsWith("/") || (enabled && !isImportingAttachments && canSend))
-        Column(Modifier.fillMaxWidth().nolaSurface(radius = 26.dp, raised = true,
-            fill = MaterialTheme.colorScheme.surface,
-            border = composerBorder).padding(horizontal = 10.dp, vertical = 8.dp)) {
             BasicTextField(
                 value = currentEditor,
                 onValueChange = { value -> if (draftWritable) {
@@ -3041,8 +3111,10 @@ internal fun ChatComposerBar(
                             if (canKeyboardSend) {
                                 haptics.primaryAction()
                                 onSendOrStop()
+                                true
+                            } else {
+                                false
                             }
-                            true
                         } else event.type == KeyEventType.KeyDown &&
                             event.key == Key.V &&
                             (event.isCtrlPressed || event.isMetaPressed) &&
@@ -3227,16 +3299,24 @@ private fun ComposerCircleButton(
         ),
         label = "chat-composer-control-content",
     )
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .size(48.dp)
             .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
                 .size(38.dp)
+                .nolaTactilePress(interactionSource = interactionSource)
                 .clip(CircleShape)
                 .background(animatedBackground),
             contentAlignment = Alignment.Center
@@ -3369,11 +3449,11 @@ fun ChatEmptyState(
                 Spacer(Modifier.height(16.dp))
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(NolaRadius.md))
+                        .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.onSurface)
                         .clickable(role = Role.Button, onClick = onPrimaryAction)
                         .heightIn(min = 48.dp)
-                        .padding(horizontal = 22.dp, vertical = 11.dp),
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -3532,19 +3612,23 @@ private fun V2UserQuestionCard(
     onRespond: (String, String?) -> Unit,
 ) {
     var answerText by rememberSaveable(prompt.requestId) { mutableStateOf("") }
+    var selectedOption by rememberSaveable(prompt.requestId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(isSubmitting) {
+        if (!isSubmitting) selectedOption = null
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm)
             .testTag("chat.v2.userQuestionCard"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-        shape = RoundedCornerShape(NolaRadius.lg),
+        border = androidx.compose.foundation.BorderStroke(1.dp, NolaColors.glassBorder),
+        shape = RoundedCornerShape(NolaRadius.card),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -3580,21 +3664,63 @@ private fun V2UserQuestionCard(
                 }
             }
             if (prompt.options.isNotEmpty()) {
-                androidx.compose.foundation.layout.FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                val optionRowShape = RoundedCornerShape(13.dp)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     prompt.options.forEach { option ->
-                        FilterChip(
-                            selected = answerText == option,
-                            enabled = !isSubmitting,
-                            onClick = {
-                                if (!isSubmitting) {
-                                    onRespond(prompt.requestId, option)
+                        val isSelected = selectedOption == option || answerText == option
+                        val optionInteraction = remember { MutableInteractionSource() }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .nolaTactilePress(
+                                    interactionSource = optionInteraction,
+                                    pressedScale = NolaMotion.tactileRowScale,
+                                )
+                                .clip(optionRowShape)
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh
+                                    else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.6f),
+                                    optionRowShape,
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isSelected) NolaColors.composerBorderFocused else NolaColors.glassBorder,
+                                    optionRowShape,
+                                )
+                                .clickable(
+                                    enabled = !isSubmitting,
+                                    interactionSource = optionInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                ) {
+                                    if (!isSubmitting) {
+                                        selectedOption = option
+                                        onRespond(prompt.requestId, option)
+                                    }
                                 }
-                            },
-                            label = { Text(option) },
-                        )
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = option,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isSubmitting && selectedOption == option) {
+                                Spacer(Modifier.width(8.dp))
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -4073,17 +4199,18 @@ fun MessageBubble(
         }
         if (isUser) {
             if (visibleText.isNotBlank()) {
-                val userBubbleShape = RoundedCornerShape(20.dp)
+                val userBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
                 val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-                val bubbleMaxWidth = (screenWidthDp * 0.80f).dp.coerceAtMost(520.dp)
-                val primaryColor = MaterialTheme.colorScheme.primary
-                val styledUserText = remember(visibleText, message.id, message.meta, primaryColor, onExpertMention) {
+                val bubbleMaxWidth = (screenWidthDp * 0.82f).dp.coerceAtMost(520.dp)
+                val mentionAccent = NolaColors.userBubbleMention
+                val userTextColor = NolaColors.userBubbleText
+                val styledUserText = remember(visibleText, message.id, message.meta, mentionAccent, onExpertMention) {
                     buildAnnotatedString {
                         append(visibleText)
                         val refs = runCatching { historyMentions(message.text, message.expertMentionHistory()) }.getOrDefault(emptyList())
                         for (ref in refs) {
                             if (!visibleText.startsWith(ref.label, ref.start)) continue
-                            addStyle(SpanStyle(color = primaryColor, fontWeight = FontWeight.SemiBold), ref.start, ref.end)
+                            addStyle(SpanStyle(color = mentionAccent, fontWeight = FontWeight.SemiBold), ref.start, ref.end)
                             if (onExpertMention != null) addLink(androidx.compose.ui.text.LinkAnnotation.Clickable(
                                 ref.agentId, linkInteractionListener = { onExpertMention(ref) }), ref.start, ref.end)
                         }
@@ -4096,17 +4223,18 @@ fun MessageBubble(
                     Surface(
                         modifier = Modifier.widthIn(max = bubbleMaxWidth),
                         color = NolaColors.userBubble,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        contentColor = userTextColor,
+                        border = androidx.compose.foundation.BorderStroke(0.75.dp, NolaColors.userBubbleBorder),
                         shape = userBubbleShape,
                     ) {
                         Text(
                             text = styledUserText,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
                             style = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = 16.sp,
-                                lineHeight = 24.sp,
+                                fontSize = 15.5.sp,
+                                lineHeight = 23.sp,
                             ),
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = userTextColor,
                         )
                     }
                 }
@@ -4128,6 +4256,12 @@ fun MessageBubble(
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 context.startActivity(Intent.createChooser(intent, attachment.name))
+                            }.onFailure {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    context.getString(R.string.common_open_link_failed),
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
                             }
                         }
                         .heightIn(min = 48.dp)
@@ -4159,12 +4293,15 @@ fun MessageBubble(
                 }
             }
         } else {
+            val assistantCardShape = RoundedCornerShape(NolaRadius.message)
+            val assistantCardFill = assistantContainerColor ?: MaterialTheme.colorScheme.surface
             Column(
                 modifier = Modifier
                     .widthIn(max = compactExpertWidth?.coerceAtMost(720.dp) ?: 720.dp)
-                    .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp))
-                    .background(assistantContainerColor ?: Color.Transparent)
-                    .padding(horizontal = if (assistantContainerColor == null) 0.dp else expertPadding, vertical = 10.dp),
+                    .clip(assistantCardShape)
+                    .background(assistantCardFill, assistantCardShape)
+                    .border(0.75.dp, NolaColors.hairlineBorder, assistantCardShape)
+                    .padding(horizontal = if (assistantContainerColor == null) 16.dp else expertPadding, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (isRetryingModel || isCompactingContext) {
@@ -4702,17 +4839,25 @@ internal fun openAnswerSource(context: android.content.Context, source: AnswerSo
 
 private enum class MessageActionSheetStep { Actions, TeachFeedback }
 
+internal fun visibleMessageDisplayText(message: ConversationMessage): String =
+    if (message.role == ChatRole.user) {
+        message.meta?.get(MESSAGE_DISPLAY_TEXT_META_KEY) ?: message.text
+    } else {
+        executionAnswer(message.canonicalParts, message.text)
+    }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatMessageActionSheet(
     message: ConversationMessage,
+    displayText: String = visibleMessageDisplayText(message),
     onDismiss: () -> Unit,
     onCopy: () -> Unit,
     onSaveLearning: ((String, Boolean) -> Unit)?
 ) {
     val reduceMotion = rememberReduceMotionEnabled()
-    var step by remember(message.id) { mutableStateOf(MessageActionSheetStep.Actions) }
-    var focus by remember(message.id) { mutableStateOf(ChatLearningFocus.Concise) }
+    var step by rememberSaveable(message.id) { mutableStateOf(MessageActionSheetStep.Actions) }
+    var focus by rememberSaveable(message.id) { mutableStateOf(ChatLearningFocus.Concise) }
     var note by rememberSaveable(message.id) { mutableStateOf("") }
     var appliesToFuture by rememberSaveable(message.id) { mutableStateOf(true) }
     var discard by remember { mutableStateOf(false) }
@@ -4734,6 +4879,9 @@ private fun ChatMessageActionSheet(
         } else {
             step = MessageActionSheetStep.Actions
         }
+    }
+    BackHandler(enabled = step == MessageActionSheetStep.TeachFeedback) {
+        requestBackToActions()
     }
     if (discard) {
         com.nola.ui.components.DiscardChangesDialog(
@@ -4791,7 +4939,7 @@ private fun ChatMessageActionSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         SelectionContainer {
                             Text(
-                                message.text,
+                                displayText,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = 260.dp)
@@ -4862,7 +5010,7 @@ private fun ChatMessageActionSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                message.text,
+                                displayText,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(NolaRadius.md))

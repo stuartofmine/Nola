@@ -578,20 +578,53 @@ private struct ScheduledActionsEmptyCard: View {
     let onCreateInChat: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(NSLocalizedString("scheduled.actions.ai_only.empty.title", value: "No automations yet", comment: "AI-only scheduled actions empty title"))
-                .font(.headline)
-            Text(NSLocalizedString("scheduled.actions.ai_only.empty.body", value: "Create one in AI chat with a natural-language sentence, for example: \"Summarize this RSS feed every Monday at 8:00.\" Reminders go to local tasks instead of the automation list.", comment: "AI-only scheduled actions empty body"))
-                .font(.subheadline).foregroundStyle(.secondary)
-            Button(action: onCreateInChat) {
-                Label(NSLocalizedString("scheduled.timeline.create", value: "Create in chat", comment: "Create automation in chat"), image: "nola-chat")
-                    .font(.callout.weight(.semibold))
+        VStack(spacing: 16) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(DesignTokens.contentColor)
+                .frame(width: 52, height: 52)
+                .background(
+                    DesignTokens.rowFillColor,
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+                .accessibilityHidden(true)
+
+            VStack(spacing: 8) {
+                Text(NSLocalizedString("scheduled.actions.ai_only.empty.title", value: "No automations yet", comment: "AI-only scheduled actions empty title"))
+                    .font(.headline)
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .multilineTextAlignment(.center)
+                Text(NSLocalizedString("scheduled.actions.ai_only.empty.body", value: "Create one in AI chat with a natural-language sentence, for example: \"Summarize this RSS feed every Monday at 8:00.\" Reminders go to local tasks instead of the automation list.", comment: "AI-only scheduled actions empty body"))
+                    .font(.subheadline)
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 320)
             }
-            .buttonStyle(.plain)
-            .frame(minHeight: 44)
+
+            Button(action: onCreateInChat) {
+                HStack(spacing: 8) {
+                    Image("nola-chat")
+                        .resizable()
+                        .renderingMode(.template)
+                        .scaledToFit()
+                        .frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
+                    Text(NSLocalizedString("scheduled.timeline.create", value: "Create in chat", comment: "Create automation in chat"))
+                }
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(DesignTokens.onActionColor)
+                .padding(.horizontal, 22)
+                .frame(minHeight: 44)
+                .background(DesignTokens.actionColor, in: Capsule(style: .continuous))
+                .contentShape(Capsule(style: .continuous))
+            }
+            .buttonStyle(.nolaTactileControl)
+            .padding(.top, 4)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 44)
     }
 }
 

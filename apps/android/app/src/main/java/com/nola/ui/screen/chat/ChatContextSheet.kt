@@ -194,10 +194,24 @@ fun ChatContextScreen(
     val reduceMotion = rememberReduceMotionEnabled()
     val haptics = rememberNolaHaptics()
     var localSessionMemory by rememberSaveable(conversationId, sessionMemory) { mutableStateOf(sessionMemory) }
-    var localKnowledgePoints by rememberSaveable(conversationId, knowledgePoints) { mutableStateOf(knowledgePoints) }
-    var localConversationWiki by rememberSaveable(conversationId, conversationWiki) { mutableStateOf(conversationWiki) }
+    var localKnowledgePoints by rememberSaveable(conversationId) { mutableStateOf(knowledgePoints) }
+    var localConversationWiki by rememberSaveable(conversationId) { mutableStateOf(conversationWiki) }
+    var syncedKnowledgePoints by remember(conversationId) { mutableStateOf(knowledgePoints) }
+    var syncedConversationWiki by remember(conversationId) { mutableStateOf(conversationWiki) }
     var localLongTermMemory by rememberSaveable(longTermMemory) { mutableStateOf(longTermMemory) }
     var localUserPreferences by rememberSaveable(userPreferences) { mutableStateOf(userPreferences) }
+    LaunchedEffect(conversationId, knowledgePoints) {
+        if (localKnowledgePoints == syncedKnowledgePoints) {
+            localKnowledgePoints = knowledgePoints
+        }
+        syncedKnowledgePoints = knowledgePoints
+    }
+    LaunchedEffect(conversationId, conversationWiki) {
+        if (localConversationWiki == syncedConversationWiki) {
+            localConversationWiki = conversationWiki
+        }
+        syncedConversationWiki = conversationWiki
+    }
     var searchQuery by rememberSaveable(conversationId) { mutableStateOf("") }
     var lastSearchedQuery by remember(conversationId) { mutableStateOf<String?>(null) }
     var searchResults by remember(conversationId) { mutableStateOf<List<MemorySearchHit>>(emptyList()) }
@@ -214,7 +228,9 @@ fun ChatContextScreen(
     var showSkillEditor by rememberSaveable { mutableStateOf(false) }
     var skillEditorOriginalKey by rememberSaveable { mutableStateOf<String?>(null) }
     val skillEditorOriginal = skillEditorOriginalKey?.let { key ->
-        uploadedSkills.firstOrNull { (it.resourceId ?: it.name) == key }
+        uploadedSkills.withIndex().firstOrNull { (index, skill) ->
+            (skill.resourceId ?: "${skill.name}#$index") == key
+        }?.value
     }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -716,9 +732,11 @@ fun ChatContextScreen(
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
-                                        errorMessage = e.message
+                                        errorMessage = e.message?.takeIf { it.isNotBlank() }
+                                            ?: context.getString(R.string.common_unknown_error)
+                                    } finally {
+                                        isSearching = false
                                     }
-                                    isSearching = false
                                 }
                             },
                             enabled = searchQuery.isNotBlank() && !isSearching,
@@ -867,10 +885,10 @@ fun ChatContextScreen(
                                 scope.launch {
                                     isSaving = true
                                     errorMessage = null
-                                    onSessionMemoryChange(localSessionMemory)
-                                    onLongTermMemoryChange(localLongTermMemory)
-                                    onUserPreferencesChange(localUserPreferences)
                                     try {
+                                        onSessionMemoryChange(localSessionMemory)
+                                        onLongTermMemoryChange(localLongTermMemory)
+                                        onUserPreferencesChange(localUserPreferences)
                                         onConversationKnowledgeChange(localKnowledgePoints, localConversationWiki)
                                         onSaveMemoryProfile()
                                         noticeMessage = context.getString(R.string.chat_memory_saved)
@@ -878,8 +896,9 @@ fun ChatContextScreen(
                                         throw e
                                     } catch (e: Exception) {
                                         errorMessage = e.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.chat_save_failed)
+                                    } finally {
+                                        isSaving = false
                                     }
-                                    isSaving = false
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -910,9 +929,11 @@ fun ChatContextScreen(
                                         } catch (e: kotlinx.coroutines.CancellationException) {
                                             throw e
                                         } catch (e: Exception) {
-                                            errorMessage = e.message
+                                            errorMessage = e.message?.takeIf { it.isNotBlank() }
+                                                ?: context.getString(R.string.common_unknown_error)
+                                        } finally {
+                                            isCompacting = false
                                         }
-                                        isCompacting = false
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
@@ -1199,7 +1220,7 @@ fun ChatContextScreen(
                                 Column {
                                     Spacer(Modifier.height(NolaSpacing.sm))
                                     TextButton(onClick = {
-                                        skillEditorOriginalKey = skill.resourceId ?: skill.name
+                                        skillEditorOriginalKey = skillKey
                                         showSkillEditor = true
                                     }) {
                                         Text(stringResource(R.string.intelligence_edit))

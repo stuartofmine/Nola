@@ -25,6 +25,34 @@ struct MacHostPermissionCard: View {
     }
 
 
+    private var isHighRisk: Bool {
+        let tool = request.toolName.lowercased()
+        let reason = request.reason.lowercased()
+        return tool == "delete_file"
+            || tool == "messaging_manage"
+            || reason.contains("sensitive")
+            || reason.contains("credential")
+            || reason.contains("secret")
+            || reason.contains(".env")
+            || reason.contains("outbound")
+    }
+
+    private var primaryTargetPreview: (prefix: String, value: String)? {
+        guard let data = request.arguments.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        if let cmd = obj["command"] as? String, !cmd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ("$", cmd.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        for key in ["path", "file_path", "target_path", "destination", "source", "url", "endpoint"] {
+            if let v = obj[key] as? String, !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return (isHighRisk ? "!" : "→", v.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let availableHeight {
@@ -39,22 +67,25 @@ struct MacHostPermissionCard: View {
             } else {
                 requestContent
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { permissionActions }
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) { permissionActions }
+            VStack(spacing: 8) {
+                permissionActions
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .controlSize(.large)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { actionHeight = $0 }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat.permission.actions")
             .disabled(isResolving || instructionComposer.isSending)
         }
         .padding(MacDesignTokens.Spacing.lg)
-        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel, style: .continuous))
+        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel, style: .continuous)
-                .stroke(MacDesignColor.controlOutline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(
+                    isHighRisk
+                        ? MacDesignColor.danger.opacity(0.36)
+                        : MacDesignColor.glassRim,
+                    lineWidth: 1
+                )
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(
@@ -83,11 +114,14 @@ struct MacHostPermissionCard: View {
     private var requestContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "hand.raised.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.orange)
-                    .frame(width: 26, height: 26)
-                    .background(MacDesignColor.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Image(systemName: isHighRisk ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(isHighRisk ? MacDesignColor.danger : MacDesignColor.warning)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        (isHighRisk ? MacDesignColor.danger : MacDesignColor.warning).opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
                     .accessibilityHidden(true)
                 HStack(spacing: 8) {
                     Text(displayName)
@@ -140,6 +174,25 @@ struct MacHostPermissionCard: View {
                     .accessibilityIdentifier("chat.permission.folder.path")
                 Text(String(localized: "Authorize this exact folder. This does not approve file modifications."))
                     .font(.caption).foregroundStyle(.secondary)
+            } else if let preview = primaryTargetPreview {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(preview.prefix)
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Text(preview.value)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 0.75)
+                }
             }
             if !request.reason.isEmpty {
                 Text(request.reason).font(.system(size: 13)).foregroundStyle(.secondary)
@@ -201,30 +254,106 @@ struct MacHostPermissionCard: View {
     @ViewBuilder
     private var permissionActions: some View {
         if isResolving {
-            ProgressView()
-                .controlSize(.small)
-                .accessibilityIdentifier("chat.permission.resolving")
-        }
-        Button(String(localized: "Deny"), role: .destructive, action: deny)
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("chat.permission.deny")
-        if requestedFolder == nil {
-            if request.allowConversation {
-                Button(String(localized: "Remember", table: "Chat"), action: allowConversation)
-                    .buttonStyle(.bordered)
-                    .help(String(localized: "Remembering this approval applies only to the requested operation and resource in this conversation.", table: "Chat"))
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityIdentifier("chat.permission.resolving")
+                Spacer(minLength: 0)
             }
-            Button(String(localized: "Allow Once"), action: allowOnce)
-                .accessibilityIdentifier("chat.permission.allow-once")
-                .buttonStyle(.nolaProminent)
-        } else if request.allowConversation {
-            Button(String(localized: "Allow for Conversation"), action: allowConversation)
-                .buttonStyle(.nolaProminent)
-        } else {
-            Button(String(localized: "Allow Once"), action: allowOnce)
-                .accessibilityIdentifier("chat.permission.allow-once")
-                .buttonStyle(.nolaProminent)
         }
+        if requestedFolder == nil {
+            permissionOptionRow(
+                title: String(localized: "Allow Once"),
+                symbol: "checkmark.circle.fill",
+                isPrimary: true,
+                isDestructive: false,
+                action: allowOnce
+            )
+            .accessibilityIdentifier("chat.permission.allow-once")
+
+            if request.allowConversation {
+                permissionOptionRow(
+                    title: String(localized: "Remember", table: "Chat"),
+                    symbol: "checkmark.shield",
+                    isPrimary: false,
+                    isDestructive: false,
+                    action: allowConversation
+                )
+                .help(String(localized: "Remembering this approval applies only to the requested operation and resource in this conversation.", table: "Chat"))
+            }
+        } else if request.allowConversation {
+            permissionOptionRow(
+                title: String(localized: "Allow for Conversation"),
+                symbol: "checkmark.shield.fill",
+                isPrimary: true,
+                isDestructive: false,
+                action: allowConversation
+            )
+        } else {
+            permissionOptionRow(
+                title: String(localized: "Allow Once"),
+                symbol: "checkmark.circle.fill",
+                isPrimary: true,
+                isDestructive: false,
+                action: allowOnce
+            )
+            .accessibilityIdentifier("chat.permission.allow-once")
+        }
+        permissionOptionRow(
+            title: String(localized: "Deny"),
+            symbol: "xmark.circle",
+            isPrimary: false,
+            isDestructive: true,
+            action: deny
+        )
+        .accessibilityIdentifier("chat.permission.deny")
+    }
+
+    private func permissionOptionRow(
+        title: String,
+        symbol: String,
+        isPrimary: Bool,
+        isDestructive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let rowShape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        return Button(role: isDestructive ? .destructive : nil, action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(
+                        isDestructive
+                            ? MacDesignColor.danger
+                            : (isPrimary ? MacDesignColor.brand : Color.secondary)
+                    )
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.system(size: 13.5, weight: isPrimary ? .semibold : .medium))
+                    .foregroundStyle(isDestructive ? MacDesignColor.danger : Color("NolaTextPrimary"))
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                rowShape
+                    .fill(isPrimary ? MacDesignColor.surfaceRaised : Color.clear)
+                    .overlay {
+                        rowShape.strokeBorder(
+                            isDestructive
+                                ? MacDesignColor.danger.opacity(0.32)
+                                : (isPrimary ? MacDesignColor.glassRim : MacDesignColor.hairline),
+                            lineWidth: 1
+                        )
+                    }
+            }
+            .contentShape(rowShape)
+        }
+        .buttonStyle(.plain)
     }
 }
 

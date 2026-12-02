@@ -1757,7 +1757,8 @@ final class MacWorkspaceModel {
     private var metadataConfigurationPendingWrites: [String: Set<UUID>] = [:]
     private var scheduledConfigurationOwners: Set<String> = []
     @ObservationIgnored private var modelConfigurationWaiters: [String: [CheckedContinuation<Void, Error>]] = [:]
-    @ObservationIgnored private var modelConfigurationErrors: [String: Error] = [:]
+    private var modelConfigurationErrors: [String: Error] = [:]
+    private var permissionConfigurationErrors: [String: Error] = [:]
     @ObservationIgnored private var queuedPermissionModeByConversation: [String: MacPermissionMode] = [:]
     @ObservationIgnored private var queuedModelOverrideByConversation: [String: (key: String, baseline: MacConversationModelOverride, value: MacConversationModelOverride)] = [:]
     var selectedModelConfigurationPending: Bool {
@@ -1795,7 +1796,7 @@ final class MacWorkspaceModel {
             }
         }
         guard !configurationCommitIsPending(owner) else { return }
-        let error = modelConfigurationErrors[owner] ?? (permissionModeDrafts[owner] != nil &&
+        let error = modelConfigurationErrors[owner] ?? permissionConfigurationErrors[owner] ?? (permissionModeDrafts[owner] != nil &&
             conversations.first(where: { $0.id == owner })?.isPersisted == true
                 ? MacApplicationPortError.rejected("Permission changes are not saved. Retry your selection before sending.") : nil)
         let result: Result<Void, Error> = error.map { .failure($0) } ?? .success(())
@@ -1806,7 +1807,7 @@ final class MacWorkspaceModel {
         guard let owner = conversationID ?? selectedConversationID else { return }
         if scheduledConfigurationOwners.contains(owner) { persistArchiveNow(conversationID: owner) }
         if !configurationCommitIsPending(owner) {
-            if let error = modelConfigurationErrors[owner] { throw error }
+            if let error = modelConfigurationErrors[owner] ?? permissionConfigurationErrors[owner] { throw error }
             if permissionModeDrafts[owner] != nil, conversations.first(where: { $0.id == owner })?.isPersisted == true {
                 throw MacApplicationPortError.rejected("Permission changes are not saved. Retry your selection before sending.")
             }
@@ -2262,7 +2263,7 @@ final class MacWorkspaceModel {
             let policyOwner: PermissionConfigurationOwner
             do { policyOwner = try permissionConfigurationOwner(conversationID: owner) }
             catch {
-                modelConfigurationErrors[owner] = error
+                permissionConfigurationErrors[owner] = error
                 if queuedPermissionModeByConversation[owner] == nil {
                     if let committed = committedPermissionModes[owner],
                        let index = conversations.firstIndex(where: { $0.id == owner }) {
@@ -2279,7 +2280,7 @@ final class MacWorkspaceModel {
             }
             publishPermissionDisplayOwner(policyOwner, conversationID: owner)
             let policyRunID = policyOwner.runID
-            modelConfigurationErrors[owner] = nil
+            permissionConfigurationErrors[owner] = nil
             modelConfigurationPendingOwners.insert(owner)
             if case .remote(let remoteOwner) = policyOwner {
                 let runID = remoteOwner.identity.submission_id
@@ -2324,6 +2325,7 @@ final class MacWorkspaceModel {
         switch result {
         case .success(let receipt):
             committedPermissionModes[owner] = receipt.mode
+            permissionConfigurationErrors[owner] = nil
             permissionCommitRevisions[owner] = receipt.revision
             permissionCommitRunIDs[owner] = runID
             if permissionModeDrafts[owner] == receipt.mode { permissionModeDrafts[owner] = nil }
@@ -2332,7 +2334,7 @@ final class MacWorkspaceModel {
                 conversations[index].configurationRevision = receipt.revision
             }
         case .failure(let error):
-            modelConfigurationErrors[owner] = error
+            permissionConfigurationErrors[owner] = error
             if queuedPermissionModeByConversation[owner] == nil {
                 if let committed = committedPermissionModes[owner],
                    let index = conversations.firstIndex(where: { $0.id == owner }) {
@@ -2515,7 +2517,7 @@ final class MacWorkspaceModel {
         guard selectedConversationID == owner, !configurationCommitIsPending(owner), let repository = canonicalRepository else { return false }
         let policyOwner: PermissionConfigurationOwner
         do { policyOwner = try permissionConfigurationOwner(conversationID: owner) }
-        catch { modelConfigurationErrors[owner] = error; return false }
+        catch { permissionConfigurationErrors[owner] = error; return false }
         publishPermissionDisplayOwner(policyOwner, conversationID: owner)
         modelConfigurationPendingOwners.insert(owner)
         if case .remote(let remoteOwner) = policyOwner {
@@ -2535,7 +2537,7 @@ final class MacWorkspaceModel {
                     }
                 } catch {
                     self.modelConfigurationPendingOwners.remove(owner)
-                    self.modelConfigurationErrors[owner] = error
+                    self.permissionConfigurationErrors[owner] = error
                     self.resumeConfigurationWaitersIfSettled(owner)
                 }
             }
@@ -2554,7 +2556,7 @@ final class MacWorkspaceModel {
         switch result {
         case .success(let receipt):
             committedPermissionModes[owner] = receipt.mode
-            modelConfigurationErrors[owner] = nil
+            permissionConfigurationErrors[owner] = nil
             if permissionModeDrafts[owner] == receipt.mode {
                 permissionModeDrafts[owner] = nil
                 permissionCommitRevisions[owner] = receipt.revision
@@ -2564,7 +2566,7 @@ final class MacWorkspaceModel {
                 conversations[index].configurationRevision = receipt.revision
             }
         case .failure(let error):
-            modelConfigurationErrors[owner] = error
+            permissionConfigurationErrors[owner] = error
             if queuedPermissionModeByConversation[owner] == nil {
                 if let committed = committedPermissionModes[owner],
                    let index = conversations.firstIndex(where: { $0.id == owner }) {
@@ -2603,7 +2605,7 @@ final class MacWorkspaceModel {
     var selectedPermissionConfigurationState: MacPermissionConfigurationState {
         guard let owner = selectedConversationID, let conversation = selectedConversation else { return .draft }
         if configurationCommitIsPending(owner) { return .saving }
-        if modelConfigurationErrors[owner] != nil { return .failed }
+        if permissionConfigurationErrors[owner] != nil { return .failed }
         guard conversation.isPersisted else { return .draft }
         let committed = permissionModeDrafts[owner] == nil ? permissionMode : committedPermissionModes[owner] ?? permissionMode
         if let draft = permissionModeDrafts[owner], draft != committed { return .failed }
@@ -4441,6 +4443,20 @@ final class MacWorkspaceModel {
               (!text.isEmpty || !attachments.isEmpty),
               (!submitsComposerAttachments || (!hasExtractingAttachments && !hasFailedAttachments)),
               let selectedConversationID else { return }
+        if localSubmissionFailure?.conversationID == selectedConversationID {
+            localSubmissionFailure = nil
+        }
+        let submissionID = preassignedSubmissionID ?? UUID().uuidString
+        let recordPreDispatchFailure: (String, String, String) -> Void = { [self] code, title, detail in
+            activityConversationID = selectedConversationID
+            updateActivity(title: title, detail: detail, state: .failed)
+            localSubmissionFailure = MacLocalSubmissionFailure(
+                conversationID: selectedConversationID,
+                submissionID: submissionID,
+                code: code,
+                message: detail
+            )
+        }
         let runExecutionBackend = executionBackend.id
         let runExecutionHost = executionHost
         // Revalidate canonical facts once at admission, then freeze the chosen
@@ -4448,10 +4464,11 @@ final class MacWorkspaceModel {
         refreshModelConfiguration()
         let runSelectedModel = selectedModelOption
         if MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend), runSelectedModel == nil {
-            activityConversationID = selectedConversationID
-            updateActivity(title: String(localized: "Model"),
-                detail: String(localized: "The selected chat model is unavailable. Choose a model or restore the default in the model menu.", table: "ModelCenter"),
-                state: .failed)
+            recordPreDispatchFailure(
+                "model_unavailable",
+                String(localized: "Model"),
+                String(localized: "The selected chat model is unavailable. Choose a model or restore the default in the model menu.", table: "ModelCenter")
+            )
             return
         }
         let runResponseStyle = style
@@ -4469,8 +4486,7 @@ final class MacWorkspaceModel {
                         with: "the current user request"), source: .init(title: template.name))
             } else { managedTemplate = nil }
         } catch {
-            activityConversationID = selectedConversationID
-            updateActivity(title: String(localized: "Prompt Library"), detail: error.localizedDescription, state: .failed)
+            recordPreDispatchFailure("prompt_template_error", String(localized: "Prompt Library"), error.localizedDescription)
             return
         }
         let runRemoteTarget: MacRemoteSubmissionTarget?
@@ -4478,16 +4494,14 @@ final class MacWorkspaceModel {
             runRemoteTarget = runExecutionHost == .remote
                 ? (queuedUserCommandID == nil ? try remoteHost.captureSubmissionTarget() : try uiRemoteTarget(conversationID: selectedConversationID)) : nil
         } catch {
-            updateActivity(title: String(localized: "Response failed", table: "Chat"),
-                detail: error.localizedDescription, state: .failed)
+            recordPreDispatchFailure("remote_target_unavailable", String(localized: "Response failed", table: "Chat"), error.localizedDescription)
             return
         }
         let runRemoteModelIntent: MacRemoteModelIntent?
         do {
             runRemoteModelIntent = try remoteModelIntentForSubmission(tier: runResponseStyle)
         } catch {
-            activityConversationID = selectedConversationID
-            updateActivity(title: String(localized: "Model"), detail: error.localizedDescription, state: .failed)
+            recordPreDispatchFailure("model_intent_error", String(localized: "Model"), error.localizedDescription)
             return
         }
         let runRemoteConfiguration: MacAppleChatConfiguration?
@@ -4499,9 +4513,7 @@ final class MacWorkspaceModel {
                     model: runSelectedModel?.configurationID ?? runSelectedModel?.modelID)
                 : nil
         } catch {
-            activityConversationID = selectedConversationID
-            updateActivity(title: String(localized: "Model"),
-                detail: error.localizedDescription, state: .failed)
+            recordPreDispatchFailure("model_configuration_error", String(localized: "Model"), error.localizedDescription)
             return
         }
         let runWireProtocol = conversationModelOverride.wireProtocol
@@ -4533,8 +4545,7 @@ final class MacWorkspaceModel {
             let configuredMode = try MacPermissionMode.configured(selectedConversation?.permissionModeRawValue)
             runPermissionMode = runIsPlanMode ? .cautious : configuredMode
         } catch {
-            activityConversationID = selectedConversationID
-            updateActivity(title: String(localized: "Permissions"), detail: error.localizedDescription, state: .failed)
+            recordPreDispatchFailure("invalid_permission_mode", String(localized: "Permissions"), error.localizedDescription)
             return
         }
         let externalModelID = selectedConversation?.externalExecutionModelIDs?[runExecutionBackend]
@@ -4550,7 +4561,14 @@ final class MacWorkspaceModel {
             backendID: runExecutionBackend
         )
         guard !MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend)
-            || runModelID != nil else { return }
+            || runModelID != nil else {
+            recordPreDispatchFailure(
+                "model_unavailable",
+                String(localized: "Model"),
+                String(localized: "The selected chat model is unavailable. Choose a model or restore the default in the model menu.", table: "ModelCenter")
+            )
+            return
+        }
         let runModelRoute: MacLocalRunModelRoute
         do {
             runModelRoute = MacLocalRunModelRoute(
@@ -4561,9 +4579,7 @@ final class MacWorkspaceModel {
                 )
             )
         } catch {
-            activityConversationID = selectedConversationID
-            updateActivity(title: String(localized: "Model"),
-                detail: error.localizedDescription, state: .failed)
+            recordPreDispatchFailure("model_route_error", String(localized: "Model"), error.localizedDescription)
             return
         }
         logger.log(
@@ -4585,7 +4601,11 @@ final class MacWorkspaceModel {
         // is frozen. Editor validation checks every default budget and would
         // incorrectly reject a valid low tier with a smaller per-turn limit.
         if let issue = readinessIssue(executionLocation) {
-            updateActivity(title: issue.title, detail: issue.detail, state: .failed)
+            recordPreDispatchFailure(
+                "readiness_issue",
+                issue.title,
+                issue.detail.isEmpty ? issue.title : issue.detail
+            )
             return
         }
         let submittedParentMessageID: String?
@@ -4596,15 +4616,18 @@ final class MacWorkspaceModel {
                 guard let revision else { throw MacApplicationPortError.invalidResponse }
                 conversations[index].configurationRevision = revision
                 conversations[index].isPersisted = true
+                if let committedMode = try? MacPermissionMode.configured(conversations[index].permissionModeRawValue) {
+                    committedPermissionModes[selectedConversationID] = committedMode
+                }
+                permissionModeDrafts.removeValue(forKey: selectedConversationID)
+                permissionConfigurationErrors.removeValue(forKey: selectedConversationID)
             }
             submittedParentMessageID = try canonicalRepository?.submissionParentMessageID(conversationID: selectedConversationID)
         }
         catch {
-            updateActivity(title: String(localized: "Response failed", table: "Chat"),
-                detail: error.localizedDescription, state: .failed)
+            recordPreDispatchFailure("conversation_prepare_failed", String(localized: "Response failed", table: "Chat"), error.localizedDescription)
             return
         }
-        let submissionID = preassignedSubmissionID ?? UUID().uuidString
         let mainExpertSelectionComponent: MacCoreContextComponent?
         if !selectedExperts.isEmpty {
             do {
@@ -4981,6 +5004,39 @@ final class MacWorkspaceModel {
     }
 
     func dismissLocalSubmissionFailure() { localSubmissionFailure = nil }
+
+    func dismissLocalRunRecovery(conversationID: String? = nil) {
+        let targetID = conversationID ?? localRunRecovery?.conversationID ?? selectedConversationID
+        guard let targetID else { return }
+        parkedLocalRecoveries.removeValue(forKey: targetID)
+        if let recovery = localRunRecovery, recovery.conversationID == targetID {
+            _ = runCoordinator.detachRecovery(generationID: recovery.generationID)
+            localRunRecovery = nil
+            localRecoveryError = nil
+            localRecoveryInspection = nil
+            unknownEffectRecoveryPresentation = nil
+            localResumeAvailable = false
+            localCancellationRequest = nil
+            if localRecoverySelection?.runID == recovery.expectedRunID {
+                localRecoverySelection = nil
+            }
+            if activeConversationID == targetID {
+                activeAssistantMessageID = nil
+                isRunning = false
+                activeConversationID = nil
+                activeRunExecutionLocation = nil
+            }
+            mutateRenderedMessage(
+                conversationID: targetID,
+                messageID: recovery.assistantMessageID,
+                createAssistantIfMissing: false
+            ) { message in
+                if message.deliveryState == .running {
+                    message.deliveryState = .cancelled
+                }
+            }
+        }
+    }
 
     func setDraft(_ value: String, conversationID: String, mentions: [AppleDraftMention] = []) {
         guard conversations.contains(where: { $0.id == conversationID }) else { return }
@@ -6743,22 +6799,48 @@ final class MacWorkspaceModel {
             // transport evidence only. A durable outcome may already have won
             // the race, or may arrive through the canonical observer later.
             if await reconcileCanonicalRunTerminal(conversationID: conversationID) { return }
+            if error is CancellationError, cancellationRequestedGenerationID == generationID {
+                await finalizeLocalRunTerminal(
+                    conversationID: conversationID,
+                    assistantMessageID: currentAssistantMessageID,
+                    generationID: generationID,
+                    submissionID: snapshot.submissionID,
+                    status: .cancelled,
+                    errorMessage: nil,
+                    response: &response,
+                    assembler: &assembler
+                )
+                return
+            }
+            if !(error is CancellationError) {
+                await finalizeLocalRunTerminal(
+                    conversationID: conversationID,
+                    assistantMessageID: currentAssistantMessageID,
+                    generationID: generationID,
+                    submissionID: snapshot.submissionID,
+                    status: .failed,
+                    errorMessage: error.localizedDescription,
+                    response: &response,
+                    assembler: &assembler
+                )
+                return
+            }
             noteLocalTransportInterruption(conversationID: conversationID,
                 canonicalAssistantMessageID: currentCanonicalAssistantMessageID,
                 assistantMessageID: currentAssistantMessageID, generationID: generationID,
-                detail: error is CancellationError ? nil : error.localizedDescription)
+                detail: nil)
             return
         }
         guard generationID == activeGenerationID else { return }
         if await reconcileCanonicalRunTerminal(conversationID: conversationID) { return }
-        if succeeded && runCoordinator.canFinish(generationID: generationID) {
+        if runCoordinator.canFinish(generationID: generationID) {
             let disposition = await finishAssistantStream(
                 response: &response,
                 assembler: &assembler,
                 conversationID: conversationID,
                 messageID: currentAssistantMessageID
             )
-            if disposition == .completed, generationID == activeGenerationID {
+            if succeeded && disposition == .completed, generationID == activeGenerationID {
                 await notifyCompletionIfNeeded(
                     conversationID: conversationID,
                     assistantMessageID: currentAssistantMessageID,
@@ -6791,6 +6873,123 @@ final class MacWorkspaceModel {
         noteLocalTransportInterruption(conversationID: conversationID,
             canonicalAssistantMessageID: currentCanonicalAssistantMessageID,
             assistantMessageID: currentAssistantMessageID, generationID: generationID)
+    }
+
+    private func flushPendingV2Deltas() {
+        v2DeltaFlushTask?.cancel()
+        v2DeltaFlushTask = nil
+        let textChunk = v2PendingTextDelta
+        let reasoningChunk = v2PendingReasoningDelta
+        let target = v2PendingTarget
+        v2PendingTextDelta = ""
+        v2PendingReasoningDelta = ""
+        v2PendingTarget = nil
+        guard let target, target.generationID == activeGenerationID else { return }
+        if !textChunk.isEmpty {
+            mutateRenderedMessage(
+                conversationID: target.conversationID,
+                messageID: target.messageID,
+                createAssistantIfMissing: true
+            ) { message in
+                message.text += textChunk
+            }
+        }
+        if !reasoningChunk.isEmpty {
+            recordAssistantThinking(
+                reasoningChunk,
+                replacing: false,
+                conversationID: target.conversationID,
+                messageID: target.messageID
+            )
+        }
+    }
+
+    private func finalizeLocalRunTerminal(
+        conversationID: String,
+        assistantMessageID: UUID,
+        generationID: UInt64,
+        submissionID: String,
+        status: MacRunCoordinator.TerminalStatus,
+        errorMessage: String?,
+        response: inout String,
+        assembler: inout MacSemanticStreamAssembler
+    ) async {
+        guard generationID == activeGenerationID else { return }
+        flushPendingV2Deltas()
+        let deliveryState: MacChatMessage.DeliveryState = status == .cancelled ? .cancelled : .failed
+        mutateRenderedMessage(
+            conversationID: conversationID,
+            messageID: assistantMessageID,
+            createAssistantIfMissing: false
+        ) { message in
+            message.deliveryState = deliveryState
+            if var presentation = message.presentation {
+                presentation.isComplete = true
+                if status == .failed,
+                   let detail = errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !detail.isEmpty,
+                   !presentation.traceItems.contains(where: { $0.state == .failed && $0.detail == detail }) {
+                    presentation.traceItems.append(MacAssistantTrace(
+                        kind: .status,
+                        title: String(localized: "Response failed", table: "Chat"),
+                        detail: detail,
+                        state: .failed
+                    ))
+                }
+                message.presentation = presentation
+            }
+        }
+        if status == .failed {
+            let detail = errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? errorMessage!
+                : String(localized: "Response failed", table: "Chat")
+            localSubmissionFailure = MacLocalSubmissionFailure(
+                conversationID: conversationID,
+                submissionID: submissionID,
+                code: "run_failed",
+                message: detail
+            )
+            updateActivity(
+                title: String(localized: "Response failed", table: "Chat"),
+                detail: detail,
+                state: .failed
+            )
+        } else {
+            updateActivity(
+                title: String(localized: "Nola"),
+                detail: String(localized: "Response cancelled", table: "Chat"),
+                state: .completed
+            )
+        }
+        if let runID = runCoordinator.identity?.runID {
+            _ = confirmCommittedTerminal(
+                conversationID: conversationID,
+                runID: runID,
+                generationID: generationID,
+                status: status
+            )
+        }
+        if runCoordinator.canFinish(generationID: generationID) {
+            _ = await finishAssistantStream(
+                response: &response,
+                assembler: &assembler,
+                conversationID: conversationID,
+                messageID: assistantMessageID
+            )
+        } else {
+            localRunRecovery = nil
+            localRecoveryError = nil
+            localRecoveryInspection = nil
+            localResumeAvailable = false
+            parkedLocalRecoveries.removeValue(forKey: conversationID)
+        }
+        runCoordinator.releaseTask(generationID: generationID)
+        if activeConversationID == conversationID {
+            activeAssistantMessageID = nil
+            isRunning = false
+            activeConversationID = nil
+            activeRunExecutionLocation = nil
+        }
     }
 
     private func reconcileCanonicalConversation(conversationID: String, generationID: UInt64) async {
@@ -6870,6 +7069,10 @@ final class MacWorkspaceModel {
             guard !Task.isCancelled, recovery.generationID == activeGenerationID,
                   localRunRecovery == recovery else { return }
             localRecoveryInspection = inspection
+            if case .missing = inspection.observation {
+                dismissLocalRunRecovery(conversationID: recovery.conversationID)
+                return
+            }
             if case .terminal = inspection.observation {
                 let control = unknownEffectRecoveryControl
                 try await Task.detached {
@@ -8857,6 +9060,77 @@ final class MacWorkspaceModel {
                     )
                 }
                 succeeded = true
+            case .turnFailed(let message):
+                flushV2Pending()
+                let detail = message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? String(localized: "Response failed", table: "Chat")
+                    : message
+                mutateRenderedMessage(
+                    conversationID: conversationID,
+                    messageID: assistantMessageID,
+                    createAssistantIfMissing: true
+                ) { rendered in
+                    rendered.deliveryState = .failed
+                    if var presentation = rendered.presentation {
+                        presentation.isComplete = true
+                        presentation.traceItems.append(MacAssistantTrace(
+                            kind: .status,
+                            title: String(localized: "Response failed", table: "Chat"),
+                            detail: detail,
+                            state: .failed
+                        ))
+                        rendered.presentation = presentation
+                    }
+                }
+                localSubmissionFailure = MacLocalSubmissionFailure(
+                    conversationID: conversationID,
+                    submissionID: runCoordinator.identity?.runID ?? UUID().uuidString,
+                    code: "run_failed",
+                    message: detail
+                )
+                updateActivity(
+                    title: String(localized: "Response failed", table: "Chat"),
+                    detail: detail,
+                    state: .failed
+                )
+                if let runID = runCoordinator.identity?.runID {
+                    _ = confirmCommittedTerminal(
+                        conversationID: conversationID,
+                        runID: runID,
+                        generationID: generationID,
+                        status: .failed
+                    )
+                }
+                succeeded = false
+            case .turnCancelled(let reason):
+                flushV2Pending()
+                mutateRenderedMessage(
+                    conversationID: conversationID,
+                    messageID: assistantMessageID,
+                    createAssistantIfMissing: false
+                ) { rendered in
+                    rendered.deliveryState = .cancelled
+                    if var presentation = rendered.presentation {
+                        presentation.isComplete = true
+                        rendered.presentation = presentation
+                    }
+                }
+                updateActivity(
+                    title: String(localized: "Nola"),
+                    detail: reason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                        ? reason!
+                        : String(localized: "Response cancelled", table: "Chat"),
+                    state: .completed
+                )
+                if let runID = runCoordinator.identity?.runID {
+                    _ = confirmCommittedTerminal(
+                        conversationID: conversationID,
+                        runID: runID,
+                        generationID: generationID,
+                        status: .cancelled
+                    )
+                }
+                succeeded = false
             }
             return
         }

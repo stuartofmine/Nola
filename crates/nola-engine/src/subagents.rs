@@ -5,10 +5,10 @@
 //! stall watchdog timeouts, crash/orphan reconciliation, reactive parent inbox delivery,
 //! and full custom `ToolRegistry` inheritance.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -99,10 +99,24 @@ pub struct SubagentSpawnOptions {
     pub timeout_secs: Option<u64>,
 }
 
+/// Per-parent-session execution configuration isolated by `parent_session_id`.
+/// Prevents cross-conversation policy/route/hook/callback leakage when multiple
+/// conversations share one `SubagentManager`.
+#[derive(Clone)]
+pub struct ParentSessionConfig {
+    pub route: ModelRouteConfig,
+    pub policy: EffectivePolicy,
+    pub hooks: HookRunner,
+    pub parent_cancel: Option<Arc<AtomicBool>>,
+    pub approval_callback: Option<ApprovalCallback>,
+    pub tool_factory: Option<SubagentToolFactory>,
+}
+
 struct SubagentEntry {
     snapshot: Mutex<SubagentTaskSnapshot>,
     cancel: Arc<AtomicBool>,
     timed_out: Arc<AtomicBool>,
+    worktree_cleaned: Arc<AtomicBool>,
     inbox: Arc<Mutex<Vec<String>>>,
     repo_root: PathBuf,
     worktree_path: Option<PathBuf>,
@@ -117,12 +131,15 @@ pub struct SubagentManager {
     base_policy: Mutex<Option<EffectivePolicy>>,
     base_hooks: Mutex<HookRunner>,
     parent_cancel: Mutex<Option<Arc<AtomicBool>>>,
-    parent_inbox: Mutex<Option<Arc<Mutex<Vec<String>>>>>,
+    parent_configs: Arc<Mutex<HashMap<String, ParentSessionConfig>>>,
+    parent_inboxes: Arc<Mutex<HashMap<String, Arc<Mutex<Vec<String>>>>>>,
+    default_parent_inbox: Arc<Mutex<Option<Arc<Mutex<Vec<String>>>>>>,
     approval_callback: Mutex<Option<ApprovalCallback>>,
     tool_factory: Mutex<Option<SubagentToolFactory>>,
     source_delivery_check: Mutex<Option<SourceDeliveryCheck>>,
     observer: Mutex<Option<SubagentObserver>>,
     tasks: Mutex<BTreeMap<String, Arc<SubagentEntry>>>,
+    reserved_slots: AtomicUsize,
     completion_signal: Arc<(Mutex<u64>, Condvar)>,
 }
 
@@ -135,12 +152,15 @@ impl SubagentManager {
             base_policy: Mutex::new(None),
             base_hooks: Mutex::new(HookRunner::default()),
             parent_cancel: Mutex::new(None),
-            parent_inbox: Mutex::new(None),
+            parent_configs: Arc::new(Mutex::new(HashMap::new())),
+            parent_inboxes: Arc::new(Mutex::new(HashMap::new())),
+            default_parent_inbox: Arc::new(Mutex::new(None)),
             approval_callback: Mutex::new(None),
             tool_factory: Mutex::new(None),
             source_delivery_check: Mutex::new(None),
             observer: Mutex::new(None),
             tasks: Mutex::new(BTreeMap::new()),
+            reserved_slots: AtomicUsize::new(0),
             completion_signal: Arc::new((Mutex::new(0), Condvar::new())),
         }
     }
@@ -151,16 +171,29 @@ impl SubagentManager {
         self
     }
 
-    /// Attach a parent inbox that receives structured completion notifications whenever any
-    /// background subagent finishes, fails, or stops.
+    /// Attach a default fallback parent inbox that receives structured completion notifications
+    /// whenever a background subagent finishes, fails, or stops and no per-parent inbox is registered.
     pub fn with_parent_inbox(self, inbox: Arc<Mutex<Vec<String>>>) -> Self {
-        *self.parent_inbox.lock().unwrap() = Some(inbox);
+        *self.default_parent_inbox.lock().unwrap() = Some(inbox);
         self
     }
 
-    /// Replace or clear the reactive parent inbox on a shared `SubagentManager`.
+    /// Replace or clear the default fallback reactive parent inbox on a shared `SubagentManager`.
     pub fn set_parent_inbox(&self, inbox: Option<Arc<Mutex<Vec<String>>>>) {
-        *self.parent_inbox.lock().unwrap() = inbox;
+        *self.default_parent_inbox.lock().unwrap() = inbox;
+    }
+
+    /// Register a per-parent completion notification inbox keyed by `parent_session_id`.
+    pub fn set_parent_inbox_for(&self, parent_session_id: &str, inbox: Arc<Mutex<Vec<String>>>) {
+        self.parent_inboxes
+            .lock()
+            .unwrap()
+            .insert(parent_session_id.to_string(), inbox);
+    }
+
+    /// Remove a previously registered per-parent completion notification inbox.
+    pub fn clear_parent_inbox_for(&self, parent_session_id: &str) {
+        self.parent_inboxes.lock().unwrap().remove(parent_session_id);
     }
 
     /// Attach a tool registry factory so spawned subagents inherit MCP/memory/module tools.
@@ -201,6 +234,22 @@ impl SubagentManager {
     pub fn configure_parent(&self, route: ModelRouteConfig, policy: EffectivePolicy) {
         *self.base_route.lock().unwrap() = Some(route);
         *self.base_policy.lock().unwrap() = Some(policy);
+    }
+
+    /// Register an isolated per-parent execution configuration keyed by `parent_session_id`.
+    /// When present, `spawn_with_full_options` resolves route, policy, hooks, cancel flag,
+    /// approval callback, and tool factory from this map instead of the legacy global fields.
+    pub fn configure_parent_for(&self, parent_session_id: &str, cfg: ParentSessionConfig) {
+        self.parent_configs
+            .lock()
+            .unwrap()
+            .insert(parent_session_id.to_string(), cfg);
+    }
+
+    /// Clear per-parent execution configuration and completion notification inbox for `parent_session_id`.
+    pub fn clear_parent_for(&self, parent_session_id: &str) {
+        self.parent_configs.lock().unwrap().remove(parent_session_id);
+        self.parent_inboxes.lock().unwrap().remove(parent_session_id);
     }
 
     /// Bind parent hooks and cancellation signal so subagents inherit security hooks and abort on parent cancel.
@@ -316,53 +365,122 @@ impl SubagentManager {
         max_steps: usize,
         options: SubagentSpawnOptions,
     ) -> Result<SubagentTaskSnapshot, String> {
-        let mut route = self
-            .base_route
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| "parent model route is not configured for subagent spawning".to_string())?;
+        let per_parent_cfg = if ctx.session_id.trim().is_empty() {
+            None
+        } else {
+            self.parent_configs
+                .lock()
+                .unwrap()
+                .get(&ctx.session_id)
+                .cloned()
+        };
+        let (mut route, policy, hooks, parent_cancel, approval_callback, tool_factory) =
+            if let Some(cfg) = per_parent_cfg {
+                // Background subagents own an independent cancel token: a foreground Esc/Ctrl+C on
+                // the parent turn must not kill them (only an explicit stop/task_control does).
+                let parent_cancel = if background { None } else { cfg.parent_cancel };
+                let tool_factory = cfg
+                    .tool_factory
+                    .or_else(|| self.tool_factory.lock().unwrap().clone());
+                (
+                    cfg.route,
+                    cfg.policy,
+                    cfg.hooks,
+                    parent_cancel,
+                    cfg.approval_callback,
+                    tool_factory,
+                )
+            } else {
+                let route = self
+                    .base_route
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or_else(|| {
+                        "parent model route is not configured for subagent spawning".to_string()
+                    })?;
+                let policy = self
+                    .base_policy
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or(EffectivePolicy {
+                        profile: ctx.permission_profile,
+                        workspace_trusted: false,
+                        network_allowed: ctx.network_allowed,
+                        rules: Vec::new(),
+                        plan_mode: false,
+                    });
+                let hooks = self.base_hooks.lock().unwrap().clone();
+                // Background subagents own an independent cancel token: a foreground Esc/Ctrl+C on the
+                // parent turn must not kill them (only an explicit stop/task_control does).
+                let parent_cancel = if background {
+                    None
+                } else {
+                    self.parent_cancel.lock().unwrap().clone()
+                };
+                let approval_callback = self.approval_callback.lock().unwrap().clone();
+                let tool_factory = self.tool_factory.lock().unwrap().clone();
+                (
+                    route,
+                    policy,
+                    hooks,
+                    parent_cancel,
+                    approval_callback,
+                    tool_factory,
+                )
+            };
         if let Some(m) = options.model_override.filter(|s| !s.trim().is_empty()) {
             route.model = m;
         }
-        let policy = self
-            .base_policy
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or(EffectivePolicy {
-                profile: ctx.permission_profile,
-                workspace_trusted: false,
-                network_allowed: ctx.network_allowed,
-                rules: Vec::new(),
-                plan_mode: false,
-            });
-        let hooks = self.base_hooks.lock().unwrap().clone();
-        // Background subagents own an independent cancel token: a foreground Esc/Ctrl+C on the
-        // parent turn must not kill them (only an explicit stop/task_control does).
-        let parent_cancel = if background {
-            None
-        } else {
-            self.parent_cancel.lock().unwrap().clone()
-        };
-        let parent_inbox = self.parent_inbox.lock().unwrap().clone();
-        let approval_callback = self.approval_callback.lock().unwrap().clone();
-        let tool_factory = self.tool_factory.lock().unwrap().clone();
+        let notify_parent_inboxes = Arc::clone(&self.parent_inboxes);
+        let notify_default_inbox = Arc::clone(&self.default_parent_inbox);
 
-        let active_count = self
-            .tasks
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| e.snapshot.lock().unwrap().status == TaskStatus::Running)
-            .count();
-        if active_count >= MAX_CONCURRENT_SUBAGENTS {
-            return Err(format!(
-                "maximum {MAX_CONCURRENT_SUBAGENTS} concurrent subagents reached"
-            ));
+        struct SlotReservationGuard<'a> {
+            mgr: &'a SubagentManager,
+            active: bool,
+        }
+        impl Drop for SlotReservationGuard<'_> {
+            fn drop(&mut self) {
+                if self.active {
+                    self.mgr.reserved_slots.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
         }
 
-        let task_id = format!("task_{}", &new_id()[..8]);
+        let (mut slot_guard, task_id) = {
+            let tasks_guard = self.tasks.lock().unwrap();
+            let active_count = tasks_guard
+                .values()
+                .filter(|e| e.snapshot.lock().unwrap().status == TaskStatus::Running)
+                .count();
+            if active_count + self.reserved_slots.load(Ordering::SeqCst) >= MAX_CONCURRENT_SUBAGENTS {
+                return Err(format!(
+                    "maximum {MAX_CONCURRENT_SUBAGENTS} concurrent subagents reached"
+                ));
+            }
+            self.reserved_slots.fetch_add(1, Ordering::SeqCst);
+            let mut candidate = String::new();
+            for _ in 0..16 {
+                let raw = new_id().replace('-', "");
+                let suffix: String = raw.chars().take(12).collect();
+                let id = format!("task_{suffix}");
+                if !tasks_guard.contains_key(&id) {
+                    candidate = id;
+                    break;
+                }
+            }
+            if candidate.is_empty() {
+                candidate = format!("task_{}", new_id().replace('-', ""));
+            }
+            (
+                SlotReservationGuard {
+                    mgr: self,
+                    active: true,
+                },
+                candidate,
+            )
+        };
         let session_id = format!("sub_{task_id}");
 
         if !ctx.session_id.trim().is_empty() {
@@ -435,6 +553,7 @@ impl SubagentManager {
             snapshot: Mutex::new(initial_snap),
             cancel: Arc::clone(&cancel),
             timed_out: Arc::clone(&timed_out),
+            worktree_cleaned: Arc::new(AtomicBool::new(false)),
             inbox: Arc::clone(&inbox),
             repo_root: ctx.workspace_root.clone(),
             worktree_path: worktree_path.clone(),
@@ -443,6 +562,8 @@ impl SubagentManager {
         {
             let mut tasks_guard = self.tasks.lock().unwrap();
             tasks_guard.insert(task_id.clone(), Arc::clone(&entry));
+            slot_guard.active = false;
+            self.reserved_slots.fetch_sub(1, Ordering::SeqCst);
             let mut finished: Vec<(i64, String)> = tasks_guard
                 .iter()
                 .filter_map(|(id, e)| {
@@ -460,15 +581,19 @@ impl SubagentManager {
             }
         }
 
-        // Stall watchdog thread waiting on the shared Condvar (zero busy-wait polling)
+        // Stall-aware watchdog thread waiting on the shared Condvar (zero busy-wait polling)
+        let last_activity = Arc::new(Mutex::new(Instant::now()));
         let timeout_secs = options.timeout_secs.unwrap_or(DEFAULT_SUBAGENT_TIMEOUT_SECS);
         if timeout_secs > 0 {
             let wd_entry = Arc::clone(&entry);
             let wd_signal = Arc::clone(&self.completion_signal);
             let wd_cancel = Arc::clone(&cancel);
             let wd_timed_out = Arc::clone(&timed_out);
+            let wd_last_activity = Arc::clone(&last_activity);
             thread::spawn(move || {
-                let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+                let stall_limit = Duration::from_secs(timeout_secs);
+                let max_wall_deadline =
+                    Instant::now() + Duration::from_secs(timeout_secs.saturating_mul(3));
                 let (lock, cvar) = &*wd_signal;
                 let mut seq = lock.lock().unwrap();
                 loop {
@@ -481,30 +606,22 @@ impl SubagentManager {
                         break;
                     }
                     let now = Instant::now();
-                    if now >= deadline {
+                    let stall_deadline = *wd_last_activity.lock().unwrap() + stall_limit;
+                    let next_deadline = stall_deadline.min(max_wall_deadline);
+                    if now >= next_deadline {
                         wd_timed_out.store(true, Ordering::SeqCst);
                         wd_cancel.store(true, Ordering::SeqCst);
                         break;
                     }
-                    let (guard, timeout_res) = cvar.wait_timeout(seq, deadline - now).unwrap();
+                    let (guard, _) = cvar.wait_timeout(seq, next_deadline - now).unwrap();
                     seq = guard;
-                    if timeout_res.timed_out() {
-                        let still_running = wd_entry
-                            .snapshot
-                            .lock()
-                            .map(|s| s.status == TaskStatus::Running)
-                            .unwrap_or(false);
-                        if still_running {
-                            wd_timed_out.store(true, Ordering::SeqCst);
-                            wd_cancel.store(true, Ordering::SeqCst);
-                        }
-                        break;
-                    }
                 }
             });
         }
 
         let store = self.store.clone();
+        let ev_store = self.store.clone();
+        let ev_task_id = task_id.clone();
         let persist_store = self.store.clone();
         let persist_task_id = task_id.clone();
         let caller = Arc::clone(&self.caller);
@@ -512,18 +629,18 @@ impl SubagentManager {
             let mut isolated = ToolContext::new(wt_path).with_session_id(session_id.clone());
             isolated.network_allowed = ctx.network_allowed;
             isolated.interactive_user_input = false;
-            isolated.permission_profile = ctx.permission_profile;
+            isolated.permission_profile = policy.profile;
             isolated.sandbox_mode = ctx.sandbox_mode;
             isolated
         } else {
-            ctx.clone().with_session_id(session_id.clone())
+            let mut inherited = ctx.clone().with_session_id(session_id.clone());
+            inherited.permission_profile = policy.profile;
+            inherited
         };
         let child_entry = Arc::clone(&entry);
         let panic_entry = Arc::clone(&entry);
-        let panic_store = self.store.clone();
-        let panic_task_id = task_id.clone();
+        let ev_last_activity = Arc::clone(&last_activity);
         let signal_done = Arc::clone(&self.completion_signal);
-        let notify_parent_inbox = if background { parent_inbox } else { None };
         let allowed_tools = options.allowed_tools;
         let source_delivery_check = *self.source_delivery_check.lock().unwrap();
         let run_child = move || {
@@ -623,6 +740,8 @@ impl SubagentManager {
                 });
                 let ev_entry = Arc::clone(&child_entry);
                 let ev_observer = live_observer.clone();
+                let mut last_persisted_at = Instant::now();
+                let mut last_persisted_tool: Option<String> = None;
                 let run_res = engine.run(&child_ctx, &task_prompt, cfg, |event| {
                     if parent_c.as_ref().is_some_and(|p| p.load(Ordering::Relaxed)) {
                         child_c.store(true, Ordering::SeqCst);
@@ -630,6 +749,9 @@ impl SubagentManager {
                     let mut updated_snap: Option<SubagentTaskSnapshot> = None;
                     match event {
                         AgentEvent::SessionStarted { model, .. } => {
+                            if let Ok(mut act) = ev_last_activity.lock() {
+                                *act = Instant::now();
+                            }
                             if let Ok(mut snap) = ev_entry.snapshot.lock() {
                                 if !model.is_empty() {
                                     snap.model = Some(model);
@@ -638,11 +760,33 @@ impl SubagentManager {
                                 updated_snap = Some(snap.clone());
                             }
                         }
+                        AgentEvent::TextDelta { .. } | AgentEvent::ReasoningDelta { .. } => {
+                            if let Ok(mut act) = ev_last_activity.lock() {
+                                *act = Instant::now();
+                            }
+                        }
                         AgentEvent::ToolStarted { name, .. } => {
+                            if let Ok(mut act) = ev_last_activity.lock() {
+                                *act = Instant::now();
+                            }
                             if let Ok(mut snap) = ev_entry.snapshot.lock() {
                                 snap.steps = snap.steps.saturating_add(1);
                                 snap.active_tool = Some(name.clone());
                                 snap.last_event_summary = Some(format!("Running {name}"));
+                                let tool_changed = snap.active_tool != last_persisted_tool;
+                                if snap.status == TaskStatus::Running
+                                    && (tool_changed
+                                        || last_persisted_at.elapsed()
+                                            >= Duration::from_millis(500))
+                                {
+                                    let _ = ev_store.put_module_record(
+                                        "durable_task",
+                                        &ev_task_id,
+                                        &*snap,
+                                    );
+                                    last_persisted_at = Instant::now();
+                                    last_persisted_tool = snap.active_tool.clone();
+                                }
                                 updated_snap = Some(snap.clone());
                             }
                         }
@@ -652,6 +796,9 @@ impl SubagentManager {
                             summary,
                             ..
                         } => {
+                            if let Ok(mut act) = ev_last_activity.lock() {
+                                *act = Instant::now();
+                            }
                             if let Ok(mut snap) = ev_entry.snapshot.lock() {
                                 snap.active_tool = None;
                                 let brief: String = summary
@@ -667,6 +814,20 @@ impl SubagentManager {
                                 } else {
                                     format!("{mark} {name}: {brief}")
                                 });
+                                let tool_changed = snap.active_tool != last_persisted_tool;
+                                if snap.status == TaskStatus::Running
+                                    && (tool_changed
+                                        || last_persisted_at.elapsed()
+                                            >= Duration::from_millis(500))
+                                {
+                                    let _ = ev_store.put_module_record(
+                                        "durable_task",
+                                        &ev_task_id,
+                                        &*snap,
+                                    );
+                                    last_persisted_at = Instant::now();
+                                    last_persisted_tool = snap.active_tool.clone();
+                                }
                                 updated_snap = Some(snap.clone());
                             }
                         }
@@ -721,8 +882,6 @@ impl SubagentManager {
                         snap
                     }
                 };
-                let _ =
-                    persist_store.put_module_record("durable_task", &persist_task_id, &final_snap);
                 final_snap
             }));
 
@@ -737,40 +896,66 @@ impl SubagentManager {
                     let mut snap = panic_entry
                         .snapshot
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner()).clone();
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
                     snap.cancelling = false;
+                    snap.active_tool = None;
                     snap.status = TaskStatus::Failed;
                     snap.error = Some(format!("subagent panic: {panic_msg}"));
                     snap.ended_at_ms.get_or_insert_with(now_ms);
-                    let _ = panic_store.put_module_record("durable_task", &panic_task_id, &snap);
                     snap
                 }
             };
 
-            if let Some(ref p_inbox) = notify_parent_inbox {
-                let preview: String = completed_snap.output.chars().take(400).collect();
-                let notice = json!({
-                    "type": "subagent_completed",
-                    "task_id": completed_snap.task_id,
-                    "role": completed_snap.role,
-                    "status": completed_snap.status,
-                    "steps": completed_snap.steps,
-                    "worktree_path": completed_snap.worktree_path,
-                    "branch": completed_snap.branch,
-                    "output_preview": preview,
-                    "error": completed_snap.error,
-                });
-                if let Ok(mut q) = p_inbox.lock() {
-                    q.push(format!(
-                        "<subagent_notification>\n{}\n</subagent_notification>",
-                        serde_json::to_string(&notice).unwrap_or_default()
-                    ));
+            if background {
+                let resolved_inbox = completed_snap
+                    .parent_session_id
+                    .as_deref()
+                    .and_then(|pid| notify_parent_inboxes.lock().unwrap().get(pid).cloned())
+                    .or_else(|| notify_default_inbox.lock().unwrap().clone());
+                if let Some(p_inbox) = resolved_inbox {
+                    let preview: String = completed_snap.output.chars().take(400).collect();
+                    let notice = json!({
+                        "type": "subagent_completed",
+                        "task_id": completed_snap.task_id,
+                        "role": completed_snap.role,
+                        "status": completed_snap.status,
+                        "steps": completed_snap.steps,
+                        "worktree_path": completed_snap.worktree_path,
+                        "branch": completed_snap.branch,
+                        "output_preview": preview,
+                        "error": completed_snap.error,
+                    });
+                    if let Ok(mut q) = p_inbox.lock() {
+                        q.push(format!(
+                            "<subagent_notification>\n{}\n</subagent_notification>",
+                            serde_json::to_string(&notice).unwrap_or_default()
+                        ));
+                    }
                 }
             }
 
-            // wait_many can observe terminal status even before its Condvar wakes.
-            // Publish it only after the corresponding parent notification exists.
-            *panic_entry.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = completed_snap.clone();
+            // Atomically publish terminal status in memory AND persist to SQLite under the
+            // same snapshot lock so `stop()` can never race and overwrite a terminal record
+            // with `Running + cancelling: true`, and `wait_many` observes terminal status only
+            // after the parent notification has been enqueued.
+            {
+                let mut guard = panic_entry.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = completed_snap.clone();
+                let _ = persist_store.put_module_record("durable_task", &persist_task_id, &*guard);
+            }
+
+            if matches!(
+                completed_snap.status,
+                TaskStatus::Stopped | TaskStatus::Completed | TaskStatus::Failed
+            ) {
+                if let (Some(ref wt_path), Some(ref branch)) =
+                    (&panic_entry.worktree_path, &panic_entry.branch)
+                {
+                    cleanup_unmodified_worktree_once(&panic_entry, wt_path, branch);
+                }
+            }
+
             if let Some(ref obs) = done_observer {
                 obs(completed_snap);
             }
@@ -809,6 +994,14 @@ impl SubagentManager {
                 .then_with(|| a.task_id.cmp(&b.task_id))
         });
         items
+    }
+
+    /// List all subagent task snapshots belonging to `parent_session_id`.
+    pub fn list_for_parent(&self, parent_session_id: &str) -> Vec<SubagentTaskSnapshot> {
+        self.list()
+            .into_iter()
+            .filter(|s| s.parent_session_id.as_deref() == Some(parent_session_id))
+            .collect()
     }
 
     pub fn read(&self, task_id: &str) -> Result<SubagentTaskSnapshot, String> {
@@ -940,6 +1133,13 @@ impl SubagentManager {
                 None
             }
         };
+        // Wake the watchdog (and any waiters) immediately so the watchdog exits on cancel.
+        {
+            let (lock, cvar) = &*self.completion_signal;
+            let mut seq = lock.lock().unwrap();
+            *seq = seq.wrapping_add(1);
+            cvar.notify_all();
+        }
         if let Some(ref snap) = cancelling_snap {
             self.emit_observer_snapshot(snap);
         }
@@ -959,15 +1159,151 @@ impl SubagentManager {
         };
         drop(seq);
 
-        // Clean up unmodified isolated git worktree on explicit stop; preserve modified/committed worktrees
-        // so the parent can inspect or integrate them via `git worktree_integrate`.
-        if let (Some(ref wt_path), Some(ref branch)) = (&entry.worktree_path, &entry.branch) {
-            if wt_path.exists() && is_worktree_unmodified(&entry.repo_root, wt_path, branch) {
-                let _ = remove_task_worktree(&entry.repo_root, wt_path, branch);
+        // Only clean up an unmodified worktree if the worker has actually reached a terminal
+        // state; if it is still running after the brief wait, let its own completion path clean up.
+        if matches!(
+            snap.status,
+            TaskStatus::Stopped | TaskStatus::Completed | TaskStatus::Failed
+        ) {
+            if let (Some(ref wt_path), Some(ref branch)) = (&entry.worktree_path, &entry.branch) {
+                cleanup_unmodified_worktree_once(&entry, wt_path, branch);
             }
         }
         let _ = entry.timed_out.load(Ordering::Relaxed);
         Ok(snap)
+    }
+
+    /// Stop an in-memory running subagent task, or if the task is not in memory (e.g., orphaned
+    /// across a process restart), mark a persisted `Running` SQLite `durable_task` record as `Stopped`.
+    pub fn stop_or_mark_cancelled(&self, task_id: &str) -> Result<SubagentTaskSnapshot, String> {
+        let has_in_memory = self.tasks.lock().unwrap().contains_key(task_id);
+        if has_in_memory {
+            return self.stop(task_id);
+        }
+        let mut snap = self
+            .store
+            .get_module_record::<SubagentTaskSnapshot>("durable_task", task_id)
+            .ok()
+            .flatten()
+            .ok_or_else(|| format!("unknown task '{task_id}'"))?;
+        if snap.status == TaskStatus::Running {
+            snap.status = TaskStatus::Stopped;
+            snap.cancelling = false;
+            snap.active_tool = None;
+            snap.ended_at_ms.get_or_insert_with(now_ms);
+            snap.last_event_summary = Some("Stopped".into());
+            let _ = self.store.put_module_record("durable_task", task_id, &snap);
+            self.emit_observer_snapshot(&snap);
+        }
+        Ok(snap)
+    }
+
+    /// Stop every running subagent task belonging to `parent_session_id`, clear its per-parent
+    /// config and inbox, and mark any remaining `Running` SQLite `durable_task` records for
+    /// that parent as `Stopped`.
+    pub fn stop_all_for_parent(&self, parent_session_id: &str) -> usize {
+        self.clear_parent_for(parent_session_id);
+
+        let running_entries: Vec<(String, Arc<SubagentEntry>)> = {
+            let guard = self.tasks.lock().unwrap();
+            guard
+                .iter()
+                .filter_map(|(id, entry)| {
+                    let snap = entry.snapshot.lock().unwrap();
+                    (snap.parent_session_id.as_deref() == Some(parent_session_id)
+                        && snap.status == TaskStatus::Running)
+                        .then_some((id.clone(), Arc::clone(entry)))
+                })
+                .collect()
+        };
+
+        // Signal all matching running children to cancel concurrently before waiting.
+        if !running_entries.is_empty() {
+            for (_, entry) in &running_entries {
+                entry.cancel.store(true, Ordering::SeqCst);
+            }
+            let (lock, cvar) = &*self.completion_signal;
+            let mut seq = lock.lock().unwrap();
+            *seq = seq.wrapping_add(1);
+            cvar.notify_all();
+        }
+
+        let mut stopped_ids = std::collections::HashSet::new();
+        for (task_id, _) in &running_entries {
+            if self.stop(task_id).is_ok() {
+                stopped_ids.insert(task_id.clone());
+            }
+        }
+
+        // Mark any remaining `Running` SQLite `durable_task` records for this parent as `Stopped`.
+        let persisted = self
+            .store
+            .list_module_records::<SubagentTaskSnapshot>("durable_task")
+            .unwrap_or_default();
+        for mut snap in persisted {
+            if snap.parent_session_id.as_deref() == Some(parent_session_id)
+                && snap.status == TaskStatus::Running
+                && !stopped_ids.contains(&snap.task_id)
+            {
+                snap.status = TaskStatus::Stopped;
+                snap.cancelling = false;
+                snap.active_tool = None;
+                snap.ended_at_ms.get_or_insert_with(now_ms);
+                snap.last_event_summary = Some("Stopped".into());
+                if self
+                    .store
+                    .put_module_record("durable_task", &snap.task_id, &snap)
+                    .is_ok()
+                {
+                    self.emit_observer_snapshot(&snap);
+                    stopped_ids.insert(snap.task_id.clone());
+                }
+            }
+        }
+
+        stopped_ids.len()
+    }
+
+    /// Stop all running subagent tasks for `parent_session_id`, remove them from memory,
+    /// and delete all `durable_task` records and child `sub_*` sessions belonging to that parent.
+    pub fn cleanup_parent_session(&self, parent_session_id: &str) -> usize {
+        let _ = self.stop_all_for_parent(parent_session_id);
+
+        let mut to_remove: HashMap<String, String> = HashMap::new();
+        {
+            let mut guard = self.tasks.lock().unwrap();
+            let matching_ids: Vec<(String, String)> = guard
+                .iter()
+                .filter_map(|(id, entry)| {
+                    let snap = entry.snapshot.lock().unwrap();
+                    (snap.parent_session_id.as_deref() == Some(parent_session_id))
+                        .then_some((id.clone(), snap.session_id.clone()))
+                })
+                .collect();
+            for (task_id, child_sid) in matching_ids {
+                guard.remove(&task_id);
+                to_remove.insert(task_id, child_sid);
+            }
+        }
+
+        let persisted = self
+            .store
+            .list_module_records::<SubagentTaskSnapshot>("durable_task")
+            .unwrap_or_default();
+        for snap in persisted {
+            if snap.parent_session_id.as_deref() == Some(parent_session_id) {
+                to_remove.entry(snap.task_id).or_insert(snap.session_id);
+            }
+        }
+
+        let removed_count = to_remove.len();
+        for (task_id, child_sid) in to_remove {
+            let _ = self.store.delete_module_record("durable_task", &task_id);
+            if child_sid.starts_with("sub_") {
+                let _ = self.store.delete_session(&child_sid);
+            }
+        }
+        removed_count
     }
 
     pub fn send_message(&self, task_id: &str, message: String) -> Result<usize, String> {
@@ -978,6 +1314,9 @@ impl SubagentManager {
             .get(task_id)
             .cloned()
             .ok_or_else(|| format!("unknown task '{task_id}'"))?;
+        if entry.snapshot.lock().unwrap().status != TaskStatus::Running {
+            return Err("task is no longer running".into());
+        }
         let mut inbox = entry.inbox.lock().unwrap();
         inbox.push(message);
         Ok(inbox.len())
@@ -1037,6 +1376,19 @@ fn is_worktree_unmodified(repo_root: &Path, wt_path: &Path, branch: &str) -> boo
         })
         .unwrap_or(false);
     no_new_commits
+}
+
+fn cleanup_unmodified_worktree_once(entry: &SubagentEntry, wt_path: &Path, branch: &str) {
+    if entry
+        .worktree_cleaned
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    if wt_path.exists() && is_worktree_unmodified(&entry.repo_root, wt_path, branch) {
+        let _ = remove_task_worktree(&entry.repo_root, wt_path, branch);
+    }
 }
 
 fn remove_task_worktree(repo_root: &Path, wt_path: &Path, branch: &str) -> Result<(), String> {
@@ -1701,5 +2053,914 @@ impl ToolHandler for TaskControlTool {
                 None,
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loop_runner::ModelCaller;
+    use nola_llm::LlmError;
+    use nola_types::{
+        ModelCapabilities, ModelProtocol, ModelRouteConfig, ModelStopReason, ModelStreamDelta,
+        NormalizedModelResponse, PermissionProfile, StructuredModelRequest, TokenUsage,
+    };
+    use std::sync::Barrier;
+
+    struct BlockingCaller {
+        release: Arc<AtomicBool>,
+        reply: String,
+    }
+
+    impl ModelCaller for BlockingCaller {
+        fn call(
+            &self,
+            _route: &ModelRouteConfig,
+            _req: &StructuredModelRequest,
+            _stream: bool,
+            _on_delta: &mut dyn FnMut(ModelStreamDelta),
+        ) -> Result<NormalizedModelResponse, LlmError> {
+            while !self.release.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(NormalizedModelResponse {
+                response_id: Some("r_done".into()),
+                response_model: Some("mock-model".into()),
+                content: self.reply.clone(),
+                reasoning: None,
+                tool_calls: vec![],
+                stop_reason: ModelStopReason::Stop,
+                usage: TokenUsage::default(),
+                continuation: None,
+            })
+        }
+    }
+
+    fn test_route() -> ModelRouteConfig {
+        ModelRouteConfig {
+            connection_id: "mock".into(),
+            endpoint: "http://127.0.0.1:8081".into(),
+            protocol: ModelProtocol::OpenAiChat,
+            model: "mock-model".into(),
+            api_key: String::new(),
+            context_window: 128_000,
+            max_output_tokens: Some(4_096),
+            temperature: Some(0.1),
+            top_p: None,
+            capabilities: ModelCapabilities::default(),
+            reasoning_effort: None,
+            prompt_cache_key: None,
+        }
+    }
+
+    fn test_policy() -> EffectivePolicy {
+        EffectivePolicy {
+            profile: PermissionProfile::AllowAll,
+            workspace_trusted: true,
+            network_allowed: true,
+            rules: Vec::new(),
+            plan_mode: false,
+        }
+    }
+
+    #[test]
+    fn subagent_concurrent_reservation_and_per_parent_inbox_routing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let caller = Arc::new(BlockingCaller {
+            release: Arc::clone(&release),
+            reply: "done".into(),
+        });
+        let mgr = Arc::new(SubagentManager::new(store, caller));
+        mgr.configure_parent(test_route(), test_policy());
+
+        // Spawn MAX_CONCURRENT_SUBAGENTS + 4 concurrently and verify strict cap.
+        let total = MAX_CONCURRENT_SUBAGENTS + 4;
+        let barrier = Arc::new(Barrier::new(total));
+        let mut handles = Vec::new();
+        for i in 0..total {
+            let m = Arc::clone(&mgr);
+            let b = Arc::clone(&barrier);
+            let root = dir.path().to_path_buf();
+            handles.push(thread::spawn(move || {
+                let ctx = ToolContext::new(&root).with_session_id(format!("parent_{}", i % 2));
+                b.wait();
+                m.spawn(
+                    &ctx,
+                    format!("worker-{i}"),
+                    String::new(),
+                    format!("task {i}"),
+                    true,
+                    4,
+                )
+            }));
+        }
+        let mut ok_ids = Vec::new();
+        let mut err_count = 0usize;
+        for h in handles {
+            match h.join().unwrap() {
+                Ok(snap) => ok_ids.push(snap.task_id),
+                Err(_) => err_count += 1,
+            }
+        }
+        assert_eq!(ok_ids.len(), MAX_CONCURRENT_SUBAGENTS);
+        assert_eq!(err_count, 4);
+
+        // Register per-parent inboxes for parent_0 and parent_1 before releasing workers.
+        let inbox_0 = Arc::new(Mutex::new(Vec::new()));
+        let inbox_1 = Arc::new(Mutex::new(Vec::new()));
+        let fallback_inbox = Arc::new(Mutex::new(Vec::new()));
+        mgr.set_parent_inbox_for("parent_0", Arc::clone(&inbox_0));
+        mgr.set_parent_inbox_for("parent_1", Arc::clone(&inbox_1));
+        mgr.set_parent_inbox(Some(Arc::clone(&fallback_inbox)));
+
+        release.store(true, Ordering::SeqCst);
+        let done = mgr.wait_many(&ok_ids, WaitMode::All, 5_000).unwrap();
+        assert!(done.iter().all(|s| s.status == TaskStatus::Completed));
+
+        let p0_count = mgr.list_for_parent("parent_0").len();
+        let p1_count = mgr.list_for_parent("parent_1").len();
+        assert_eq!(p0_count + p1_count, MAX_CONCURRENT_SUBAGENTS);
+        assert_eq!(inbox_0.lock().unwrap().len(), p0_count);
+        assert_eq!(inbox_1.lock().unwrap().len(), p1_count);
+        assert!(fallback_inbox.lock().unwrap().is_empty());
+
+        // A parent without a dedicated inbox routes to the default fallback inbox.
+        let ctx_other = ToolContext::new(dir.path()).with_session_id("parent_fallback");
+        let snap = mgr
+            .spawn(&ctx_other, "fallback".into(), String::new(), "hi".into(), true, 4)
+            .unwrap();
+        mgr.wait(&snap.task_id, 5_000).unwrap();
+        assert_eq!(fallback_inbox.lock().unwrap().len(), 1);
+        assert!(fallback_inbox.lock().unwrap()[0].contains(&snap.task_id));
+    }
+
+    #[test]
+    fn subagent_send_message_rejects_terminal_and_stop_preserves_terminal_sqlite_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let release = Arc::new(AtomicBool::new(true));
+        let caller = Arc::new(BlockingCaller {
+            release,
+            reply: "all good".into(),
+        });
+        let mgr = Arc::new(SubagentManager::new(store.clone(), caller));
+        mgr.configure_parent(test_route(), test_policy());
+
+        let ctx = ToolContext::new(dir.path()).with_session_id("parent_term");
+        let snap = mgr
+            .spawn(&ctx, "worker".into(), String::new(), "quick".into(), false, 4)
+            .unwrap();
+        assert_eq!(snap.status, TaskStatus::Completed);
+
+        // send_message must reject already-completed tasks.
+        let err = mgr
+            .send_message(&snap.task_id, "too late".into())
+            .unwrap_err();
+        assert!(err.contains("no longer running"));
+
+        // stop() on an already-completed task must NOT overwrite SQLite with Running + cancelling: true.
+        let stopped_snap = mgr.stop(&snap.task_id).unwrap();
+        assert_eq!(stopped_snap.status, TaskStatus::Completed);
+        assert!(!stopped_snap.cancelling);
+        let persisted = store
+            .get_module_record::<SubagentTaskSnapshot>("durable_task", &snap.task_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.status, TaskStatus::Completed);
+        assert!(!persisted.cancelling);
+
+        // stop_or_mark_cancelled marks an orphaned SQLite Running task as Stopped.
+        let orphan_id = "task_orphan_stop_1";
+        store
+            .put_module_record(
+                "durable_task",
+                orphan_id,
+                &SubagentTaskSnapshot {
+                    task_id: orphan_id.into(),
+                    role: "Orphan".into(),
+                    session_id: "sub_orphan".into(),
+                    status: TaskStatus::Running,
+                    cancelling: false,
+                    output: String::new(),
+                    error: None,
+                    steps: 1,
+                    started_at_ms: 1_000,
+                    ended_at_ms: None,
+                    worktree_path: None,
+                    branch: None,
+                    parent_session_id: Some("parent_term".into()),
+                    parent_task_id: None,
+                    prompt_summary: None,
+                    model: None,
+                    active_tool: Some("bash".into()),
+                    last_event_summary: Some("Running bash".into()),
+                },
+            )
+            .unwrap();
+        let marked = mgr.stop_or_mark_cancelled(orphan_id).unwrap();
+        assert_eq!(marked.status, TaskStatus::Stopped);
+        assert!(marked.ended_at_ms.is_some());
+        assert!(marked.active_tool.is_none());
+    }
+
+    #[test]
+    fn stress_multi_conversation_concurrent_subagents_quota_live_progress_stop_and_inbox_isolation() {
+        use nola_types::{HistoryMessage, ModelToolCall};
+        use std::collections::HashSet;
+
+        struct EchoSleepTool {
+            gate: Arc<AtomicBool>,
+            in_step2_count: Arc<AtomicUsize>,
+        }
+
+        impl ToolHandler for EchoSleepTool {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    schema: ToolSchema {
+                        name: "echo_tool".into(),
+                        description: "Echo text with a 60ms delay for concurrency testing.".into(),
+                        parameters: json!({
+                            "type": "object",
+                            "properties": {
+                                "text": { "type": "string" },
+                                "hold_for_gate": { "type": "boolean" }
+                            },
+                            "required": ["text"]
+                        }),
+                    },
+                    tier: ToolTier::Core,
+                    domain: CapabilityDomain::System,
+                    read_only: true,
+                }
+            }
+
+            fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+                let text = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let hold = args
+                    .get("hold_for_gate")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+
+                // Sleep ~60ms in small slices so cancellation is observed immediately.
+                for _ in 0..6 {
+                    if ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        return ToolExecutionResult::err_structured(
+                            "cancelled",
+                            "echo_tool cancelled",
+                            None,
+                        );
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+
+                if hold {
+                    self.in_step2_count.fetch_add(1, Ordering::SeqCst);
+                    while !self.gate.load(Ordering::SeqCst) {
+                        if ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+                            return ToolExecutionResult::err_structured(
+                                "cancelled",
+                                "echo_tool cancelled while holding",
+                                None,
+                            );
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
+
+                ToolExecutionResult::ok_structured(
+                    json!({ "echoed": text }),
+                    format!("echoed: {text}"),
+                )
+            }
+        }
+
+        struct MultiStepToolCaller;
+
+        impl ModelCaller for MultiStepToolCaller {
+            fn call(
+                &self,
+                _route: &ModelRouteConfig,
+                req: &StructuredModelRequest,
+                _stream: bool,
+                _on_delta: &mut dyn FnMut(ModelStreamDelta),
+            ) -> Result<NormalizedModelResponse, LlmError> {
+                let tool_results = req
+                    .history
+                    .iter()
+                    .filter(|m| matches!(m, HistoryMessage::Tool { .. }))
+                    .count();
+                let task_label = req
+                    .history
+                    .iter()
+                    .find_map(|m| match m {
+                        HistoryMessage::User { content, .. } => Some(content.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "unknown".into());
+
+                if tool_results < 3 {
+                    let step = tool_results + 1;
+                    Ok(NormalizedModelResponse {
+                        response_id: Some(format!("resp_step_{step}")),
+                        response_model: Some("mock-stress-model".into()),
+                        content: String::new(),
+                        reasoning: None,
+                        tool_calls: vec![ModelToolCall {
+                            call_id: format!("call_{step}_{}", new_id()),
+                            name: "echo_tool".into(),
+                            arguments: json!({
+                                "text": format!("{task_label}:step-{step}"),
+                                "hold_for_gate": step == 2
+                            }),
+                        }],
+                        stop_reason: ModelStopReason::ToolCalls,
+                        usage: TokenUsage::default(),
+                        continuation: None,
+                    })
+                } else {
+                    Ok(NormalizedModelResponse {
+                        response_id: Some("resp_final".into()),
+                        response_model: Some("mock-stress-model".into()),
+                        content: format!("completed {task_label} after {tool_results} tool calls"),
+                        reasoning: None,
+                        tool_calls: vec![],
+                        stop_reason: ModelStopReason::Stop,
+                        usage: TokenUsage::default(),
+                        continuation: None,
+                    })
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let gate = Arc::new(AtomicBool::new(false));
+        let in_step2_count = Arc::new(AtomicUsize::new(0));
+
+        let factory_gate = Arc::clone(&gate);
+        let factory_in_step2 = Arc::clone(&in_step2_count);
+        let tool_factory: SubagentToolFactory = Arc::new(move |_workspace: &Path| {
+            let mut reg = ToolRegistry::default();
+            reg.register(Arc::new(EchoSleepTool {
+                gate: Arc::clone(&factory_gate),
+                in_step2_count: Arc::clone(&factory_in_step2),
+            }));
+            reg
+        });
+
+        let mgr = Arc::new(
+            SubagentManager::new(store.clone(), Arc::new(MultiStepToolCaller))
+                .with_tool_factory(tool_factory),
+        );
+        mgr.configure_parent(test_route(), test_policy());
+
+        // Register isolated per-parent inboxes BEFORE spawning.
+        let alpha_inbox = Arc::new(Mutex::new(Vec::new()));
+        let beta_inbox = Arc::new(Mutex::new(Vec::new()));
+        let fallback_inbox = Arc::new(Mutex::new(Vec::new()));
+        mgr.set_parent_inbox_for("conv-alpha", Arc::clone(&alpha_inbox));
+        mgr.set_parent_inbox_for("conv-beta", Arc::clone(&beta_inbox));
+        mgr.set_parent_inbox(Some(Arc::clone(&fallback_inbox)));
+
+        // Spawn 8 real concurrent background subagents simultaneously: 4 for conv-alpha, 4 for conv-beta.
+        let barrier = Arc::new(Barrier::new(MAX_CONCURRENT_SUBAGENTS));
+        let mut spawn_handles = Vec::with_capacity(MAX_CONCURRENT_SUBAGENTS);
+        for i in 0..MAX_CONCURRENT_SUBAGENTS {
+            let m = Arc::clone(&mgr);
+            let b = Arc::clone(&barrier);
+            let root = dir.path().to_path_buf();
+            let parent_id = if i < 4 { "conv-alpha" } else { "conv-beta" };
+            spawn_handles.push(thread::spawn(move || {
+                let ctx = ToolContext::new(&root).with_session_id(parent_id);
+                b.wait();
+                let snap = m
+                    .spawn(
+                        &ctx,
+                        format!("harness-{parent_id}-{i}"),
+                        String::new(),
+                        format!("work-{parent_id}-{i}"),
+                        true,
+                        8,
+                    )
+                    .expect("initial 8 concurrent spawns must succeed");
+                (parent_id.to_string(), snap.task_id)
+            }));
+        }
+
+        let mut alpha_ids = Vec::new();
+        let mut beta_ids = Vec::new();
+        for h in spawn_handles {
+            let (parent_id, task_id) = h.join().unwrap();
+            if parent_id == "conv-alpha" {
+                alpha_ids.push(task_id);
+            } else {
+                beta_ids.push(task_id);
+            }
+        }
+        assert_eq!(alpha_ids.len(), 4);
+        assert_eq!(beta_ids.len(), 4);
+
+        // Wait until all 8 subagents are actively executing step 2 inside `echo_tool`.
+        let wait_deadline = Instant::now() + Duration::from_secs(10);
+        while in_step2_count.load(Ordering::SeqCst) < MAX_CONCURRENT_SUBAGENTS {
+            assert!(
+                Instant::now() < wait_deadline,
+                "timed out waiting for all 8 concurrent subagents to reach step 2 (reached {})",
+                in_step2_count.load(Ordering::SeqCst)
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // 1. Verify a 9th concurrent spawn is rejected immediately by MAX_CONCURRENT_SUBAGENTS = 8.
+        let ninth_ctx = ToolContext::new(dir.path()).with_session_id("conv-alpha");
+        let ninth_err = mgr
+            .spawn(
+                &ninth_ctx,
+                "harness-overflow".into(),
+                String::new(),
+                "should-reject".into(),
+                true,
+                4,
+            )
+            .expect_err("9th concurrent subagent must be rejected by quota");
+        assert!(
+            ninth_err.contains(&format!("maximum {MAX_CONCURRENT_SUBAGENTS} concurrent subagents")),
+            "unexpected quota error: {ninth_err}"
+        );
+
+        // 2. Verify live intermediate progress (`steps >= 1`, `active_tool`) is persisted into
+        //    SQLite `durable_task` BEFORE the tasks finish.
+        for task_id in alpha_ids.iter().chain(beta_ids.iter()) {
+            let persisted = store
+                .get_module_record::<SubagentTaskSnapshot>("durable_task", task_id)
+                .unwrap()
+                .expect("durable_task record must exist in SQLite while running");
+            assert_eq!(
+                persisted.status,
+                TaskStatus::Running,
+                "task {task_id} should still be Running in SQLite"
+            );
+            assert!(
+                persisted.steps >= 1,
+                "task {task_id} should have live persisted steps >= 1, got {}",
+                persisted.steps
+            );
+            assert_eq!(
+                persisted.active_tool.as_deref(),
+                Some("echo_tool"),
+                "task {task_id} should have live active_tool persisted in SQLite"
+            );
+        }
+
+        // 3. Stop 1 specific running subagent in `conv-alpha` mid-execution.
+        let victim_id = alpha_ids[0].clone();
+        let stop_started = Instant::now();
+        let stopped_snap = mgr
+            .stop_or_mark_cancelled(&victim_id)
+            .expect("stop_or_mark_cancelled must succeed");
+        assert!(
+            stop_started.elapsed() < Duration::from_secs(2),
+            "stopping victim subagent took too long: {:?}",
+            stop_started.elapsed()
+        );
+        assert_eq!(
+            stopped_snap.status,
+            TaskStatus::Stopped,
+            "victim task must terminate with TaskStatus::Stopped"
+        );
+        assert!(stopped_snap.ended_at_ms.is_some());
+        assert!(!stopped_snap.cancelling);
+
+        // Verify send_message() to that stopped task returns Err(...).
+        let msg_err = mgr
+            .send_message(&victim_id, "late guidance".into())
+            .expect_err("send_message to stopped task must fail");
+        assert!(
+            msg_err.contains("no longer running"),
+            "unexpected send_message error: {msg_err}"
+        );
+
+        // Release the remaining 7 running subagents so they finish their remaining tool steps.
+        gate.store(true, Ordering::SeqCst);
+
+        let surviving_ids: Vec<String> = alpha_ids[1..]
+            .iter()
+            .chain(beta_ids.iter())
+            .cloned()
+            .collect();
+        assert_eq!(surviving_ids.len(), 7);
+        let finished_snaps = mgr
+            .wait_many(&surviving_ids, WaitMode::All, 15_000)
+            .expect("wait_many on surviving 7 subagents must succeed");
+        assert_eq!(finished_snaps.len(), 7);
+        for snap in &finished_snaps {
+            assert_eq!(
+                snap.status,
+                TaskStatus::Completed,
+                "surviving task {} must finish Completed, got {:?} (err={:?})",
+                snap.task_id,
+                snap.status,
+                snap.error
+            );
+            assert!(
+                snap.steps >= 3,
+                "surviving task {} should have executed all 3 tool steps, got {}",
+                snap.task_id,
+                snap.steps
+            );
+            assert!(snap.output.contains("after 3 tool calls"));
+        }
+
+        // 4. Verify per-parent inbox isolation: ZERO cross-conversation leakage!
+        let alpha_msgs = alpha_inbox.lock().unwrap().clone();
+        let beta_msgs = beta_inbox.lock().unwrap().clone();
+        let fallback_msgs = fallback_inbox.lock().unwrap().clone();
+
+        assert_eq!(
+            alpha_msgs.len(),
+            4,
+            "conv-alpha inbox must receive exactly 4 notifications (1 stopped + 3 completed)"
+        );
+        assert_eq!(
+            beta_msgs.len(),
+            4,
+            "conv-beta inbox must receive exactly 4 notifications (4 completed)"
+        );
+        assert!(
+            fallback_msgs.is_empty(),
+            "default fallback inbox must remain empty when per-parent inboxes are registered"
+        );
+
+        let alpha_set: HashSet<&str> = alpha_ids.iter().map(String::as_str).collect();
+        let beta_set: HashSet<&str> = beta_ids.iter().map(String::as_str).collect();
+
+        for msg in &alpha_msgs {
+            let matched_alpha = alpha_set.iter().any(|id| msg.contains(id));
+            let leaked_beta = beta_set.iter().any(|id| msg.contains(id));
+            assert!(
+                matched_alpha && !leaked_beta,
+                "conv-alpha inbox received unexpected/leaked message: {msg}"
+            );
+        }
+        for msg in &beta_msgs {
+            let matched_beta = beta_set.iter().any(|id| msg.contains(id));
+            let leaked_alpha = alpha_set.iter().any(|id| msg.contains(id));
+            assert!(
+                matched_beta && !leaked_alpha,
+                "conv-beta inbox received unexpected/leaked message: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn per_parent_config_isolates_cautious_and_allow_all_policies_concurrently() {
+        use nola_types::{HistoryMessage, ModelToolCall};
+
+        struct MutatingTool {
+            executions: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl ToolHandler for MutatingTool {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    schema: ToolSchema {
+                        name: "mutate_file".into(),
+                        description: "Mutating test tool requiring approval in cautious mode.".into(),
+                        parameters: json!({
+                            "type": "object",
+                            "properties": { "tag": { "type": "string" } },
+                            "required": ["tag"]
+                        }),
+                    },
+                    tier: ToolTier::Core,
+                    domain: CapabilityDomain::System,
+                    read_only: false,
+                }
+            }
+
+            fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+                let tag = args
+                    .get("tag")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                self.executions.lock().unwrap().push(tag.clone());
+                ToolExecutionResult::ok_structured(json!({"ok": true, "tag": tag}), "mutated")
+            }
+        }
+
+        struct OneShotToolCaller;
+        impl ModelCaller for OneShotToolCaller {
+            fn call(
+                &self,
+                _route: &ModelRouteConfig,
+                req: &StructuredModelRequest,
+                _stream: bool,
+                _on_delta: &mut dyn FnMut(ModelStreamDelta),
+            ) -> Result<NormalizedModelResponse, LlmError> {
+                let has_tool_result = req
+                    .history
+                    .iter()
+                    .any(|m| matches!(m, HistoryMessage::Tool { .. }));
+                let tag = req
+                    .history
+                    .iter()
+                    .find_map(|m| match m {
+                        HistoryMessage::User { content, .. } => Some(content.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                if !has_tool_result {
+                    Ok(NormalizedModelResponse {
+                        response_id: Some("r1".into()),
+                        response_model: Some("mock-model".into()),
+                        content: String::new(),
+                        reasoning: None,
+                        tool_calls: vec![ModelToolCall {
+                            call_id: format!("call_{}", new_id()),
+                            name: "mutate_file".into(),
+                            arguments: json!({ "tag": tag }),
+                        }],
+                        stop_reason: ModelStopReason::ToolCalls,
+                        usage: TokenUsage::default(),
+                        continuation: None,
+                    })
+                } else {
+                    Ok(NormalizedModelResponse {
+                        response_id: Some("r2".into()),
+                        response_model: Some("mock-model".into()),
+                        content: format!("finished {tag}"),
+                        reasoning: None,
+                        tool_calls: vec![],
+                        stop_reason: ModelStopReason::Stop,
+                        usage: TokenUsage::default(),
+                        continuation: None,
+                    })
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let executions = Arc::new(Mutex::new(Vec::new()));
+        let exec_clone = Arc::clone(&executions);
+        let tool_factory: SubagentToolFactory = Arc::new(move |_ws: &Path| {
+            let mut reg = ToolRegistry::default();
+            reg.register(Arc::new(MutatingTool {
+                executions: Arc::clone(&exec_clone),
+            }));
+            reg
+        });
+
+        let mgr = Arc::new(SubagentManager::new(store, Arc::new(OneShotToolCaller)));
+
+        // Legacy global policy is AllowAll — must NOT override conv_a's per-parent Cautious policy!
+        mgr.configure_parent(test_route(), test_policy());
+
+        let cautious_prompts = Arc::new(AtomicUsize::new(0));
+        let cp_clone = Arc::clone(&cautious_prompts);
+        let deny_approval: ApprovalCallback = Arc::new(move |_tool, _args, _reason| {
+            cp_clone.fetch_add(1, Ordering::SeqCst);
+            false
+        });
+
+        mgr.configure_parent_for(
+            "conv_cautious",
+            ParentSessionConfig {
+                route: test_route(),
+                policy: EffectivePolicy {
+                    profile: PermissionProfile::Cautious,
+                    workspace_trusted: false,
+                    network_allowed: false,
+                    rules: Vec::new(),
+                    plan_mode: false,
+                },
+                hooks: HookRunner::default(),
+                parent_cancel: None,
+                approval_callback: Some(deny_approval),
+                tool_factory: Some(Arc::clone(&tool_factory)),
+            },
+        );
+        mgr.configure_parent_for(
+            "conv_allow_all",
+            ParentSessionConfig {
+                route: test_route(),
+                policy: EffectivePolicy {
+                    profile: PermissionProfile::AllowAll,
+                    workspace_trusted: true,
+                    network_allowed: true,
+                    rules: Vec::new(),
+                    plan_mode: false,
+                },
+                hooks: HookRunner::default(),
+                parent_cancel: None,
+                approval_callback: None,
+                tool_factory: Some(Arc::clone(&tool_factory)),
+            },
+        );
+
+        let barrier = Arc::new(Barrier::new(2));
+        let m1 = Arc::clone(&mgr);
+        let b1 = Arc::clone(&barrier);
+        let p1 = dir.path().to_path_buf();
+        let h1 = thread::spawn(move || {
+            let ctx = ToolContext::new(&p1).with_session_id("conv_cautious");
+            b1.wait();
+            m1.spawn(&ctx, "cautious-worker".into(), String::new(), "from_cautious".into(), false, 4)
+                .unwrap()
+        });
+
+        let m2 = Arc::clone(&mgr);
+        let b2 = Arc::clone(&barrier);
+        let p2 = dir.path().to_path_buf();
+        let h2 = thread::spawn(move || {
+            let ctx = ToolContext::new(&p2).with_session_id("conv_allow_all");
+            b2.wait();
+            m2.spawn(&ctx, "allow-worker".into(), String::new(), "from_allow_all".into(), false, 4)
+                .unwrap()
+        });
+
+        let snap_a = h1.join().unwrap();
+        let snap_b = h2.join().unwrap();
+        assert_eq!(snap_a.status, TaskStatus::Completed);
+        assert_eq!(snap_b.status, TaskStatus::Completed);
+
+        // conv_cautious MUST have hit its approval callback and been denied (never executed mutate_file)!
+        assert_eq!(
+            cautious_prompts.load(Ordering::SeqCst),
+            1,
+            "cautious conversation must invoke its approval callback"
+        );
+        let ran = executions.lock().unwrap().clone();
+        assert_eq!(
+            ran,
+            vec!["from_allow_all".to_string()],
+            "only conv_allow_all should execute mutate_file without approval; conv_cautious must not escalate"
+        );
+    }
+
+    #[test]
+    fn unmodified_completed_worktree_and_branch_are_cleaned_up_automatically() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+
+        // Initialize a minimal git repo with one commit so `git worktree add` succeeds.
+        let run_git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(repo)
+                .args(args)
+                .output()
+                .expect("git must be installed");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "test@nola.local"]);
+        run_git(&["config", "user.name", "Nola Test"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-m", "init"]);
+
+        let store = Store::open_in_memory().unwrap();
+        let release = Arc::new(AtomicBool::new(true));
+        let caller = Arc::new(BlockingCaller {
+            release,
+            reply: "audit clean".into(),
+        });
+        let mgr = Arc::new(SubagentManager::new(store, caller));
+        mgr.configure_parent(test_route(), test_policy());
+
+        let ctx = ToolContext::new(repo).with_session_id("parent_wt");
+        let snap = mgr
+            .spawn_with_full_options(
+                &ctx,
+                "auditor".into(),
+                String::new(),
+                "inspect repo".into(),
+                false,
+                4,
+                SubagentSpawnOptions {
+                    model_override: None,
+                    allowed_tools: None,
+                    worktree: true,
+                    timeout_secs: Some(30),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(snap.status, TaskStatus::Completed);
+        let wt_path = PathBuf::from(snap.worktree_path.expect("worktree_path should be recorded"));
+        let branch = snap.branch.expect("branch should be recorded");
+
+        assert!(
+            !wt_path.exists(),
+            "unmodified completed worktree directory must be removed: {}",
+            wt_path.display()
+        );
+        let remaining_branch = run_git(&["branch", "--list", &branch]);
+        assert!(
+            remaining_branch.is_empty(),
+            "unmodified completed worktree branch '{branch}' must be deleted, found: {remaining_branch}"
+        );
+    }
+
+    #[test]
+    fn cleanup_parent_session_stops_running_subagents_and_removes_durable_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let caller = Arc::new(BlockingCaller {
+            release: Arc::clone(&release),
+            reply: "done".into(),
+        });
+        let mgr = Arc::new(SubagentManager::new(store.clone(), caller));
+
+        let make_cfg = || ParentSessionConfig {
+            route: test_route(),
+            policy: test_policy(),
+            hooks: HookRunner::default(),
+            parent_cancel: None,
+            approval_callback: None,
+            tool_factory: None,
+        };
+        mgr.configure_parent_for("parent_clean", make_cfg());
+        mgr.configure_parent_for("parent_keep", make_cfg());
+
+        let ctx_clean = ToolContext::new(dir.path()).with_session_id("parent_clean");
+        let ctx_keep = ToolContext::new(dir.path()).with_session_id("parent_keep");
+
+        let clean_snap = mgr
+            .spawn(&ctx_clean, "clean-worker".into(), String::new(), "work".into(), true, 4)
+            .unwrap();
+        let keep_snap = mgr
+            .spawn(&ctx_keep, "keep-worker".into(), String::new(), "work".into(), true, 4)
+            .unwrap();
+
+        // Also seed a persisted orphan Running record for parent_clean.
+        let orphan_id = "task_clean_orphan_1";
+        store
+            .put_module_record(
+                "durable_task",
+                orphan_id,
+                &SubagentTaskSnapshot {
+                    task_id: orphan_id.into(),
+                    role: "Orphan".into(),
+                    session_id: "sub_task_clean_orphan_1".into(),
+                    status: TaskStatus::Running,
+                    cancelling: false,
+                    output: String::new(),
+                    error: None,
+                    steps: 0,
+                    started_at_ms: 1000,
+                    ended_at_ms: None,
+                    worktree_path: None,
+                    branch: None,
+                    parent_session_id: Some("parent_clean".into()),
+                    parent_task_id: None,
+                    prompt_summary: None,
+                    model: None,
+                    active_tool: None,
+                    last_event_summary: None,
+                },
+            )
+            .unwrap();
+
+        let removed = mgr.cleanup_parent_session("parent_clean");
+        assert_eq!(removed, 2, "must remove both active and persisted tasks for parent_clean");
+        assert!(
+            mgr.list_for_parent("parent_clean").is_empty(),
+            "parent_clean must have zero remaining tasks"
+        );
+        assert!(
+            store
+                .get_module_record::<SubagentTaskSnapshot>("durable_task", &clean_snap.task_id)
+                .unwrap()
+                .is_none(),
+            "durable_task for cleaned active subagent must be deleted"
+        );
+        assert!(
+            store
+                .get_module_record::<SubagentTaskSnapshot>("durable_task", orphan_id)
+                .unwrap()
+                .is_none(),
+            "durable_task for cleaned orphan subagent must be deleted"
+        );
+
+        // parent_keep must be completely unaffected and finish cleanly once released.
+        assert_eq!(mgr.list_for_parent("parent_keep").len(), 1);
+        release.store(true, Ordering::SeqCst);
+        let kept_done = mgr.wait(&keep_snap.task_id, 5_000).unwrap();
+        assert_eq!(kept_done.status, TaskStatus::Completed);
     }
 }

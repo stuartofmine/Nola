@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+"reasoning.effort.title" = "사고 강도";
+"reasoning.effort.automatic" = "제공업체 기본값";
+"reasoning.effort.none" = "없음";
+"reasoning.effort.minimal" = "최소";
+"reasoning.effort.low" = "낮음";
+"reasoning.effort.medium" = "중간";
+"reasoning.effort.high" = "높음";
+"reasoning.effort.xhigh" = "매우 높음";
+"reasoning.effort.max" = "최대";
+"reasoning.effort.fast" = "빠름";
+"reasoning.effort.balanced" = "균형";
+"reasoning.effort.detailed" = "상세";

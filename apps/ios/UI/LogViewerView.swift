@@ -17,7 +17,8 @@ import SwiftUI
 struct LogViewerView: View {
     @State private var logText: String = ""
     @State private var fileSizeBytes: Int64 = 0
-    @State private var isLoading: Bool = false
+    @State private var isLoading: Bool = true
+    @State private var hasLoaded: Bool = false
     @State private var showingShareSheet: Bool = false
     @State private var confirmsClear = false
     @State private var searchText = ""
@@ -33,7 +34,10 @@ struct LogViewerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if logText.isEmpty {
+            if !hasLoaded && isLoading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if logText.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "doc.text.magnifyingglass")
                         .font(.system(size: 34))
@@ -61,6 +65,7 @@ struct LogViewerView: View {
                 }
             }
         }
+        .background(DesignTokens.backgroundColor.ignoresSafeArea())
         .navigationTitle(L10n.settingsLogsTitle)
         .searchable(
             text: $searchText,
@@ -145,6 +150,7 @@ struct LogViewerView: View {
             logText = text
             fileSizeBytes = size
             isLoading = false
+            hasLoaded = true
         }
     }
 

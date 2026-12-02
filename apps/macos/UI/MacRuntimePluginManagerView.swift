@@ -182,6 +182,17 @@ struct MacAddPluginSheet: View {
     }
     private var installableSource: String { source.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private static func runtimeDisplayName(_ runtime: String) -> String {
+        switch runtime.lowercased() {
+        case "pi":
+            return "Pi"
+        case "dsh":
+            return "DeepSeek Harness"
+        default:
+            return runtime
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Add plugin").font(.title2.weight(.semibold))
@@ -206,7 +217,7 @@ struct MacAddPluginSheet: View {
             }
             if let selected, !selected.available {
                 Text(String(format: String(localized: "Install %@ on this Mac to manage its packages."),
-                            selected.runtime == "pi" ? "Pi" : "DeepSeek Harness"))
+                            Self.runtimeDisplayName(selected.runtime)))
                     .font(.callout).foregroundStyle(.secondary)
                     .accessibilityIdentifier("workspace.plugins.missingRuntime")
                 HStack(spacing: 14) {
