@@ -54,7 +54,12 @@ import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun ActivityScreen(onOpenConversation: (String) -> Unit, onOpenPlans: (() -> Unit)? = null, viewModel: ActivityViewModel = hiltViewModel()) {
+internal fun ActivityScreen(
+    onOpenConversation: (String) -> Unit,
+    onOpenPlans: (() -> Unit)? = null,
+    showHeaderTitle: Boolean = true,
+    viewModel: ActivityViewModel = hiltViewModel(),
+) {
     val keyboard = LocalSoftwareKeyboardController.current
     val gutter = nolaPageGutter()
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -81,31 +86,54 @@ internal fun ActivityScreen(onOpenConversation: (String) -> Unit, onOpenPlans: (
             contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
-                NolaRootPageTitle(stringResource(R.string.activity_title)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                val actions: @Composable () -> Unit = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = ::refresh,
                             enabled = !state.loading,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                            modifier = Modifier.size(48.dp),
                         ) {
-                            Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh), modifier = Modifier.size(19.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh), modifier = Modifier.size(19.dp))
+                            }
                         }
                         if (onOpenPlans != null) {
                             IconButton(
                                 onClick = onOpenPlans,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                                modifier = Modifier.size(48.dp),
                             ) {
-                                Icon(
-                                    androidx.compose.ui.res.painterResource(R.drawable.nola_calendar),
-                                    stringResource(R.string.scheduled_title),
-                                    modifier = Modifier.size(19.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        androidx.compose.ui.res.painterResource(R.drawable.nola_calendar),
+                                        stringResource(R.string.scheduled_title),
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
                         }
+                    }
+                }
+                if (showHeaderTitle) {
+                    NolaRootPageTitle(stringResource(R.string.activity_title)) {
+                        actions()
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        actions()
                     }
                 }
             }
@@ -152,7 +180,7 @@ internal fun ActivityScreen(onOpenConversation: (String) -> Unit, onOpenPlans: (
                             onClick = { source = value },
                             colors = colors,
                             border = if (isSelected) null else BorderStroke(0.75.dp, NolaColors.hairlineBorder),
-                            shape = MaterialTheme.shapes.extraLarge,
+                            shape = CircleShape,
                             label = { Text(stringResource(label), maxLines = 1, softWrap = false) },
                         )
                     }
@@ -161,7 +189,7 @@ internal fun ActivityScreen(onOpenConversation: (String) -> Unit, onOpenPlans: (
                         onClick = { needsResponse = !needsResponse },
                         colors = colors,
                         border = if (needsResponse) null else BorderStroke(0.75.dp, NolaColors.hairlineBorder),
-                        shape = MaterialTheme.shapes.extraLarge,
+                        shape = CircleShape,
                         label = { Text(stringResource(R.string.activity_needs_response), maxLines = 1, softWrap = false) },
                     )
                 }

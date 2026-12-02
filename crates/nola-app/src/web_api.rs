@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use nola_engine::load_session_usage;
 use nola_modules::scheduler::{
-    automation_stats_summary, next_scheduled_at_ms, parse_automation_value, AutomationRunStats,
-    KIND_AUTOMATION_STATS,
+    automation_stats_summary, next_scheduled_at_ms_for_raw, parse_automation_value,
+    AutomationRunStats, KIND_AUTOMATION_STATS,
 };
 use nola_modules::ModulesSuite;
 use nola_store::{EventPage, Store};
@@ -414,6 +414,55 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     }
                 }
             }
+            "turn_failed" => {
+                let detail = ev
+                    .payload
+                    .get("error")
+                    .or_else(|| ev.payload.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let has_trailing_assistant = messages
+                    .last()
+                    .is_some_and(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant"));
+                if has_trailing_assistant {
+                    if let Some(last) = messages.last_mut() {
+                        if last.get("status").and_then(|v| v.as_str()) != Some("failed") {
+                            last["status"] = json!("failed");
+                        }
+                        if last
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .is_empty()
+                            && !detail.is_empty()
+                        {
+                            last["error"] = json!(detail);
+                        }
+                    }
+                } else {
+                    let msg_id = ev
+                        .payload
+                        .get("id")
+                        .or_else(|| ev.payload.get("message_id"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("msg-{}", ev.seq));
+                    messages.push(json!({
+                        "id": msg_id,
+                        "seq": ev.seq,
+                        "role": "assistant",
+                        "status": "failed",
+                        "content": detail,
+                        "reasoning": "",
+                        "toolCalls": [],
+                        "uiSurfaces": [],
+                        "error": detail,
+                        "createdAtMs": ev.created_at_ms
+                    }));
+                }
+                last_was_turn_completed = false;
+            }
             "run_error" => {
                 let Some(run) = ev.payload["run_id"].as_str() else {
                     continue;
@@ -454,19 +503,96 @@ pub fn memory_meta_key(id: &str) -> String {
     format!("memory_meta:{id}")
 }
 
+/// Persist canonical Memory v2 sidecar metadata (`module_records("memory_meta")`)
+/// so `memory_search` and Web/macOS/CLI UI share a single source of truth.
+pub fn persist_memory_v2_metadata(
+    store: &Store,
+    id: &str,
+    scope: &str,
+    kind: &str,
+    kv_meta: &Value,
+) {
+    let mut v2 = store
+        .get_module_record::<nola_modules::MemoryMetadata>(
+            nola_modules::memory::KIND_MEMORY_META,
+            id,
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    if !scope.trim().is_empty() {
+        v2.scope = nola_modules::MemoryScope::parse(scope);
+    }
+    if let Some(parsed_kind) = nola_modules::MemoryKind::parse(kind) {
+        v2.kind = parsed_kind;
+    }
+    if let Some(c) = kv_meta
+        .get("confidence")
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite())
+    {
+        v2.confidence = (c as f32).clamp(0.0, 1.0);
+    }
+    if let Some(imp) = kv_meta
+        .get("importance")
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite())
+    {
+        v2.importance = (imp as f32).clamp(0.0, 1.0);
+    }
+    if let Some(sens_raw) = kv_meta.get("sensitivity").and_then(|v| v.as_str()) {
+        let norm = sens_raw.trim().to_ascii_lowercase();
+        if let Some(parsed) = nola_modules::MemorySensitivity::parse(&norm) {
+            v2.sensitivity = parsed;
+        } else if matches!(norm.as_str(), "private" | "secret" | "restricted") {
+            v2.sensitivity = nola_modules::MemorySensitivity::Sensitive;
+        }
+    }
+    if let Some(src) = kv_meta
+        .get("source")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        v2.provenance.source = src.to_string();
+    }
+    if let Some(arr) = kv_meta.get("supersedes").and_then(|v| v.as_array()) {
+        for s in arr
+            .iter()
+            .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()))
+        {
+            if !v2.provenance.supersedes.iter().any(|x| x == s) {
+                v2.provenance.supersedes.push(s.to_string());
+            }
+        }
+    }
+    let _ = store.put_module_record(nola_modules::memory::KIND_MEMORY_META, id, &v2);
+}
+
 pub fn memory_item_to_record_with_store(store: &Store, item: &MemoryItem) -> Value {
-    let meta = store.get_kv(&memory_meta_key(&item.id)).ok().flatten();
-    memory_item_to_record_with_meta(item, meta.as_ref())
+    let v2_meta = store
+        .get_module_record::<nola_modules::MemoryMetadata>(
+            nola_modules::memory::KIND_MEMORY_META,
+            &item.id,
+        )
+        .ok()
+        .flatten();
+    let kv_meta = store.get_kv(&memory_meta_key(&item.id)).ok().flatten();
+    memory_item_to_record_with_meta_v2(item, v2_meta.as_ref(), kv_meta.as_ref())
 }
 
 pub fn memory_item_to_record(item: &MemoryItem) -> Value {
-    memory_item_to_record_with_meta(item, None)
+    memory_item_to_record_with_meta_v2(item, None, None)
 }
 
-fn memory_item_to_record_with_meta(item: &MemoryItem, meta: Option<&Value>) -> Value {
+fn memory_item_to_record_with_meta_v2(
+    item: &MemoryItem,
+    v2_meta: Option<&nola_modules::MemoryMetadata>,
+    meta: Option<&Value>,
+) -> Value {
     let created = ms_to_rfc3339(item.created_at_ms);
     let updated = ms_to_rfc3339(item.updated_at_ms);
-    let (scope, kind) = item.namespace.split_once(':').unwrap_or((
+    let (ns_scope, ns_kind) = item.namespace.split_once(':').unwrap_or((
         "global",
         if item.namespace.is_empty() {
             "preference"
@@ -474,45 +600,89 @@ fn memory_item_to_record_with_meta(item: &MemoryItem, meta: Option<&Value>) -> V
             &item.namespace
         },
     ));
-    let source = meta
-        .and_then(|m| m.get("source"))
-        .and_then(|v| v.as_str())
+    let scope = v2_meta
+        .map(|v2| v2.scope.as_string())
+        .unwrap_or_else(|| ns_scope.to_string());
+    let kind = v2_meta
+        .map(|v2| v2.kind.as_str().to_string())
+        .unwrap_or_else(|| ns_kind.to_string());
+    let source = v2_meta
+        .map(|v2| v2.provenance.source.as_str())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("user");
-    let confidence = meta
-        .and_then(|m| m.get("confidence"))
-        .and_then(|v| v.as_f64())
-        .filter(|v| v.is_finite())
-        .unwrap_or(1.0);
-    let importance = meta
-        .and_then(|m| m.get("importance"))
-        .and_then(|v| v.as_f64())
-        .filter(|v| v.is_finite())
-        .unwrap_or(0.5);
-    let supersedes: Vec<String> = meta
-        .and_then(|m| m.get("supersedes"))
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| {
-                    x.as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                })
-                .collect()
+        .or_else(|| {
+            meta.and_then(|m| m.get("source"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
         })
+        .unwrap_or("user");
+    let round4 = |v: f32| (f64::from(v) * 10_000.0).round() / 10_000.0;
+    let confidence = v2_meta
+        .map(|v2| round4(v2.confidence))
+        .filter(|v| v.is_finite())
+        .or_else(|| {
+            meta.and_then(|m| m.get("confidence"))
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite())
+        })
+        .unwrap_or(1.0);
+    let importance = v2_meta
+        .map(|v2| round4(v2.importance))
+        .filter(|v| v.is_finite())
+        .or_else(|| {
+            meta.and_then(|m| m.get("importance"))
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite())
+        })
+        .unwrap_or(0.5);
+    let mut supersedes: Vec<String> = v2_meta
+        .map(|v2| v2.provenance.supersedes.clone())
         .unwrap_or_default();
-    let sensitivity = meta
-        .and_then(|m| m.get("sensitivity"))
-        .and_then(|v| v.as_str())
-        .map(|s| json!(s))
-        .unwrap_or(Value::Null);
+    if let Some(arr) = meta.and_then(|m| m.get("supersedes")).and_then(|v| v.as_array()) {
+        for s in arr
+            .iter()
+            .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()))
+        {
+            if !supersedes.iter().any(|x| x == s) {
+                supersedes.push(s.to_string());
+            }
+        }
+    }
+    let sensitivity = match v2_meta {
+        Some(v2) => match v2.sensitivity {
+            nola_modules::MemorySensitivity::Sensitive => json!("sensitive"),
+            nola_modules::MemorySensitivity::Normal => meta
+                .and_then(|m| m.get("sensitivity"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| json!(s))
+                .unwrap_or_else(|| json!("normal")),
+        },
+        None => meta
+            .and_then(|m| m.get("sensitivity"))
+            .and_then(|v| v.as_str())
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null),
+    };
     let expires_at = meta
         .and_then(|m| m.get("expires_at"))
         .and_then(|v| v.as_str())
         .map(|s| json!(s))
         .unwrap_or(Value::Null);
+    let mut provenance = json!({
+        "kind": source,
+        "source": source,
+        "observed_at": updated
+    });
+    if let Some(v2) = v2_meta {
+        if let Some(obj) = provenance.as_object_mut() {
+            if let Some(ref sid) = v2.provenance.session_id {
+                obj.insert("session_id".into(), json!(sid));
+            }
+            if let Some(ref tid) = v2.provenance.turn_id {
+                obj.insert("turn_id".into(), json!(tid));
+            }
+        }
+    }
 
     json!({
         "id": item.id,
@@ -529,11 +699,7 @@ fn memory_item_to_record_with_meta(item: &MemoryItem, meta: Option<&Value>) -> V
         "expires_at": expires_at,
         "created_at": created,
         "updated_at": updated,
-        "provenance": {
-            "kind": source,
-            "source": source,
-            "observed_at": updated
-        }
+        "provenance": provenance
     })
 }
 
@@ -1747,7 +1913,7 @@ pub fn build_dashboard_snapshot(suite: &ModulesSuite) -> Value {
             let task_next_ms = if enabled {
                 persisted_next.or_else(|| {
                     parse_automation_value(item, &suite.workspace_root)
-                        .and_then(|rec| next_scheduled_at_ms(&rec.schedule, now))
+                        .and_then(|rec| next_scheduled_at_ms_for_raw(&rec.schedule, now, Some(item)))
                 })
             } else {
                 None
@@ -2700,5 +2866,77 @@ mod tests {
         sync_agent_settings_mcp_servers(&store);
         let snap2 = build_agent_settings_snapshot(&store, &suite);
         assert!(snap2["mcp_servers"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reconstruct_v2_messages_preserves_turn_failed_standalone_and_partial() {
+        let store = Store::open_in_memory().unwrap();
+        let sid = "conv-failed-reload";
+        store
+            .upsert_session(&nola_types::Session {
+                id: sid.into(),
+                title: "Failed Turn Test".into(),
+                workspace_root: "/tmp".into(),
+                model_connection: None,
+                model_id: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .unwrap();
+
+        // Turn 1: immediate failure (no partial assistant output)
+        store
+            .append_event(sid, "chat_user", json!({"content": "Hello"}), 100)
+            .unwrap();
+        store
+            .append_event(
+                sid,
+                "turn_failed",
+                json!({"type": "turn_failed", "error": "Rate limit exceeded", "message": "Rate limit exceeded"}),
+                100,
+            )
+            .unwrap();
+
+        // Turn 2: partial output followed by turn_failed (must NOT duplicate)
+        store
+            .append_event(sid, "chat_user", json!({"content": "Try again"}), 100)
+            .unwrap();
+        store
+            .append_event(
+                sid,
+                "chat_assistant",
+                json!({
+                    "content": "Partial reply...",
+                    "reasoning": "",
+                    "toolCalls": [],
+                    "uiSurfaces": [],
+                    "partial": true,
+                    "status": "failed",
+                    "error": "Stream dropped"
+                }),
+                100,
+            )
+            .unwrap();
+        store
+            .append_event(
+                sid,
+                "turn_failed",
+                json!({"type": "turn_failed", "error": "Stream dropped"}),
+                100,
+            )
+            .unwrap();
+
+        let (msgs, _) = reconstruct_v2_messages(&store, sid);
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert_eq!(msgs[1]["status"], "failed");
+        assert_eq!(msgs[1]["error"], "Rate limit exceeded");
+        assert_eq!(msgs[1]["content"], "Rate limit exceeded");
+        assert_eq!(msgs[2]["role"], "user");
+        assert_eq!(msgs[3]["role"], "assistant");
+        assert_eq!(msgs[3]["status"], "failed");
+        assert_eq!(msgs[3]["content"], "Partial reply...");
+        assert_eq!(msgs[3]["error"], "Stream dropped");
     }
 }

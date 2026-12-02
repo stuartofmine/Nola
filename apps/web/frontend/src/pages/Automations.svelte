@@ -194,7 +194,7 @@
 </script>
 
 <ConfirmationDialog bind:this={confirmation} />
-<svelte:head>{#if pageLocation.active()}<title>{t($locale, 'automation.title')} · Nola</title>{/if}</svelte:head>
+<svelte:head>{#if !embedded && pageLocation.active()}<title>{t($locale, 'automation.title')} — Nola</title>{/if}</svelte:head>
 <svelte:window onbeforeunload={event => { if (!acceptsWorkspaceUnload(event)) return; if (busy || (creating && JSON.stringify(draft) !== draftBaseline)) event.preventDefault(); }} />
 <section>
     <header class="page-header" class:embedded-header={embedded}>{#if !embedded}<div><h1>{t($locale, 'automation.title')}</h1><p class="muted">{t($locale, 'automation.subtitle')}</p></div>{/if}<div class="actions"><button type="button" disabled={busy} onclick={refresh}>{t($locale, 'automation.refresh')}</button><button type="button" class="primary" disabled={busy || creating} onclick={() => openEditor()}>{t($locale, 'automation.create')}</button></div></header>

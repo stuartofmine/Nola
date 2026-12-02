@@ -65,26 +65,29 @@ internal data class SoftwareUpdateSnapshot(
 internal fun JsonObject.nonBlankString(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() }
 
-internal fun parseSoftwareUpdateSnapshot(value: JsonObject): SoftwareUpdateSnapshot {
+internal fun parseSoftwareUpdateSnapshot(
+    value: JsonObject,
+    context: Context? = null,
+): SoftwareUpdateSnapshot {
     val status = value.nonBlankString("status")
     val releaseObj = value["release"] as? JsonObject
     val release = releaseObj?.let { obj ->
         val version = obj.nonBlankString("version")
-            ?: throw IOException("Update metadata is missing release version")
+            ?: throw IOException(context?.getString(R.string.software_update_error_missing_version) ?: "Update metadata is missing release version")
         val build = (obj["build"] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0L }
-            ?: throw IOException("Update metadata is missing release build")
+            ?: throw IOException(context?.getString(R.string.software_update_error_missing_build) ?: "Update metadata is missing release build")
         val artifactObj = obj["artifact"] as? JsonObject
-            ?: throw IOException("Update metadata is missing release artifact")
+            ?: throw IOException(context?.getString(R.string.software_update_error_missing_artifact) ?: "Update metadata is missing release artifact")
         val kind = artifactObj.nonBlankString("kind")
-            ?: throw IOException("Update metadata is missing artifact kind")
+            ?: throw IOException(context?.getString(R.string.software_update_error_missing_artifact_kind) ?: "Update metadata is missing artifact kind")
         val url = artifactObj.nonBlankString("url")
         val sha256 = artifactObj.nonBlankString("sha256")
         if (kind == "store" && url == null) {
-            throw IOException("Update metadata is missing store URL")
+            throw IOException(context?.getString(R.string.software_update_error_missing_store_url) ?: "Update metadata is missing store URL")
         }
         val releaseId = obj.nonBlankString("release_id")
         if (kind != "store" && releaseId == null) {
-            throw IOException("Update metadata is missing release ID")
+            throw IOException(context?.getString(R.string.software_update_error_missing_release_id) ?: "Update metadata is missing release ID")
         }
         val notes = obj.nonBlankString("notes")
         SoftwareUpdateRelease(
@@ -171,7 +174,9 @@ internal fun SoftwareUpdateControls() {
     fun open(url: String) {
         val parsed = runCatching { Uri.parse(url) }.getOrNull()
         if (parsed?.scheme?.lowercase() !in setOf("http", "https")) {
-            viewModel.reportFailure(IllegalArgumentException("Unsupported URL scheme"))
+            viewModel.reportFailure(
+                IllegalArgumentException(context.getString(R.string.software_update_error_unsupported_url_scheme))
+            )
             android.widget.Toast.makeText(
                 context,
                 context.getString(R.string.software_update_failed),

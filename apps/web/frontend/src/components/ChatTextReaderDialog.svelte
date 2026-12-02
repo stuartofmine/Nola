@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onDestroy, onMount } from 'svelte';
     import { copyTextToClipboard } from '../lib/clipboard';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, t } from '../lib/i18n';
 
     export interface TextReaderSnapshot {
@@ -52,6 +53,7 @@
 <dialog
     class="text-reader"
     bind:this={dialog}
+    use:dialogBackdropDismiss={() => close()}
     aria-label={snapshot.title}
     oncancel={event => {
         event.preventDefault();

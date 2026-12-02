@@ -7,17 +7,18 @@
     --material-shadow: none;
 }
 :root[data-theme=dark] {
-    --material-fill: var(--surface, #141418);
-    --material-highlight: transparent;
-    --material-shadow: none;
+    --material-fill: var(--surface, #1c1c1e);
+    --material-highlight: rgba(255, 255, 255, 0.13);
+    --material-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
 }
 .inline-card, .error-card, .approval, .im-group, .model-setup-prompt,
 .composer, #sheet, #dialog {
-    border: 1px solid var(--line);
+    border: 1px solid var(--glass-rim, var(--line));
     background: var(--material-gradient);
     box-shadow: none;
 }
-.inline-card, .error-card, .approval, .im-group, .model-setup-prompt { border-radius: 16px; }
+.inline-card, .error-card, .approval, .im-group, .model-setup-prompt { border-radius: 20px; }
+.composer { border-radius: 26px; backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); }
 .field input, .field textarea, .field select,
 dialog input, dialog select, dialog textarea, .model-setup-form input, .model-setup-form select,
 .im-composer textarea {

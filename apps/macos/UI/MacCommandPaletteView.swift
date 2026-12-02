@@ -240,7 +240,8 @@ struct MacCommandPaletteView: View {
                 title: String(localized: "Connected Host"),
                 detail: String(localized: "Run tools through the selected connected host."),
                 symbol: "network",
-                shortcut: nil
+                shortcut: nil,
+                isDisabled: !model.canUseRemoteHost
             ) {
                 model.selectExecutionHost(.remote)
                 dismiss()

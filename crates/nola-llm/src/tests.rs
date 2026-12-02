@@ -1697,3 +1697,143 @@ fn p1_9_fallback_after_partial_stream_invokes_on_stream_reset_and_on_retry() {
         "expected fallback retry notice, got: {recorded_notices:?}"
     );
 }
+
+#[test]
+fn anthropic_merges_consecutive_assistant_blocks_with_thinking_first_and_skips_whitespace_text() {
+    let adapter = adapter_for(ModelProtocol::AnthropicMessages);
+    let route = sample_route(ModelProtocol::AnthropicMessages);
+    let req = StructuredModelRequest {
+        frozen_system_prefix: vec![],
+        prefix_stable_tools: vec![],
+        history: vec![
+            HistoryMessage::User {
+                content: "Continue".into(),
+                media: vec![],
+            },
+            HistoryMessage::Assistant {
+                content: "Part 1".into(),
+                reasoning: None,
+                tool_calls: vec![],
+                continuation: None,
+            },
+            HistoryMessage::Assistant {
+                content: "   \n\t  ".into(),
+                reasoning: None,
+                tool_calls: vec![],
+                continuation: None,
+            },
+            HistoryMessage::Assistant {
+                content: "Part 2".into(),
+                reasoning: Some("deep thought".into()),
+                tool_calls: vec![],
+                continuation: Some(nola_types::ProviderContinuation {
+                    protocol: ModelProtocol::AnthropicMessages,
+                    model: route.model.clone(),
+                    response_id: Some("msg_2".into()),
+                    items: vec![
+                        json!({"type": "thinking", "thinking": "deep thought", "signature": "sig_1"}),
+                        json!({"type": "text", "text": "   "}),
+                        json!({"type": "text", "text": "Part 2"}),
+                    ],
+                }),
+            },
+        ],
+        ephemeral_tail_reminders: vec![],
+        max_output_tokens: 1024,
+        json_schema: None,
+    };
+    let built = adapter.build_request(&route, &req, false).unwrap();
+    let msgs = built.body["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 2, "must coalesce consecutive assistant messages");
+    assert_eq!(msgs[0]["role"], "user");
+    assert_eq!(msgs[1]["role"], "assistant");
+    let blocks = msgs[1]["content"].as_array().unwrap();
+    let types: Vec<&str> = blocks
+        .iter()
+        .map(|b| b["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        types,
+        vec!["thinking", "text", "text"],
+        "thinking block must precede all text blocks and whitespace-only text must be dropped"
+    );
+    assert_eq!(blocks[1]["text"], "Part 1");
+    assert_eq!(blocks[2]["text"], "Part 2");
+}
+
+#[test]
+fn openai_chat_coalesces_consecutive_text_only_assistant_messages() {
+    let adapter = adapter_for(ModelProtocol::OpenAiChat);
+    let route = sample_route(ModelProtocol::OpenAiChat);
+    let req = StructuredModelRequest {
+        frozen_system_prefix: vec![],
+        prefix_stable_tools: vec![],
+        history: vec![
+            HistoryMessage::User {
+                content: "Hello".into(),
+                media: vec![],
+            },
+            HistoryMessage::Assistant {
+                content: "First half".into(),
+                reasoning: None,
+                tool_calls: vec![],
+                continuation: None,
+            },
+            HistoryMessage::Assistant {
+                content: "Second half".into(),
+                reasoning: None,
+                tool_calls: vec![],
+                continuation: None,
+            },
+            HistoryMessage::User {
+                content: "Next turn".into(),
+                media: vec![],
+            },
+        ],
+        ephemeral_tail_reminders: vec![],
+        max_output_tokens: 1024,
+        json_schema: None,
+    };
+    let built = adapter.build_request(&route, &req, false).unwrap();
+    let msgs = built.body["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 3, "consecutive text-only assistant messages must coalesce");
+    assert_eq!(msgs[0]["role"], "user");
+    assert_eq!(msgs[1]["role"], "assistant");
+    assert_eq!(msgs[1]["content"], "First half\n\nSecond half");
+    assert_eq!(msgs[2]["role"], "user");
+}
+
+#[test]
+fn gemini_sse_rejects_premature_eof_without_finish_reason_and_accepts_valid_stream() {
+    let adapter = adapter_for(ModelProtocol::Gemini);
+    let route = sample_route(ModelProtocol::Gemini);
+
+    let truncated_sse = concat!(
+        "data: {\"responseId\":\"gem_trunc\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"partial...\"}]}}]}\n\n"
+    );
+    let mut cursor = std::io::Cursor::new(truncated_sse.as_bytes());
+    let err = adapter
+        .parse_sse_stream(&route, &mut cursor, &mut |_| {})
+        .expect_err("premature EOF without finishReason must return LlmError::Wire");
+    assert!(
+        matches!(err, LlmError::Wire(ref msg) if msg.contains("finishReason")),
+        "unexpected error: {err:?}"
+    );
+
+    let complete_sse = concat!(
+        "data: {\"responseId\":\"gem_ok\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hello \"}]}}]}\n\n",
+        "data: {\"responseId\":\"gem_ok\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"world\"}]}}]}\n\n"
+    );
+    let mut ok_cursor = std::io::Cursor::new(complete_sse.as_bytes());
+    let mut streamed = String::new();
+    let resp = adapter
+        .parse_sse_stream(&route, &mut ok_cursor, &mut |d| {
+            if let ModelStreamDelta::Text(t) = d {
+                streamed.push_str(&t);
+            }
+        })
+        .expect("stream with finishReason must succeed");
+    assert_eq!(resp.content, "hello world");
+    assert_eq!(streamed, "hello world");
+    assert_eq!(resp.stop_reason, ModelStopReason::Stop);
+}

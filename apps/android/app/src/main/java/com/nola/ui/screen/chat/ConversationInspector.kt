@@ -186,7 +186,13 @@ internal fun ConversationProgressPanel(
                 Text(stringResource(R.string.inspector_progress_unavailable), color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = { refresh++ }) { Text(stringResource(R.string.common_refresh)) }
             }
-            val activeTasks = state.coreTaskProjection.orderedTasks.filter { owner != null && it.ownerSessionId == state.coreTaskProjection.sessionId }
+            val activeTasks = state.coreTaskProjection.orderedTasks.filter {
+                owner != null && (
+                    it.ownerSessionId.isBlank() ||
+                        it.ownerSessionId == state.coreTaskProjection.sessionId ||
+                        it.ownerSessionId == owner
+                )
+            }
             if (owner != null) {
                 FocusAndDelegationOverview(
                     mainSessionTitle = state.conversations.firstOrNull { it.id == owner }?.title?.takeIf { it.isNotBlank() } ?: "Nola",
@@ -325,12 +331,15 @@ private fun FocusAndDelegationOverview(
     progress: ConversationProgress?,
     tasks: List<com.nola.core.AgentCoreTaskHandle>,
 ) {
-    val activeSubagent = tasks.firstOrNull { !it.state.isTerminal }
+    var selectedFocusTaskId by remember(tasks.map { it.id }) { mutableStateOf<String?>(null) }
+    val activeSubagent = selectedFocusTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
+        ?: tasks.firstOrNull { !it.state.isTerminal }
     val activeTodo = progress?.todos?.firstOrNull { it.status == "in_progress" || it.status == "running" }
         ?: progress?.todos?.firstOrNull { it.status == "pending" }
     val totalTodos = progress?.todos?.size ?: 0
     val completedTodos = progress?.todos?.count { it.status == "completed" || it.status == "done" } ?: 0
     val runningTaskCount = tasks.count { !it.state.isTerminal }
+    val taskIds = remember(tasks) { tasks.mapTo(mutableSetOf()) { it.id } }
 
     val focusEyebrow = when {
         activeSubagent != null -> stringResource(R.string.inspector_focus_subagent)
@@ -339,12 +348,14 @@ private fun FocusAndDelegationOverview(
         else -> stringResource(R.string.inspector_focus_main_session)
     }
     val focusTitle = when {
-        activeSubagent != null -> activeSubagent.currentStep?.takeIf { it.isNotBlank() } ?: stringResource(R.string.canonical_running)
+        activeSubagent != null -> activeSubagent.displayTitle ?: stringResource(R.string.canonical_running)
         activeTodo != null -> activeTodo.text
         progress?.objective != null -> progress.objective
         isMainRunning -> mainSessionTitle
         else -> stringResource(R.string.inspector_no_plan)
     }
+    val focusSubtitle = activeSubagent?.currentStep
+        ?.takeIf { it.isNotBlank() && it != focusTitle }
     val focusStatus = when {
         activeSubagent != null -> activeSubagent.state.wireValue
         activeTodo != null -> activeTodo.status
@@ -379,7 +390,21 @@ private fun FocusAndDelegationOverview(
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
         )
-        if (totalTodos > 0) {
+        if (focusSubtitle != null) {
+            Text(
+                focusSubtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+            )
+        }
+        val activeSubagentProgress = activeSubagent?.progress
+        if (activeSubagent != null && activeSubagentProgress != null && !activeSubagent.state.isTerminal) {
+            LinearProgressIndicator(
+                progress = { activeSubagentProgress.toFloat().coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)),
+            )
+        } else if (totalTodos > 0) {
             LinearProgressIndicator(
                 progress = { completedTodos.toFloat() / totalTodos.coerceAtLeast(1).toFloat() },
                 modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)),
@@ -460,8 +485,17 @@ private fun FocusAndDelegationOverview(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     tasks.forEach { task ->
+                        val hasParentInList = task.lineage.parentTaskId?.let { it in taskIds && it != task.id } == true
+                        val isFocused = activeSubagent?.id == task.id
+                        val primaryLabel = task.displayTitle ?: stringResource(R.string.canonical_running)
+                        val secondaryLabel = task.currentStep
+                            ?.takeIf { it.isNotBlank() && it != primaryLabel }
+                            ?: stringResource(R.string.inspector_delegated_from_main)
+                        val taskProgress = task.progress
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = if (hasParentInList) 16.dp else 0.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -475,23 +509,47 @@ private fun FocusAndDelegationOverview(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isFocused) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surface
+                                        },
+                                    )
+                                    .border(
+                                        width = if (isFocused) 1.dp else 0.75.dp,
+                                        color = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable(role = Role.Button) { selectedFocusTaskId = task.id }
+                                    .semantics { this.selected = isFocused }
+                                    .testTag("inspector.delegation.task.${task.id}")
                                     .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        task.currentStep?.takeIf { it.isNotBlank() } ?: stringResource(R.string.canonical_running),
+                                        primaryLabel,
                                         style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 2,
                                     )
                                     Text(
-                                        stringResource(R.string.inspector_delegated_from_main),
+                                        secondaryLabel,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
                                     )
+                                    if (taskProgress != null && !task.state.isTerminal) {
+                                        LinearProgressIndicator(
+                                            progress = { taskProgress.toFloat().coerceIn(0f, 1f) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 4.dp)
+                                                .height(3.dp)
+                                                .clip(RoundedCornerShape(99.dp)),
+                                        )
+                                    }
                                 }
                                 NolaBadge(
                                     text = progressStatusText(task.state.wireValue),
@@ -507,28 +565,29 @@ private fun FocusAndDelegationOverview(
 }
 
 @Composable
-private fun progressStatusText(status: String): String = when (status) {
-    "executing", "running" -> stringResource(R.string.canonical_running)
+private fun progressStatusText(status: String): String = when (status.trim().lowercase()) {
+    "executing", "running", "in_progress" -> stringResource(R.string.canonical_running)
     "completed", "succeeded" -> stringResource(R.string.canonical_completed)
+    "sealed" -> stringResource(R.string.canonical_sealed)
     "interrupted" -> stringResource(R.string.goal_step_interrupted)
     "awaiting_audit" -> stringResource(R.string.goal_step_review_pending)
     "audited" -> stringResource(R.string.goal_step_reviewed)
-    "cancelled" -> stringResource(R.string.canonical_cancelled)
+    "cancelled", "canceled", "stopped" -> stringResource(R.string.canonical_cancelled)
     "failed" -> stringResource(R.string.canonical_failed)
     "paused", "suspended" -> stringResource(R.string.scheduled_paused)
     "pending", "queued", "planned" -> stringResource(R.string.canonical_pending)
-    "needs_user", "waiting_input" -> stringResource(R.string.goal_needs_user)
+    "waiting", "needs_user", "waiting_input", "retry_waiting" -> stringResource(R.string.goal_needs_user)
     "waiting_permission" -> stringResource(R.string.canonical_waiting_permission)
     else -> status.replace('_', ' ').trim().replaceFirstChar { it.uppercase() }
         .ifBlank { stringResource(R.string.chat_cache_unknown) }
 }
 
 @Composable
-private fun progressStatusTint(status: String): Color = when (status) {
-    "completed", "succeeded", "audited" -> NolaColors.success
-    "executing", "running" -> MaterialTheme.colorScheme.primary
+private fun progressStatusTint(status: String): Color = when (status.trim().lowercase()) {
+    "completed", "succeeded", "audited", "sealed" -> NolaColors.success
+    "executing", "running", "in_progress" -> MaterialTheme.colorScheme.primary
     "failed" -> MaterialTheme.colorScheme.error
-    "needs_user", "waiting_input", "waiting_permission", "awaiting_audit", "interrupted" -> NolaColors.warning
+    "waiting", "needs_user", "waiting_input", "waiting_permission", "awaiting_audit", "interrupted", "retry_waiting" -> NolaColors.warning
     else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 

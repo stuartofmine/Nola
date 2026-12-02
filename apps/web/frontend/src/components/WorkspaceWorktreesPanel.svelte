@@ -183,8 +183,8 @@
                     <div class="wt-meta">
                         <div class="wt-branch-row">
                             <strong class="wt-branch">{wt.branch}</strong>
-                            {#if wt.isMain}<span class="wt-badge">main</span>{/if}
-                            {#if wt.dirty}<span class="wt-badge warn">dirty</span>{/if}
+                            {#if wt.isMain}<span class="wt-badge">{t($locale, 'chatInspector.worktreeMain')}</span>{/if}
+                            {#if wt.dirty}<span class="wt-badge warn">{t($locale, 'chatInspector.worktreeDirty')}</span>{/if}
                             {#if wt.head}<code class="wt-head-sha">{wt.head.slice(0, 7)}</code>{/if}
                         </div>
                         <code class="wt-path">{wt.path}</code>

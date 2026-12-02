@@ -142,6 +142,7 @@ struct MacAutomationCenterView: View {
                 }
                 return saved
             } cancel: {
+                store.errorMessage = nil
                 presentsEditor = false
             }
         }
@@ -543,13 +544,19 @@ private struct FlowLayout: Layout {
         cache: inout ()
     ) {
         let result = arrange(proposal: ProposedViewSize(width: bounds.width, height: proposal.height), subviews: subviews)
+        let itemProposal = bounds.width.isFinite
+            ? ProposedViewSize(width: bounds.width, height: nil)
+            : .unspecified
         for (index, point) in result.points.enumerated() {
-            subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: .unspecified)
+            subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: itemProposal)
         }
     }
 
     private func arrange(proposal: ProposedViewSize, subviews: Subviews) -> (size: CGSize, points: [CGPoint]) {
         let maximumWidth = proposal.width ?? .infinity
+        let itemProposal = maximumWidth.isFinite
+            ? ProposedViewSize(width: maximumWidth, height: nil)
+            : .unspecified
         var points: [CGPoint] = []
         var x: CGFloat = 0
         var y: CGFloat = 0
@@ -557,7 +564,7 @@ private struct FlowLayout: Layout {
         var contentWidth: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = subview.sizeThatFits(itemProposal)
             if x > 0, x + size.width > maximumWidth {
                 contentWidth = max(contentWidth, x - spacing)
                 x = 0

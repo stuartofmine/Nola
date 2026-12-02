@@ -43,6 +43,10 @@
     let knowledgeVisited = $state(initialTab === 'knowledge');
     let activityVisited = $state(initialTab === 'activity');
     function selectTab(next: InformationTab, updateLocation = true) {
+        if (next !== tab && !editorId) {
+            notice = '';
+            formError = undefined;
+        }
         tab = next;
         readSection(next);
         if (next === 'memory') memoryVisited = true;
@@ -148,6 +152,12 @@
     const policyKeys: Record<string, string> = { defaultEnabled: 'default', conversationOptIn: 'opt_in', askWhenRelevant: 'ask', blocked: 'blocked' };
     function message(error: unknown) { return error instanceof DataSourceError ? t($locale, error.key) : errorMessage(error); }
     function policyKey(policy: string, hint = false) { return `data_sources.policy.${policyKeys[policy]}${hint ? '_hint' : ''}`; }
+    function sourceKindLabel(kind: string) {
+        if (kind === 'http') return 'HTTP / HTTPS';
+        if (kind === 'localFile') return t($locale, 'data_sources.kind.local');
+        if (kind === 'localFolder' || kind === 'directory') return t($locale, 'data_sources.kind.folder');
+        return kind;
+    }
     async function loadSources() {
         if (disposed) return;
         const version = ++sourcesVersion; sourcesLoading = true;
@@ -265,8 +275,8 @@
     </div>{/if}
     <div class="data-panel" id="data-panel-knowledge" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-knowledge" hidden={tab !== 'knowledge'}>{#if knowledgeVisited}<InformationKnowledge />{/if}</div>
     {#if activityVisited}<div class="data-panel" id="data-panel-activity" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-activity" hidden={tab !== 'activity'}><section class="card"><h2>{t($locale, 'chatInspector.list.activity')}</h2><p class="muted">{t($locale, 'activity.results_hint')}</p><a class="button" href="/activity">{t($locale, 'chatInspector.list.activity')}</a></section></div>{/if}
-    {#if notice && !editorId}<p role="status" class:error={!!formError}>{t($locale, notice)} {#if formError}{message(formError)}{/if}</p>{/if}
     <div class="card data-panel" id="data-panel-sources" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-sources" hidden={tab !== 'sources'} aria-busy={sourcesLoading || !!operation}>
+        {#if notice && !editorId}<p role="status" class:error={!!formError}>{t($locale, notice)} {#if formError}{message(formError)}{/if}</p>{/if}
         <div class="row between"><h2>{t($locale, 'data_sources.section.sources')}</h2><RefreshButton disabled={busy} loading={sourcesLoading} refresh={loadSources} /></div>
         <p class="muted">{t($locale, 'data_sources.refresh_hint')}</p>
         {#if sourcesError}<div role="alert" class="error">{t($locale, 'data_sources.error.load')}{message(sourcesError)}{#if sourcesLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}
@@ -276,7 +286,7 @@
             {#each sources as source (source.id)}
                 <article class="source">
                     <div class="row between"><div><h2>{source.name}</h2><p class="muted location">{source.location}</p></div><span>{t($locale, `data_sources.state.${sourceState(source)}`)}</span></div>
-                    <p>{Object.hasOwn(policyKeys, source.accessPolicy) ? t($locale, policyKey(source.accessPolicy)) : source.accessPolicy} · {source.kind === 'http' ? 'HTTP / HTTPS' : source.kind === 'localFile' ? t($locale, 'data_sources.kind.local') : source.kind}</p>
+                    <p>{Object.hasOwn(policyKeys, source.accessPolicy) ? t($locale, policyKey(source.accessPolicy)) : source.accessPolicy} · {sourceKindLabel(source.kind)}</p>
                     {#if source.validationContract}<p class="muted">{source.validationContract.recordCount} {t($locale, 'data_sources.contract.records')} · {resultTime(source.validationContract.validatedAt, $locale)}</p>{/if}
                     <div class="actions"><button type="button" disabled={busy} onclick={() => edit(source)}>{t($locale, 'data_sources.action.edit')}</button><button type="button" disabled={busy} onclick={() => mutate('test', source)}>{t($locale, 'data_sources.action.test')}</button></div>
                 </article>
@@ -300,8 +310,8 @@
         {#if operation}<p role="status">{t($locale, operation === 'refresh' ? 'activity.refreshing' : operation === 'delete' ? 'data_sources.busy.delete' : 'data_sources.status.testing')}</p>{/if}
         <fieldset disabled={busy}>
             <label>{t($locale, 'data_sources.form.name')}<input bind:value={draft.name} required autocomplete="off" /></label>
-            <div class="fields"><label>{t($locale, 'data_sources.form.kind')}<select bind:value={draft.kind}>{#if !sourceKinds.includes(draft.kind as 'http' | 'localFile')}<option value={draft.kind} disabled>{draft.kind}</option>{/if}<option value="localFile">{t($locale, 'data_sources.kind.local')}</option><option value="http">HTTP / HTTPS</option></select></label><label>{t($locale, 'data_sources.form.freshness')}<input type="text" inputmode="numeric" bind:value={draft.maximumAgeMinutes} required /></label></div>
-            <label>{t($locale, 'data_sources.form.location')}<input bind:value={draft.location} required autocomplete="off" spellcheck="false" placeholder={draft.kind === 'http' ? 'https://example.com/data.json' : '~/Documents/notes.json'} /></label>
+            <div class="fields"><label>{t($locale, 'data_sources.form.kind')}<select bind:value={draft.kind}>{#if !sourceKinds.includes(draft.kind as typeof sourceKinds[number])}<option value={draft.kind} disabled>{draft.kind}</option>{/if}<option value="localFile">{t($locale, 'data_sources.kind.local')}</option><option value="localFolder">{t($locale, 'data_sources.kind.folder')}</option>{#if draft.kind === 'directory'}<option value="directory">{t($locale, 'data_sources.kind.folder')}</option>{/if}<option value="http">HTTP / HTTPS</option></select></label><label>{t($locale, 'data_sources.form.freshness')}<input type="text" inputmode="numeric" bind:value={draft.maximumAgeMinutes} required /></label></div>
+            <label>{t($locale, 'data_sources.form.location')}<input bind:value={draft.location} required autocomplete="off" spellcheck="false" placeholder={draft.kind === 'http' ? 'https://example.com/data.json' : draft.kind === 'localFolder' || draft.kind === 'directory' ? '~/Documents/notes' : '~/Documents/notes.json'} /></label>
             <p class="muted">{t($locale, draft.kind === 'http' ? 'data_sources.form.http_hint' : 'data_sources.form.local_hint')}</p>
             <label>{t($locale, 'data_sources.form.policy')}<select bind:value={draft.accessPolicy}>{#if !Object.hasOwn(policyKeys, draft.accessPolicy)}<option value={draft.accessPolicy} disabled>{draft.accessPolicy}</option>{/if}{#each sourcePolicies as policy}<option value={policy}>{t($locale, policyKey(policy))}</option>{/each}</select></label>
             {#if Object.hasOwn(policyKeys, draft.accessPolicy)}<p class="muted">{t($locale, policyKey(draft.accessPolicy, true))}</p>{/if}
@@ -313,10 +323,10 @@
     </form>{/if}
 </dialog>
 <style>
-    .data-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; justify-self: start; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: var(--radius); }
-    .data-tabs button { flex: 0 1 auto; min-height: var(--control-hit-size); border: 1px solid transparent; background: transparent; color: var(--muted); transition: background-color var(--motion-fast) ease, border-color var(--motion-base) ease, color var(--motion-fast) ease; }
+    .data-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; justify-self: start; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 999px; }
+    .data-tabs button { flex: 0 1 auto; min-height: var(--control-hit-size); border: 1px solid transparent; border-radius: 999px; padding-inline: 16px; background: transparent; color: var(--muted); transition: background-color var(--motion-fast) ease, border-color var(--motion-base) ease, color var(--motion-fast) ease; }
     .data-tabs button:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
-    .data-tabs button[aria-selected='true'] { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); }
+    .data-tabs button[aria-selected='true'] { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .data-panel { display: grid; gap: 16px; min-width: 0; } .data-panel[hidden] { display: none; }
     .source { border-top: 1px solid var(--border); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
     .location, dd { overflow-wrap: anywhere; } form, fieldset { display: grid; gap: 16px; } fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }

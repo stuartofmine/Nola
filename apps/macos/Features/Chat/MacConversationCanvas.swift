@@ -323,6 +323,10 @@ struct MacConversationCanvas: View {
                                 .disabled(!model.canResumeLocalRun)
                                 .accessibilityIdentifier("chat.local.resume")
                             }
+                            Button(String(localized: "Dismiss", table: "Chat")) {
+                                model.dismissLocalRunRecovery(conversationID: recovery.conversationID)
+                            }
+                            .accessibilityIdentifier("chat.local.dismissRecovery")
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -536,6 +540,7 @@ struct MacConversationCanvas: View {
                         }
                     }
                     .onChange(of: model.selectedComposerState.draft) { _, _ in highlightedCommand = nil; dismissedCommand = nil; commandError = nil; highlightedExpertID = nil; if dismissedExpertMention != model.draft { dismissedExpertMention = nil } }
+                    .onChange(of: model.isRunning) { _, running in if running { commandError = nil } }
                     .sheet(isPresented: $model.isModelSettingsPresented) {
                         MacConversationModelSettingsView(model: model)
                             .id(model.conversationModelKey)

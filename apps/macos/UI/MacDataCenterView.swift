@@ -72,7 +72,7 @@ struct MacDataCenterView: View {
         _registry = State(initialValue: registry ?? .shared)
         _webSources = State(initialValue: webSources ?? .shared)
         if let initialSection, let section = MacDataCenterSection(rawValue: initialSection) {
-            navigation.section = section
+            navigation.section = section == .overview ? .sources : section
         }
         self.automationNavigation = automationNavigation
         self.navigationAction = navigationAction
@@ -326,7 +326,7 @@ struct MacDataCenterView: View {
             snapshot: snapshot,
             contract: contract,
             policy: policy,
-            isTesting: service.isRefreshing,
+            isTesting: service.isRefreshing || service.validatingKinds.contains(snapshot.kind),
             isRequestingPermission: service.requestingAccess.contains(snapshot.kind),
             permissionError: service.permissionRequestErrors[snapshot.kind],
             requestAccess: { Task { await service.requestAccess(for: snapshot.kind) } },

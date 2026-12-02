@@ -233,8 +233,23 @@ impl ToolHandler for GoalManageTool {
                         None,
                     );
                 };
+                if let Some(title) = args
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    rec.title = title.to_string();
+                }
+                if let Some(objective) = args.get("objective").and_then(|v| v.as_str()) {
+                    rec.objective = objective.to_string();
+                }
                 if let Some(st) = args.get("status").and_then(|v| v.as_str()) {
                     match st {
+                        "pending" => {
+                            rec.status = GoalStatus::Pending;
+                            rec.lease_until_ms = None;
+                        }
                         "running" => {
                             rec.status = GoalStatus::Running;
                             rec.needs_user_question = None;
@@ -262,9 +277,12 @@ impl ToolHandler for GoalManageTool {
                             rec.status = GoalStatus::Failed;
                             rec.lease_until_ms = None;
                         }
-                        _ => {
-                            rec.status = GoalStatus::Pending;
-                            rec.lease_until_ms = None;
+                        other => {
+                            return ToolExecutionResult::err_structured(
+                                "invalid_status",
+                                format!("unrecognized goal status '{other}'"),
+                                None,
+                            );
                         }
                     }
                 }
@@ -409,6 +427,7 @@ impl ToolHandler for GoalCompleteTool {
         let mut passed_count = 0usize;
         let mut failed_count = 0usize;
         let mut recorded_criteria = Vec::new();
+        let mut passed_criteria_norm = std::collections::HashSet::new();
         if let Some(arr) = args.get("criteria_results").and_then(|v| v.as_array()) {
             for item in arr {
                 let crit = item
@@ -420,6 +439,9 @@ impl ToolHandler for GoalCompleteTool {
                 let evidence = item.get("evidence").and_then(|v| v.as_str()).unwrap_or("");
                 if !crit.is_empty() {
                     recorded_criteria.push(crit.to_string());
+                    if passed {
+                        passed_criteria_norm.insert(crit.to_ascii_lowercase());
+                    }
                     let badge = if passed { "PASS" } else { "FAIL" };
                     let note = if evidence.is_empty() {
                         format!("[criteria:{badge}] {crit}")
@@ -438,10 +460,27 @@ impl ToolHandler for GoalCompleteTool {
         if rec.acceptance_criteria.is_empty() && !recorded_criteria.is_empty() {
             rec.acceptance_criteria = recorded_criteria;
         }
-        let accepted = args
-            .get("accepted")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(failed_count == 0);
+        let missing_criteria: Vec<String> = rec
+            .acceptance_criteria
+            .iter()
+            .filter(|c| !passed_criteria_norm.contains(&c.trim().to_ascii_lowercase()))
+            .cloned()
+            .collect();
+        if !missing_criteria.is_empty() {
+            rec.progress_notes.push(format!(
+                "[criteria:MISSING] unverified acceptance criteria: {}",
+                missing_criteria.join("; ")
+            ));
+        }
+        let accepted = if !rec.acceptance_criteria.is_empty()
+            && (!missing_criteria.is_empty() || failed_count > 0)
+        {
+            false
+        } else {
+            args.get("accepted")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(failed_count == 0)
+        };
         rec.accepted = accepted;
         rec.status = if accepted {
             GoalStatus::Completed
@@ -460,12 +499,14 @@ impl ToolHandler for GoalCompleteTool {
                     "goal": rec,
                     "accepted": accepted,
                     "criteria_passed": passed_count,
-                    "criteria_failed": failed_count
+                    "criteria_failed": failed_count,
+                    "missing_criteria": missing_criteria
                 }),
                 format!(
-                    "Goal '{}' marked {} (passed={passed_count}, failed={failed_count})",
+                    "Goal '{}' marked {} (passed={passed_count}, failed={failed_count}, missing={})",
                     goal_id,
-                    if accepted { "completed" } else { "paused" }
+                    if accepted { "completed" } else { "paused" },
+                    missing_criteria.len()
                 ),
             ),
             Err(e) => ToolExecutionResult::err_structured("goal_error", e.to_string(), None),
@@ -828,5 +869,82 @@ mod tests {
         );
         assert!(!r2.is_error);
         assert_eq!(r2.payload.to_model_value()["status"], "completed");
+    }
+
+    #[test]
+    fn goal_complete_rejects_omitted_criteria_and_update_validates_status_and_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let suite = Arc::new(ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None));
+        let mut reg = ToolRegistry::default();
+        register_tools(&suite, &mut reg);
+        let ctx = ToolContext::new(dir.path());
+
+        reg.execute(
+            "goal_manage",
+            &ctx,
+            json!({
+                "action": "create",
+                "id": "goal-strict",
+                "title": "Initial Title",
+                "objective": "Initial Obj",
+                "acceptance_criteria": ["Criterion A", "Criterion B"]
+            }),
+        );
+
+        // Update title & objective
+        let upd = reg.execute(
+            "goal_manage",
+            &ctx,
+            json!({
+                "action": "update",
+                "id": "goal-strict",
+                "title": "Updated Title",
+                "objective": "Updated Obj",
+                "status": "running"
+            }),
+        );
+        assert!(!upd.is_error);
+        let rec: GoalRecord = store.get_module_record(KIND_GOAL, "goal-strict").unwrap().unwrap();
+        assert_eq!(rec.title, "Updated Title");
+        assert_eq!(rec.objective, "Updated Obj");
+        assert_eq!(rec.status, GoalStatus::Running);
+
+        // Unrecognized status returns error and does NOT reset to Pending
+        let bad = reg.execute(
+            "goal_manage",
+            &ctx,
+            json!({"action": "update", "id": "goal-strict", "status": "bogus_state"}),
+        );
+        assert!(bad.is_error);
+        let rec_after_bad: GoalRecord = store.get_module_record(KIND_GOAL, "goal-strict").unwrap().unwrap();
+        assert_eq!(rec_after_bad.status, GoalStatus::Running);
+
+        // Missing criteria_results must NOT rubber-stamp Completed
+        let incomplete1 = reg.execute(
+            "goal_complete",
+            &ctx,
+            json!({"goal_id": "goal-strict", "summary": "Tried to skip"}),
+        );
+        assert!(!incomplete1.is_error);
+        let v1 = incomplete1.payload.to_model_value();
+        assert_eq!(v1["accepted"], false);
+        assert_eq!(v1["goal"]["status"], "paused");
+        assert_eq!(v1["missing_criteria"].as_array().unwrap().len(), 2);
+
+        // Partial criteria_results (omitting Criterion B) must also reject completion
+        let incomplete2 = reg.execute(
+            "goal_complete",
+            &ctx,
+            json!({
+                "goal_id": "goal-strict",
+                "summary": "Only A checked",
+                "criteria_results": [{"criterion": "Criterion A", "passed": true}]
+            }),
+        );
+        let v2 = incomplete2.payload.to_model_value();
+        assert_eq!(v2["accepted"], false);
+        assert_eq!(v2["goal"]["status"], "paused");
+        assert_eq!(v2["missing_criteria"], json!(["Criterion B"]));
     }
 }

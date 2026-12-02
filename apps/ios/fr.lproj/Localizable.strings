@@ -3529,3 +3529,8 @@
 "model.local.search_hint" = "Rechercher des modèles MLX ou coller owner/repo";
 "model.local.search_empty" = "Aucun modèle MLX correspondant.";
 "model.local.device_memory" = "Mémoire de l'appareil : %.1f GB";
+
+"model.local.downloads_count" = "%@ téléchargements";
+"chat.more_settings.select_conversation_first" = "Sélectionnez une conversation avant de modifier les paramètres";
+"chat.context.reload_memory_before_saving" = "Rechargez le profil mémoire avant d’enregistrer";
+"chat.more_settings.conversation_model_limits.invalid" = "Saisissez des limites de jetons valides dans la plage autorisée (contexte : 512–4 000 000, sortie : 64–1 000 000).";

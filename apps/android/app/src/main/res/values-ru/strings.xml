@@ -1541,4 +1541,20 @@
     <string name="chat_prompt_template_add">Новый шаблон</string>
     <string name="chat_prompt_template_name">Название шаблона</string>
     <string name="chat_prompt_template_content">Текст системного промпта</string>
+    <string name="expert_plain_text_only">Сообщения только для экспертов сейчас поддерживают только обычный текст. Удалите вложения и повторите попытку.</string>
+    <string name="expert_retrying_original_selection">Повторная отправка этого сообщения с исходным выбором экспертов.</string>
+    <string name="expert_messages_unconfirmed">Не удалось подтвердить сообщения экспертов</string>
+    <string name="expert_message_awaiting_confirmation_retry">Сообщение эксперту всё ещё ожидает подтверждения. Восстановите его исходный текст и выберите нужных экспертов, чтобы повторить попытку.</string>
+    <string name="chat_save_failed_detail">Ошибка сохранения: %1$s</string>
+    <string name="common_open_link_failed">Не удалось открыть ссылку или файл.</string>
+    <string name="settings_system_language">Системные настройки языка</string>
+    <string name="settings_system_language_failed">Не удалось открыть системные настройки языка.</string>
+    <string name="models_custom_url_publisher">Пользовательский URL</string>
+    <string name="software_update_error_missing_version">В метаданных обновления отсутствует версия выпуска</string>
+    <string name="software_update_error_missing_build">В метаданных обновления отсутствует номер сборки</string>
+    <string name="software_update_error_missing_artifact">В метаданных обновления отсутствует артефакт выпуска</string>
+    <string name="software_update_error_missing_artifact_kind">В метаданных обновления отсутствует тип артефакта</string>
+    <string name="software_update_error_missing_store_url">В метаданных обновления отсутствует URL магазина</string>
+    <string name="software_update_error_missing_release_id">В метаданных обновления отсутствует идентификатор выпуска</string>
+    <string name="software_update_error_unsupported_url_scheme">Неподдерживаемая схема URL</string>
 </resources>

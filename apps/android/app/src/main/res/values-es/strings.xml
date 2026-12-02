@@ -1541,4 +1541,20 @@
     <string name="chat_prompt_template_add">Nueva plantilla</string>
     <string name="chat_prompt_template_name">Nombre de plantilla</string>
     <string name="chat_prompt_template_content">Contenido del prompt de sistema</string>
+    <string name="expert_plain_text_only">Los mensajes solo para expertos actualmente admiten únicamente texto sin formato. Elimina los archivos adjuntos e inténtalo de nuevo.</string>
+    <string name="expert_retrying_original_selection">Reintentando este mensaje con su selección original de expertos.</string>
+    <string name="expert_messages_unconfirmed">No se pudieron confirmar los mensajes de los expertos</string>
+    <string name="expert_message_awaiting_confirmation_retry">Un mensaje de experto aún espera confirmación. Restaura su texto original y selecciona sus expertos para reintentar.</string>
+    <string name="chat_save_failed_detail">Error al guardar: %1$s</string>
+    <string name="common_open_link_failed">No se pudo abrir el enlace o el archivo.</string>
+    <string name="settings_system_language">Ajustes de idioma del sistema</string>
+    <string name="settings_system_language_failed">No se pudieron abrir los ajustes de idioma del sistema.</string>
+    <string name="models_custom_url_publisher">URL personalizada</string>
+    <string name="software_update_error_missing_version">Falta la versión de lanzamiento en los metadatos de actualización</string>
+    <string name="software_update_error_missing_build">Falta la compilación de lanzamiento en los metadatos de actualización</string>
+    <string name="software_update_error_missing_artifact">Falta el artefacto de lanzamiento en los metadatos de actualización</string>
+    <string name="software_update_error_missing_artifact_kind">Falta el tipo de artefacto en los metadatos de actualización</string>
+    <string name="software_update_error_missing_store_url">Falta la URL de la tienda en los metadatos de actualización</string>
+    <string name="software_update_error_missing_release_id">Falta el ID de lanzamiento en los metadatos de actualización</string>
+    <string name="software_update_error_unsupported_url_scheme">Esquema de URL no compatible</string>
 </resources>

@@ -12,7 +12,10 @@ private func macMemoryText(_ key: String, _ fallback: String) -> String {
 
 private func macMemoryKindTitle(_ kind: String) -> String {
     switch kind {
+    case "fact": return macMemoryText("mac.memory.kind.fact", "Fact")
     case "preference": return macMemoryText("mac.memory.kind.preference", "Preference")
+    case "procedure": return macMemoryText("mac.memory.kind.procedure", "Procedure")
+    case "episode": return macMemoryText("mac.memory.kind.episode", "Episode")
     case "identity": return macMemoryText("mac.memory.kind.identity", "Identity")
     case "decision": return macMemoryText("mac.memory.kind.decision", "Decision")
     case "project": return macMemoryText("mac.memory.kind.project", "Project")
@@ -139,7 +142,7 @@ struct MacMemoryCenterView: View {
             } else if let errorMessage, records.isEmpty {
                 MacEmptyState(
                     LocalizedStringKey(macMemoryText("mac.memory.unavailable", "Memory is unavailable")),
-                    description: LocalizedStringKey(errorMessage),
+                    verbatimDescription: errorMessage,
                     symbol: "exclamationmark.triangle"
                 ) {
                     Button(macMemoryText("mac.memory.retry", "Retry")) { Task { await reload() } }
@@ -312,20 +315,26 @@ struct MacMemoryCenterView: View {
     }
 
     private func scopeTitle(_ scope: String) -> String {
-        switch scope {
-        case "workspace": return macMemoryText("mac.memory.scope.workspace", "Workspace")
-        case "conversation": return macMemoryText("mac.memory.scope.conversation", "Conversation")
-        case "turn": return macMemoryText("mac.memory.scope.turn", "Turn")
-        default: return macMemoryText("mac.memory.scope.global", "Global")
+        if scope == "workspace" || scope.hasPrefix("workspace:") {
+            return macMemoryText("mac.memory.scope.workspace", "Workspace")
         }
+        if scope == "conversation" || scope.hasPrefix("conversation:") {
+            return macMemoryText("mac.memory.scope.conversation", "Conversation")
+        }
+        if scope == "turn" || scope.hasPrefix("turn:") {
+            return macMemoryText("mac.memory.scope.turn", "Turn")
+        }
+        return macMemoryText("mac.memory.scope.global", "Global")
     }
 
     private func scopeSymbol(_ scope: String) -> String {
-        switch scope {
-        case "workspace": return "folder"
-        case "conversation", "turn": return "bubble.left.and.bubble.right"
-        default: return "person.crop.circle"
+        if scope == "workspace" || scope.hasPrefix("workspace:") {
+            return "folder"
         }
+        if scope == "conversation" || scope.hasPrefix("conversation:") || scope == "turn" || scope.hasPrefix("turn:") {
+            return "bubble.left.and.bubble.right"
+        }
+        return "person.crop.circle"
     }
 
     private func kindTitle(_ kind: String) -> String {
@@ -482,17 +491,21 @@ private struct MacMemoryEditor: View {
     }
 
     private func editorScopeTitle(_ value: String) -> String {
-        switch value {
-        case "workspace": return macMemoryText("mac.memory.scope.workspace", "Workspace")
-        case "conversation": return macMemoryText("mac.memory.scope.conversation", "Conversation")
-        case "turn": return macMemoryText("mac.memory.scope.turn", "Turn")
-        default: return macMemoryText("mac.memory.scope.global", "Global")
+        if value == "workspace" || value.hasPrefix("workspace:") {
+            return macMemoryText("mac.memory.scope.workspace", "Workspace")
         }
+        if value == "conversation" || value.hasPrefix("conversation:") {
+            return macMemoryText("mac.memory.scope.conversation", "Conversation")
+        }
+        if value == "turn" || value.hasPrefix("turn:") {
+            return macMemoryText("mac.memory.scope.turn", "Turn")
+        }
+        return macMemoryText("mac.memory.scope.global", "Global")
     }
 
     private var kindPicker: some View {
         Picker(macMemoryText("mac.memory.kind", "Kind"), selection: $kind) {
-            ForEach(["preference", "identity", "decision", "project", "feedback", "reference", "other"], id: \.self) { value in
+            ForEach(["fact", "preference", "procedure", "episode", "identity", "decision", "project", "feedback", "reference", "other"], id: \.self) { value in
                 Text(macMemoryKindTitle(value)).tag(value)
             }
         }

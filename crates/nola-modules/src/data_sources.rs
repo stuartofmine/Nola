@@ -653,10 +653,24 @@ fn collect_source_files(kind: &str, location: &Path) -> Result<Vec<(String, Path
 /// Extracts UTF-8, PDF, DOCX, and XLSX via `nola_tools::extract_document_text_from_bytes`,
 /// splits into overlapping ~1,200-char chunks, and replaces chunks atomically in `Store`.
 pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String> {
-    let ds = store
-        .get_module_record::<DataSourceRecord>(KIND_DATA_SOURCE, source_id)
+    let raw = store
+        .get_module_record::<Value>(KIND_DATA_SOURCE, source_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("data source '{source_id}' not found"))?;
+    let is_deleted = raw
+        .get("deleted_at_ms")
+        .or_else(|| raw.get("deletedAtMs"))
+        .and_then(|v| v.as_i64())
+        .is_some_and(|ts| ts > 0)
+        || raw
+            .get("deleted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    if is_deleted {
+        return Err(format!("data source '{source_id}' has been deleted"));
+    }
+    let ds: DataSourceRecord = serde_json::from_value(raw)
+        .map_err(|e| format!("invalid data source record '{source_id}': {e}"))?;
     let kind_norm = ds.kind.trim().to_ascii_lowercase();
     let location = Path::new(ds.location.trim());
     let files = collect_source_files(&kind_norm, location)?;
@@ -1482,5 +1496,31 @@ mod tests {
                 "sensitive content '{leaked}' must never be indexed"
             );
         }
+    }
+
+    #[test]
+    fn index_data_source_rejects_soft_deleted_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.md");
+        fs::write(&file, "Important note").unwrap();
+        let store = Store::open_in_memory().unwrap();
+        store
+            .put_module_record(
+                KIND_DATA_SOURCE,
+                "ds-soft-del",
+                &json!({
+                    "id": "ds-soft-del",
+                    "name": "Deleted Doc",
+                    "kind": "localFile",
+                    "location": file.display().to_string(),
+                    "metadata": {},
+                    "usage_count": 0,
+                    "updated_at_ms": now_ms(),
+                    "deleted_at_ms": now_ms()
+                }),
+            )
+            .unwrap();
+        let err = index_data_source(&store, "ds-soft-del").unwrap_err();
+        assert!(err.contains("deleted"), "expected deleted error, got: {err}");
     }
 }

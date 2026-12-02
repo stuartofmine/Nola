@@ -74,16 +74,16 @@
 <style>
     .plugins {
         display: grid;
-        gap: 2px;
+        gap: 3px;
         flex: 0 1 auto;
         min-height: 0;
         max-height: 30%;
         overflow: auto;
-        padding: 6px 2px 2px;
-        border-top: 1px solid var(--border);
+        padding: 8px 2px 2px;
+        border-top: 1px solid var(--hairline);
     }
     .plugins-heading {
-        padding: 2px 10px 4px;
+        padding: 2px 12px 4px;
         font-size: 11px;
         font-weight: 600;
         color: var(--muted);
@@ -98,9 +98,10 @@
         display: flex;
         align-items: center;
         gap: 8px;
-        min-height: 34px;
-        padding: 5px 10px;
-        border-radius: 8px;
+        min-height: 36px;
+        padding: 5px 14px;
+        border: 1px solid transparent;
+        border-radius: 999px;
         color: var(--content);
         text-decoration: none;
         font-size: 13px;
@@ -111,8 +112,12 @@
         padding: 0;
         justify-content: center;
     }
-    a[aria-current],
-    a:hover {
+    a[aria-current] {
+        background: var(--accent-subtle);
+        border-color: var(--hairline);
+        font-weight: 600;
+    }
+    a:hover:not([aria-current]) {
         background: var(--composer-pill-hover-bg, var(--canvas));
     }
     a:focus-visible {

@@ -10,6 +10,7 @@
 //   - NolaBadge
 //   - NolaIconBadge
 //   - NolaInlineEmptyState
+//   - NolaTactilePressStyle
 // - APIs:
 //   - none
 //
@@ -32,37 +33,58 @@ struct DesignTokens {
     static let actionColor = mobileColor(0x18181B, 0xF5F5F7)
     static let contentColor = primaryColor
     static let secondaryContentColor = mobileColor(0x52525B, 0xA1A1AA)
-    static let onActionColor = mobileColor(0xFFFFFF, 0x0B0B0D)
+    static let onActionColor = mobileColor(0xFFFFFF, 0x000000)
     static let onAccentColor = onActionColor
-    static let accentSubtleColor = mobileColor(0xEBEBF0, 0x202027)
-    static let chatBackgroundColor = mobileColor(0xFAFAFB, 0x0B0B0D)
+    static let accentSubtleColor = mobileColor(0xE8E8ED, 0x2A2A2D)
+    static let activePillColor = mobileColor(0xE8E8ED, 0x2A2A2D)
+    static let chatBackgroundColor = mobileColor(0xF6F6F8, 0x000000)
     static let successColor = Color("NolaSuccess")
     static let warningColor = Color("NolaWarning")
     static let dangerColor = Color("NolaDanger")
-    static let infoColor = mobileColor(0x2D5DA8, 0x7BAEE8)
+    static let infoColor = mobileColor(0x2563EB, 0x6CA8FF)
 
-    // Both Apple clients align fallback surfaces with canonical Monochrome Obsidian & Porcelain tokens.
-    static let backgroundColor = mobileColor(0xFAFAFB, 0x0B0B0D)
-    static let chromeColor = mobileColor(0xF3F3F6, 0x141418)
-    static let surfaceColor = mobileColor(0xFFFFFF, 0x141418)
+    // Both Apple clients align fallback surfaces with canonical Liquid Obsidian & Porcelain tokens.
+    static let backgroundColor = mobileColor(0xF6F6F8, 0x000000)
+    static let chromeColor = mobileColor(0xF6F6F8, 0x000000)
+    static let surfaceColor = mobileColor(0xFFFFFF, 0x1C1C1E)
     static let cardBackgroundColor = surfaceColor
-    static let elevatedColor = mobileColor(0xFFFFFF, 0x222229)
-    static let rowFillColor = mobileColor(0xF3F3F6, 0x19191F)
-    static let userBubbleColor = mobileColor(0xEEF0F5, 0x1C1D24)
-    static let userBubbleBorderColor = mobileColor(0xE0E3EC, 0x2D2E38)
+    static let elevatedColor = mobileColor(0xEFEFF2, 0x242426)
+    static let rowFillColor = mobileColor(0xEFEFF2, 0x161618)
+    static let userBubbleColor = mobileColor(0x18181B, 0x2C2C2E)
+    static let userBubbleForegroundColor = mobileColor(0xFFFFFF, 0xF5F5F7)
+    static let userBubbleBorderColor = mobileColor(0x18181B, 0x3A3A3D)
     static let secondaryBackgroundColor = rowFillColor
     static let mutedFillColor = secondaryBackgroundColor
     static let switchTintColor = successColor
-    static let borderColor = mobileColor(0xE4E4E9, 0x27272E)
+    static let borderColor = mobileColor(0xE5E5EA, 0x262629)
     static let strongBorderColor = Color("NolaControlOutline")
-    static let separatorColor = mobileColor(0xE4E4E9, 0x27272E)
+    static let separatorColor = mobileColor(0xE5E5EA, 0x262629)
 
     static func hairlineBorderColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.09) : borderColor
+        colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07)
+    }
+
+    static func glassRimColor(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.08)
+    }
+
+    static func glassTintColor(for colorScheme: ColorScheme, strong: Bool = false) -> Color {
+        if colorScheme == .dark {
+            return Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255).opacity(strong ? 0.72 : 0.56)
+        }
+        return Color.white.opacity(strong ? 0.76 : 0.62)
+    }
+
+    static func dashedBorderColor(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.17) : Color.black.opacity(0.16)
+    }
+
+    static func floatingShadowColor(for colorScheme: ColorScheme) -> Color {
+        Color.black.opacity(colorScheme == .dark ? 0.52 : 0.08)
     }
 
     static func focusBorderColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.26) : Color.black.opacity(0.24)
+        colorScheme == .dark ? Color.white.opacity(0.26) : Color.black.opacity(0.22)
     }
 
     static let overlayStrongOpacity = 0.18
@@ -79,6 +101,9 @@ struct DesignTokens {
     static let radius_md: CGFloat = 12
     static let radius_lg: CGFloat = 16
     static let radius_xl: CGFloat = 18
+    static let radius_card: CGFloat = 20
+    static let radius_message: CGFloat = 22
+    static let radius_floating: CGFloat = 26
     static let radius_pill: CGFloat = 999
 
     static let rowHeightCompact: CGFloat = 44
@@ -249,6 +274,55 @@ struct NolaPressableButtonStyle: ButtonStyle {
     }
 }
 
+struct NolaTactilePressStyle: ButtonStyle {
+    enum Preset {
+        case control
+        case card
+
+        var pressedScale: CGFloat {
+            switch self {
+            case .control: return 0.94
+            case .card: return 0.98
+            }
+        }
+
+        var pressedOpacity: Double {
+            switch self {
+            case .control: return 0.86
+            case .card: return 0.92
+            }
+        }
+    }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let preset: Preset
+
+    init(preset: Preset = .control) {
+        self.preset = preset
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let isPressed = configuration.isPressed
+        configuration.label
+            .scaleEffect(isPressed && !reduceMotion ? preset.pressedScale : 1)
+            .opacity(isPressed ? preset.pressedOpacity : 1)
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72),
+                value: isPressed
+            )
+    }
+}
+
+extension ButtonStyle where Self == NolaTactilePressStyle {
+    static var nolaTactileControl: NolaTactilePressStyle {
+        NolaTactilePressStyle(preset: .control)
+    }
+
+    static var nolaTactileCard: NolaTactilePressStyle {
+        NolaTactilePressStyle(preset: .card)
+    }
+}
+
 struct NolaPageBackground: View {
     var body: some View {
         DesignTokens.backgroundColor
@@ -389,7 +463,7 @@ struct NolaCard<Content: View>: View {
         .padding(DesignTokens.spacing_lg)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(NolaSurfaceBackground(fill: DesignTokens.surfaceColor, border: strokeColor,
-                                          cornerRadius: 14))
+                                          cornerRadius: DesignTokens.radius_card))
     }
 }
 
@@ -695,7 +769,61 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
     }
 }
 
+private struct NolaGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let shape: S
+    let strong: Bool
+    let showShadow: Bool
+    let borderColor: Color?
+    let borderWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if reduceTransparency {
+                    shape.fill(DesignTokens.surfaceColor)
+                } else {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(DesignTokens.glassTintColor(for: colorScheme, strong: strong))
+                    }
+                }
+            }
+            .overlay {
+                shape.strokeBorder(
+                    borderColor ?? DesignTokens.glassRimColor(for: colorScheme),
+                    lineWidth: borderWidth
+                )
+            }
+            .shadow(
+                color: showShadow ? DesignTokens.floatingShadowColor(for: colorScheme) : .clear,
+                radius: showShadow ? (colorScheme == .dark ? 18 : 14) : 0,
+                x: 0,
+                y: showShadow ? (colorScheme == .dark ? 8 : 6) : 0
+            )
+    }
+}
+
 extension View {
+    func glassSurface<S: InsettableShape>(
+        in shape: S,
+        strong: Bool = false,
+        showShadow: Bool = true,
+        borderColor: Color? = nil,
+        borderWidth: CGFloat = 1
+    ) -> some View {
+        modifier(
+            NolaGlassSurfaceModifier(
+                shape: shape,
+                strong: strong,
+                showShadow: showShadow,
+                borderColor: borderColor,
+                borderWidth: borderWidth
+            )
+        )
+    }
+
     func nolaGroupedSurface() -> some View {
         scrollContentBackground(.hidden)
             .background(DesignTokens.backgroundColor.ignoresSafeArea())

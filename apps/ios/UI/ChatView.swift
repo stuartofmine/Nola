@@ -51,6 +51,11 @@ struct ChatErrorPresentation {
         message = nil
         return true
     }
+
+    mutating func clear() {
+        occurrenceID = nil
+        message = nil
+    }
 }
 
 /// Submission owns its optimistic turn until the store publishes those IDs.
@@ -153,15 +158,41 @@ private struct ChatInspectorPreviewContent: View {
 private struct ChatIMSearchSheetView: View {
     @Binding var searchText: String
     let messages: [ChatMessage]
+    let onSelectMessage: (UUID) -> Void
     let onClose: () -> Void
+
+    private var trimmedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var matchingMessages: [ChatMessage] {
+        guard !trimmedQuery.isEmpty else { return [] }
+        return messages.filter { $0.content.localizedStandardContains(trimmedQuery) }
+    }
 
     var body: some View {
         NavigationStack {
             List {
                 Group {
                     Text("chat.search.loaded.scope").font(.caption).foregroundStyle(.secondary)
-                    ForEach(messages.filter { !searchText.isEmpty && $0.content.localizedStandardContains(searchText) }) { message in
-                        Text(verbatim: message.content).font(.body).textSelection(.enabled)
+                    if !trimmedQuery.isEmpty && matchingMessages.isEmpty {
+                        ContentUnavailableView.search(text: searchText)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    } else {
+                        ForEach(matchingMessages) { message in
+                            Button {
+                                onSelectMessage(message.id)
+                            } label: {
+                                Text(verbatim: message.content)
+                                    .font(.body)
+                                    .foregroundStyle(DesignTokens.contentColor)
+                                    .lineLimit(4)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
                 .listRowBackground(DesignTokens.cardBackgroundColor)
@@ -204,9 +235,9 @@ private struct ChatV2SurfacesBannerView: View {
             ScrollView {
                 cardsStack
             }
-            .frame(maxHeight: 280)
+            .frame(maxHeight: 360)
         }
-        .frame(maxHeight: 280)
+        .frame(maxHeight: 360)
     }
 }
 
@@ -281,7 +312,6 @@ private struct ChatStatusBannersView: View {
     let v2Surfaces: [(key: String, surface: AgentCoreJSONValue)]
     let activeV2ConversationID: String
     let hostPermissionSubmissionError: String?
-    let hasPendingHostPermission: Bool
     let remoteSubmissionPending: Bool
     let remoteRunNeedsResume: Bool
     let remoteRunObservationError: String?
@@ -292,7 +322,22 @@ private struct ChatStatusBannersView: View {
     let onOpenModelTab: () -> Void
     let onRenderErrorRecovery: (String, UUID) -> AnyView
 
+    private var hasInteractiveCard: Bool {
+        pendingV2UserQuestion != nil || !v2Surfaces.isEmpty
+    }
+
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            bannersContent
+            ScrollView(.vertical, showsIndicators: true) {
+                bannersContent
+            }
+        }
+        .frame(maxHeight: hasInteractiveCard ? 420 : 240)
+    }
+
+    @ViewBuilder
+    private var bannersContent: some View {
         VStack(spacing: 0) {
             if let failure = loadFailure, failure.conversationID == currentConversationID {
                 VStack(alignment: .leading, spacing: 4) {
@@ -355,6 +400,7 @@ private struct ChatStatusBannersView: View {
                         )
                     }
                 )
+                .id(questionPrompt.requestID)
                 .padding(.horizontal, DesignTokens.spacing_lg)
                 .padding(.vertical, 4)
             }
@@ -372,10 +418,13 @@ private struct ChatStatusBannersView: View {
                 )
             }
 
-            if let message = hostPermissionSubmissionError, hasPendingHostPermission {
+            if let message = hostPermissionSubmissionError,
+               !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(DesignTokens.dangerColor)
+                    .padding(.horizontal, DesignTokens.spacing_lg)
+                    .padding(.vertical, 4)
                     .accessibilityIdentifier("chat.permission.submission_error")
             }
 
@@ -645,6 +694,7 @@ struct ChatView: View {
     @State private var expertMessageTimes: [UUID: Int64] = [:]
     @StateObject private var agentRoomWorkspace = IOSAgentRoomWorkspace()
     @State private var imSearch = ""
+    @State private var searchScrollTargetMessageID: UUID?
     @State private var inspectorPreviewURL: URL?
     @State private var initialGoalObjective = ""
     private struct WorkToolsPresentation: Identifiable {
@@ -972,7 +1022,13 @@ struct ChatView: View {
                 onSaveGenerationOverride: { value in
                     guard let owner = parameterEditorOwner,
                           let store = container.conversationStore as? any ConversationGenerationOverrideStore else {
-                        throw IOSApplicationRuntimeError.rejected("Select a conversation before editing parameters")
+                        throw IOSApplicationRuntimeError.rejected(
+                            NSLocalizedString(
+                                "chat.more_settings.select_conversation_first",
+                                value: "Select a conversation before editing parameters",
+                                comment: "Error when editing parameters without an active conversation"
+                            )
+                        )
                     }
                     try store.setGenerationOverride(conversationId: owner.conversationID,
                         modelKey: IOSConversationGenerationOverride.modelKey(for: owner.model),
@@ -1502,68 +1558,113 @@ struct ChatView: View {
                 }
     }
 
+    private var headerStatusDotColor: Color {
+        guard let selectedModel else { return DesignTokens.warningColor }
+        if selectedModel.isWebBackend {
+            switch hostConnectionPhase {
+            case .connected: return DesignTokens.successColor
+            case .checking, .unconfigured: return DesignTokens.warningColor
+            case .unavailable: return DesignTokens.dangerColor
+            case .notApplicable: return currentModelTint
+            }
+        }
+        return DesignTokens.successColor
+    }
+
     private var compactConversationHeader: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Button { dismiss() } label: {
                 Image("nola-back").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 19, height: 19)
+                    .frame(width: 18, height: 18)
                     .foregroundStyle(DesignTokens.contentColor)
-                    .frame(width: 36, height: 36)
-                    .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: Circle())
                     .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    .glassSurface(in: Circle())
+                    .contentShape(Circle())
             }
             .accessibilityLabel(Text(L10n.chatTitle))
             .accessibilityIdentifier("chat.navigation.back")
+
+            Spacer(minLength: 0)
+
             Button(action: openWorkTools) {
-                VStack(alignment: .center, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(verbatim: currentConversationSubtitle)
-                            .font(.system(size: 15.5, weight: .semibold))
-                            .foregroundStyle(DesignTokens.contentColor)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 8, height: 8)
-                            .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.8))
+                HStack(spacing: 7) {
+                    if selectedModel != nil {
+                        Circle()
+                            .fill(headerStatusDotColor)
+                            .frame(width: 7, height: 7)
                             .accessibilityHidden(true)
                     }
-                    Text(verbatim: currentModelConnectionLabel)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(selectedModel == nil ? DesignTokens.warningColor : DesignTokens.secondaryContentColor)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    VStack(alignment: .center, spacing: 1) {
+                        HStack(spacing: 4) {
+                            Text(verbatim: currentConversationSubtitle)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(DesignTokens.contentColor)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
+                                .frame(width: 8, height: 8)
+                                .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.8))
+                                .accessibilityHidden(true)
+                        }
+                        Text(verbatim: currentModelConnectionLabel)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(selectedModel == nil ? DesignTokens.warningColor : DesignTokens.secondaryContentColor)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
-            }.accessibilityIdentifier("chat.conversation.details")
-            Button(action: openConversationAccess) {
-                Label(String(localized: "chat.access.short"), systemImage: "hand.raised")
-                    .font(.subheadline).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-            }.accessibilityLabel(Text("chat.access.title")).accessibilityIdentifier("chat.access.open")
-            Button { activeSheet = .imSearch } label: {
-                Image("nola-search").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 17, height: 17)
-                    .foregroundStyle(DesignTokens.contentColor.opacity(0.82))
-                    .frame(width: 36, height: 36)
-                    .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: Circle())
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }.accessibilityLabel(Text("chat.search.loaded.title"))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 5)
+                .frame(minHeight: 38)
+                .glassSurface(in: Capsule(style: .continuous))
+                .frame(minHeight: 44)
+                .contentShape(Capsule(style: .continuous))
+            }
+            .accessibilityIdentifier("chat.conversation.details")
 
+            Spacer(minLength: 0)
+
+            HStack(spacing: 0) {
+                Button(action: openConversationAccess) {
+                    Image(systemName: "hand.raised")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel(Text("chat.access.title"))
+                .accessibilityIdentifier("chat.access.open")
+
+                Button { activeSheet = .imSearch } label: {
+                    Image("nola-search").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 16, height: 16)
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel(Text("chat.search.loaded.title"))
+            }
+            .padding(.horizontal, 2)
+            .frame(height: 44)
+            .glassSurface(in: Capsule(style: .continuous))
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
-                .frame(height: 0.5)
-        }
+        .buttonStyle(.nolaTactileControl)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
+        .background(
+            LinearGradient(
+                stops: [
+                    .init(color: DesignTokens.chatBackgroundColor.opacity(0.94), location: 0),
+                    .init(color: DesignTokens.chatBackgroundColor.opacity(0.70), location: 0.62),
+                    .init(color: DesignTokens.chatBackgroundColor.opacity(0), location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+        )
     }
 
     private var chatPrimaryContent: some View {
@@ -1667,6 +1768,8 @@ struct ChatView: View {
                 if case .expertPicker = activeSheet {
                     activeSheet = nil
                 }
+                imSearch = ""
+                searchScrollTargetMessageID = nil
                 inspectorPreviewURL = nil
                 refreshExpertSourceOwner()
             }
@@ -1796,9 +1899,11 @@ struct ChatView: View {
         switch dismissed {
         case .inspector:
             initialGoalObjective = ""
-        case .workTools, .context, .skills, .access:
+        case .imSearch:
+            imSearch = ""
+        case .workTools, .context, .skills, .access, .moreSettings:
             loadConversationState(for: container.chatManager.currentConversationId)
-        case .localExpertManagement, .expertPicker, .mentionHistory, .imSearch, .moreSettings:
+        case .localExpertManagement, .expertPicker, .mentionHistory:
             break
         }
     }
@@ -1842,7 +1947,15 @@ struct ChatView: View {
             ChatIMSearchSheetView(
                 searchText: $imSearch,
                 messages: messages + agentRoomWorkspace.rows.map(\.message),
-                onClose: { activeSheet = nil }
+                onSelectMessage: { messageID in
+                    activeSheet = nil
+                    imSearch = ""
+                    searchScrollTargetMessageID = messageID
+                },
+                onClose: {
+                    activeSheet = nil
+                    imSearch = ""
+                }
             )
         case .context:
             NavigationStack {
@@ -1955,7 +2068,8 @@ struct ChatView: View {
                     let existing = composerDrafts.current.text
                     composerDrafts.current.text = existing.isEmpty ? blockquote : blockquote + existing
                     composerFocused = true
-                }
+                },
+                scrollToMessageID: $searchScrollTargetMessageID
             )
             .environment(\.submittingHostPermissionRequestID, submittingHostPermissionRequestID)
             .environmentObject(container)
@@ -1972,7 +2086,6 @@ struct ChatView: View {
                 },
                 activeV2ConversationID: container.chatManager.v2SessionID ?? container.chatManager.currentConversationId?.uuidString ?? "",
                 hostPermissionSubmissionError: hostPermissionSubmissionError,
-                hasPendingHostPermission: pendingHostPermissionRequest != nil,
                 remoteSubmissionPending: remoteSubmissionPending,
                 remoteRunNeedsResume: remoteRunNeedsResume,
                 remoteRunObservationError: remoteRunObservationError,
@@ -2006,6 +2119,7 @@ struct ChatView: View {
             modelConnectionLabel: currentModelConnectionLabel,
             modelSourceLabel: currentModelSourceLabel,
             modelTint: currentModelTint,
+            hostConnectionPhase: hostConnectionPhase,
             selectedModel: selectedModel,
             hybridDeviceToolsEnabled: hybridSurfaceActive,
             availableModels: availableModels,
@@ -2138,7 +2252,13 @@ struct ChatView: View {
             },
             onSaveMemoryProfile: {
                 guard let expected = memoryEditorBaseline else {
-                    throw IOSApplicationRuntimeError.rejected("Reload the memory profile before saving")
+                    throw IOSApplicationRuntimeError.rejected(
+                        NSLocalizedString(
+                            "chat.context.reload_memory_before_saving",
+                            value: "Reload the memory profile before saving",
+                            comment: "Error when saving memory profile before baseline loads"
+                        )
+                    )
                 }
                 let saved = try await container.chatManager.updateContextMemoryText(
                     sessionMemory: currentSessionMemory,
@@ -2318,20 +2438,25 @@ struct ChatView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(DesignTokens.dangerColor)
+                    .frame(width: 28, height: 28)
+                    .background(DesignTokens.dangerColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
                 Text(message)
                     .font(.footnote)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(DesignTokens.contentColor)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .lineLimit(3)
+                    .lineLimit(expanded ? nil : 3)
                     .textSelection(.enabled)
+                    .padding(.top, 2)
                 Button {
                     dismissChatError(occurrenceID)
                 } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44)
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                        .frame(width: 32, height: 32)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tr("chat.error.dismiss", "Dismiss", comment: "Dismiss chat error"))
@@ -2339,20 +2464,54 @@ struct ChatView: View {
             if expanded {
                 ScrollView {
                     Text(message)
-                        .font(.footnote)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
+                        .padding(9)
+                        .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .frame(maxHeight: 200)
+                .frame(maxHeight: 160)
                 .accessibilityIdentifier("chat.error.details")
             }
-            VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    guard dismissChatError(occurrenceID) else { return }
+                    openModelTab()
+                } label: {
+                    Text(tr("chat.error.switch_model", "Switch model", comment: "Switch model after error action"))
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity)
+
+                Button {
+                    restoreLastPromptForEditing(occurrenceID)
+                } label: {
+                    Text(tr("chat.error.edit_retry", "Edit and try again", comment: "Edit failed prompt action"))
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 9))
+                .frame(maxWidth: .infinity)
+            }
+            HStack(spacing: 12) {
                 Button {
                     expandedErrorIdentity = expanded ? nil : identity
                 } label: {
                     Label(tr("history.detail.diagnostics", "Technical details", comment: "Technical details"), systemImage: expanded ? "chevron.up" : "chevron.down")
-                        .frame(minHeight: 44)
+                        .font(.caption)
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                 }
+                .buttonStyle(.plain)
+
+                Spacer()
+
                 Button {
                     UIPasteboard.general.string = message
                     copiedErrorIdentity = identity
@@ -2361,36 +2520,17 @@ struct ChatView: View {
                         ? tr("chat.message.copied", "Copied", comment: "Copied")
                         : tr("common.copy", "Copy", comment: "Copy"),
                         systemImage: copiedErrorIdentity == identity ? "checkmark" : "doc.on.doc")
-                        .frame(minHeight: 44)
+                        .font(.caption)
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                 }
+                .buttonStyle(.plain)
             }
-            .font(.footnote)
-            .buttonStyle(.bordered)
-            VStack(alignment: .leading, spacing: 8) {
-                Button {
-                    restoreLastPromptForEditing(occurrenceID)
-                } label: {
-                    Label(tr("chat.error.edit_retry", "Edit and try again", comment: "Edit failed prompt action"), systemImage: "pencil")
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .foregroundStyle(DesignTokens.onActionColor)
-                Button {
-                    guard dismissChatError(occurrenceID) else { return }
-                    openModelTab()
-                } label: {
-                    Label(tr("chat.error.switch_model", "Switch model", comment: "Switch model after error action"), systemImage: "arrow.triangle.2.circlepath")
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.bordered)
-            }
-            .font(.caption.weight(.semibold))
         }
-        .padding(12)
-        .background(DesignTokens.dangerColor.opacity(0.07), in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
+        .padding(14)
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
-                .stroke(DesignTokens.dangerColor.opacity(0.22), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(DesignTokens.dangerColor.opacity(0.28), lineWidth: 1)
         )
         .padding(.horizontal, DesignTokens.spacing_lg)
         .padding(.top, DesignTokens.spacing_xs)
@@ -2408,14 +2548,18 @@ struct ChatView: View {
 
     @discardableResult
     private func dismissChatError(_ occurrenceID: UUID) -> Bool {
-        errorPresentation.dismiss(occurrenceID: occurrenceID, conversationID: container.chatManager.currentConversationId)
+        let dismissed = errorPresentation.dismiss(occurrenceID: occurrenceID, conversationID: container.chatManager.currentConversationId)
+        if dismissed {
+            container.chatManager.dismissErrorRecovery()
+        }
+        return dismissed
     }
 
 
     private var chatComposer: some View {
         VStack(alignment: .leading, spacing: 0) {
             IOSPendingEditAction(owner: container.chatManager.currentConversationId, ownerIsRunning: processingState.blocksInput)
-            if container.chatManager.currentConversationId == nil, let modelConfigurationMessage {
+            if container.chatManager.currentConversationId == nil, !messages.isEmpty, let modelConfigurationMessage {
                 Button(action: openModelTab) {
                     Text(modelConfigurationMessage)
                         .font(.callout)
@@ -2975,6 +3119,8 @@ struct ChatView: View {
     private func sendMessage(skipSlashCommands: Bool = false) {
         if !skipSlashCommands, executeComposerCommand() { return }
         guard !processingState.blocksInput else { return }
+        errorPresentation.clear()
+        container.chatManager.clearHostPermissionSubmissionError()
         do { try container.chatManager.validateNewMessageAdmission() }
         catch {
             errorPresentation.observe(.error(error.localizedDescription), conversationID: container.chatManager.currentConversationId)
@@ -3027,6 +3173,10 @@ struct ChatView: View {
         let assistantMessageId = prepared.identity.visibleAssistantMessageID
         activeAssistantMessageID = assistantMessageId
         responseAssistantIDs[conversationId] = assistantMessageId
+
+        let submittedInputText = inputText
+        let submittedAttachments = attachmentsToSend
+        let submittedMentions = composerDrafts.current.mentions
 
         inputText = ""
         pendingAttachments = []
@@ -3150,22 +3300,51 @@ struct ChatView: View {
                     } catch { attachmentImportMessage = error.localizedDescription }
                 }
                 let displayedError = ChatManager.mainExpertRejection(error)?.localizedDescription ?? error.localizedDescription
-                let renderedError = "\(L10n.chatErrorUnknown): \(displayedError)"
                 let partialContent = execution.currentResponse
                 let hasPartialContent = !partialContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                updateAssistantDraft(
-                    assistantId: assistantMessageId,
-                    afterUserId: userMessageId,
-                    content: hasPartialContent ? partialContent : renderedError,
-                    thinking: execution.thinking,
-                    thinkingFinished: true,
-                    hostToolEvents: execution.hostToolEvents,
-                    traceActivities: execution.agentTraceProjection.activities,
-                    tracePhase: execution.agentTraceProjection.phase,
-                    taskProjection: execution.agentTaskProjection.tasks.isEmpty ? nil : execution.agentTaskProjection
-                )
-                if hasPartialContent, container.chatManager.currentConversationId == conversationId {
-                    attachmentImportMessage = renderedError
+                let hasPartialProgress = hasPartialContent
+                    || !execution.thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !execution.hostToolEvents.isEmpty
+                    || !execution.agentTraceProjection.activities.isEmpty
+                    || !execution.agentTaskProjection.tasks.isEmpty
+                let rejectedBeforeDispatch = !hasPartialProgress
+                    && execution.committedAssistantProjection == nil
+                    && (error is DeviceAgentCoordinatorError || error is IOSApplicationRuntimeError)
+                if rejectedBeforeDispatch {
+                    messages.removeAll { $0.id == userMessageId || $0.id == assistantMessageId }
+                    submittedTurns.removeValue(forKey: conversationId)
+                    if container.chatManager.currentConversationId == conversationId {
+                        if inputText.isEmpty && pendingAttachments.isEmpty {
+                            inputText = submittedInputText
+                            pendingAttachments = submittedAttachments
+                            composerDrafts.current.mentions = submittedMentions
+                        }
+                        errorPresentation.observe(.error(displayedError), conversationID: conversationId)
+                    }
+                } else if hasPartialProgress {
+                    updateAssistantDraft(
+                        assistantId: assistantMessageId,
+                        afterUserId: userMessageId,
+                        content: partialContent,
+                        thinking: execution.thinking,
+                        thinkingFinished: true,
+                        hostToolEvents: execution.hostToolEvents,
+                        traceActivities: execution.agentTraceProjection.activities,
+                        tracePhase: execution.agentTraceProjection.phase,
+                        taskProjection: execution.agentTaskProjection.tasks.isEmpty ? nil : execution.agentTaskProjection
+                    )
+                    if container.chatManager.currentConversationId == conversationId {
+                        errorPresentation.observe(.error(displayedError), conversationID: conversationId)
+                    }
+                } else {
+                    messages.removeAll { $0.id == assistantMessageId }
+                    if var pending = submittedTurns[conversationId] {
+                        pending.removeAll { $0.id == assistantMessageId }
+                        submittedTurns[conversationId] = pending.isEmpty ? nil : pending
+                    }
+                    if container.chatManager.currentConversationId == conversationId {
+                        errorPresentation.observe(.error(displayedError), conversationID: conversationId)
+                    }
                 }
                 applyCommittedAssistantProjection(execution.committedAssistantProjection)
             }
@@ -3899,6 +4078,7 @@ struct ChatView: View {
 }
 
 private struct IOSV2UserQuestionCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     let prompt: ChatManager.V2UserQuestionPrompt
     let onRespond: (String, String?) async throws -> Void
     @State private var answerText: String = ""
@@ -3906,48 +4086,85 @@ private struct IOSV2UserQuestionCard: View {
     @State private var submissionError: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "questionmark.bubble")
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(DesignTokens.contentColor)
                 Text(prompt.question)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !prompt.options.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(prompt.options, id: \.self) { option in
-                            Button(option) {
-                                submitAnswer(option)
+                VStack(spacing: 8) {
+                    ForEach(Array(prompt.options.enumerated()), id: \.offset) { _, option in
+                        Button {
+                            NolaHaptics.selection()
+                            submitAnswer(option)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(option)
+                                    .font(.subheadline)
+                                    .foregroundStyle(DesignTokens.contentColor)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 8)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(DesignTokens.secondaryContentColor)
                             }
-                            .buttonStyle(.bordered)
-                            .disabled(isSubmitting)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                    .fill(DesignTokens.surfaceColor)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                    .strokeBorder(
+                                        DesignTokens.dashedBorderColor(for: colorScheme),
+                                        style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                                    )
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                         }
+                        .buttonStyle(.nolaTactileCard)
+                        .disabled(isSubmitting)
                     }
                 }
             }
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 TextField(
                     NSLocalizedString("chat.v2.question.placeholder", value: "Type your answer...", comment: "V2 user question answer placeholder"),
                     text: $answerText
                 )
                 .nolaInputFieldSurface()
                 .disabled(isSubmitting)
-                Button(NSLocalizedString("chat.v2.question.skip", value: "Skip", comment: "Skip V2 user question")) {
-                    submitAnswer(nil)
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    Button {
+                        submitAnswer(nil)
+                    } label: {
+                        Text(NSLocalizedString("chat.v2.question.skip", value: "Skip", comment: "Skip V2 user question"))
+                            .frame(minHeight: 44)
+                            .padding(.horizontal, 8)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isSubmitting)
+                    Button {
+                        let trimmed = answerText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        submitAnswer(trimmed, clearInput: true)
+                    } label: {
+                        Text(NSLocalizedString("chat.v2.question.submit", value: "Submit", comment: "Submit V2 user question answer"))
+                            .frame(minHeight: 44)
+                            .padding(.horizontal, 8)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(DesignTokens.actionColor)
+                    .foregroundStyle(DesignTokens.onActionColor)
+                    .disabled(isSubmitting || answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                .buttonStyle(.bordered)
-                .disabled(isSubmitting)
-                Button(NSLocalizedString("chat.v2.question.submit", value: "Submit", comment: "Submit V2 user question answer")) {
-                    let trimmed = answerText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    submitAnswer(trimmed, clearInput: true)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(DesignTokens.actionColor)
-                .foregroundStyle(DesignTokens.onActionColor)
-                .disabled(isSubmitting || answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if isSubmitting {
                 ProgressView().controlSize(.small)
@@ -3958,11 +4175,11 @@ private struct IOSV2UserQuestionCard: View {
                     .foregroundStyle(DesignTokens.dangerColor)
             }
         }
-        .padding(12)
-        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+        .padding(16)
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .stroke(Color.accentColor.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous)
+                .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 1)
         )
         .accessibilityIdentifier("chat.v2.userQuestionCard")
     }

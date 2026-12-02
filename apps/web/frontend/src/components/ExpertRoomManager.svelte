@@ -60,10 +60,10 @@
         'write_file',
         'grep',
         'codebase_search',
-        'git_diff',
-        'run_shell',
+        'git',
+        'bash',
         'memory_search',
-        'skill_invoke',
+        'skill_load',
     ];
 
     let roleTemplates = $state<V2RoleTemplate[]>([]);
@@ -117,6 +117,7 @@
     let editingRoomId = $state<string | null>(null);
     let roomName = $state('');
     let roomParticipants = $state<string[]>([]);
+    let selectedTemplateId = $state('');
 
     let disposed = false;
 
@@ -144,6 +145,7 @@
 
     function resetExpertForm() {
         editingExpertId = null;
+        selectedTemplateId = '';
         expertName = '';
         expertRole = 'specialist';
         expertDescription = '';
@@ -156,6 +158,7 @@
 
     function editExpert(exp: V2Expert) {
         editingExpertId = exp.id;
+        selectedTemplateId = '';
         expertName = exp.name;
         expertRole = exp.role || 'specialist';
         expertDescription = exp.description || '';
@@ -167,6 +170,7 @@
     }
 
     function applyTemplate(templateId: string, replaceIdentity = false) {
+        selectedTemplateId = templateId;
         const tpl = roleTemplates.find(item => item.id === templateId);
         if (!tpl) return;
         if (replaceIdentity || !expertName.trim()) expertName = tpl.name;
@@ -338,6 +342,9 @@
             rooms = rooms.map(item => {
                 if (item.id === room.id) {
                     return isSame ? { ...item, sessionId: undefined } : attached ?? { ...item, sessionId: conversationId };
+                }
+                if (!isSame && item.sessionId === conversationId) {
+                    return { ...item, sessionId: undefined };
                 }
                 return item;
             });
@@ -516,7 +523,7 @@
                 {#if roleTemplates.length}
                     <label class="field">
                         <span>{t($locale, 'rooms.promptTemplate')}</span>
-                        <select onchange={e => applyTemplate(e.currentTarget.value)}>
+                        <select bind:value={selectedTemplateId} disabled={saving} onchange={e => applyTemplate(e.currentTarget.value)}>
                             <option value="">{t($locale, 'rooms.defaultPromptTemplate')}</option>
                             {#each roleTemplates as tpl (tpl.id)}
                                 <option value={tpl.id}>{tpl.name}</option>
@@ -716,7 +723,7 @@
         aria-label={t($locale, 'rooms.manageExperts')}
         oncancel={e => {
             e.preventDefault();
-            onclose?.();
+            if (!saving) onclose?.();
         }}
     >
         {@render managerContent()}
@@ -966,6 +973,7 @@
     }
     .starter-rail {
         display: flex;
+        flex-shrink: 0;
         gap: 8px;
         overflow-x: auto;
         padding-bottom: 4px;

@@ -218,6 +218,7 @@ struct ChatContextSheet: View {
     @State private var showContextDiagnostics = false
     @State private var delegatedTasks: [IOSDelegatedTaskNode] = []
     @State private var planTodos: [IOSPlanTodoNode] = []
+    @State private var selectedFocusTaskID: String? = nil
 
     init(
         displayMode: DisplayMode,
@@ -654,6 +655,7 @@ struct ChatContextSheet: View {
                                 defer { isReloading = false }
                                 do {
                                     noticeMessage = try await onReload()
+                                    await loadDelegationTree()
                                     initialDocuments = uploadedDocuments
                                     initialMemoryText = [sessionMemory, longTermMemory, userPreferences]
                                     initialKnowledgeText = [knowledgePoints, conversationWiki]
@@ -676,9 +678,11 @@ struct ChatContextSheet: View {
                 Section {
                     if !hostMCPServers.isEmpty {
                         hostMCPServersList(items: hostMCPServers)
-                    } else if !mcpServers.isEmpty {
+                    }
+                    if !mcpServers.isEmpty {
                         localMCPServersReadOnlyList(items: mcpServers)
-                    } else {
+                    }
+                    if hostMCPServers.isEmpty && mcpServers.isEmpty {
                         Text(String(localized: "chat.context.mcp.empty"))
                             .font(.subheadline)
                             .foregroundColor(.secondary)
@@ -686,7 +690,12 @@ struct ChatContextSheet: View {
                 } header: {
                     Text(String(localized: "chat.context.mcp.header"))
                 } footer: {
-                    if !hostMCPServers.isEmpty {
+                    if !hostMCPServers.isEmpty && !mcpServers.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(String(localized: "chat.context.mcp.host.footer"))
+                            Text(String(localized: "chat.context.mcp.local.footer"))
+                        }
+                    } else if !hostMCPServers.isEmpty {
                         Text(String(localized: "chat.context.mcp.host.footer"))
                     } else {
                         Text(String(localized: "chat.context.mcp.local.footer"))
@@ -869,23 +878,7 @@ struct ChatContextSheet: View {
             initialMCPServers = mcpServers
             errorMessage = nil
             noticeMessage = nil
-        }
-        .confirmationDialog(
-            String(localized: "chat.context.skills.delete_title"),
-            isPresented: Binding(
-                get: { pendingSkillDeletionID != nil },
-                set: { if !$0 { pendingSkillDeletionID = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button(String(localized: "chat.context.delete"), role: .destructive) {
-                deletePendingSkill()
-            }
-            Button(L10n.cancel, role: .cancel) {
-                pendingSkillDeletionID = nil
-            }
-        } message: {
-            Text(String(localized: "chat.context.skills.delete_message"))
+            selectedFocusTaskID = nil
         }
         .confirmationDialog(
             String(localized: "chat.context.mcp.delete_title"),
@@ -1345,6 +1338,23 @@ struct ChatContextSheet: View {
         .nolaGroupedSurface()
         .navigationTitle(skillDisplayName(item.wrappedValue))
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(
+            String(localized: "chat.context.skills.delete_title"),
+            isPresented: Binding(
+                get: { pendingSkillDeletionID == item.wrappedValue.id },
+                set: { if !$0 && pendingSkillDeletionID == item.wrappedValue.id { pendingSkillDeletionID = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(String(localized: "chat.context.delete"), role: .destructive) {
+                deletePendingSkill()
+            }
+            Button(L10n.cancel, role: .cancel) {
+                pendingSkillDeletionID = nil
+            }
+        } message: {
+            Text(String(localized: "chat.context.skills.delete_message"))
+        }
     }
 
     private func hostSkillDetail(
@@ -1773,7 +1783,13 @@ struct ChatContextSheet: View {
     @ViewBuilder
     private var focusAndDelegationOverviewSection: some View {
         let runningTasks = delegatedTasks.filter(\.isActive)
-        let activeTask = runningTasks.first
+        let activeTask: IOSDelegatedTaskNode? = {
+            if let selectedID = selectedFocusTaskID,
+               let matched = delegatedTasks.first(where: { $0.id == selectedID }) {
+                return matched
+            }
+            return runningTasks.first
+        }()
         let activeTodo = planTodos.first(where: { $0.status == "in_progress" || $0.status == "running" })
             ?? planTodos.first(where: { $0.status == "pending" })
         let doneTodos = planTodos.filter { $0.status == "completed" || $0.status == "done" }.count
@@ -1798,7 +1814,7 @@ struct ChatContextSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(activeTask != nil ? DesignTokens.actionColor : Color.secondary.opacity(0.45))
+                            .fill(activeTask?.isActive == true ? DesignTokens.actionColor : Color.secondary.opacity(0.45))
                             .frame(width: 7, height: 7)
                         Text(focusEyebrow)
                             .font(.caption2.weight(.semibold))
@@ -1844,7 +1860,7 @@ struct ChatContextSheet: View {
                 .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                        .stroke(activeTask != nil ? DesignTokens.actionColor.opacity(0.4) : DesignTokens.borderColor, lineWidth: 0.75)
+                        .stroke(activeTask?.isActive == true ? DesignTokens.actionColor.opacity(0.4) : DesignTokens.borderColor, lineWidth: 0.75)
                 )
                 .accessibilityIdentifier("ios-inspector-focus-card")
 
@@ -1867,9 +1883,9 @@ struct ChatContextSheet: View {
                         }
                         Spacer()
                         if !delegatedTasks.isEmpty {
-                            Text("\(delegatedTasks.count)")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                            Text(runningTasks.isEmpty ? "\(delegatedTasks.count)" : "\(runningTasks.count) / \(delegatedTasks.count)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(runningTasks.isEmpty ? Color.secondary : DesignTokens.actionColor)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(DesignTokens.rowFillColor, in: Capsule())
@@ -1882,37 +1898,55 @@ struct ChatContextSheet: View {
                     if !delegatedTasks.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(delegatedTasks) { task in
+                                let isFocused = activeTask?.id == task.id
                                 HStack(alignment: .center, spacing: 8) {
                                     Rectangle()
                                         .fill(DesignTokens.borderColor)
                                         .frame(width: 10, height: 1.5)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Text(task.title)
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            Spacer(minLength: 4)
-                                            Text(task.localizedStateLabel)
-                                                .font(.caption2)
-                                                .foregroundStyle(task.isActive ? DesignTokens.actionColor : .secondary)
+                                    Button {
+                                        selectedFocusTaskID = task.id
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(task.title)
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 4)
+                                                Text(task.localizedStateLabel)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(task.isActive ? DesignTokens.actionColor : .secondary)
+                                            }
+                                            if let expert = task.expertName, !expert.isEmpty {
+                                                Text(String(format: NSLocalizedString("inspector.subagent.delegated_from_main", value: "@%@ · Delegated from main session", comment: "Subagent delegated from main session"), expert))
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            if let step = task.currentStep, !step.isEmpty, step != task.title {
+                                                Text(step)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(2)
+                                            }
+                                            if task.isActive, let rawProgress = task.progress {
+                                                let clamped = min(max(rawProgress, 0.0), 1.0)
+                                                ProgressView(value: clamped)
+                                                    .progressViewStyle(.linear)
+                                                    .tint(DesignTokens.actionColor)
+                                            }
                                         }
-                                        if let expert = task.expertName, !expert.isEmpty {
-                                            Text(String(format: NSLocalizedString("inspector.subagent.delegated_from_main", value: "@%@ · Delegated from main session", comment: "Subagent delegated from main session"), expert))
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        if let step = task.currentStep, !step.isEmpty, step != task.title {
-                                            Text(step)
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(2)
-                                        }
+                                        .padding(9)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
+                                                .stroke(
+                                                    isFocused ? DesignTokens.actionColor.opacity(0.55) : DesignTokens.borderColor,
+                                                    lineWidth: isFocused ? 1.25 : 0.75
+                                                )
+                                        )
                                     }
-                                    .padding(9)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -1935,6 +1969,15 @@ struct ChatContextSheet: View {
         }
         .task(id: conversationID) {
             await loadDelegationTree()
+            while !Task.isCancelled && delegatedTasks.contains(where: { $0.isActive }) {
+                do {
+                    try await Task.sleep(for: .seconds(2))
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled else { break }
+                await loadDelegationTree()
+            }
         }
     }
 
@@ -1955,30 +1998,7 @@ struct ChatContextSheet: View {
                   case .object(let root) = response else {
                 return ([], [])
             }
-            var tasksOut: [IOSDelegatedTaskNode] = []
-            if case .object(let proj)? = root["task_projection"],
-               case .object(let map)? = proj["tasks"] {
-                let order: [String]
-                if case .array(let arr)? = proj["order"] {
-                    order = arr.compactMap { if case .string(let s) = $0 { return s } else { return nil } }
-                } else {
-                    order = Array(map.keys).sorted()
-                }
-                for tid in order {
-                    guard case .object(let obj)? = map[tid] else { continue }
-                    let str: (String) -> String? = { key in
-                        if case .string(let s)? = obj[key] { return s }
-                        return nil
-                    }
-                    tasksOut.append(IOSDelegatedTaskNode(
-                        id: tid,
-                        title: str("title") ?? str("expert_name") ?? NSLocalizedString("inspector.subagent.default_title", value: "Subagent Task", comment: "Default delegated subagent task title"),
-                        state: str("state") ?? "queued",
-                        expertName: str("expert_name"),
-                        currentStep: str("current_step")
-                    ))
-                }
-            }
+            let tasksOut = IOSDelegatedTaskNode.decodeList(from: root["task_projection"])
             var todosOut: [IOSPlanTodoNode] = []
             if case .array(let rawTodos)? = root["todos"] {
                 for (idx, item) in rawTodos.enumerated() {
@@ -2010,12 +2030,77 @@ struct ChatContextSheet: View {
 
 }
 
-private struct IOSDelegatedTaskNode: Identifiable, Sendable {
+nonisolated struct IOSDelegatedTaskNode: Identifiable, Equatable, Sendable {
+    struct Lineage: Equatable, Sendable {
+        let parentTaskID: String?
+        let childSessionID: String?
+    }
+
     let id: String
     let title: String
     let state: String
     let expertName: String?
     let currentStep: String?
+    let kind: String?
+    let progress: Double?
+    let lineage: Lineage?
+
+    static func decodeList(from taskProjection: AgentCoreJSONValue?) -> [IOSDelegatedTaskNode] {
+        guard case .object(let proj)? = taskProjection,
+              case .object(let map)? = proj["tasks"] else {
+            return []
+        }
+        let order: [String]
+        if case .array(let arr)? = proj["order"] {
+            order = arr.compactMap { if case .string(let s) = $0 { return s } else { return nil } }
+        } else {
+            order = Array(map.keys).sorted()
+        }
+        var tasksOut: [IOSDelegatedTaskNode] = []
+        for tid in order {
+            guard case .object(let obj)? = map[tid] else { continue }
+            let str: (String) -> String? = { key in
+                if case .string(let s)? = obj[key] { return s }
+                return nil
+            }
+            let doubleVal: (String) -> Double? = { key in
+                guard let value = obj[key] else { return nil }
+                switch value {
+                case .number(let n): return n
+                case .signedInteger(let i): return Double(i)
+                case .unsignedInteger(let u): return Double(u)
+                default: return nil
+                }
+            }
+            let lineage: IOSDelegatedTaskNode.Lineage? = {
+                guard case .object(let lineageObj)? = obj["lineage"] else { return nil }
+                let parentTaskID: String? = {
+                    if case .string(let s)? = lineageObj["parent_task_id"] { return s }
+                    return nil
+                }()
+                let childSessionID: String? = {
+                    if case .string(let s)? = lineageObj["child_session_id"] { return s }
+                    return nil
+                }()
+                if parentTaskID == nil && childSessionID == nil { return nil }
+                return IOSDelegatedTaskNode.Lineage(
+                    parentTaskID: parentTaskID,
+                    childSessionID: childSessionID
+                )
+            }()
+            tasksOut.append(IOSDelegatedTaskNode(
+                id: tid,
+                title: str("title") ?? str("expert_name") ?? NSLocalizedString("inspector.subagent.default_title", value: "Subagent Task", comment: "Default delegated subagent task title"),
+                state: str("state") ?? "queued",
+                expertName: str("expert_name"),
+                currentStep: str("current_step"),
+                kind: str("kind"),
+                progress: doubleVal("progress"),
+                lineage: lineage
+            ))
+        }
+        return tasksOut
+    }
 
     var isActive: Bool {
         ["running", "in_progress", "executing", "queued", "waiting", "pending"].contains(state.lowercased())
@@ -2029,7 +2114,7 @@ private struct IOSDelegatedTaskNode: Identifiable, Sendable {
             return NSLocalizedString("chat.task.state.running", value: "Running", comment: "Running task state")
         case "waiting":
             return NSLocalizedString("chat.task.state.waiting", value: "Waiting", comment: "Waiting task state")
-        case "suspended":
+        case "suspended", "interrupted":
             return NSLocalizedString("chat.task.state.suspended", value: "Suspended", comment: "Suspended task state")
         case "completed", "done":
             return NSLocalizedString("chat.task.state.completed", value: "Completed", comment: "Completed task state")
@@ -2037,7 +2122,7 @@ private struct IOSDelegatedTaskNode: Identifiable, Sendable {
             return NSLocalizedString("chat.task.state.failed", value: "Failed", comment: "Failed task state")
         case "cancelled", "canceled":
             return NSLocalizedString("chat.task.state.cancelled", value: "Cancelled", comment: "Cancelled task state")
-        case "sealed":
+        case "sealed", "stopped":
             return NSLocalizedString("chat.task.state.sealed", value: "Execution ended", comment: "Sealed task state")
         case "retry_waiting":
             return NSLocalizedString("chat.task.state.retry_waiting", value: "Waiting to retry", comment: "Retry waiting task state")

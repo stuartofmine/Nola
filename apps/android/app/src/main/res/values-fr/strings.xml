@@ -1541,4 +1541,20 @@
     <string name="chat_prompt_template_add">Nouveau modèle</string>
     <string name="chat_prompt_template_name">Nom du modèle</string>
     <string name="chat_prompt_template_content">Contenu du prompt système</string>
+    <string name="expert_plain_text_only">Les messages destinés uniquement aux experts ne prennent actuellement en charge que le texte brut. Supprimez les pièces jointes et réessayez.</string>
+    <string name="expert_retrying_original_selection">Nouvelle tentative d\'envoi de ce message avec sa sélection d\'experts d\'origine.</string>
+    <string name="expert_messages_unconfirmed">Impossible de confirmer les messages des experts</string>
+    <string name="expert_message_awaiting_confirmation_retry">Un message d\'expert est toujours en attente de confirmation. Restaurez son texte d\'origine et sélectionnez ses experts pour réessayer.</string>
+    <string name="chat_save_failed_detail">Échec de l\'enregistrement : %1$s</string>
+    <string name="common_open_link_failed">Impossible d\'ouvrir le lien ou le fichier.</string>
+    <string name="settings_system_language">Paramètres de langue du système</string>
+    <string name="settings_system_language_failed">Impossible d\'ouvrir les paramètres de langue du système.</string>
+    <string name="models_custom_url_publisher">URL personnalisée</string>
+    <string name="software_update_error_missing_version">Les métadonnées de mise à jour ne contiennent pas de version</string>
+    <string name="software_update_error_missing_build">Les métadonnées de mise à jour ne contiennent pas de numéro de build</string>
+    <string name="software_update_error_missing_artifact">Les métadonnées de mise à jour ne contiennent pas d\'artefact</string>
+    <string name="software_update_error_missing_artifact_kind">Les métadonnées de mise à jour ne contiennent pas de type d\'artefact</string>
+    <string name="software_update_error_missing_store_url">Les métadonnées de mise à jour ne contiennent pas d\'URL de boutique</string>
+    <string name="software_update_error_missing_release_id">Les métadonnées de mise à jour ne contiennent pas d\'ID de version</string>
+    <string name="software_update_error_unsupported_url_scheme">Schéma d\'URL non pris en charge</string>
 </resources>

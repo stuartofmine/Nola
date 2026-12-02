@@ -357,6 +357,7 @@ struct ChatMessageTimeline: View {
     var onEditAndResend: ((AppleMessageEditSubmission) async throws -> Void)? = nil
     var onRetryAssistantMessage: ((ChatMessage) -> Void)? = nil
     var onQuoteMessage: ((String) -> Void)? = nil
+    var scrollToMessageID: Binding<UUID?> = .constant(nil)
 
     private var followSignal: ChatTimelineFollowSignal {
         let metrics = messages.last?.timelineFollowMetrics
@@ -448,6 +449,11 @@ struct ChatMessageTimeline: View {
             }
             .onChange(of: followSignal) { _, _ in
                 scheduleSmoothFollow(with: proxy)
+            }
+            .onChange(of: scrollToMessageID.wrappedValue) { _, targetID in
+                guard let targetID else { return }
+                scrollToCompactionSource(targetID, with: proxy)
+                scrollToMessageID.wrappedValue = nil
             }
             .onChange(of: activeAssistantMessageID) { _, _ in
                 scheduleSmoothFollow(with: proxy)

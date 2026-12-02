@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
@@ -121,19 +122,20 @@ fun ConversationListScreen(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    var deleteTarget by remember { mutableStateOf<Conversation?>(null) }
-    var menuTargetId by remember { mutableStateOf<String?>(null) }
-    var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var renameDraft by remember { mutableStateOf("") }
+    var deleteTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var menuTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameDraft by rememberSaveable { mutableStateOf("") }
     var needsResponseOnly by rememberSaveable { mutableStateOf(false) }
+    val deleteTarget = deleteTargetId?.let { id -> conversations.firstOrNull { it.id == id } }
     val timeFmt = remember(Locale.getDefault()) { DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()) }
     val dayFmt = remember(Locale.getDefault()) { DateFormat.getDateInstance(DateFormat.SHORT, Locale.getDefault()) }
 
 
-    renameTarget?.let { (targetId, _) ->
+    renameTargetId?.let { targetId ->
         AlertDialog(
             modifier = Modifier.dismissImeOnBlankTap(),
-            onDismissRequest = { renameTarget = null },
+            onDismissRequest = { renameTargetId = null },
             title = { Text(stringResource(R.string.chat_rename_conversation)) },
             text = {
                 OutlinedTextField(
@@ -148,7 +150,7 @@ fun ConversationListScreen(
                 TextButton(
                     onClick = {
                         onRenameConversation(targetId, renameDraft)
-                        renameTarget = null
+                        renameTargetId = null
                     },
                     enabled = renameDraft.trim().isNotEmpty()
                 ) {
@@ -156,7 +158,7 @@ fun ConversationListScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) {
+                TextButton(onClick = { renameTargetId = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -165,7 +167,7 @@ fun ConversationListScreen(
 
     deleteTarget?.let { target ->
         AlertDialog(
-            onDismissRequest = { deleteTarget = null },
+            onDismissRequest = { deleteTargetId = null },
             title = { Text(stringResource(R.string.conversation_delete_title)) },
             text = {
                 Text(
@@ -182,13 +184,13 @@ fun ConversationListScreen(
             confirmButton = {
                 TextButton(onClick = {
                     onDeleteConversation(target.id)
-                    deleteTarget = null
+                    deleteTargetId = null
                 }) {
                     Text(stringResource(R.string.common_delete), color = NolaColors.danger)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
+                TextButton(onClick = { deleteTargetId = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -207,7 +209,10 @@ fun ConversationListScreen(
                 shape = CircleShape,
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("chat.conversations.new"),
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = 76.dp)
+                    .testTag("chat.conversations.new"),
             ) {
                 Icon(painterResource(R.drawable.nola_edit), stringResource(R.string.chat_new_chat))
             }
@@ -250,7 +255,7 @@ fun ConversationListScreen(
                     onClick = { needsResponseOnly = false },
                     colors = chipColors,
                     border = null,
-                    shape = MaterialTheme.shapes.extraLarge,
+                    shape = CircleShape,
                     label = { Text(stringResource(R.string.activity_all)) },
                 )
                 FilterChip(
@@ -258,7 +263,7 @@ fun ConversationListScreen(
                     onClick = { needsResponseOnly = true },
                     colors = chipColors,
                     border = null,
-                    shape = MaterialTheme.shapes.extraLarge,
+                    shape = CircleShape,
                     label = {
                         val base = stringResource(R.string.conversations_waiting)
                         Text(if (waitingCount > 0) "$base ($waitingCount)" else base)
@@ -322,7 +327,7 @@ fun ConversationListScreen(
                             Text(buildAnnotatedString {
                                 if (status != null) {
                                     withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)) { append(status) }
-                                    append(" · ")
+                                    if (preview.isNotBlank()) append(" · ")
                                 }
                                 append(preview)
                             }, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.sp),
@@ -345,7 +350,7 @@ fun ConversationListScreen(
                                     onClick = {
                                         val targetId = conv.id
                                         menuTargetId = null
-                                        renameTarget = targetId to displayedTitle
+                                        renameTargetId = targetId
                                         renameDraft = displayedTitle
                                     }
                                 )
@@ -359,7 +364,7 @@ fun ConversationListScreen(
                                     enabled = !isBusy,
                                     onClick = {
                                         menuTargetId = null
-                                        deleteTarget = conv
+                                        deleteTargetId = conv.id
                                     }
                                 )
                             }

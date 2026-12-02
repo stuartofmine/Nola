@@ -42,15 +42,16 @@ pub use planning::{
     register_planning_tools, set_plan_mode, PlanningState, TodoItem, UserInputCallback,
 };
 pub use policy::{
-    is_external_send, is_sensitive_path, load_active_permission_grants, persist_permission_grant,
+    classify_approval_metadata, is_external_send, is_sensitive_path,
+    load_active_permission_grants, persist_permission_grant, ApprovalMetadata,
     DurablePermissionGrant, EffectivePolicy,
 };
 pub use runtime::{
-    ApprovalResolution, CompletedTurnArtifact, ConversationControlState, ConversationPhase,
-    ConversationRuntime, ConversationSnapshot, InteractionHub, LiveTurnSnapshot,
+    ApprovalResolution, BackgroundTaskSummary, CompletedTurnArtifact, ConversationControlState,
+    ConversationPhase, ConversationRuntime, ConversationSnapshot, InteractionHub, LiveTurnSnapshot,
     PendingInteractionView, ToolCallRecord, ToolCallStatus, RUNTIME_SNAPSHOT_SCHEMA_VERSION,
 };
 pub use subagents::{
-    register_subagent_tools, SubagentManager, SubagentObserver, SubagentSpawnOptions,
-    SubagentTaskSnapshot, SubagentToolFactory, TaskStatus, WaitMode,
+    register_subagent_tools, ParentSessionConfig, SubagentManager, SubagentObserver,
+    SubagentSpawnOptions, SubagentTaskSnapshot, SubagentToolFactory, TaskStatus, WaitMode,
 };

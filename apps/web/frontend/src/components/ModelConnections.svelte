@@ -94,6 +94,7 @@
     $effect(() => { if (plan && planSource !== sourceIdentity) { plan = null; selected = []; updates = []; } });
     let alive = true;
     let controller: AbortController | undefined;
+    let discoveryController: AbortController | undefined;
     async function refresh() {
         controller?.abort(); controller = new AbortController(); const signal = controller.signal;
         loading = true;
@@ -125,13 +126,17 @@
     function discover(snapshot: ConnectionSnapshot) {
         const request = {request_id: randomId(), connection_id: snapshot.document.connection.id, expected_revision: snapshot.revision};
         void operation(async () => {
+            discoveryController?.abort();
+            const discoverAbort = new AbortController();
+            discoveryController = discoverAbort;
             discovery = request;
             try {
-                await api('/api/model-connections/discover', {method: 'POST', body: JSON.stringify(request)});
-                if (alive) { await refresh(); await onChanged?.(); }
+                await api('/api/model-connections/discover', {method: 'POST', body: JSON.stringify(request), signal: discoverAbort.signal});
+                if (alive && !discoverAbort.signal.aborted) { await refresh(); await onChanged?.(); }
             } catch (error) {
-                if (discovery?.request_id === request.request_id) throw error;
+                if (!discoverAbort.signal.aborted && discovery?.request_id === request.request_id) throw error;
             } finally {
+                if (discoveryController === discoverAbort) discoveryController = undefined;
                 if (discovery?.request_id === request.request_id) discovery = null;
             }
         });
@@ -140,6 +145,12 @@
         const request = discovery;
         if (!request || cancellingDiscovery) return;
         cancellingDiscovery = true;
+        discoveryController?.abort();
+        discoveryController = undefined;
+        if (!teardown && alive && discovery?.request_id === request.request_id) {
+            discovery = null;
+            failed = null;
+        }
         try {
             const result = teardown
                 ? await unscopedApi<{cancelled: boolean}>('/api/model-connections/discover/cancel', {method: 'POST', body: JSON.stringify(request), signal: AbortSignal.timeout(15_000)})
@@ -198,8 +209,8 @@
     {#if loading || busy}<p role="status">{t($locale, busy ? 'rooms.saving' : 'rooms.loading')}</p>{/if}
     {#if discovery}<button type="button" disabled={cancellingDiscovery} onclick={() => void cancelDiscovery()}>{t($locale, 'rooms.cancel')}</button>{/if}
     {#if failed}<p role="alert" class="error">{t($locale, failed)}</p>{/if}
-    <label>{t($locale, 'connections.search')}<input type="search" bind:value={query} /></label>
-    {#if !loading && !failed && !inventory.connections.length}<p class="muted">{t($locale, 'connections.empty')}</p>{/if}
+    <label>{t($locale, 'connections.search')}<input type="search" bind:value={query} placeholder={t($locale, 'connections.search')} /></label>
+    {#if !loading && !failed && !inventory.connections.length}<div class="empty-connections-card"><p class="muted">{t($locale, 'connections.empty')}</p></div>{/if}
     {#if !loading && !failed && inventory.connections.length && !visibleConnections.length}<p class="muted" role="status">{t($locale, 'connections.noMatches')}</p>{/if}
     {#each visibleConnections as snapshot (snapshot.document.connection.id)}
         {@const connection = snapshot.document.connection}
@@ -265,6 +276,8 @@
     .connections-heading button { background: transparent; border-color: transparent; }
     .connections > label { font-size: .8125rem; color: var(--muted); }
     .connections > label input { color: var(--content); min-height: 44px; }
+    .empty-connections-card { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 20px; text-align: center; }
+    .empty-connections-card p { margin: 0; }
     .connection-detail { border-bottom: 1px solid var(--border); }
     .connection-summary { display: flex; gap: 16px; align-items: center; padding: 16px 0; min-height: 64px; }
     .connection-summary::-webkit-details-marker { display: none; }

@@ -41,6 +41,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -176,12 +177,16 @@ fun DataWorkspaceScreen(onCreateInChat: () -> Unit = {}, initialPage: Int = 0, o
                 .fillMaxWidth()
                 .weight(1f)
         ) { selected ->
+            val showHeaderTitle = onBack == null
             when (selected) {
-                1 -> com.nola.ui.screen.intelligence.IntelligenceScreen(section = com.nola.ui.screen.intelligence.IntelligenceSection.MEMORY)
+                1 -> com.nola.ui.screen.intelligence.IntelligenceScreen(
+                    section = com.nola.ui.screen.intelligence.IntelligenceSection.MEMORY,
+                    showHeaderTitle = showHeaderTitle,
+                )
                 2 -> com.nola.ui.screen.scheduled.ScheduledActionsScreen(onBack = onBack, onCreateInChat = onCreateInChat, onOpenConversation = onOpenConversation)
-                3 -> com.nola.ui.screen.activity.ActivityScreen(onOpenConversation = onOpenConversation)
+                3 -> com.nola.ui.screen.activity.ActivityScreen(onOpenConversation = onOpenConversation, showHeaderTitle = showHeaderTitle)
                 4 -> ConversationKnowledgeScreen(onOpenConversation = onOpenConversation, onBack = onBack)
-                else -> DataSourcesScreen()
+                else -> DataSourcesScreen(showHeaderTitle = showHeaderTitle)
             }
         }
     }
@@ -319,16 +324,25 @@ internal fun WorkspaceSegment(
 }
 
 @Composable
-private fun DataSourcesScreen(viewModel: DataSourcesViewModel = hiltViewModel()) {
+private fun DataSourcesScreen(
+    showHeaderTitle: Boolean = true,
+    viewModel: DataSourcesViewModel = hiltViewModel(),
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val permissionLauncher = rememberLauncherForActivityResult(AndroidHealthDataSource.permissionContract()) {
         viewModel.refresh()
     }
     DataSourcesContent(
         state = state,
+        showHeaderTitle = showHeaderTitle,
         onRefresh = viewModel::refresh,
         onRequestHealthPermission = {
-            permissionLauncher.launch(AndroidHealthDataSource.readPermissions)
+            runCatching {
+                permissionLauncher.launch(AndroidHealthDataSource.readPermissions)
+            }.onFailure {
+                viewModel.reportOperationError(context.getString(R.string.data_health_unavailable))
+            }
         },
         onValidateAndSave = viewModel::validateAndSave,
         onDelete = viewModel::delete,
@@ -345,7 +359,8 @@ internal fun DataSourcesContent(
     onValidateAndSave: (CustomDataSourceConfig, (Boolean) -> Unit) -> Unit = { _, completion -> completion(false) },
     onDelete: (String) -> Unit = {},
     onSetEnabled: (String, Boolean) -> Unit = { _, _ -> },
-    onClearError: () -> Unit = {}
+    onClearError: () -> Unit = {},
+    showHeaderTitle: Boolean = true,
 ) {
     var editingSourceId by rememberSaveable { mutableStateOf<String?>(null) }
     var showEditor by rememberSaveable { mutableStateOf(false) }
@@ -368,16 +383,18 @@ internal fun DataSourcesContent(
                 .fillMaxWidth()
                 .widthIn(max = 840.dp)
                 .testTag("data.sources"),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 28.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = stringResource(R.string.data_sources_screen_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
-                )
+                if (showHeaderTitle) {
+                    Text(
+                        text = stringResource(R.string.data_sources_screen_title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
                 Text(
                     text = stringResource(R.string.data_sources_screen_subtitle),
                     style = MaterialTheme.typography.bodyMedium,
@@ -405,7 +422,8 @@ internal fun DataSourcesContent(
                             showEditor = true
                         },
                         modifier = Modifier.testTag("data.sources.add").heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = CircleShape,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp, vertical = 12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.onSurface, contentColor = MaterialTheme.colorScheme.surface)
                     ) {
                         Icon(
@@ -655,7 +673,12 @@ private fun EmptyCustomSourcesCard(onAdd: () -> Unit) {
             Icon(Icons.Filled.Link, null, tint = MaterialTheme.colorScheme.primary)
             Text(stringResource(R.string.data_sources_empty_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(stringResource(R.string.data_sources_empty_detail), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button(onClick = onAdd, modifier = Modifier.testTag("data.sources.empty.add")) {
+            Button(
+                onClick = onAdd,
+                shape = CircleShape,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp, vertical = 12.dp),
+                modifier = Modifier.testTag("data.sources.empty.add").heightIn(min = 48.dp),
+            ) {
                 Icon(Icons.Filled.Add, null, Modifier.size(17.dp))
                 Spacer(Modifier.size(7.dp))
                 Text(stringResource(R.string.data_sources_action_add))

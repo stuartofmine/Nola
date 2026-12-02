@@ -79,7 +79,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
     func capturedMainSourceEpoch(owner: String, agentIDs: Set<String>) throws -> String? {
         guard mainIsRemote?() == true else {
             guard agentIDs.allSatisfy({ selectedSourceIDs[owner]?[$0] == nil }) else {
-                throw MacApplicationPortError.rejected("The expert source changed. Select the experts again before sending.")
+                throw MacApplicationPortError.rejected(String(localized: "The expert source changed. Select the experts again before sending.", table: "Chat"))
             }
             return nil
         }
@@ -89,7 +89,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
               let identity = identities.first, mainSourceIdentity?(owner) == identity,
               mainSourceEpoch?(owner) == epoch,
               agentIDs.allSatisfy({ selectedSourceEpochs[owner]?[$0] == epoch && selectedSourceIDs[owner]?[$0] == identity }) else {
-            throw MacApplicationPortError.rejected("The expert Host changed. Select the experts again before sending.")
+            throw MacApplicationPortError.rejected(String(localized: "The expert Host changed. Select the experts again before sending.", table: "Chat"))
         }
         return epoch
     }
@@ -140,7 +140,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
     private func admitCompleteExpertIntent(_ input: AppleAdmitExpertConversationMessage) async throws -> AppleExpertMessageManifest<MacCanonicalJSONValue> {
         let service = service
         if let existing = try await Task.detached(operation: { try service.expertMessageSource(conversationID: input.conversation_id, messageID: input.user_message_id) }).value {
-            guard existing.input == input else { throw MacApplicationPortError.rejected("The complete expert intent changed") }
+            guard existing.input == input else { throw MacApplicationPortError.rejected(String(localized: "The complete expert intent changed", table: "Chat")) }
             if let reconciled: AppleExpertMessageManifest<MacCanonicalJSONValue> = try await Task.detached(operation: { try service.resumePendingExpertAdmission(input) }).value { return reconciled }
             return existing
         }
@@ -260,7 +260,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
             pendingCompleteExpertInput = restored.1?.0.completeInput
             pendingExpertIDs = restored.1?.0.expertIDs ?? []
             pendingExpertRevisions = restored.1?.0.expertRevisions ?? [:]
-            admissionError = pendingAdmission == nil ? nil : "An expert message is pending. Retry sends the original message."
+            admissionError = pendingAdmission == nil ? nil : String(localized: "An expert message is pending. Retry sends the original message.", table: "Chat")
             await refreshPeerExchanges(for: conversationID)
         } catch {
             if epoch == restoreEpoch, !Task.isCancelled { admissionError = error.localizedDescription }
@@ -312,7 +312,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
             guard pendingAdmission.conversationID == conversationID,
                   messageID == nil || (pendingAdmission.messageID == messageID && pendingAdmission.text == text
                     && pendingAdmission.createdAtMs == createdAtMs) else {
-                admissionError = "Retry the pending expert message in its original conversation."
+                admissionError = String(localized: "Retry the pending expert message in its original conversation.", table: "Chat")
                 return nil
             }
         } else {
@@ -366,7 +366,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
                 }
                 if member != nil { continue }
                 guard let agent = available.first(where: { $0.id == id && $0.availability == "active" }) else {
-                    throw MacApplicationPortError.rejected("Selected expert is unavailable")
+                    throw MacApplicationPortError.rejected(String(localized: "Selected expert is unavailable", table: "Chat"))
                 }
                 let room = association.room
                 _ = try await Task.detached { try service.join(agent: agent, room: room) }.value
@@ -375,7 +375,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
             await select(association.room, resumeExecutions: false)
             guard selectedRoom?.room.id == association.roomID,
                   selectedRoom?.revision == association.room.revision else {
-                throw MacApplicationPortError.rejected("Expert conversation could not be loaded")
+                throw MacApplicationPortError.rejected(String(localized: "Expert conversation could not be loaded", table: "Chat"))
             }
             let selectedIDs = pendingExpertIDs
             let frozenAssociation = association
@@ -397,7 +397,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
                       receipt.contextConversationID == entry.participant.context_conversation_id,
                       receipt.input.parentMessageID == manifest.input.user_message_id,
                       receipt.selectedParticipantID == entry.participant.participant_id else {
-                    throw MacApplicationPortError.rejected("Complete expert child receipt is unavailable")
+                    throw MacApplicationPortError.rejected(String(localized: "Complete expert child receipt is unavailable", table: "Chat"))
                 }
                 applyReceipt(receipt)
                 if ["selected", "executing"].contains(receipt.state) { Task { await self.startSelected(receipt) } }
@@ -448,7 +448,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
                 conversationAssociation = association
                 admissionError = nil; return
             }
-            let status = "Expert delivery confirmed: \(confirmed)/\(observed.entries.count). Remaining experts retain this same edit intent."
+            let status = String(localized: "Expert delivery confirmed: \(confirmed)/\(observed.entries.count). Remaining experts retain this same edit intent.", table: "Chat")
             if admissionError != status { admissionError = status }
             try await Task.sleep(for: .milliseconds(500))
         }
@@ -715,7 +715,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
         if mainCommand != nil {
             let fresh: MacAgentDirectory = try await mainRead(["type": .string("directory")], owner: conversationID)
             guard let agent = fresh.agents.first(where: { $0.id == agentID && $0.availability == "active" }), agent.revision == expectedRevision else {
-                throw MacApplicationPortError.rejected("The selected expert changed. Select it again.")
+                throw MacApplicationPortError.rejected(String(localized: "The selected expert changed. Select it again.", table: "Chat"))
             }
             var association: MacConversationRoomAssociation? = isPersisted
                 ? try await mainAssociation(for: conversationID) : nil

@@ -1552,4 +1552,20 @@
     <string name="chat_prompt_template_add">New template</string>
     <string name="chat_prompt_template_name">Template name</string>
     <string name="chat_prompt_template_content">System prompt content</string>
+    <string name="expert_plain_text_only">Expert-only messages currently support plain text only. Remove attachments and try again.</string>
+    <string name="expert_retrying_original_selection">Retrying this message with its original expert selection.</string>
+    <string name="expert_messages_unconfirmed">Expert messages could not be confirmed</string>
+    <string name="expert_message_awaiting_confirmation_retry">An expert message is still awaiting confirmation. Restore its original text and select its experts to retry.</string>
+    <string name="chat_save_failed_detail">Save failed: %1$s</string>
+    <string name="common_open_link_failed">Unable to open link or file.</string>
+    <string name="settings_system_language">System Language Settings</string>
+    <string name="settings_system_language_failed">Unable to open system language settings.</string>
+    <string name="models_custom_url_publisher">Custom URL</string>
+    <string name="software_update_error_missing_version">Update metadata is missing release version</string>
+    <string name="software_update_error_missing_build">Update metadata is missing release build</string>
+    <string name="software_update_error_missing_artifact">Update metadata is missing release artifact</string>
+    <string name="software_update_error_missing_artifact_kind">Update metadata is missing artifact kind</string>
+    <string name="software_update_error_missing_store_url">Update metadata is missing store URL</string>
+    <string name="software_update_error_missing_release_id">Update metadata is missing release ID</string>
+    <string name="software_update_error_unsupported_url_scheme">Unsupported URL scheme</string>
 </resources>

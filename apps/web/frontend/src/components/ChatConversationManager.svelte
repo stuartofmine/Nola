@@ -319,7 +319,7 @@
             {/if}
         </div>
     {/each}</div>
-    {#if !loading && !loadError && !visible.length}<p class="muted">{t($locale, 'chatConversations.empty')}</p>{/if}
+    {#if !loading && !loadError && !visible.length}<p class="muted">{t($locale, query.trim() ? 'chatConversations.empty' : 'chatConversations.noConversations')}</p>{/if}
 </section>
 <style>
     .conversation-manager { display: grid; gap: 12px; min-width: 0; }
@@ -330,22 +330,22 @@
     .new-conversation span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; }
     .search-row { position: relative; display: flex; min-width: 0; }
-    .conversation-search { display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; padding-left: 12px; padding-right: 44px; background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; color: var(--muted); transition: border-color var(--motion-fast) ease; }
+    .conversation-search { display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; padding-left: 14px; padding-right: 44px; background: var(--glass-bg); border: 1px solid var(--glass-rim); border-radius: 999px; color: var(--muted); transition: border-color var(--motion-fast) ease; }
     .conversation-search:focus-within { border-color: var(--input-focus-border); }
     .conversation-search input { min-height: 44px; padding: 8px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: 15px; }
     .conversation-search input:hover, .conversation-search input:focus { border-color: transparent; outline: none; }
     .refresh-list { position: absolute; inset: 0 0 0 auto; display: grid; place-items: center; padding: 0; width: 44px; min-height: 44px; border: 0; background: transparent; color: var(--muted); }
     .refresh-list svg { width: 16px; height: 16px; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-    .group-title { display: flex; align-items: center; gap: 12px; font-size: 12px; line-height: 20px; color: var(--muted); margin: 12px 0 4px; font-weight: 400; }
-    .page-list .group-title::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+    .group-title { display: flex; align-items: center; gap: 12px; font-size: 12px; line-height: 20px; color: var(--muted); margin: 12px 0 4px; font-weight: 500; }
+    .page-list .group-title::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }
     .conversation-list { display: grid; gap: 3px; }
     .conversation-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
-    .conversation { display: grid; align-content: center; gap: 4px; min-width: 0; width: 100%; border: 1px solid transparent; border-radius: 8px; background: transparent; padding: 8px 40px 8px 12px; min-height: 40px; text-align: left; overflow-wrap: anywhere; }
+    .conversation { display: grid; align-content: center; gap: 4px; min-width: 0; width: 100%; border: 1px solid transparent; border-radius: 999px; background: transparent; padding: 8px 40px 8px 14px; min-height: 40px; text-align: left; overflow-wrap: anywhere; }
     .conversation:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; }
-    .conversation[aria-current], .conversation[aria-current]:hover { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
+    .conversation[aria-current], .conversation[aria-current]:hover { background: var(--accent-subtle); border-color: var(--hairline); box-shadow: none; color: var(--content); font-weight: 600; }
     .conversation[aria-current] .conversation-heading > span { font-weight: 600; }
-    @media (hover: hover) { .conversation:not([aria-current]):not(:disabled):hover { background: var(--composer-pill-hover-bg); border-color: transparent; } .conversation[aria-current]:not(:disabled):hover { background: var(--glass-pill-bg); } }
+    @media (hover: hover) { .conversation:not([aria-current]):not(:disabled):hover { background: var(--composer-pill-hover-bg); border-color: transparent; } .conversation[aria-current]:not(:disabled):hover { background: var(--accent-subtle); } }
     .conversation-heading { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
     .conversation-heading > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 400; }
     .conversation-heading small { flex-shrink: 0; max-width: 30%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-weight: 400; }

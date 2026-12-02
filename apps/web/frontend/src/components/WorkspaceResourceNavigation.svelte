@@ -28,7 +28,7 @@
 </nav>
 <style>
     .resource-navigation { display: grid; gap: 4px; padding: 8px 0; }
-    a { display: flex; align-items: center; min-height: 44px; padding: 8px 12px; border-radius: 8px; border: 1px solid transparent; color: var(--muted); }
-    .resource-navigation a[aria-current], .resource-navigation a[aria-current]:hover { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); }
+    a { display: flex; align-items: center; min-height: 44px; padding: 8px 14px; border-radius: 999px; border: 1px solid transparent; color: var(--muted); font-weight: 500; transition: background-color var(--motion-selection) var(--motion-disclosure), border-color var(--motion-selection) var(--motion-disclosure), color var(--motion-selection) var(--motion-disclosure); }
+    .resource-navigation a[aria-current], .resource-navigation a[aria-current]:hover { background: var(--accent-subtle); border-color: var(--hairline); box-shadow: none; color: var(--content); font-weight: 600; }
     a:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
 </style>

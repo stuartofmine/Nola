@@ -5,6 +5,7 @@ struct IOSRoomConversationView: View {
     @ObservedObject var roomWorkspace: IOSAgentRoomWorkspace
     @StateObject private var submission: IOSRoomSubmissionWorkspace
     @FocusState private var focused: Bool
+    @State private var hasMarkedText = false
     @State private var highlightedMention: String?
     @State private var dismissedMentionText: String?
 
@@ -69,35 +70,12 @@ struct IOSRoomConversationView: View {
                             }
                         }.frame(maxHeight: 192)
                     }
-                    HStack(alignment: .bottom, spacing: 8) {
-                        IOSRoomComposerField(text: Binding(get: { submission.draft.text }, set: submission.edit),
-                            focused: Binding(get: { focused }, set: { focused = $0 }),
-                            label: String(localized: "room.message_placeholder"),
-                            mentionsVisible: mentionsVisible && !submission.candidates.isEmpty,
-                            command: mentionCommand, send: { if submission.canSend { submission.send() } })
-                            .frame(minHeight: 64, maxHeight: 96)
-                            .overlay(alignment: .topLeading) {
-                                if submission.draft.text.isEmpty {
-                                    Text("room.message_placeholder").foregroundStyle(.secondary).padding(8)
-                                        .allowsHitTesting(false).accessibilityHidden(true)
-                                }
-                            }
-                        Button { submission.send() } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(submission.canSend ? DesignTokens.onAccentColor : Color.secondary)
-                                .frame(width: 44, height: 44)
-                                .background(submission.canSend ? DesignTokens.primaryColor : DesignTokens.rowFillColor, in: Circle())
-                        }.disabled(!submission.canSend)
-                            .accessibilityLabel(Text("chat.send"))
-                    }
-                    .padding(12)
-                    .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16)
-                        .stroke(focused ? DesignTokens.primaryColor : DesignTokens.strongBorderColor, lineWidth: focused ? 2 : 1))
+                    roomComposerBox
                 }.padding(16)
             }
         }
+        .scrollDismissesKeyboard(.interactively)
+        .background(DesignTokens.chatBackgroundColor.ignoresSafeArea())
         .task(id: roomWorkspace.room?.room.id) {
             highlightedMention = nil; dismissedMentionText = nil; focused = false
             if let room = roomWorkspace.room { await submission.select(room) }
@@ -107,6 +85,50 @@ struct IOSRoomConversationView: View {
         }
         .onChange(of: submission.draft.text) { _, _ in highlightedMention = nil; dismissedMentionText = nil }
     }
+    private var roomComposerBox: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            IOSRoomComposerField(
+                text: Binding(get: { submission.draft.text }, set: submission.edit),
+                focused: Binding(get: { focused }, set: { focused = $0 }),
+                hasMarkedText: $hasMarkedText,
+                label: String(localized: "room.message_placeholder"),
+                mentionsVisible: mentionsVisible && !submission.candidates.isEmpty,
+                command: mentionCommand,
+                send: { if submission.canSend { submission.send() } }
+            )
+            .frame(minHeight: 40, maxHeight: 96)
+            .overlay(alignment: .topLeading) {
+                if submission.draft.text.isEmpty && !hasMarkedText {
+                    Text("room.message_placeholder")
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 10)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            Button { submission.send() } label: {
+                Image(systemName: "arrow.up")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(submission.canSend ? DesignTokens.onAccentColor : Color.secondary)
+                    .frame(width: 38, height: 38)
+                    .background(submission.canSend ? DesignTokens.primaryColor : DesignTokens.rowFillColor, in: Circle())
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.nolaTactileControl)
+            .disabled(!submission.canSend)
+            .accessibilityLabel(Text("chat.send"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .glassSurface(
+            in: RoundedRectangle(cornerRadius: DesignTokens.radius_floating, style: .continuous),
+            strong: true,
+            borderColor: focused ? DesignTokens.primaryColor.opacity(0.45) : nil,
+            borderWidth: focused ? 1.25 : 1
+        )
+    }
+
     private var mentionsVisible: Bool { submission.draft.mentionQuery != nil && dismissedMentionText != submission.draft.text }
     private var highlightedID: String? {
         submission.candidates.first(where: { $0.id == highlightedMention })?.id ?? submission.candidates.first?.id
@@ -151,8 +173,12 @@ struct IOSRoomSubmissionRows: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Spacer(minLength: 32)
-                Text(input.text).font(.body).textSelection(.enabled).padding(12)
-                    .background(DesignTokens.accentSubtleColor, in: RoundedRectangle(cornerRadius: 16))
+                Text(input.text)
+                    .font(.body)
+                    .foregroundStyle(DesignTokens.userBubbleForegroundColor)
+                    .textSelection(.enabled)
+                    .padding(12)
+                    .background(DesignTokens.userBubbleColor, in: RoundedRectangle(cornerRadius: 16))
             }
             HStack(spacing: 8) {
                 Image(systemName: ["failed", "send_failed"].contains(state) ? "exclamationmark.circle" : "bubble.left")

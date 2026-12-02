@@ -6,6 +6,8 @@ import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -75,6 +77,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
@@ -98,13 +102,15 @@ object NolaColors {
     val success: Color @Composable get() = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF58C98A) else Color(0xFF166E43)
     val warning: Color @Composable get() = MaterialTheme.colorScheme.tertiary
     val danger: Color @Composable get() = MaterialTheme.colorScheme.error
-    val info: Color @Composable get() = if (isDark) Color(0xFF7BAEE8) else Color(0xFF2D5DA8)
+    val info: Color @Composable get() = if (isDark) Color(0xFF6CA8FF) else Color(0xFF2563EB)
 
-    val bgLight = Color(0xFFFAFAFB)
-    val bgDark = Color(0xFF0B0B0D)
-    val chrome: Color @Composable get() = if (isDark) Color(0xFF141418) else Color(0xFFF3F3F6)
-    val userBubble: Color @Composable get() = if (isDark) Color(0xFF1C1D24) else Color(0xFFEEF0F5)
-    val userBubbleBorder: Color @Composable get() = if (isDark) Color(0xFF2D2E38) else Color(0xFFE0E3EC)
+    val bgLight = Color(0xFFF6F6F8)
+    val bgDark = Color(0xFF000000)
+    val chrome: Color @Composable get() = if (isDark) Color(0xFF161618) else Color(0xFFEFEFF2)
+    val userBubble: Color @Composable get() = if (isDark) Color(0xFF2C2C2E) else Color(0xFF18181B)
+    val userBubbleBorder: Color @Composable get() = if (isDark) Color(0xFF3A3A3D) else Color(0xFF18181B)
+    val userBubbleText: Color @Composable get() = if (isDark) Color(0xFFF5F5F7) else Color(0xFFFFFFFF)
+    val userBubbleMention: Color @Composable get() = if (isDark) Color(0xFF6CA8FF) else Color(0xFF93C5FD)
     val surfaceElevated: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainerHigh
     val rowFill: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
     val mutedFill: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainer
@@ -113,14 +119,17 @@ object NolaColors {
     val borderStrong: Color @Composable get() = MaterialTheme.colorScheme.outline
 
     val isDark: Boolean @Composable get() = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val hairlineBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.09f) else MaterialTheme.colorScheme.outlineVariant
-    val composerBorderUnfocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.outlineVariant
-    val composerBorderFocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.26f) else Color.Black.copy(alpha = 0.24f)
+    val glassFill: Color @Composable get() = if (isDark) Color(0xC71C1C1E) else Color(0xCCFFFFFF)
+    val glassStrongFill: Color @Composable get() = if (isDark) Color(0xE018181A) else Color(0xE6FFFFFF)
+    val glassBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.13f) else Color.Black.copy(alpha = 0.08f)
+    val hairlineBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
+    val composerBorderUnfocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.13f) else Color.Black.copy(alpha = 0.08f)
+    val composerBorderFocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.22f)
     val composerDisabledFill: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val segmentTrack: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.055f) else MaterialTheme.colorScheme.surfaceContainer
     val segmentSelected: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.surface
-    val navSelectionPill: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.09f) else MaterialTheme.colorScheme.surface
-    val sideNavSelectionPill: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.primaryContainer
+    val navSelectionPill: Color @Composable get() = if (isDark) Color(0xFF2A2A2D) else Color(0xFFE8E8ED)
+    val sideNavSelectionPill: Color @Composable get() = if (isDark) Color(0xFF2A2A2D) else Color(0xFFE8E8ED)
 }
 
 @JvmInline
@@ -168,12 +177,12 @@ object NolaRadius {
     val sm = 8.dp
     val control = 10.dp
     val md = 12.dp
-    val panel = 14.dp
-    val lg = 14.dp
-    val xl = 16.dp
-    val card = 16.dp
-    val message = 18.dp
-    val floating = 20.dp
+    val panel = 16.dp
+    val lg = 16.dp
+    val xl = 20.dp
+    val card = 20.dp
+    val message = 22.dp
+    val floating = 26.dp
     val pill = 999.dp
 }
 
@@ -198,10 +207,73 @@ object NolaMotion {
     const val followPasses = 12
     const val reducedMotionFollowInterval = 16
     const val reducedMotionFollowPasses = 2
+    const val tactileControlScale = 0.94f
+    const val tactileRowScale = 0.98f
+    const val tactilePressedAlpha = 0.88f
+    const val tactileReducedMotionAlpha = 0.92f
+    const val tactileSpringDamping = 0.72f
+    const val tactileSpringStiffness = 550f
     val emphasizedEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
     val easing: Easing = emphasizedEasing
     val disclosureEasing = CubicBezierEasing(0.20f, 0.74f, 0.24f, 1f)
     val streamRevealEasing = CubicBezierEasing(0.16f, 0.76f, 0.22f, 1f)
+}
+
+internal fun resolveTactilePressTargets(
+    pressed: Boolean,
+    reduceMotion: Boolean,
+    pressedScale: Float = NolaMotion.tactileControlScale,
+    pressedAlpha: Float = NolaMotion.tactilePressedAlpha,
+): Pair<Float, Float> {
+    if (!pressed) return 1f to 1f
+    val targetScale = if (reduceMotion) 1f else pressedScale
+    val targetAlpha = if (reduceMotion) pressedAlpha.coerceAtLeast(NolaMotion.tactileReducedMotionAlpha) else pressedAlpha
+    return targetScale to targetAlpha
+}
+
+@Composable
+fun Modifier.nolaTactilePress(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = NolaMotion.tactileControlScale,
+    pressedAlpha: Float = NolaMotion.tactilePressedAlpha,
+): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val reduceMotion = rememberReduceMotionEnabled()
+    val (targetScale, targetAlpha) = resolveTactilePressTargets(
+        pressed = pressed,
+        reduceMotion = reduceMotion,
+        pressedScale = pressedScale,
+        pressedAlpha = pressedAlpha,
+    )
+    val scale by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = if (reduceMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = NolaMotion.tactileSpringDamping,
+                stiffness = NolaMotion.tactileSpringStiffness,
+            )
+        },
+        label = "nola-tactile-press-scale",
+    )
+    val alphaVal by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = if (reduceMotion) {
+            nolaTween(NolaMotion.fast, reduceMotion = true)
+        } else {
+            spring(
+                dampingRatio = NolaMotion.tactileSpringDamping,
+                stiffness = NolaMotion.tactileSpringStiffness,
+            )
+        },
+        label = "nola-tactile-press-alpha",
+    )
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+        alpha = alphaVal
+    }
 }
 
 fun <T> nolaTween(
@@ -359,7 +431,7 @@ fun NolaPage(
                 .verticalScroll(scrollState)
                 .displayCutoutPadding()
                 .padding(horizontal = nolaPageGutter())
-                .padding(top = topPadding, bottom = 80.dp),
+                .padding(top = topPadding, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(NolaSpacing.xl),
             content = content
         )
@@ -419,7 +491,7 @@ fun NolaCard(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                Modifier.nolaSurface(radius = NolaRadius.panel, raised = !plain)
+                Modifier.nolaSurface(radius = NolaRadius.card, raised = !plain)
                     .padding(NolaSpacing.lg)
             )
     ) {
@@ -751,7 +823,8 @@ fun NolaPrimaryButton(
     androidx.compose.material3.Button(
         onClick = onClick,
         enabled = enabled,
-        shape = NolaContinuousShape(NolaRadius.md),
+        shape = CircleShape,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 24.dp, vertical = 12.dp),
         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,

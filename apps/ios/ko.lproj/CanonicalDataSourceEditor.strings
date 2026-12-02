@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+"editor.edit" = "데이터 소스 편집";
+"editor.add" = "데이터 소스 추가";
+"editor.validate" = "소스 검증";
+"editor.reopen_required" = "최신 버전을 확인할 수 있도록 저장하기 전에 이 소스를 다시 열어주세요.";

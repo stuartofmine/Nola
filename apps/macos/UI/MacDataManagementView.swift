@@ -123,11 +123,18 @@ struct MacDataManagementView: View {
         .fileImporter(isPresented: $showsImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
             guard !operationInProgress else { return }
             guard case .success(let urls) = result, let url = urls.first else {
-                if case .failure(let error) = result { service.errorMessage = error.localizedDescription }
+                if case .failure(let error) = result {
+                    let nsError = error as NSError
+                    if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
+                        service.errorMessage = error.localizedDescription
+                    }
+                }
                 return
             }
             Task { @MainActor in
                 guard !operationInProgress else { return }
+                service.isWorking = true
+                defer { service.isWorking = false }
                 do {
                     let preview = try await service.previewBackup(from: url)
                     pendingRestore = PendingRestore(url: url, preview: preview)
@@ -298,6 +305,7 @@ struct MacDataManagementView: View {
                 .keyboardShortcut(.cancelAction)
 
                 Button(role: .destructive) {
+                    guard !operationInProgress else { return }
                     let url = pending.url
                     pendingRestore = nil
                     Task { await service.importBackup(from: url) }
@@ -305,6 +313,7 @@ struct MacDataManagementView: View {
                     Label(macDataText("mac.data.restore.action", "Restore"), systemImage: "arrow.counterclockwise")
                 }
                 .buttonStyle(.nolaDestructiveProminent)
+                .disabled(operationInProgress)
                 .accessibilityIdentifier("mac.data.confirmRestore")
             }
         }

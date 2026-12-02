@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use nola_engine::SubagentManager;
 use nola_modules::ModulesSuite;
 use nola_store::{EventPage, Store};
 use nola_tools::ToolRegistry;
@@ -268,6 +269,8 @@ pub(super) fn handle_paired_task_cancellation(
     store: &Store,
     suite: &ModulesSuite,
     active_cancels: &Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
+    pending_interactions: &PendingInteractions,
+    subagent_manager: Option<&Arc<Mutex<Option<Arc<SubagentManager>>>>>,
     host_id: &str,
     conv_id: &str,
     url_task_id: Option<&str>,
@@ -312,7 +315,60 @@ pub(super) fn handle_paired_task_cancellation(
     }
     let mut task = match suite.get_record::<Value>("runtime_task", task_id) {
         Ok(Some(task)) => task,
-        Ok(None) => return (404, json!({"error": "task_not_found"})),
+        Ok(None) => {
+            // Fall back to durable subagent tasks (`durable_task`), enforcing strict
+            // `(conversation_id, task_id)` ownership via `parent_session_id == conv_id`.
+            match store.get_module_record::<Value>("durable_task", task_id) {
+                Ok(Some(mut durable)) => {
+                    let owner = durable.get("parent_session_id").and_then(Value::as_str);
+                    if owner != Some(conv_id) {
+                        return (409, json!({"error": "task_owner_mismatch"}));
+                    }
+                    if !receipt_only {
+                        let shared_mgr = subagent_manager
+                            .and_then(|slot| slot.lock().ok().and_then(|g| g.clone()));
+                        let stopped_via_mgr = shared_mgr
+                            .as_ref()
+                            .is_some_and(|mgr| mgr.stop_or_mark_cancelled(task_id).is_ok());
+                        if !stopped_via_mgr {
+                            let current_status = durable
+                                .get("status")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            if current_status == "running" {
+                                durable["status"] = json!("stopped");
+                                durable["cancelling"] = json!(false);
+                                durable["active_tool"] = Value::Null;
+                                if durable.get("ended_at_ms").is_none_or(Value::is_null) {
+                                    durable["ended_at_ms"] = json!(now_ms());
+                                }
+                                durable["updated_at_ms"] = json!(now_ms());
+                                durable["last_event_summary"] = json!("Stopped");
+                                let _ = store.put_module_record("durable_task", task_id, &durable);
+                            }
+                        }
+                    }
+                    return (
+                        200,
+                        json!({
+                            "ok": true,
+                            "task_id": task_id,
+                            "taskId": task_id,
+                            "conversation_id": conv_id,
+                            "conversationId": conv_id,
+                            "status": "stopped",
+                            "state": "cancelled",
+                            "terminal": true,
+                            "stopped": true,
+                            "cancelRequested": true
+                        }),
+                    );
+                }
+                Ok(None) => return (404, json!({"error": "task_not_found"})),
+                Err(err) => return (500, json!({"error": err.to_string()})),
+            }
+        }
         Err(err) => return (500, json!({"error": err.to_string()})),
     };
     let owner = task
@@ -379,6 +435,7 @@ pub(super) fn handle_paired_task_cancellation(
         if let Some(flag) = active_cancels.lock().unwrap().get(&child) {
             flag.store(true, Ordering::Release);
         }
+        pending_interactions.runtime.request_cancel(&child);
     }
     let cancel_requested = task["cancel_requested"].as_bool().unwrap_or(false);
 

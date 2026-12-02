@@ -38,7 +38,7 @@
     }
     async function runCheckpointAction(action: 'undo' | 'redo') {
         const id = selected;
-        if (!id || checkpointBusy || loading) return;
+        if (!id || checkpointBusy || loading || !review?.isGitRepository) return;
         checkpointBusy = true; checkpointNotice = ''; checkpointError = '';
         try {
             const res = action === 'undo' ? await undoV2Workspace(id) : await redoV2Workspace(id);
@@ -75,6 +75,7 @@
         return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     }
 </script>
+<svelte:head>{#if !onopen && location.active()}<title>{t($locale, 'chatInspector.review')} — Nola</title>{/if}</svelte:head>
 {#snippet reviewBody()}
     {#if !selected}
         {#if onopen}<p>{t($locale, 'chatPage.choose')}</p>{/if}
@@ -87,8 +88,8 @@
                     {#if checkpoints.length}<span class="badge">{checkpoints.length}</span>{/if}
                 </div>
                 <div class="actions">
-                    <button type="button" onclick={() => void runCheckpointAction('undo')} disabled={loading || checkpointBusy || !selected}>{t($locale, 'chatInspector.undo')}</button>
-                    <button type="button" onclick={() => void runCheckpointAction('redo')} disabled={loading || checkpointBusy || !selected}>{t($locale, 'chatInspector.redo')}</button>
+                    <button type="button" onclick={() => void runCheckpointAction('undo')} disabled={loading || checkpointBusy || !selected || !review?.isGitRepository}>{t($locale, 'chatInspector.undo')}</button>
+                    <button type="button" onclick={() => void runCheckpointAction('redo')} disabled={loading || checkpointBusy || !selected || !review?.isGitRepository}>{t($locale, 'chatInspector.redo')}</button>
                 </div>
             </div>
             {#if checkpointNotice}<p role="status" class="muted">{checkpointNotice}</p>{/if}

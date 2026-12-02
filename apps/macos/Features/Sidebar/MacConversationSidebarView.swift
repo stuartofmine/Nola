@@ -91,14 +91,15 @@ struct MacConversationSidebar: View {
             }
             Spacer().frame(height: 12)
 
-            Divider()
-                .opacity(0.55)
-                .padding(.horizontal, 10)
+            Rectangle()
+                .fill(MacDesignColor.hairline)
+                .frame(height: 1)
+                .padding(.horizontal, 12)
 
             HStack(spacing: 7) {
                 HStack(spacing: 7) {
-                    Image("nola-search").renderingMode(.template).resizable().scaledToFit().frame(width: 16, height: 16)
-                        .font(.system(size: 14, weight: .medium))
+                    Image("nola-search").renderingMode(.template).resizable().scaledToFit().frame(width: 15, height: 15)
+                        .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(.secondary)
                     TextField(String(localized: "Search conversations"), text: $model.searchText)
                         .textFieldStyle(.plain)
@@ -116,20 +117,20 @@ struct MacConversationSidebar: View {
                         .accessibilityLabel(String(localized: "Clear"))
                     }
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .frame(height: 36)
                 .background(
-                    isSearchFocused ? MacDesignColor.panel : (isSearchHovering ? MacDesignColor.hover : MacDesignColor.panel),
-                    in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field, style: .continuous)
+                    isSearchFocused ? MacDesignColor.surfaceRaised : (isSearchHovering ? MacDesignColor.hover : MacDesignColor.panel),
+                    in: Capsule(style: .continuous)
                 )
                 .overlay {
-                    RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field, style: .continuous)
+                    Capsule(style: .continuous)
                         .strokeBorder(
-                            isSearchFocused ? MacDesignColor.brand : MacDesignColor.borderSubtle,
-                            lineWidth: isSearchFocused ? 1.5 : 1
+                            isSearchFocused ? MacDesignColor.brand.opacity(0.65) : MacDesignColor.glassRim,
+                            lineWidth: isSearchFocused ? 1.25 : 1
                         )
                 }
-                .contentShape(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field, style: .continuous))
+                .contentShape(Capsule(style: .continuous))
                 .onHover { isSearchHovering = $0 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSearchHovering)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSearchFocused)
@@ -173,8 +174,10 @@ struct MacConversationSidebar: View {
             }
             .background(Color.clear)
 
-            Divider()
-                .opacity(0.55)
+            Rectangle()
+                .fill(MacDesignColor.hairline)
+                .frame(height: 1)
+                .padding(.horizontal, 12)
 
             MacWorkspaceSettingsRow(isSelected: false) {
                 if let onOpenSettings {
@@ -183,8 +186,8 @@ struct MacConversationSidebar: View {
                     openSettings()
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
         }
         .onChange(of: model.renamingConversationID) { _, conversationID in
             if conversationID != nil {
@@ -200,7 +203,13 @@ struct MacConversationSidebar: View {
                   previousID != nil,
                   focusedID == nil,
                   model.renamingConversationID == previousID else { return }
-            model.commitRename()
+            Task { @MainActor in
+                await Task.yield()
+                guard !isCancellingRename,
+                      focusedRenameID == nil,
+                      model.renamingConversationID == previousID else { return }
+                model.commitRename()
+            }
         }
         .confirmationDialog(
             String(localized: "Delete Conversation?", table: "Chat"),

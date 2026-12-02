@@ -219,7 +219,8 @@ struct MacMessageView: View {
                 // document so headings, lists and tables regain context.
                 MacMarkdownView(markdown: message.text, isStreaming: false, animatesAppends: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            } else if let presentation = message.presentation {
+            } else if let presentation = message.presentation,
+                      !presentation.renderedTextNodes.isEmpty {
                 MacAssistantPresentationView(
                     nodes: presentation.renderedTextNodes,
                     // Transport can finish before queued semantic
@@ -390,27 +391,45 @@ struct MacMessageView: View {
                             || !(message.presentation?.traceItems.isEmpty ?? true)
                             || !(message.presentation?.renderedTaskHandles.isEmpty ?? true)
                     ), alignment: .leading)
-                    // Expert tint belongs to the response, never the identity or actions.
-                    .padding(assistantBubbleFill == nil ? 0 : 18)
-                    .background(assistantBubbleFill ?? .clear,
-                        in: UnevenRoundedRectangle(topLeadingRadius: 5, bottomLeadingRadius: 16,
-                            bottomTrailingRadius: 16, topTrailingRadius: 16))
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 16)
+                    .background {
+                        let cardShape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.message, style: .continuous)
+                        cardShape
+                            .fill(assistantBubbleFill ?? MacDesignColor.panel)
+                            .overlay {
+                                cardShape
+                                    .strokeBorder(MacDesignColor.hairline, lineWidth: 1)
+                            }
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel(String(localized: "Response"))
                     .accessibilityValue(message.canonicalPresentation == nil && message.journalReference == nil ? message.text : "")
                 } else {
                     if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        ExpertMentionText(text: message.text, mentions: message.expertMentions)
+                        ExpertMentionText(
+                            text: message.text,
+                            mentions: message.expertMentions,
+                            mentionTint: message.role == .user
+                                ? Color(red: 0.58, green: 0.77, blue: 1.0)
+                                : MacDesignColor.info
+                        )
                             .font(.system(size: MacMarkdownTypography.bodySize))
+                            .foregroundStyle(message.role == .user ? MacDesignColor.userBubbleInk : Color("NolaTextPrimary"))
                             .textSelection(.enabled)
                             .lineSpacing(MacMarkdownTypography.lineSpacing)
                             .padding(.horizontal, message.role == .user ? 16 : 0)
                             .padding(.vertical, message.role == .user ? 12 : 0)
                             .background {
                                 if message.role == .user {
-                                    let shape = UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16,
-                                        bottomTrailingRadius: 16, topTrailingRadius: 5)
+                                    let shape = UnevenRoundedRectangle(
+                                        topLeadingRadius: 20,
+                                        bottomLeadingRadius: 20,
+                                        bottomTrailingRadius: 6,
+                                        topTrailingRadius: 20,
+                                        style: .continuous
+                                    )
                                     shape
                                         .fill(MacDesignColor.userBubble)
                                         .overlay {
@@ -420,9 +439,9 @@ struct MacMessageView: View {
                                             )
                                         }
                                         .shadow(
-                                            color: Color.black.opacity(colorScheme == .dark ? 0.16 : 0.03),
-                                            radius: 4,
-                                            y: 1
+                                            color: Color.black.opacity(colorScheme == .dark ? 0.20 : 0.06),
+                                            radius: 6,
+                                            y: 2
                                         )
                                 }
                             }

@@ -83,7 +83,7 @@ fn canonical_role_template_catalog() -> Value {
             "name": {"en": "Code writer", "zh-Hans": "代码编写", "zh": "代码编写"},
             "description": {"en": "Implements focused, well-tested code changes.", "zh-Hans": "负责精准的代码实现与单元测试。", "zh": "负责精准的代码实现与单元测试。"},
             "prompt": "You are a senior software engineer. Inspect existing code before editing, make minimal well-tested changes, and verify builds and tests.",
-            "tool_pack": {"id": "code-implementation", "tools": ["read_file", "edit_file", "write_file", "grep", "run_shell"]},
+            "tool_pack": {"id": "code-implementation", "tools": ["read_file", "edit_file", "write_file", "grep", "bash"]},
             "skills": [{
                 "id": "code-implementation",
                 "name": {"en": "Code implementation", "zh-Hans": "代码实现", "zh": "代码实现"},
@@ -109,7 +109,7 @@ fn canonical_role_template_catalog() -> Value {
             "name": {"en": "Code Reviewer", "zh-Hans": "代码审查员", "zh": "代码审查员"},
             "description": {"en": "Reviews diffs for correctness, security, and maintainability.", "zh-Hans": "审查变更的正确性、安全性与可维护性。", "zh": "审查变更的正确性、安全性与可维护性。"},
             "prompt": "You are a meticulous code reviewer. Identify bugs, edge cases, race conditions, and security issues with concrete evidence.",
-            "tool_pack": {"id": "code-review", "tools": ["read_file", "grep", "git_diff"]},
+            "tool_pack": {"id": "code-review", "tools": ["read_file", "grep", "git"]},
             "skills": [{
                 "id": "code-review",
                 "name": {"en": "Code review", "zh-Hans": "代码审查", "zh": "代码审查"},
@@ -122,7 +122,7 @@ fn canonical_role_template_catalog() -> Value {
             "name": {"en": "Debugger", "zh-Hans": "故障排查", "zh": "故障排查"},
             "description": {"en": "Isolates root causes and verifies minimal fixes.", "zh-Hans": "定位根因并验证最小化修复。", "zh": "定位根因并验证最小化修复。"},
             "prompt": "You are an expert debugger. Reproduce failures, inspect logs and state, isolate root causes, and verify fixes with regression tests.",
-            "tool_pack": {"id": "debugging", "tools": ["read_file", "grep", "run_shell"]},
+            "tool_pack": {"id": "debugging", "tools": ["read_file", "grep", "bash"]},
             "skills": [{
                 "id": "root-cause-analysis",
                 "name": {"en": "Root cause analysis", "zh-Hans": "根因分析", "zh": "根因分析"},
@@ -188,13 +188,44 @@ fn canonical_role_template_catalog() -> Value {
             "write_file",
             "grep",
             "codebase_search",
-            "git_diff",
-            "run_shell",
+            "git",
+            "bash",
             "memory_search",
-            "skill_invoke"
+            "skill_load"
         ],
         "role_templates": built_in_role_templates()
     })
+}
+
+pub(crate) fn delete_expert_and_prune_rooms(
+    store: &Store,
+    suite: &ModulesSuite,
+    id: &str,
+) -> Result<bool, String> {
+    let deleted = suite
+        .delete_record("expert_peer", id)
+        .map_err(|e| e.to_string())?;
+    let ts = now_ms();
+    if let Ok(rooms) = suite.list_records::<AgentRoom>("agent_room") {
+        for mut room in rooms {
+            let before = room.participant_expert_ids.len();
+            room.participant_expert_ids.retain(|x| x != id);
+            if room.participant_expert_ids.len() != before {
+                room.updated_at_ms = ts;
+                let _ = suite.upsert_record("agent_room", &room.id, &room);
+                let _ = bump_room_revision(store, &room.id);
+            }
+        }
+    }
+    let next_dir_rev = store
+        .get_kv("agent_directory_revision")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        + 1;
+    let _ = store.set_kv("agent_directory_revision", &json!(next_dir_rev));
+    Ok(deleted)
 }
 
 fn room_revision(store: &Store, room_id: &str) -> i64 {
@@ -645,27 +676,54 @@ pub(crate) fn dispatch_agent_room_command(
 
             // Bidirectionally sync editable prompt, tool suite, and model selection between
             // `defaults` (Apple/Android) and top-level `ExpertPeer` fields (Web/CLI/Subagents).
-            let explicit_prompt = input
+            let top_prompt_val = input
                 .get("system_prompt")
-                .or_else(|| payload.get("system_prompt"))
-                .or_else(|| defaults.get("systemPrompt"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            let explicit_tools: Option<Vec<String>> = input
+                .or_else(|| payload.get("system_prompt"));
+            let top_tools_val = input
                 .get("allowed_tools")
-                .or_else(|| payload.get("allowed_tools"))
-                .or_else(|| defaults.get("allowedTools"))
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| {
-                            v.as_str()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(ToString::to_string)
-                        })
-                        .collect()
-                });
+                .or_else(|| payload.get("allowed_tools"));
+            let explicit_prompt = if let Some(val) = top_prompt_val {
+                if val.is_null() {
+                    Some(String::new())
+                } else {
+                    val.as_str().map(ToString::to_string)
+                }
+            } else {
+                defaults
+                    .get("systemPrompt")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            };
+            let explicit_tools: Option<Vec<String>> = if let Some(val) = top_tools_val {
+                if val.is_null() {
+                    Some(Vec::new())
+                } else {
+                    val.as_array().map(|a| {
+                        a.iter()
+                            .filter_map(|v| {
+                                v.as_str()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToString::to_string)
+                            })
+                            .collect()
+                    })
+                }
+            } else {
+                defaults
+                    .get("allowedTools")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| {
+                                v.as_str()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToString::to_string)
+                            })
+                            .collect()
+                    })
+            };
             let resolved_model_override = model_override.or_else(|| {
                 defaults
                     .get("modelSelectionID")
@@ -693,11 +751,15 @@ pub(crate) fn dispatch_agent_room_command(
                 .unwrap_or_default();
 
             if let Some(d_obj) = defaults.as_object_mut() {
-                if !resolved_system_prompt.trim().is_empty() && !d_obj.contains_key("systemPrompt")
+                if top_prompt_val.is_some()
+                    || (!resolved_system_prompt.trim().is_empty()
+                        && !d_obj.contains_key("systemPrompt"))
                 {
                     d_obj.insert("systemPrompt".into(), json!(resolved_system_prompt));
                 }
-                if !resolved_allowed_tools.is_empty() && !d_obj.contains_key("allowedTools") {
+                if top_tools_val.is_some()
+                    || (!resolved_allowed_tools.is_empty() && !d_obj.contains_key("allowedTools"))
+                {
                     d_obj.insert("allowedTools".into(), json!(resolved_allowed_tools));
                 }
             }
@@ -1091,6 +1153,7 @@ pub(crate) fn dispatch_agent_room_command(
                     .filter_map(|x| x.as_str().map(ToString::to_string))
                     .collect();
             }
+            let prev_session_id = room.session_id.clone();
             let detach = input
                 .get("detach")
                 .or_else(|| payload.get("detach"))
@@ -1111,6 +1174,12 @@ pub(crate) fn dispatch_agent_room_command(
                 } else if let Some(s) = sess_val.as_str() {
                     room.session_id = s.trim().to_string();
                 }
+            }
+            if !prev_session_id.is_empty() && room.session_id != prev_session_id {
+                let _ = store.delete_kv(&format!("conv_room:{prev_session_id}"));
+            }
+            if !room.session_id.is_empty() && room.session_id != prev_session_id {
+                let _ = store.set_kv(&format!("conv_room:{}", room.session_id), &json!(room.id));
             }
             room.updated_at_ms = now_ms();
             suite
@@ -1710,9 +1779,8 @@ pub(crate) fn dispatch_agent_room_command(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let deleted = suite
-                .delete_record("expert_peer", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+            let deleted = delete_expert_and_prune_rooms(store, suite, id)
+                .map_err(|e| ("storage_error", e))?;
             Ok(json!({"ok": true, "deleted": deleted, "id": id}))
         }
         "parent" => {

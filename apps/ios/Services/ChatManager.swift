@@ -3201,12 +3201,26 @@ public final class ChatManager: ObservableObject {
             self.wakeRemoteUIQueue()
         }, failed: { [weak self] error in
             guard let self, isCurrent() else { return }
-            // Unknown/409/other failures are not permission to start a new Run.
-            self.remoteObservationUnresolved = true
+            self.remoteObservationUnresolved = false
             self.remoteRunObservationError = error.localizedDescription
             self.processingState = .error(error.localizedDescription)
         })
         return true
+    }
+
+    public func dismissErrorRecovery() {
+        if !isConversationExecution { selectedExecution?.dismissErrorRecovery(); return }
+        remoteObservationUnresolved = false
+        remoteRunObservationError = nil
+        hostPermissionSubmissionError = nil
+        if case .error = processingState {
+            processingState = .idle
+        }
+    }
+
+    public func clearHostPermissionSubmissionError() {
+        if !isConversationExecution { selectedExecution?.clearHostPermissionSubmissionError(); return }
+        hostPermissionSubmissionError = nil
     }
 
     public func retryRemoteRunObservation() {
@@ -4087,6 +4101,10 @@ public final class ChatManager: ObservableObject {
             scheduleQueuedSuccessorIfReady()
             if remoteUIWakeRequested { wakeRemoteUIQueue() }
         }
+        if remoteObservationUnresolved && observedRemoteRun == nil && remoteRunObservationError != nil {
+            remoteObservationUnresolved = false
+            remoteRunObservationError = nil
+        }
         guard roomRemoteReplayIdentity != nil || (!remoteObservationUnresolved && observedRemoteRun == nil) else {
             throw IOSApplicationRuntimeError.rejected("The existing Host Run must be observed or resumed before another input")
         }
@@ -4692,7 +4710,10 @@ public final class ChatManager: ObservableObject {
                 var sourceAdmitted = false
                 var sourceDispatchError: String?
                 defer {
-                    if myGeneration == activeGenerationId { cancelHostPermissionInteraction() }
+                    if myGeneration == activeGenerationId {
+                        cancelHostPermissionInteraction()
+                        pendingV2UserQuestion = nil
+                    }
                 }
                 for try await event in eventStream {
                         guard myGeneration == activeGenerationId else { throw CancellationError() }
@@ -5176,27 +5197,25 @@ public final class ChatManager: ObservableObject {
                     return content.text
                 }
             }
-            // Ensure retrieval flag cleared on error
+            // Ensure retrieval flag and pending questions are cleared on error
             self.retrievalInProgress = false
+            if myGeneration == activeGenerationId {
+                self.pendingV2UserQuestion = nil
+            }
             // CancellationError from generation supersession is silent — newer
             // call owns processingState.
             if error is CancellationError && myGeneration != activeGenerationId {
                 throw error
             }
-            // Connection/provider failures are rendered as assistant messages. Do not
-            // leave the composer in a global error state that blocks retries.
+            // Connection/provider failures are surfaced via the error recovery banner.
+            // Never trap the composer in a permanent unresolved/streaming lockout.
             if remoteSubmissionRetired {
                 remoteObservationUnresolved = false
                 remoteSubmissionPending = false
                 processingState = .completed
             } else if (effectiveLLMClient as? ModelService)?.currentProvider() is WebAgentProvider {
-                if remoteSourceAdmitted {
-                    remoteObservationUnresolved = true
-                    self.processingState = .streaming(progress: 0)
-                } else {
-                    remoteObservationUnresolved = false
-                    self.processingState = .error(error.localizedDescription)
-                }
+                remoteObservationUnresolved = false
+                self.processingState = .error(error.localizedDescription)
             } else { self.processingState = .completed }
 
             // Enhanced error logging with type information
@@ -5383,7 +5402,14 @@ public final class ChatManager: ObservableObject {
         )
         deviceAgentCoordinator = coordinator
         defer {
-            if deviceAgentCoordinator === coordinator { deviceAgentCoordinator = nil }
+            if deviceAgentCoordinator === coordinator {
+                deviceAgentCoordinator = nil
+                localAgentPermissionQueue.removeAll { $0.childOwner == nil }
+                localAgentPermissionRequest = localAgentPermissionQueue.first
+                if localAgentScopedResourceRequest?.childOwner == nil { localAgentScopedResourceRequest = nil }
+                let retained = Set(localAgentPermissionQueue.map(\.presentationID))
+                localAgentPermissionDecisions = localAgentPermissionDecisions.filter { retained.contains($0.key) }
+            }
         }
 
         let composition = try promptComposition ?? AgentCorePromptComposer.compose([
@@ -5503,11 +5529,6 @@ public final class ChatManager: ObservableObject {
         }
         guard owningGeneration == activeGenerationId, !Task.isCancelled else { throw CancellationError() }
         guard receivedCommittedCompletion else { throw DeviceAgentCoordinatorError.missingTransition }
-        localAgentPermissionQueue.removeAll { $0.childOwner == nil }
-        localAgentPermissionRequest = localAgentPermissionQueue.first
-        if localAgentScopedResourceRequest?.childOwner == nil { localAgentScopedResourceRequest = nil }
-        let retained = Set(localAgentPermissionQueue.map(\.presentationID))
-        localAgentPermissionDecisions = localAgentPermissionDecisions.filter { retained.contains($0.key) }
         authoritativeFinalContent = authoritativeFinalContent.trimmingCharacters(in: .whitespacesAndNewlines)
         if currentConversationId == conversationId {
             currentResponse = authoritativeFinalContent
@@ -6156,7 +6177,7 @@ public final class ChatManager: ObservableObject {
                 decision: localAgentPermissionDecisions[request.presentationID] ?? .deny, grant: grant, coordinator: coordinator)
         case .requiresScopedResource: localAgentScopedResourceRequest = request
         case .unavailable(_, let reason):
-            if pendingHostPermissionRequest == nil { hostPermissionSubmissionError = reason }
+            hostPermissionSubmissionError = reason
             logger.log(.warn, "ChatManager", "Local agent capability unavailable", metadata: ["reason": reason])
             // Broker unavailability is not a user denial and must remain retryable.
         }
@@ -6165,6 +6186,7 @@ public final class ChatManager: ObservableObject {
     private func dispatchLocalAgentPermission(request: IOSAgentPermissionRequest,
         decision: AgentCorePermissionDecision, grant: AgentCoreJSONValue?, coordinator: DeviceAgentCoordinator) async {
         guard ownsPermission(request, coordinator: coordinator) else { return }
+        hostPermissionSubmissionError = nil
         do {
             try await coordinator.resolvePermission(requestId: request.requestId, decision: decision, grant: grant)
             guard permissionCoordinator(for: request) === coordinator else { return }
@@ -6172,7 +6194,7 @@ public final class ChatManager: ObservableObject {
             if localAgentScopedResourceRequest?.presentationID == request.presentationID { localAgentScopedResourceRequest = nil }
         } catch {
             guard permissionCoordinator(for: request) === coordinator else { return }
-            if pendingHostPermissionRequest == nil { hostPermissionSubmissionError = error.localizedDescription }
+            hostPermissionSubmissionError = error.localizedDescription
             logger.log(.warn, "ChatManager", "Device agent permission resolution failed", metadata: ["error": error.localizedDescription])
         }
     }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -111,13 +112,22 @@ fun NolaIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    interactionSource: MutableInteractionSource? = null,
     content: @Composable () -> Unit,
 ) {
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
         tooltip = { PlainTooltip { Text(label) } },
         state = rememberTooltipState(),
-    ) { IconButton(onClick = onClick, modifier = modifier, enabled = enabled, content = content) }
+    ) {
+        IconButton(
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            interactionSource = interactionSource,
+            content = content,
+        )
+    }
 }
 
 internal fun openableToolUri(raw: String?): String? {
@@ -533,7 +543,17 @@ fun HostToolCard(
     error: Boolean = false
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
+    fun openUriOrToast(uri: String) {
+        runCatching { uriHandler.openUri(uri) }.onFailure {
+            android.widget.Toast.makeText(
+                context,
+                context.getString(R.string.common_open_link_failed),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
     val reduceMotion = rememberReduceMotionEnabled()
     val screenshotUri = openableToolUri(screenshotUrl)
     val finalUri = openableToolUri(finalUrl)
@@ -725,7 +745,7 @@ fun HostToolCard(
                             Spacer(modifier = Modifier.height(8.dp))
                             HostToolScreenshotPreview(
                                 screenshotUri = screenshotUri,
-                                onOpen = { runCatching { uriHandler.openUri(screenshotUri) } }
+                                onOpen = { openUriOrToast(screenshotUri) }
                             )
                         }
                         if (!containsSensitiveData && (screenshotUri != null || finalUri != null || downloadUri != null)) {
@@ -738,7 +758,7 @@ fun HostToolCard(
                             ) {
                                 if (screenshotUri != null) {
                                     TextButton(
-                                        onClick = { runCatching { uriHandler.openUri(screenshotUri) } }
+                                        onClick = { openUriOrToast(screenshotUri) }
                                     ) {
                                         Text(
                                             text = stringResource(R.string.chat_host_tool_open_screenshot),
@@ -749,7 +769,7 @@ fun HostToolCard(
                                 }
                                 if (finalUri != null) {
                                     TextButton(
-                                        onClick = { runCatching { uriHandler.openUri(finalUri) } }
+                                        onClick = { openUriOrToast(finalUri) }
                                     ) {
                                         Text(
                                             text = pageTitle?.takeIf { it.isNotBlank() } ?: stringResource(R.string.chat_host_tool_open_url),
@@ -760,7 +780,7 @@ fun HostToolCard(
                                 }
                                 if (downloadUri != null) {
                                     TextButton(
-                                        onClick = { runCatching { uriHandler.openUri(downloadUri) } }
+                                        onClick = { openUriOrToast(downloadUri) }
                                     ) {
                                         Text(
                                             text = downloadFilename?.takeIf { it.isNotBlank() }
@@ -1046,35 +1066,57 @@ fun PermissionDialog(
             },
         )
     }
+    val isHighRisk = toolName.equals("delete_file", ignoreCase = true) ||
+        toolName.equals("messaging_manage", ignoreCase = true) ||
+        message.contains(".env", ignoreCase = true) ||
+        message.contains("sensitive", ignoreCase = true) ||
+        message.contains("credential", ignoreCase = true)
+    val accentColor = if (isHighRisk) MaterialTheme.colorScheme.error else NolaColors.warning
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .padding(16.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.3f)
+            containerColor = MaterialTheme.colorScheme.surface
         ),
-        shape = RoundedCornerShape(NolaRadius.lg)
+        border = androidx.compose.foundation.BorderStroke(1.dp, accentColor.copy(alpha = 0.32f)),
+        shape = RoundedCornerShape(NolaRadius.card)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(15.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Filled.Warning,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.tertiary
-                )
-                Spacer(modifier = Modifier.width(8.dp))
+                androidx.compose.material3.Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = accentColor.copy(alpha = 0.12f),
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.Warning,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = stringResource(R.string.permission_required_title, displayName),
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f),
                 )
                 if (pendingCount > 1) {
-                    Text(
-                        text = stringResource(R.string.permission_queue_pending, pendingCount),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.tertiary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    androidx.compose.material3.Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.permission_queue_pending, pendingCount),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
                 }
             }
             if (!taskAttribution.isNullOrBlank()) {
@@ -1135,45 +1177,113 @@ fun PermissionDialog(
             Spacer(modifier = Modifier.height(12.dp))
             val configuration = androidx.compose.ui.platform.LocalConfiguration.current
             val stackPrimaryButtons = configuration.screenWidthDp < 360 || configuration.fontScale > 1.2f
+            val optionShape = RoundedCornerShape(13.dp)
+            val optionBorder = BorderStroke(1.dp, NolaColors.glassBorder)
+            val allowOnceInteraction = remember { MutableInteractionSource() }
+            val allowConversationInteraction = remember { MutableInteractionSource() }
+            val denyInteraction = remember { MutableInteractionSource() }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (stackPrimaryButtons) {
-                    Button(onClick = {
+                Button(
+                    onClick = {
                         haptics.primaryAction()
                         onAllow()
-                    }, enabled = allowEnabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("permission.allow-once.$permissionIdentity")) {
-                        Text(allowLabel)
-                    }
-                    OutlinedButton(onClick = {
-                        haptics.warning()
-                        onDeny()
-                    }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.common_deny))
+                    },
+                    enabled = allowEnabled,
+                    interactionSource = allowOnceInteraction,
+                    shape = optionShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nolaTactilePress(
+                            interactionSource = allowOnceInteraction,
+                            pressedScale = NolaMotion.tactileRowScale,
+                        )
+                        .heightIn(min = 48.dp)
+                        .testTag("permission.allow-once.$permissionIdentity")
+                ) {
+                    Text(allowLabel)
+                }
+                if (conversationAllowLabel != null && onAllowConversation != null && !stackPrimaryButtons) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.success()
+                                onAllowConversation()
+                            },
+                            enabled = allowEnabled,
+                            interactionSource = allowConversationInteraction,
+                            shape = optionShape,
+                            border = optionBorder,
+                            modifier = Modifier
+                                .weight(1f)
+                                .nolaTactilePress(
+                                    interactionSource = allowConversationInteraction,
+                                    pressedScale = NolaMotion.tactileRowScale,
+                                )
+                                .heightIn(min = 44.dp)
+                        ) {
+                            Text(conversationAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                haptics.warning()
+                                onDeny()
+                            },
+                            interactionSource = denyInteraction,
+                            shape = optionShape,
+                            border = optionBorder,
+                            modifier = Modifier
+                                .weight(1f)
+                                .nolaTactilePress(
+                                    interactionSource = denyInteraction,
+                                    pressedScale = NolaMotion.tactileRowScale,
+                                )
+                                .heightIn(min = 44.dp)
+                        ) {
+                            Text(stringResource(R.string.common_deny), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 } else {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            haptics.primaryAction()
-                            onAllow()
-                        }, enabled = allowEnabled, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("permission.allow-once.$permissionIdentity")) {
-                            Text(allowLabel)
-                        }
-                        OutlinedButton(onClick = {
-                            haptics.warning()
-                            onDeny()
-                        }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                            Text(stringResource(R.string.common_deny))
+                    if (conversationAllowLabel != null && onAllowConversation != null) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.success()
+                                onAllowConversation()
+                            },
+                            enabled = allowEnabled,
+                            interactionSource = allowConversationInteraction,
+                            shape = optionShape,
+                            border = optionBorder,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .nolaTactilePress(
+                                    interactionSource = allowConversationInteraction,
+                                    pressedScale = NolaMotion.tactileRowScale,
+                                )
+                                .heightIn(min = 44.dp)
+                        ) {
+                            Text(conversationAllowLabel)
                         }
                     }
-                }
-                if (conversationAllowLabel != null && onAllowConversation != null) {
-                    OutlinedButton(onClick = {
-                        haptics.success()
-                        onAllowConversation()
-                    }, enabled = allowEnabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text(conversationAllowLabel)
+                    OutlinedButton(
+                        onClick = {
+                            haptics.warning()
+                            onDeny()
+                        },
+                        interactionSource = denyInteraction,
+                        shape = optionShape,
+                        border = optionBorder,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .nolaTactilePress(
+                                interactionSource = denyInteraction,
+                                pressedScale = NolaMotion.tactileRowScale,
+                            )
+                            .heightIn(min = 44.dp)
+                    ) {
+                        Text(stringResource(R.string.common_deny))
                     }
                 }
             }

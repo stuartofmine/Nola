@@ -1,6 +1,6 @@
 export const mobileInformationTabs = ['knowledge', 'sources', 'memory', 'plans', 'activity'] as const;
 export const sourcePolicies = ['conversationOptIn', 'askWhenRelevant', 'defaultEnabled', 'blocked'] as const;
-export const sourceKinds = ['localFile', 'http'] as const;
+export const sourceKinds = ['localFile', 'localFolder', 'directory', 'http'] as const;
 export type DataSourceContract = {
     sourceId: string; readerDescription: string; schemaFields: string[]; redactedSample: string;
     recordCount: number; maximumAgeMinutes: number; validationState: string; validatedAt: string;
