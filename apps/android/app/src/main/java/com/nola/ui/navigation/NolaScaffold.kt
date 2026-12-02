@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -64,7 +62,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -72,7 +69,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -171,81 +167,46 @@ fun NolaScaffold(
         val usesExpandedSideNavigation = navigationLayout == NolaNavigationLayout.ExpandedSide
 
         val showBottomBar = !usesSideNavigation && !(currentRoute == NolaTab.Chat.route && chatDetailVisible || modelsFromChat)
-        val layoutDirection = LocalLayoutDirection.current
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                if (showBottomBar) NolaBottomNavigation(selectedTab, navigateToTab)
+            },
             contentWindowInsets = if (usesSideNavigation) WindowInsets(0) else androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
         ) { padding ->
-            Box(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (usesSideNavigation) Modifier
-                            else if (showBottomBar) {
-                                Modifier.padding(
-                                    top = padding.calculateTopPadding(),
-                                    start = padding.calculateStartPadding(layoutDirection),
-                                    end = padding.calculateEndPadding(layoutDirection),
-                                )
-                            } else {
-                                Modifier.padding(padding).consumeWindowInsets(padding)
-                            }
-                        )
-                ) {
-                    if (usesSideNavigation) {
-                        NolaWideNavigation(
-                            selectedTab = selectedTab,
-                            onSelect = navigateToTab,
-                            expanded = usesExpandedSideNavigation
-                        )
-                    }
-
-                    NolaNavigationHost(
-                        navController = navController,
-                        onChatDetailChanged = { chatDetailVisible = it },
-                        compact = !usesSideNavigation,
-                        modifier = Modifier
-                            .weight(1f)
-                            .then(
-                                if (usesSideNavigation) {
-                                    Modifier
-                                        .statusBarsPadding()
-                                        .navigationBarsPadding()
-                                        .consumeWindowInsets(WindowInsets.navigationBars)
-                                        .displayCutoutPadding()
-                                } else {
-                                    Modifier.displayCutoutPadding()
-                                }
-                            )
+            Row(
+                modifier = Modifier.fillMaxSize().then(
+                    if (usesSideNavigation) Modifier else Modifier.padding(padding).consumeWindowInsets(padding)
+                )
+            ) {
+                if (usesSideNavigation) {
+                    NolaWideNavigation(
+                        selectedTab = selectedTab,
+                        onSelect = navigateToTab,
+                        expanded = usesExpandedSideNavigation
                     )
                 }
 
-                if (showBottomBar) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.Transparent,
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.88f),
-                                        MaterialTheme.colorScheme.background,
-                                    )
-                                )
-                            )
-                            .padding(top = 24.dp),
-                        contentAlignment = Alignment.BottomCenter,
-                    ) {
-                        NolaBottomNavigation(
-                            selectedTab = selectedTab,
-                            onSelect = navigateToTab
+                NolaNavigationHost(
+                    navController = navController,
+                    onChatDetailChanged = { chatDetailVisible = it },
+                    compact = !usesSideNavigation,
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (usesSideNavigation) {
+                                Modifier
+                                    .statusBarsPadding()
+                                    .navigationBarsPadding()
+                                    .consumeWindowInsets(WindowInsets.navigationBars)
+                                    .displayCutoutPadding()
+                            } else {
+                                Modifier.displayCutoutPadding()
+                            }
                         )
-                    }
-                }
+                )
             }
         }
     }

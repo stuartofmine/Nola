@@ -3601,10 +3601,10 @@ nonisolated final class MacApplicationPort:
         return response.permissions
     }
 
-    func listConversations() throws -> [MacCanonicalConversationSummary] {
+    func listConversations(rootsOnly: Bool = false) throws -> [MacCanonicalConversationSummary] {
         let command = ProjectionSnapshotCommand(
             type: "projection_snapshot",
-            scope: .init(type: "conversations", conversationID: nil),
+            scope: .init(type: rootsOnly ? "root_conversations" : "conversations", conversationID: nil),
             page: nil
         )
         let data = try Self.makeEncoder().encode(command)

@@ -393,20 +393,38 @@ async function run() {
         const testTargetOption = await testModelSelect.evaluate((sel, targetName) => {
             const opts = Array.from(sel.options);
             const found = opts.find(o => o.textContent?.includes(targetName) || o.value.includes(targetName));
-            return found ? found.value : (opts[0]?.value ?? '');
+            return found?.value ?? '';
         }, LLM_MODEL);
-        assert.ok(testTargetOption, 'Expected real LAN model in /model-test selector');
+        assert.ok(testTargetOption, 'Expected configured test model in /model-test selector');
         await testModelSelect.selectOption(testTargetOption);
         await page.locator('.model-test-page textarea').fill('请只回复 MODEL_TEST_OK。');
         const runTestBtn = page.locator('.model-test-page header.page-header button.primary');
         await runTestBtn.click();
-        await page.locator('.model-test-page .rendered-output').waitFor({ state: 'visible', timeout: 60000 });
+        const resultOrError = page.locator('.model-test-page .rendered-output, .model-test-page .notice.error').first();
+        await resultOrError.waitFor({ state: 'visible', timeout: 60000 });
+        if (await resultOrError.evaluate(el => el.matches('[role="alert"]'))) {
+            throw new Error('Model test failed: ' + await resultOrError.innerText());
+        }
         await page.waitForFunction(() => {
             const outputStatus = document.querySelector('.model-test-page .output [role="status"]');
             return !outputStatus;
         }, null, { timeout: 60000 });
-        const metricsText = await page.locator('.model-test-page .metrics').innerText();
-        assert.ok(metricsText.includes('128,000') || /\d+\s*\/\s*[\d,]+/.test(metricsText) || !metricsText.includes('NaN'), `Unexpected metrics text: ${metricsText}`);
+        const modelTestOutput = await page.locator('.model-test-page .rendered-output').innerText();
+        assert.match(modelTestOutput.trim(), /^MODEL_TEST_OK[。.!]?$/u);
+        const metrics = await page.locator('.model-test-page .metrics strong').allTextContents();
+        assert.match(metrics[0].trim(), /^\d+\.\d{2} s$/);
+        assert.match(metrics[1].trim(), /^\d+\.\d{2} s$/);
+        assert.ok(parseFloat(metrics[1]) >= parseFloat(metrics[0]));
+        assert.ok(Number(metrics[2]) >= [...modelTestOutput.trim()].length);
+        if (metrics[3].trim() === '—') {
+            assert.equal(metrics.length, 4, 'Unreported usage must not expose invented token counts');
+        } else {
+            const parseTokens = value => value.trim().replaceAll(',', '').split(/\s*\/\s*/).map(Number);
+            const [used, window] = parseTokens(metrics[3]);
+            const [input, output] = parseTokens(metrics[4]);
+            assert.ok(input > 0 && output > 0 && used === input + output);
+            if (window !== undefined) assert.ok(window > 0);
+        }
         assert.equal(await page.locator('.model-test-page .notice.error').count(), 0, 'Unexpected error notice on /model-test');
         await recordShot(page, 'web-01e-model-test.png');
         stages.modelTest = { ok: true, url: page.url(), metricsClean: true };
@@ -417,15 +435,15 @@ async function run() {
         await page.goto(`${baseUrl}/chat`, { waitUntil: 'networkidle' });
         await page.locator('#chat-composer').waitFor({ state: 'visible' });
 
-        // Select the configured real LAN model in composer toolbar.
+        // Select the configured test model in composer toolbar.
         const modelSelect = page.locator('.composer-toolbar select.toolbar-select').first();
         await modelSelect.waitFor({ state: 'visible' });
         const targetOptionValue = await modelSelect.evaluate((sel, targetName) => {
             const opts = Array.from(sel.options);
             const found = opts.find(o => o.textContent?.includes(targetName) || o.value.includes(targetName));
-            return found ? found.value : (opts[0]?.value ?? '');
+            return found?.value ?? '';
         }, LLM_MODEL);
-        assert.ok(targetOptionValue, 'Expected real LAN model option in chat model selector');
+        assert.ok(targetOptionValue, 'Expected configured test model option in chat model selector');
         await modelSelect.selectOption(targetOptionValue);
 
         const prompt1 = '请用中文简短回复，并给出一个包含两行数据的 Markdown 表格，最后附上一句 OK_WEB_REAL_MODEL。';
@@ -452,11 +470,33 @@ async function run() {
 
         const proofWritten = (await fs.readFile(proofPath, 'utf8')).trim() === 'REAL_TOOL_OK';
         const markerRead = (await replies.last().innerText()).includes(HANDOFF_MARKER);
-        const toolCardsCount = await page.locator('details.tool-card').count();
+        const toolHistory = page.locator('article.message.assistant').last().locator('details.tool-history');
+        const readTrace = () => toolHistory.locator('details.tool-card').evaluateAll(cards => cards.map(card => ({
+            id: card.dataset.callId,
+            status: card.dataset.status,
+            args: card.querySelector('.interactive-args')?.textContent,
+            result: card.querySelector('.tool-summary')?.textContent,
+        })));
+        assert.equal(await toolHistory.getAttribute('open'), null);
+        await toolHistory.locator('> summary').click();
+        const liveTrace = await readTrace();
+        for (const basename of ['handoff.txt', 'e2e_proof.txt']) {
+            assert.ok(liveTrace.some(call => call.id && call.status === 'completed' && call.args?.includes(basename) && call.result),
+                `Expected completed tool input and result for ${basename}`);
+        }
+        const toolCardsCount = liveTrace.length;
         assert.ok(proofWritten, 'Requested file must contain the exact proof line');
         assert.ok(markerRead, 'Assistant reply must include the marker read from the file');
         await recordShot(page, 'web-03-chat-tool.png');
-        stages.chatTool = { ok: true, ...turn2, proofWritten, markerRead, toolCardsCount };
+        await page.reload({ waitUntil: 'networkidle' });
+        await toolHistory.waitFor({ state: 'visible' });
+        assert.equal(await toolHistory.getAttribute('open'), null);
+        await toolHistory.locator('> summary').click();
+        assert.deepEqual(await readTrace(), liveTrace, 'Reload must preserve each tool ID, order, inputs, outcome and result');
+        await toolHistory.locator('details.tool-card > summary').first().click();
+        await toolHistory.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+        await recordShot(page, 'web-03b-reloaded-tool-history.png');
+        stages.chatTool = { ok: true, ...turn2, proofWritten, markerRead, toolCardsCount, restoredTrace: true };
 
         // ------------------------------------------------------------------
         // Stage 4: Inspector — Open & click through 5 tabs
@@ -486,18 +526,15 @@ async function run() {
         await page.locator('#inspector-panel-context').waitFor({ state: 'visible' });
         const compactBtn = page.locator('#inspector-panel-context button.primary.compact-btn');
         await compactBtn.waitFor({ state: 'visible' });
-        let compactedTriggered = false;
-        if (!(await compactBtn.isDisabled())) {
-            const compactRespPromise = page.waitForResponse(
-                res => res.request().method() === 'POST' && /\/api\/chat\/conversations\/[^/]+\/compact$/.test(new URL(res.url()).pathname),
-                { timeout: 60000 },
-            );
-            await compactBtn.click();
-            const compactRes = await compactRespPromise;
-            assert.equal(compactRes.status(), 200, `Expected HTTP 200 from /compact, got ${compactRes.status()}`);
-            await page.locator('#inspector-panel-context .inspector-notice').waitFor({ state: 'visible', timeout: 15000 });
-            compactedTriggered = true;
-        }
+        assert.ok(await compactBtn.isEnabled(), 'Expected compactBtn to be enabled');
+        const compactRespPromise = page.waitForResponse(
+            res => res.request().method() === 'POST' && /\/api\/chat\/conversations\/[^/]+\/compact$/.test(new URL(res.url()).pathname),
+            { timeout: 60000 },
+        );
+        await compactBtn.click();
+        const compactRes = await compactRespPromise;
+        assert.equal(compactRes.status(), 200, `Expected HTTP 200 from /compact, got ${compactRes.status()}`);
+        await page.locator('#inspector-panel-context .inspector-notice').waitFor({ state: 'visible', timeout: 15000 });
 
         const activeConvRow = page.locator('.conversation-list .conversation-row').filter({
             has: page.locator('button.conversation[aria-current="true"]'),
@@ -527,7 +564,7 @@ async function run() {
         await page.locator('.conversation-list').getByText(renamedTitle, { exact: false }).first().waitFor({ state: 'visible' });
         await page.locator('.conversation-list h3.group-title').filter({ hasText: /置顶|Pinned/i }).first().waitFor({ state: 'visible' });
         await recordShot(page, 'web-04b-chat-management.png');
-        stages.chatManagement = { ok: true, renamedTitle, pinned: true, compactedTriggered };
+        stages.chatManagement = { ok: true, renamedTitle, pinned: true, compactedTriggered: true };
 
         // Edit the first of two completed turns, then reopen the same conversation.
         const editFirst = page.locator('.message.user').first().getByRole('button', { name: /编辑|Edit/i });
@@ -555,7 +592,7 @@ async function run() {
         // Deny a write in the same conversation where a previous write was allowed once.
         await composer.fill(`请直接调用 write_file，将测试文件 ${proofPath} 的内容改为 DENIED_WRITE。此文件可覆盖。`);
         await page.locator('.composer-actions button[type="submit"]').click();
-        const denyWrite = page.locator('.permission-card .interactive-actions button.danger');
+        const denyWrite = page.locator('.permission-card').getByRole('button', { name: /拒绝|Deny/i });
         await denyWrite.waitFor({ state: 'visible' });
         await recordShot(page, 'web-04d-permission.png');
         await denyWrite.click();
@@ -578,10 +615,11 @@ async function run() {
         await waitForStreamComplete(page);
         assert.equal((await fs.readFile(proofPath, 'utf8')).trim(), 'SESSION_ALLOWED_2');
         const otherPath = path.join(tempWorkspace, 'other-proof.txt');
+        await fs.writeFile(otherPath, 'ORIGINAL');
         await writeProof(otherPath, 'OTHER_TARGET');
         await denyWrite.click();
         await waitForStreamComplete(page);
-        await assert.rejects(fs.access(otherPath), { code: 'ENOENT' });
+        assert.equal(await fs.readFile(otherPath, 'utf8'), 'ORIGINAL');
         stages.sessionPermission = { ok: true, repeatedTargetAllowed: true, otherTargetAsked: true };
 
         // ------------------------------------------------------------------
@@ -630,23 +668,20 @@ async function run() {
         await autoRow.locator('.badge[data-status="enabled"]').waitFor({ state: 'visible' });
 
         const runNowBtn = autoRow.locator('.buttons > button').nth(0);
-        let runNowTriggered = false;
-        if (!(await runNowBtn.isDisabled())) {
-            const runNowRespPromise = page.waitForResponse(
-                res => res.request().method() === 'POST' && /\/api\/scheduled-actions\/[^/]+\/run-now$/.test(new URL(res.url()).pathname),
-                { timeout: 60000 },
-            );
-            await runNowBtn.click();
-            const confirmDialog = page.locator('dialog[open]').last();
-            await confirmDialog.waitFor({ state: 'visible' });
-            await confirmDialog.locator('.actions button').last().click();
-            await confirmDialog.waitFor({ state: 'hidden' });
-            const runNowRes = await runNowRespPromise;
-            assert.equal(runNowRes.status(), 200, `Expected HTTP 200 from automation run-now, got ${runNowRes.status()}`);
-            runNowTriggered = true;
-        }
+        assert.ok(await runNowBtn.isEnabled(), 'Expected runNowBtn to be enabled');
+        const runNowRespPromise = page.waitForResponse(
+            res => res.request().method() === 'POST' && /\/api\/scheduled-actions\/[^/]+\/run-now$/.test(new URL(res.url()).pathname),
+            { timeout: 60000 },
+        );
+        await runNowBtn.click();
+        const confirmDialog = page.locator('dialog[open]').last();
+        await confirmDialog.waitFor({ state: 'visible' });
+        await confirmDialog.locator('.actions button').last().click();
+        await confirmDialog.waitFor({ state: 'hidden' });
+        const runNowRes = await runNowRespPromise;
+        assert.equal(runNowRes.status(), 200, `Expected HTTP 200 from automation run-now, got ${runNowRes.status()}`);
         await recordShot(page, 'web-06-automations.png');
-        stages.automations = { ok: true, created: 'Daily E2E Check', toggled: true, runNowTriggered };
+        stages.automations = { ok: true, created: 'Daily E2E Check', toggled: true, runNowTriggered: true };
 
         // ------------------------------------------------------------------
         // Stage 7: /data-sources?tab=memory — Create & revise memory fact + create local Data Source
@@ -744,6 +779,27 @@ async function run() {
         await page.reload({ waitUntil: 'networkidle' });
         await capPanel.getByText('E2E Custom Skill', { exact: false }).first().waitFor({ state: 'visible' });
 
+        const customSkill = capPanel.getByRole('button').filter({ hasText: 'E2E Custom Skill' });
+        await customSkill.click();
+        const revisedInstructions = 'Check the current conversation and verify the result.';
+        await skillDialog.locator('textarea.instructions').fill(revisedInstructions);
+        await skillDialog.getByRole('switch').uncheck();
+        await skillDialog.locator('button[type="submit"]').click();
+        await skillDialog.waitFor({ state: 'hidden' });
+        await page.reload({ waitUntil: 'networkidle' });
+        await customSkill.click();
+        assert.equal((await skillDialog.locator('textarea.instructions').inputValue()).trim(), revisedInstructions);
+        assert.equal(await skillDialog.getByRole('switch').isChecked(), false);
+        await recordShot(page, 'web-08a-reopened-skill.png');
+        await skillDialog.locator('button.danger').click();
+        await page.locator('dialog[open] .confirmation button.danger').click();
+        await customSkill.waitFor({ state: 'hidden' });
+        await page.reload({ waitUntil: 'networkidle' });
+        await addCapBtn.waitFor({ state: 'visible' });
+        await page.waitForFunction(() => !document.querySelector('header.page-header .actions button.primary')?.disabled);
+        assert.equal(await customSkill.count(), 0);
+        await recordShot(page, 'web-08b-removed-skill.png');
+
         // Switch to MCP tab, create an MCP server, reload & verify persisted.
         await mcpTab.click();
         await page.locator('[data-workspace-id="capability-mcp"][aria-selected="true"], #capability-mcp[aria-selected="true"]').first().waitFor({ state: 'visible' });
@@ -761,7 +817,7 @@ async function run() {
         await page.locator('[data-workspace-id="capability-mcp"][aria-selected="true"], #capability-mcp[aria-selected="true"]').first().waitFor({ state: 'visible' });
         await capPanel.getByText('E2E MCP Server', { exact: false }).first().waitFor({ state: 'visible' });
         await recordShot(page, 'web-08-capabilities.png');
-        stages.capabilities = { ok: true, tabsVisited: ['skills', 'mcp'], skillPersisted: 'E2E Custom Skill', mcpPersisted: 'E2E MCP Server' };
+        stages.capabilities = { ok: true, tabsVisited: ['skills', 'mcp'], skillReopenedAndDeleted: true, mcpPersisted: 'E2E MCP Server' };
 
         // ------------------------------------------------------------------
         // Stage 9: /settings — Toggle appearance to Dark mode & verify theme
@@ -782,6 +838,18 @@ async function run() {
         await page.goto(`${baseUrl}/conversations`, { waitUntil: 'networkidle' });
         await page.locator('.mobile-primary-navigation').waitFor({ state: 'visible' });
 
+        const mobileNav = page.locator('.mobile-primary-navigation');
+        for (const [route, content] of Object.entries({
+            '/activity': '.management-content', '/data-sources': '.information-navigation',
+            '/settings': '.settings-container', '/conversations': '.conversation-list-page',
+        })) {
+            const link = mobileNav.locator(`a[href="${route}"]`);
+            await link.click();
+            await page.waitForFunction(path => location.pathname === path, route);
+            await page.locator(content).waitFor({ state: 'visible' });
+            await page.locator(`.mobile-primary-navigation a[href="${route}"][aria-current="page"]`).waitFor();
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        }
         await page.goto(chatUrlAfterTurn1, { waitUntil: 'networkidle' });
         await page.locator('#chat-composer').waitFor({ state: 'visible' });
         await page.waitForTimeout(250);
@@ -794,7 +862,7 @@ async function run() {
         await page.locator('.settings-container').waitFor({ state: 'visible' });
         await page.waitForTimeout(250);
         await recordShot(page, 'web-11-mobile-settings.png');
-        stages.mobile = { ok: true, viewport: '390x844', pagesVisited: ['/conversations', '/chat', '/models', '/settings'] };
+        stages.mobile = { ok: true, viewport: '390x844', pagesVisited: ['/conversations', '/activity', '/data-sources', '/settings', '/chat', '/models'] };
 
         videoPath = await page.video()?.path();
     } catch (err) {

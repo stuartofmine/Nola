@@ -144,9 +144,15 @@ private data class HostToolScreenshotLoad(
 internal fun hostToolStatusStringRes(status: String, error: Boolean): Int? {
     val normalized = status.trim().lowercase()
     return when {
-        normalized == "permission_required" || normalized == "permissionrequired" -> R.string.chat_host_tool_status_permission_required
-        error || normalized == "error" || normalized == "failed" -> R.string.chat_host_tool_status_failed
+        normalized == "permission_required" || normalized == "permissionrequired" || normalized == "waiting_for_permission" -> R.string.chat_host_tool_status_permission_required
         normalized == "running" -> R.string.chat_host_tool_status_running
+        error || normalized == "error" || normalized == "failed" -> R.string.chat_host_tool_status_failed
+        normalized == "cancelled" || normalized == "canceled" -> R.string.canonical_cancelled
+        normalized == "pending" -> R.string.canonical_pending
+        normalized == "waiting_for_input" -> R.string.canonical_waiting_input
+        normalized == "sealed" -> R.string.canonical_sealed
+        normalized == "skipped" -> R.string.scheduled_result_skipped
+        normalized.isEmpty() || normalized == "unknown" -> R.string.chat_cache_unknown
         normalized == "done" || normalized == "completed" || normalized == "complete" ||
             normalized == "finished" || normalized == "succeeded" || normalized == "success" ->
             R.string.chat_host_tool_status_succeeded
@@ -258,8 +264,7 @@ private fun hostToolStatusText(status: String, error: Boolean): String {
     val resId = hostToolStatusStringRes(status, error)
     if (resId != null) return stringResource(resId)
 
-    val fallback = status.trim()
-    return if (fallback.isBlank()) stringResource(R.string.chat_host_tool_status_succeeded) else fallback
+    return status.trim()
 }
 
 internal enum class HostToolVisualKind {
@@ -267,15 +272,16 @@ internal enum class HostToolVisualKind {
     Completed,
     Failed,
     PermissionRequired,
+    Neutral,
 }
 
 internal fun resolveHostToolVisualKind(status: String, error: Boolean): HostToolVisualKind {
-    val normalized = status.trim().lowercase()
-    return when {
-        normalized == "running" -> HostToolVisualKind.Running
-        normalized == "permission_required" || normalized == "permissionrequired" -> HostToolVisualKind.PermissionRequired
-        error || normalized == "error" || normalized == "failed" -> HostToolVisualKind.Failed
-        else -> HostToolVisualKind.Completed
+    return when (hostToolStatusStringRes(status, error)) {
+        R.string.chat_host_tool_status_running -> HostToolVisualKind.Running
+        R.string.chat_host_tool_status_permission_required -> HostToolVisualKind.PermissionRequired
+        R.string.chat_host_tool_status_failed -> HostToolVisualKind.Failed
+        R.string.chat_host_tool_status_succeeded -> HostToolVisualKind.Completed
+        else -> HostToolVisualKind.Neutral
     }
 }
 
@@ -284,6 +290,7 @@ private fun hostToolTint(status: String, error: Boolean): Color = when (resolveH
     HostToolVisualKind.Running -> MaterialTheme.colorScheme.primary
     HostToolVisualKind.PermissionRequired -> NolaColors.warning
     HostToolVisualKind.Failed -> MaterialTheme.colorScheme.error
+    HostToolVisualKind.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
     HostToolVisualKind.Completed -> NolaColors.success
 }
 
@@ -595,7 +602,7 @@ fun HostToolCard(
         HostToolVisualKind.Failed -> Icons.Filled.Error
         HostToolVisualKind.PermissionRequired -> Icons.Filled.Warning
         HostToolVisualKind.Completed -> Icons.Filled.CheckCircle
-        HostToolVisualKind.Running -> hostToolIcon(toolName)
+        HostToolVisualKind.Neutral, HostToolVisualKind.Running -> hostToolIcon(toolName)
     }
     Card(
         modifier = modifier

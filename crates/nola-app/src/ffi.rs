@@ -13,7 +13,6 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use nola_engine::{
     AgentEngine, AgentEvent, AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner,
-    HttpModelCaller,
 };
 use nola_llm::PrivacyRedactor;
 use nola_mcp::{McpError, McpManager};
@@ -22,6 +21,7 @@ use nola_modules::updater::{
     CURRENT_STORE_SCHEMA,
 };
 use nola_modules::{
+    effective_mcp_servers,
     check_for_update, download_update_package, search_memory_v2, MemorySearchFilter, ModulesSuite,
 };
 use nola_store::{Store, Vault, PROTOCOL_VERSION};
@@ -3293,7 +3293,7 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                     .unwrap_or(loaded_from_mobile_task || req.get("worker").is_some());
 
                 if let (Some(route), false) = (resolved_route, force_host_exchange) {
-                    match HttpModelCaller::new(120) {
+                    match crate::config::http_model_caller(120) {
                         Ok(caller) => {
                             let mut reg = ToolRegistry::with_builtin_tools();
                             suite.register_tools(&mut reg);
@@ -4042,18 +4042,12 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
 
     match op {
         "list" | "list_servers" => {
-            let servers = app_ref
-                .inner
-                .store
-                .list_mcp_servers()
+            let servers = effective_mcp_servers(&app_ref.inner.store, &app_ref.inner.suite.workspace_root)
                 .unwrap_or_default();
             to_owned_c_string(json!({"ok": true, "result": {"servers": servers}}).to_string())
         }
         "list_tools" => {
-            let servers = app_ref
-                .inner
-                .store
-                .list_mcp_servers()
+            let servers = effective_mcp_servers(&app_ref.inner.store, &app_ref.inner.suite.workspace_root)
                 .unwrap_or_default();
             let target_id = req
                 .get("server_id")
@@ -4114,10 +4108,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let servers = app_ref
-                    .inner
-                    .store
-                    .list_mcp_servers()
+                let servers = effective_mcp_servers(&app_ref.inner.store, &app_ref.inner.suite.workspace_root)
                     .unwrap_or_default();
                 let Some(srv) = servers.into_iter().find(|s| s.id == server_id) else {
                     return to_owned_c_string(
@@ -4184,10 +4175,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
                         .collect()
                 });
 
-            let servers = app_ref
-                .inner
-                .store
-                .list_mcp_servers()
+            let servers = effective_mcp_servers(&app_ref.inner.store, &app_ref.inner.suite.workspace_root)
                 .unwrap_or_default();
             let enabled_servers: Vec<_> = servers
                 .into_iter()
@@ -4432,10 +4420,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
                 );
             }
 
-            let servers = app_ref
-                .inner
-                .store
-                .list_mcp_servers()
+            let servers = effective_mcp_servers(&app_ref.inner.store, &app_ref.inner.suite.workspace_root)
                 .unwrap_or_default();
             let Some(srv) = servers.into_iter().find(|s| s.id == server_id) else {
                 return make_nested_err(
@@ -4462,7 +4447,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
                                 "result": {
                                     "type": "tool_completed",
                                     "call_id": call_id,
-                                    "outcome": "succeeded",
+                                    "outcome": if res["isError"].as_bool() == Some(true) { "failed" } else { "succeeded" },
                                     "output": {
                                         "execution": {"state": "completed"},
                                         "result": res
@@ -4496,10 +4481,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
                         .to_string(),
                 );
             }
-            let servers = app_ref
-                .inner
-                .store
-                .list_mcp_servers()
+            let servers = effective_mcp_servers(&app_ref.inner.store, &app_ref.inner.suite.workspace_root)
                 .unwrap_or_default();
             for srv in &servers {
                 app_ref.inner.mcp.disconnect(&srv.id);

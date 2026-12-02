@@ -639,17 +639,13 @@ nonisolated struct MacAssistantTraceGroup: Identifiable, Hashable, Sendable {
     var representative: MacAssistantTrace {
         traces.last(where: { $0.state == .running })
             ?? traces.last(where: { $0.state == .waiting })
-            ?? traces.last(where: { $0.state == .failed })
             ?? traces[traces.count - 1]
     }
 
     var state: MacAssistantTrace.State {
-        if traces.contains(where: { $0.state == .running }) { return .running }
-        if traces.contains(where: { $0.state == .waiting }) { return .waiting }
-        if traces.contains(where: { $0.state == .failed }) { return .failed }
-        if traces.contains(where: { $0.state == .cancelled }) { return .cancelled }
-        if traces.contains(where: { $0.state == .incomplete }) { return .incomplete }
-        return .completed
+        // The collapsed row follows active work, then the latest settled call.
+        // Each earlier outcome remains visible when the group opens.
+        representative.state
     }
 }
 

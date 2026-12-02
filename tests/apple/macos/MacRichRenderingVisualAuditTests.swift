@@ -13,6 +13,89 @@ import SwiftUI
 import XCTest
 @testable import Nola
 
+/// Computes non-background ink pixel ratio from a rendered CGImage by comparing every pixel
+/// against the median corner background color. Catches blank/all-white/all-black/collapsed views.
+@discardableResult
+func assertRenderedBitmapHasVisibleInk(
+    _ cgImage: CGImage,
+    minRatio: Double = 0.005,
+    maxRatio: Double = 0.95,
+    context: String,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) throws -> Double {
+    let width = cgImage.width
+    let height = cgImage.height
+    XCTAssertGreaterThan(width, 16, "\(context): rendered width too small (\(width))", file: file, line: line)
+    XCTAssertGreaterThan(height, 16, "\(context): rendered height too small (\(height))", file: file, line: line)
+
+    let bytesPerPixel = 4
+    let bytesPerRow = width * bytesPerPixel
+    var pixels = [UInt8](repeating: 0, count: height * bytesPerRow)
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    guard let ctx = CGContext(
+        data: &pixels,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: bytesPerRow,
+        space: colorSpace,
+        bitmapInfo: bitmapInfo
+    ) else {
+        throw NSError(domain: "PixelAudit", code: 1)
+    }
+    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+    func pixelAt(_ x: Int, _ y: Int) -> (Int, Int, Int, Int) {
+        let offset = (y * width + x) * 4
+        return (Int(pixels[offset]), Int(pixels[offset + 1]), Int(pixels[offset + 2]), Int(pixels[offset + 3]))
+    }
+
+    // Sample 4 inset corners to establish background color cleanly.
+    let insetX = min(4, max(0, width - 1))
+    let insetY = min(4, max(0, height - 1))
+    let corners = [
+        pixelAt(insetX, insetY),
+        pixelAt(width - 1 - insetX, insetY),
+        pixelAt(insetX, height - 1 - insetY),
+        pixelAt(width - 1 - insetX, height - 1 - insetY),
+    ]
+    let bgR = corners.map(\.0).sorted()[1]
+    let bgG = corners.map(\.1).sorted()[1]
+    let bgB = corners.map(\.2).sorted()[1]
+
+    var nonBackgroundCount = 0
+    let totalPixels = width * height
+    for idx in stride(from: 0, to: pixels.count, by: 4) {
+        let r = Int(pixels[idx])
+        let g = Int(pixels[idx + 1])
+        let b = Int(pixels[idx + 2])
+        let a = Int(pixels[idx + 3])
+        let diff = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
+        if a > 16 && diff > 24 {
+            nonBackgroundCount += 1
+        }
+    }
+    let ratio = Double(nonBackgroundCount) / Double(max(1, totalPixels))
+    XCTAssertGreaterThan(
+        ratio,
+        minRatio,
+        "\(context): rendered bitmap appears blank or collapsed (inkRatio=\(String(format: "%.4f", ratio)), bg=(\(bgR),\(bgG),\(bgB)))",
+        file: file,
+        line: line
+    )
+    XCTAssertLessThan(
+        ratio,
+        maxRatio,
+        "\(context): rendered bitmap appears solid/inverted without contrast (inkRatio=\(String(format: "%.4f", ratio)), bg=(\(bgR),\(bgG),\(bgB)))",
+        file: file,
+        line: line
+    )
+    return ratio
+}
+
+
 @MainActor
 final class MacRichRenderingVisualAuditTests: XCTestCase {
     override func tearDown() {
@@ -32,88 +115,6 @@ final class MacRichRenderingVisualAuditTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         return dir
-    }
-
-    /// Computes non-background ink pixel ratio from a rendered CGImage by comparing every pixel
-    /// against the median corner background color. Catches blank/all-white/all-black/collapsed views.
-    @discardableResult
-    private func assertRenderedBitmapHasVisibleInk(
-        _ cgImage: CGImage,
-        minRatio: Double = 0.005,
-        maxRatio: Double = 0.95,
-        context: String,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) throws -> Double {
-        let width = cgImage.width
-        let height = cgImage.height
-        XCTAssertGreaterThan(width, 16, "\(context): rendered width too small (\(width))", file: file, line: line)
-        XCTAssertGreaterThan(height, 16, "\(context): rendered height too small (\(height))", file: file, line: line)
-
-        let bytesPerPixel = 4
-        let bytesPerRow = width * bytesPerPixel
-        var pixels = [UInt8](repeating: 0, count: height * bytesPerRow)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        guard let ctx = CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ) else {
-            throw NSError(domain: "PixelAudit", code: 1)
-        }
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-        func pixelAt(_ x: Int, _ y: Int) -> (Int, Int, Int, Int) {
-            let offset = (y * width + x) * 4
-            return (Int(pixels[offset]), Int(pixels[offset + 1]), Int(pixels[offset + 2]), Int(pixels[offset + 3]))
-        }
-
-        // Sample 4 inset corners to establish background color cleanly.
-        let insetX = min(4, max(0, width - 1))
-        let insetY = min(4, max(0, height - 1))
-        let corners = [
-            pixelAt(insetX, insetY),
-            pixelAt(width - 1 - insetX, insetY),
-            pixelAt(insetX, height - 1 - insetY),
-            pixelAt(width - 1 - insetX, height - 1 - insetY),
-        ]
-        let bgR = corners.map(\.0).sorted()[1]
-        let bgG = corners.map(\.1).sorted()[1]
-        let bgB = corners.map(\.2).sorted()[1]
-
-        var nonBackgroundCount = 0
-        let totalPixels = width * height
-        for idx in stride(from: 0, to: pixels.count, by: 4) {
-            let r = Int(pixels[idx])
-            let g = Int(pixels[idx + 1])
-            let b = Int(pixels[idx + 2])
-            let a = Int(pixels[idx + 3])
-            let diff = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
-            if a > 16 && diff > 24 {
-                nonBackgroundCount += 1
-            }
-        }
-        let ratio = Double(nonBackgroundCount) / Double(max(1, totalPixels))
-        XCTAssertGreaterThan(
-            ratio,
-            minRatio,
-            "\(context): rendered bitmap appears blank or collapsed (inkRatio=\(String(format: "%.4f", ratio)), bg=(\(bgR),\(bgG),\(bgB)))",
-            file: file,
-            line: line
-        )
-        XCTAssertLessThan(
-            ratio,
-            maxRatio,
-            "\(context): rendered bitmap appears solid/inverted without contrast (inkRatio=\(String(format: "%.4f", ratio)), bg=(\(bgR),\(bgG),\(bgB)))",
-            file: file,
-            line: line
-        )
-        return ratio
     }
 
     @discardableResult
@@ -805,6 +806,24 @@ final class MacRichRenderingVisualAuditTests: XCTestCase {
 
     func testToolCardsSuccessAndFailureAndInlineImageThumbnailBoundingBox() async throws {
         let evidence = try evidenceDirectory()
+        var attempts = MacAssistantPresentation()
+        attempts.upsertTool(externalID: "first", title: "bash", detail: "Exit 1", state: .failed)
+        attempts.upsertTool(externalID: "retry", title: "bash", detail: "Running", state: .running)
+        XCTAssertEqual(MacAssistantTraceTimelinePolicy.groupedDetailTraces(attempts.traceItems).first?.state, .running)
+        attempts.upsertTool(externalID: "retry", title: "bash", detail: "Exit 0", state: .completed)
+        attempts.finish()
+        let reopened = try JSONDecoder().decode(MacAssistantPresentation.self, from: JSONEncoder().encode(attempts))
+        let group = try XCTUnwrap(MacAssistantTraceTimelinePolicy.groupedDetailTraces(reopened.traceItems).first)
+        XCTAssertEqual(group.traces.map(\.state), [.failed, .completed])
+        XCTAssertEqual(group.representative.externalID, "retry")
+        XCTAssertEqual(group.state, .completed)
+        _ = try await renderToPNG(
+            MacThinkingProcessRow(traces: reopened.traceItems, isStreaming: false, initiallyExpanded: true)
+                .padding().frame(width: 480, height: 120).background(Color(nsColor: .windowBackgroundColor)),
+            size: NSSize(width: 480, height: 120), colorScheme: .dark,
+            to: evidence.appendingPathComponent("recovered-tool-group.png")
+        )
+
         let root = try makeTempDirectory("tools-and-thumb")
         let dbURL = root.appendingPathComponent("tools.db")
         let cursor = MacAssistantJournalCursor(
@@ -1272,6 +1291,19 @@ final class MacRichRenderingVisualAuditTests: XCTestCase {
 
             let failedAssistant = wm.selectedMessages.last(where: { $0.role == .assistant })
             XCTAssertEqual(failedAssistant?.deliveryState, .failed, "Turn 2 HTTP 400 must record failed deliveryState")
+
+            let beforeProbe = try XCTUnwrap(try connectionService.connections().first(where: { $0.id == created.id }))
+            let bridge = try connectionService.makeImportBridge()
+            defer { bridge.cancel() }
+            let confirmation = try await bridge.prepareProbe(snapshot: beforeProbe, model: target)
+            do {
+                _ = try await bridge.confirmProbe(requestID: confirmation.id, acknowledgePossibleCharges: true)
+                XCTFail("A rejected probe must not mark text generation as verified")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("HTTP 400"), error.localizedDescription)
+            }
+            let afterProbe = try XCTUnwrap(try connectionService.connections().first(where: { $0.id == created.id }))
+            XCTAssertEqual(afterProbe.revision, beforeProbe.revision)
         }
 
         // Cold reopen from the EXACT same temp SQLite DB -> verify durable transcript & model config!

@@ -30,7 +30,7 @@ struct IOSPendingMessageEdit {
     let runtime: IOSApplicationRuntime
     let conversationID: UUID
 
-    private var drafts: FileConversationDraftRepository { .scoped(to: runtime.databaseURL) }
+    private var drafts: FileConversationDraftRepository { .scoped(to: runtime) }
 
     func load() throws -> AppleMessageEditSubmission? { try drafts.pendingEdit(conversationID) }
 

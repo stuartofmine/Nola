@@ -8,6 +8,12 @@ An expert template supplies a role prompt, useful tools, Skills and model settin
 
 The user addresses the main agent. An inline @ mention identifies an expert and the main agent can submit a Task when needed. Experts and temporary subagents share execution, cancellation, recovery and result delivery. Each expert keeps its child conversation under the same main conversation. The main agent handles clarification.
 
+The standalone `list_experts` tool returns callable experts and their stable IDs. Both `delegate_expert` and `spawn_agent` with an expert selection resolve an exact ID first. A display name must identify a single expert. A saved `defaults.expertReasoningEffort` applies to the child request. With automatic selection the child inherits the parent route’s reasoning preference.
+
+Web and Windows composers send selected expert IDs with `expert_dispatch: "main_agent"`. Core checks that the experts are still callable before admitting the message. The main agent delegates and synthesizes the results. Existing clients that omit this field retain the room event protocol.
+
+The management page, Host commands and model tool share one save transaction for the expert record and directory revision. A stale `expected_agent_revision` or `expected_directory_revision` returns `revision_conflict`. Reread the directory before reapplying the edit. A rename preserves availability, tool scope and reasoning settings.
+
 ## Failure and verification
 
 Test two turns with the same expert, edit and resend across an expert turn, cancellation and reconnect. Core rejects recursive dispatch from an expert. A timed-out wait leaves the Task available for later inspection.

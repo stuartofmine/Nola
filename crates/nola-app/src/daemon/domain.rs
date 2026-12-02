@@ -2,7 +2,7 @@
 //! Domain command dispatchers (skills, data sources, memory, MCP, automations, goals, etc.).
 
 use chrono::Utc;
-use nola_modules::ModulesSuite;
+use nola_modules::{effective_mcp_servers, ModulesSuite};
 use nola_store::Store;
 use nola_types::{new_id, now_ms, McpServerConfig, McpTransport, MemoryItem};
 use serde_json::{json, Value};
@@ -3999,8 +3999,7 @@ pub(super) fn dispatch_domain_command(
 
         // --- MCP Domain ---
         ("mcp", "list") => {
-            let servers = store
-                .list_mcp_servers()
+            let servers = effective_mcp_servers(store, &suite.workspace_root)
                 .map_err(|e| ("storage_error", e.to_string()))?;
             let enriched: Vec<Value> = servers
                 .into_iter()
@@ -4015,8 +4014,7 @@ pub(super) fn dispatch_domain_command(
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let found = store
-                .list_mcp_servers()
+            let found = effective_mcp_servers(store, &suite.workspace_root)
                 .map_err(|e| ("storage_error", e.to_string()))?
                 .into_iter()
                 .find(|s| s.id == id);
@@ -4027,8 +4025,7 @@ pub(super) fn dispatch_domain_command(
         ("mcp", "create" | "configure" | "update" | "update_checked" | "upsert") => {
             let input = payload.get("input").unwrap_or(payload);
             let cfg = parse_mcp_server_config(payload)?;
-            let existing = store
-                .list_mcp_servers()
+            let existing = effective_mcp_servers(store, &suite.workspace_root)
                 .map_err(|e| ("storage_error", e.to_string()))?
                 .into_iter()
                 .find(|s| s.id == cfg.id);
@@ -4164,8 +4161,7 @@ pub(super) fn dispatch_domain_command(
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let existing = store
-                .list_mcp_servers()
+            let existing = effective_mcp_servers(store, &suite.workspace_root)
                 .map_err(|e| ("storage_error", e.to_string()))?
                 .into_iter()
                 .find(|s| s.id == id);

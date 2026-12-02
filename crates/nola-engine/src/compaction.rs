@@ -265,15 +265,7 @@ fn compact_history_inner(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| deterministic_ledger_summary(old_slice));
 
-        let mut candidate = Vec::with_capacity(history.len() - split_idx + 1);
-        candidate.push(HistoryMessage::User {
-            content: format!(
-                "<compacted_history_summary>\n[lineage: messages={} range={}..{} sha256={}]\n{summary_text}\n</compacted_history_summary>",
-                meta.message_count, meta.start_index, meta.end_index, &meta.source_sha256[..16]
-            ),
-            media: Vec::new(),
-        });
-        candidate.extend(history[split_idx..].iter().cloned());
+        let candidate = summarized_history(history, split_idx, &meta, &summary_text);
 
         let after_tier2 = estimate_history_tokens(&candidate);
         if after_tier2 < after_tier1 || (force && candidate.len() < history.len()) {
@@ -317,15 +309,7 @@ fn compact_history_inner(
         if cut >= 1 && !matches!(history.get(cut), Some(HistoryMessage::Tool { .. })) {
             let meta = CompactionSummaryMetadata::from_slice(0, &history[..cut]);
             let summary_text = deterministic_ledger_summary(&history[..cut]);
-            let mut trimmed = Vec::with_capacity(history.len() - cut + 1);
-            trimmed.push(HistoryMessage::User {
-                content: format!(
-                    "<compacted_history_summary>\n[lineage: messages={} range={}..{} sha256={}]\n{summary_text}\n</compacted_history_summary>",
-                    meta.message_count, meta.start_index, meta.end_index, &meta.source_sha256[..16]
-                ),
-                media: Vec::new(),
-            });
-            trimmed.extend(history[cut..].iter().cloned());
+            let trimmed = summarized_history(history, cut, &meta, &summary_text);
             if estimate_history_tokens(&trimmed) < current_tokens {
                 *history = trimmed;
                 summary_compacted_messages = summary_compacted_messages.saturating_add(cut);
@@ -356,6 +340,37 @@ fn compact_history_inner(
     }
 }
 
+fn summarized_history(
+    history: &[HistoryMessage],
+    cut: usize,
+    meta: &CompactionSummaryMetadata,
+    summary: &str,
+) -> Vec<HistoryMessage> {
+    let mut result = Vec::with_capacity(history.len() - cut + 2);
+    result.push(HistoryMessage::User {
+        content: format!(
+            "<compacted_history_summary>\n[lineage: messages={} range={}..{} sha256={}]\n{summary}\n</compacted_history_summary>",
+            meta.message_count, meta.start_index, meta.end_index, &meta.source_sha256[..16]
+        ),
+        media: Vec::new(),
+    });
+    // A long sequence of tool calls can move its originating request outside the retained tail.
+    // Keep that request verbatim so a lossy summary cannot change the current operation or target.
+    let last_user = history.iter().rposition(|message| matches!(message, HistoryMessage::User { .. }));
+    if let Some(index) = last_user.filter(|index| *index < cut) {
+        let is_previous_summary = index == 0 && matches!(
+            &history[index], HistoryMessage::User { content, .. }
+                if content.starts_with("<compacted_history_summary>\n[lineage:")
+                    && content.ends_with("</compacted_history_summary>")
+        );
+        if !is_previous_summary {
+            result.push(history[index].clone());
+        }
+    }
+    result.extend_from_slice(&history[cut..]);
+    result
+}
+
 fn has_continuation_reasoning(cont: &nola_types::ProviderContinuation) -> bool {
     cont.items.iter().any(|item| {
         let t = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -369,6 +384,14 @@ fn has_continuation_reasoning(cont: &nola_types::ProviderContinuation) -> bool {
 
 fn strip_continuation_reasoning(continuation: &mut Option<nola_types::ProviderContinuation>) {
     if let Some(cont) = continuation {
+        // Responses item IDs refer to a specific provider-side reasoning chain.
+        // Prune that replay as a unit. Normalized tool calls and call_ids remain in history.
+        if matches!(cont.protocol, nola_types::ModelProtocol::OpenAiResponses | nola_types::ModelProtocol::SiwcResponses)
+            && has_continuation_reasoning(cont)
+        {
+            *continuation = None;
+            return;
+        }
         cont.items.retain(|item| {
             let t = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
             let is_thought = item

@@ -16,14 +16,14 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use nola_engine::{
     register_planning_tools, register_subagent_tools, AgentEngine, AgentEvent, AgentRunConfig,
-    ApprovalCallback, EffectivePolicy, ForceToolSet, HookRunner, HttpModelCaller, ModelCaller,
+    ApprovalCallback, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
     PlanningState, SubagentManager, UserInputCallback,
 };
 use nola_mcp::McpManager;
 use nola_modules::a2ui::register_scoped_tools as register_a2ui_tools;
 use nola_modules::code_memory::codebase_architecture;
 use nola_modules::local_models_plugins::{
-    find_binary_on_path, install_plugin_package, list_desktop_plugin_pages, list_harness_plugins,
+    find_binary_on_path, install_plugin_package, active_desktop_plugin_pages, list_harness_plugins,
     probe_engine_status, probe_hardware, recommend_local_models, reconcile_enabled_plugins,
     run_engine_setup, search_hub_models, ModelDownloadManager, ModelDownloadPlan, KIND_LOCAL_MODEL,
     KIND_PLUGIN,
@@ -33,6 +33,7 @@ use nola_modules::skills::{
 };
 use nola_modules::updater::verify_signed_feed_bytes;
 use nola_modules::{
+    effective_mcp_servers,
     check_for_update, download_update_package, list_data_source_usage, AutomationScheduler,
     ExtendedGoalRecord, GoalWorker, ModulesSuite, RoomRuntime,
 };
@@ -52,8 +53,6 @@ use crate::config::{
     ConnectionConfig, DefaultModelSelection, ModelEntry,
 };
 use crate::tui::TuiLaunchOptions;
-
-const MAX_SKILL_INSTALL_BYTES: u64 = 256 * 1024;
 
 const EXAMPLE_CONFIG_JSONC: &str = r#"{
   // Nola v2 configuration template (supports JSONC comments & trailing commas)
@@ -444,10 +443,10 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
                 return handle_model_siwc_bridge_cmd(&store, &db_path, &opts.positional[1..])
             }
             "mcp" => {
-                return handle_mcp_cmd(&store, &db_path, &opts.positional[1..], opts.json_mode)
+                return handle_mcp_cmd(&store, &workspace, &db_path, &opts.positional[1..], opts.json_mode)
             }
             "skills" | "skill" => return handle_skills_cmd(&store, &suite, &opts.positional[1..]),
-            "memory" => return handle_memory_cmd(&store, &opts.positional[1..]),
+            "memory" => return handle_memory_cmd(&store, &opts.positional[1..], opts.lang.as_deref()),
             "sessions" | "session" => {
                 return handle_sessions_cmd(&store, &opts.positional[1..], opts.json_mode)
             }
@@ -1265,7 +1264,7 @@ fn execute_agent_turn(
     let fallbacks = resolve_fallback_routes(&cfg);
     let show_cli_retry_notice =
         !opts.json_mode && !opts.host_request_stdin && io::stderr().is_terminal();
-    let mut http_caller = HttpModelCaller::new(300)
+    let mut http_caller = crate::config::http_model_caller(300)
         .map_err(|e| e.user_friendly_message())?
         .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
         .with_fallbacks(fallbacks);
@@ -1690,7 +1689,7 @@ fn execute_agent_turn(
         register_planning_tools(store.clone(), &planning, &mut registry);
 
         let mut discovered_mcp_tools: Vec<Arc<dyn ToolHandler>> = Vec::new();
-        if let Ok(servers) = store.list_mcp_servers() {
+        if let Ok(servers) = effective_mcp_servers(&store, workspace) {
             let vault = Vault::open(default_vault_path(db_path)).ok().map(Arc::new);
             let mcp = Arc::new(McpManager::new(vault));
             for srv in servers.into_iter().filter(|s| s.enabled) {
@@ -2463,10 +2462,10 @@ fn execute_agent_turn(
         match run_res {
             Ok(res) => {
                 let was_cancelled = res.cancelled || cancel.load(Ordering::Relaxed);
-                let limited = res.stop_reason.as_deref() == Some("max_steps");
+                let incomplete = res.stop_reason.is_some();
                 let terminal_status = if was_cancelled {
                     "cancelled"
-                } else if limited {
+                } else if incomplete {
                     "incomplete"
                 } else {
                     "completed"
@@ -2600,6 +2599,9 @@ fn execute_agent_turn(
                             "message_id": assistant_msg_id,
                             "content": final_text,
                             "reasoning": acc_reasoning,
+                            "status": terminal_status,
+                            "stop_reason": res.stop_reason,
+                            "cancelled": was_cancelled,
                             "toolCalls": recorded_tools
                         }),
                         now_ms(),
@@ -2614,7 +2616,7 @@ fn execute_agent_turn(
                 let seq = emit_trace(
                     if was_cancelled {
                         "run.cancelled"
-                    } else if limited {
+                    } else if incomplete {
                         "run.incomplete"
                     } else {
                         "run.completed"
@@ -2648,7 +2650,7 @@ fn execute_agent_turn(
                     return Ok(0);
                 }
                 let mut terminal_event = json!({
-                    "type": if limited { "turn_failed" } else { "turn_completed" },
+                    "type": if incomplete { "turn_failed" } else { "turn_completed" },
                     "protocol_version": 1,
                     "session_id": core_session_id,
                     "turn_id": run_id,
@@ -2656,9 +2658,9 @@ fn execute_agent_turn(
                     "cursor": seq,
                     "revision": seq
                 });
-                if limited {
-                    terminal_event["code"] = json!("max_steps");
-                    terminal_event["reason"] = json!("Step limit reached before completion.");
+                if let Some(reason) = res.stop_reason.as_deref() {
+                    terminal_event["code"] = json!(reason);
+                    terminal_event["reason"] = json!(crate::tui::incomplete_turn_notice(reason, effective_lang.as_deref()));
                 }
                 emit_line(&terminal_event);
                 if let Some(ref out_path) = opts.output_file {
@@ -2672,7 +2674,7 @@ fn execute_agent_turn(
                         format!("failed to write --output '{}': {e}", out_path.display())
                     })?;
                 }
-                return Ok(u8::from(limited));
+                return Ok(u8::from(incomplete));
             }
             Err(e) => {
                 let raw_err = e.user_friendly_message();
@@ -2839,8 +2841,8 @@ fn execute_agent_turn(
         fs::write(out_path, &res.final_text)
             .map_err(|e| format!("failed to write --output '{}': {e}", out_path.display()))?;
     }
-    if res.stop_reason.as_deref() == Some("max_steps") {
-        eprintln!("Step limit reached before completion.");
+    if let Some(reason) = res.stop_reason.as_deref() {
+        eprintln!("{}", crate::tui::incomplete_turn_notice(reason, effective_lang.as_deref()));
         return Ok(1);
     }
     if !json_mode && !res.final_text.ends_with('\n') {
@@ -7058,11 +7060,18 @@ fn handle_model_import_bridge_cmd(
                                     "snapshot": snapshot
                                 })
                             }
-                            Err(err) => json!({
-                                "type": "error",
-                                "request_id": request_id,
-                                "error": err
-                            }),
+                            Err(err) => {
+                                let status = match err {
+                                    nola_llm::LlmError::Status { status, .. } => Some(status),
+                                    _ => None,
+                                };
+                                json!({
+                                    "type": "error",
+                                    "request_id": request_id,
+                                    "error": "text_generation_probe_failed",
+                                    "http_status": status
+                                })
+                            }
                         }
                     }
                 }
@@ -7952,13 +7961,14 @@ fn handle_model_siwc_bridge_cmd(
 
 fn handle_mcp_cmd(
     store: &Store,
+    workspace: &Path,
     db_path: &Path,
     args: &[String],
     json_mode: bool,
 ) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some("list") | None => {
-            let servers = store.list_mcp_servers().map_err(|e| e.to_string())?;
+            let servers = effective_mcp_servers(store, workspace).map_err(|e| e.to_string())?;
             let redacted: Vec<Value> = servers
                 .into_iter()
                 .map(|s| {
@@ -8129,7 +8139,7 @@ fn handle_mcp_cmd(
                 );
                 return Ok(0);
             }
-            let servers = store.list_mcp_servers().map_err(|e| e.to_string())?;
+            let servers = effective_mcp_servers(store, workspace).map_err(|e| e.to_string())?;
             let server = servers
                 .into_iter()
                 .find(|s| s.id == *server_id)
@@ -8242,47 +8252,28 @@ fn handle_skills_cmd(store: &Store, suite: &ModulesSuite, args: &[String]) -> Re
                 .ok_or("usage: nola skills install <owner/repo | https://github.com/...>")?;
             let skills_dir = suite.workspace_root.join(".nola/skills");
             let pkg = prepare_github_skill_package(spec, &skills_dir)?;
-            let raw_url = pkg["raw_url"].as_str().unwrap_or("");
-            let dest_dir = PathBuf::from(pkg["base_directory"].as_str().unwrap_or(""));
-            let dest_file = PathBuf::from(pkg["dest_file"].as_str().unwrap_or(""));
-
-            let client = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(15))
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent("Nola/2.0")
-                .build()
-                .map_err(|e| e.to_string())?;
-            let resp = client
-                .get(raw_url)
-                .send()
-                .map_err(|e| format!("failed downloading skill from {raw_url}: {e}"))?;
-            if !resp.status().is_success() {
-                return Err(format!(
-                    "failed downloading skill from {raw_url}: HTTP {}",
-                    resp.status()
-                ));
+            let mut registry = ToolRegistry::default();
+            nola_modules::skills::register_tools(&Arc::new(suite.clone()), &mut registry);
+            let mut ctx = ToolContext::new(&suite.workspace_root);
+            ctx.network_allowed = !load_active_config(store)
+                .network_policy
+                .as_deref()
+                .is_some_and(|policy| policy.eq_ignore_ascii_case("deny"));
+            let result = registry.execute(
+                "github_skill",
+                &ctx,
+                json!({
+                    "action": "install", "repo": pkg["repo"], "skill_path": pkg["skill_path"],
+                    "name": pkg["name"], "branch": pkg["branch"]
+                }),
+            );
+            if result.is_error {
+                return Err(result.payload.ui_summary().to_owned());
             }
-            let mut buf = Vec::new();
-            resp.take(MAX_SKILL_INSTALL_BYTES + 1)
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("failed reading skill payload: {e}"))?;
-            if buf.len() as u64 > MAX_SKILL_INSTALL_BYTES {
-                return Err(format!(
-                    "skill payload exceeds {MAX_SKILL_INSTALL_BYTES} byte limit"
-                ));
-            }
-            reject_if_symlink(&skills_dir)?;
-            reject_if_symlink(&dest_dir)?;
-            reject_if_symlink(&dest_file)?;
-            fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
-            reject_if_symlink(&dest_file)?;
-            fs::write(&dest_file, &buf).map_err(|e| e.to_string())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
-                    "ok": true,
-                    "installed": true,
-                    "package": pkg
+                    "ok": true, "installed": true, "package": pkg
                 }))
                 .unwrap()
             );
@@ -8441,7 +8432,7 @@ fn parse_memory_cli_flags(
     Ok((explicit_id, has_flags.then_some(Value::Object(map))))
 }
 
-fn handle_memory_cmd(store: &Store, args: &[String]) -> Result<u8, String> {
+fn handle_memory_cmd(store: &Store, args: &[String], lang: Option<&str>) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some("list") | None => {
             let items = store
@@ -8490,11 +8481,8 @@ fn handle_memory_cmd(store: &Store, args: &[String]) -> Result<u8, String> {
                 })
                 .unwrap_or_else(new_id);
             let existing = if is_revise {
-                store
-                    .search_memory("", None, 500)
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .find(|m| m.id == id)
+                Some(store.memory_by_id(&id).map_err(|e| e.to_string())?
+                    .ok_or_else(|| crate::tui::memory_not_found(&id, lang))?)
             } else {
                 None
             };
@@ -8547,9 +8535,15 @@ fn handle_memory_cmd(store: &Store, args: &[String]) -> Result<u8, String> {
                 content,
                 tags,
                 created_at_ms,
-                updated_at_ms: ts,
+                updated_at_ms: existing.as_ref().map_or(ts, |m| ts.max(m.updated_at_ms.saturating_add(1))),
             };
-            store.upsert_memory(&item).map_err(|e| e.to_string())?;
+            if let Some(original) = existing {
+                if !store.revise_memory(&item, original.updated_at_ms).map_err(|e| e.to_string())? {
+                    return Err(crate::tui::memory_revision_changed(lang));
+                }
+            } else {
+                store.upsert_memory(&item).map_err(|e| e.to_string())?;
+            }
 
             // Merge & persist extended memory metadata (`memory_meta:{id}`)
             let meta_key = format!("memory_meta:{id}");
@@ -8597,16 +8591,13 @@ fn handle_memory_cmd(store: &Store, args: &[String]) -> Result<u8, String> {
                     }
                 }
             }
-            if is_revise && !supersedes.iter().any(|x| x == &id) {
-                supersedes.push(id.clone());
-            }
+            supersedes.retain(|other| other != &id);
+            meta.remove("supersedes");
             if !supersedes.is_empty() {
                 meta.insert("supersedes".into(), json!(supersedes));
             }
             let meta_val = Value::Object(meta);
-            if meta_val.as_object().is_some_and(|m| !m.is_empty()) {
-                let _ = store.set_kv(&meta_key, &meta_val);
-            }
+            store.set_kv(&meta_key, &meta_val).map_err(|e| e.to_string())?;
             crate::web_api::persist_memory_v2_metadata(store, &id, &scope, &kind, &meta_val);
 
             let record = crate::web_api::memory_item_to_record_with_store(store, &item);
@@ -8618,7 +8609,9 @@ fn handle_memory_cmd(store: &Store, args: &[String]) -> Result<u8, String> {
         }
         Some("delete") => {
             let id = args.get(1).ok_or("usage: nola memory delete <id>")?;
-            store.delete_memory(id).map_err(|e| e.to_string())?;
+            if !store.delete_memory(id).map_err(|e| e.to_string())? {
+                return Err(crate::tui::memory_not_found(id, lang));
+            }
             println!("{}", json!({"ok": true, "deleted": id}));
             Ok(0)
         }
@@ -9074,7 +9067,8 @@ fn perform_text_generation_probe(
     proto_str: &str,
     model_id: &str,
     api_key: &str,
-) -> Result<(), String> {
+) -> Result<(), nola_llm::LlmError> {
+    const PROBE_OUTPUT_TOKENS: usize = 64;
     let protocol = ModelProtocol::parse(proto_str).unwrap_or(ModelProtocol::OpenAiChat);
     let route = ModelRouteConfig {
         connection_id: conn_id.to_string(),
@@ -9083,14 +9077,14 @@ fn perform_text_generation_probe(
         api_key: api_key.to_string(),
         model: model_id.to_string(),
         context_window: 32_768,
-        max_output_tokens: Some(8),
-        temperature: Some(0.0),
+        max_output_tokens: Some(PROBE_OUTPUT_TOKENS),
+        temperature: None,
         top_p: None,
         reasoning_effort: None,
         prompt_cache_key: None,
         capabilities: nola_types::ModelCapabilities::default(),
     };
-    let caller = HttpModelCaller::new(15).map_err(|e| e.to_string())?;
+    let client = nola_llm::LlmClient::new(15)?.with_max_retries(0);
     let req = nola_types::StructuredModelRequest {
         frozen_system_prefix: vec![nola_types::FrozenSystemBlock {
             id: "probe".to_string(),
@@ -9102,14 +9096,15 @@ fn perform_text_generation_probe(
             media: Vec::new(),
         }],
         ephemeral_tail_reminders: Vec::new(),
-        max_output_tokens: 8,
+        max_output_tokens: PROBE_OUTPUT_TOKENS,
         json_schema: None,
     };
     let mut noop = |_delta: nola_types::ModelStreamDelta| {};
-    caller
-        .call(&route, &req, false, &mut noop)
-        .map(|_| ())
-        .map_err(|e| format!("text generation probe failed: {e}"))
+    let response = client.complete(&route, &req, false, &mut noop)?;
+    if response.content.trim().is_empty() {
+        return Err(nola_llm::LlmError::Wire("no visible text in probe response".into()));
+    }
+    Ok(())
 }
 
 fn spawn_siwc_callback_listener(
@@ -9264,7 +9259,10 @@ struct ScannedHarnessProfile {
     packages: Vec<Value>,
 }
 
-fn scan_harness_desktop_plugins(db_path: &Path) -> (Vec<Value>, Vec<ScannedHarnessProfile>) {
+fn scan_harness_desktop_plugins(
+    db_path: &Path,
+    records: &[PluginRecord],
+) -> (Vec<Value>, Vec<ScannedHarnessProfile>) {
     let mut pages = Vec::new();
     let mut profiles = Vec::new();
     let harness_root = db_path.with_extension("plugins").join("harness");
@@ -9330,6 +9328,18 @@ fn scan_harness_desktop_plugins(db_path: &Path) -> (Vec<Value>, Vec<ScannedHarne
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(&dep)
                     .to_string();
+                let enabled = !records.iter().any(|r| {
+                    let matches = |prefix: &str, selected: &str| {
+                        r.capabilities
+                            .iter()
+                            .find_map(|c| c.strip_prefix(prefix))
+                            .is_none_or(|value| value == selected)
+                    };
+                    !r.enabled
+                        && (r.name == pkg_name || r.id == pkg_name)
+                        && matches("runtime:", &runtime)
+                        && matches("profile:", &profile)
+                });
                 let raw_pages = pkg_json
                     .pointer("/nola/pages")
                     .or_else(|| pkg_json.get("pages"))
@@ -9337,7 +9347,7 @@ fn scan_harness_desktop_plugins(db_path: &Path) -> (Vec<Value>, Vec<ScannedHarne
                     .cloned()
                     .unwrap_or_default();
                 let mut pkg_page_refs = Vec::new();
-                for item in raw_pages {
+                for item in raw_pages.into_iter().filter(|_| enabled) {
                     let Some(raw_id) = item
                         .get("id")
                         .and_then(|v| v.as_str())
@@ -9414,11 +9424,15 @@ fn scan_harness_desktop_plugins(db_path: &Path) -> (Vec<Value>, Vec<ScannedHarne
 }
 
 fn collect_desktop_plugin_pages(
+    store: &Store,
     workspace_root: &Path,
     db_path: &Path,
-) -> (Vec<Value>, Vec<ScannedHarnessProfile>) {
-    let mut pages = list_desktop_plugin_pages(workspace_root);
-    let (harness_pages, harness_profiles) = scan_harness_desktop_plugins(db_path);
+) -> Result<(Vec<Value>, Vec<ScannedHarnessProfile>), String> {
+    let records = store
+        .list_module_records::<PluginRecord>(KIND_PLUGIN)
+        .map_err(|err| err.to_string())?;
+    let mut pages = active_desktop_plugin_pages(workspace_root, &records);
+    let (harness_pages, harness_profiles) = scan_harness_desktop_plugins(db_path, &records);
     for page in harness_pages {
         let id = page.get("id").and_then(|v| v.as_str());
         if !pages
@@ -9433,7 +9447,7 @@ fn collect_desktop_plugin_pages(
             .and_then(|v| v.as_str())
             .cmp(&b.get("id").and_then(|v| v.as_str()))
     });
-    (pages, harness_profiles)
+    Ok((pages, harness_profiles))
 }
 
 fn merge_harness_profiles(catalog_profiles: Value, scanned: Vec<ScannedHarnessProfile>) -> Value {
@@ -9479,7 +9493,7 @@ fn handle_plugin_cmd(
             Ok(0)
         }
         Some("desktop-pages") => {
-            let (pages, _) = collect_desktop_plugin_pages(&suite.workspace_root, db_path);
+            let (pages, _) = collect_desktop_plugin_pages(store, &suite.workspace_root, db_path)?;
             if let Some(page_id) = args.get(1) {
                 let page = pages
                     .into_iter()
@@ -9502,7 +9516,7 @@ fn handle_plugin_cmd(
         Some("desktop-library") => {
             let catalog = list_harness_plugins(Some(store), &suite.workspace_root);
             let (pages, scanned_profiles) =
-                collect_desktop_plugin_pages(&suite.workspace_root, db_path);
+                collect_desktop_plugin_pages(store, &suite.workspace_root, db_path)?;
             let profiles = merge_harness_profiles(
                 catalog.get("profiles").cloned().unwrap_or_else(|| json!([])),
                 scanned_profiles,
@@ -9599,11 +9613,8 @@ fn handle_plugin_cmd(
                         "usage: nola plugin desktop-manage [<runtime> <profile>] remove <id>",
                     )?;
                     if let Some(rec) = find_matching_plugin(target) {
-                        let _ = suite.delete_record(KIND_PLUGIN, &rec.id);
-                        let staged_dir = suite.workspace_root.join(".nola/plugins").join(&rec.id);
-                        if staged_dir.is_dir() && !fs::symlink_metadata(&staged_dir).is_ok_and(|m| m.file_type().is_symlink()) {
-                            let _ = fs::remove_dir_all(&staged_dir);
-                        }
+                        nola_modules::local_models_plugins::remove_plugin_package(suite, &rec.id)
+                            .map_err(|e| e.to_string())?;
                     } else {
                         let _ = suite.delete_record(KIND_PLUGIN, target);
                     }
@@ -9618,7 +9629,7 @@ fn handle_plugin_cmd(
 
             let reconciled = reconcile_enabled_plugins(store, &suite.workspace_root);
             let catalog = list_harness_plugins(Some(store), &suite.workspace_root);
-            let (pages, _) = collect_desktop_plugin_pages(&suite.workspace_root, db_path);
+            let (pages, _) = collect_desktop_plugin_pages(store, &suite.workspace_root, db_path)?;
             let installed: Vec<PluginRecord> = suite.list_records(KIND_PLUGIN).unwrap_or_default();
 
             let matched_profile = catalog
@@ -9689,6 +9700,12 @@ fn handle_plugin_cmd(
             let name_or_path = args
                 .get(1)
                 .ok_or("usage: nola plugin install <name_or_entry_path> [--id <id>] [--version <ver>] [--entry <path>]")?;
+            let source = Path::new(name_or_path);
+            if args.len() == 2 && (source.is_dir() || source.file_name() == Some(std::ffi::OsStr::new("nola-plugin.json"))) {
+                let rec = install_plugin_package(store, &suite.workspace_root, "dsh", "web", name_or_path)?;
+                println!("{}", json!({"ok": true, "plugin": rec}));
+                return Ok(0);
+            }
             let mut id = name_or_path
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
@@ -9758,8 +9775,7 @@ fn handle_plugin_cmd(
         }
         Some("remove") => {
             let id = args.get(1).ok_or("usage: nola plugin remove <id>")?;
-            let deleted = suite
-                .delete_record(KIND_PLUGIN, id)
+            let deleted = nola_modules::local_models_plugins::remove_plugin_package(suite, id)
                 .map_err(|e| e.to_string())?;
             println!("{}", json!({"ok": true, "deleted": deleted, "id": id}));
             Ok(0)
@@ -9770,10 +9786,17 @@ fn handle_plugin_cmd(
     }
 }
 
+fn session_source_usage(store: &Store, id: &str) -> Vec<Value> {
+    list_data_source_usage(store)
+        .into_iter()
+        .filter(|item| item["conversation_id"].as_str() == Some(id))
+        .collect()
+}
+
 fn handle_sessions_cmd(store: &Store, args: &[String], json_mode: bool) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some("list") | None => {
-            let sessions = store.list_sessions(200).map_err(|e| e.to_string())?;
+            let sessions = store.list_root_sessions(200).map_err(|e| e.to_string())?;
             if json_mode {
                 let summaries: Vec<Value> = sessions
                     .iter()
@@ -9808,10 +9831,13 @@ fn handle_sessions_cmd(store: &Store, args: &[String], json_mode: bool) -> Resul
                 .map_err(|e| e.to_string())?;
             let (messages, _) = crate::web_api::reconstruct_v2_messages(store, id);
             let usage = crate::web_api::session_usage_json(store, id);
+            let children: Vec<Value> = crate::web_server::build_conversation_task_projection_items(store, id)
+                .into_iter().filter(|item| item["kind"] == "subagent").collect();
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
                     "session": session,
+                    "child_sessions": children,
                     "message_count": messages.len(),
                     "event_count": events.len(),
                     "messages": messages,
@@ -9845,7 +9871,7 @@ fn handle_sessions_cmd(store: &Store, args: &[String], json_mode: bool) -> Resul
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("session '{id}' not found"))?;
             let knowledge = crate::web_api::load_conversation_knowledge(store, id);
-            let usage = list_data_source_usage(store);
+            let usage = session_source_usage(store, id);
             let events = store.read_event_range(id, 0, 2000).unwrap_or_default();
             let referenced_tools: BTreeSet<String> = events
                 .iter()
@@ -10049,7 +10075,7 @@ fn handle_goal_cmd(
                 route.endpoint = ep.clone();
             }
             let caller: Arc<dyn ModelCaller> =
-                Arc::new(HttpModelCaller::new(300).map_err(|e| e.to_string())?);
+                Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
             let profile = resolve_profile(opts);
             let network_allowed = resolve_network_allowed(opts, &cfg);
             let policy = EffectivePolicy::load(
@@ -10117,7 +10143,7 @@ fn handle_room_cmd(
                 route.endpoint = ep.clone();
             }
             let caller: Arc<dyn ModelCaller> =
-                Arc::new(HttpModelCaller::new(300).map_err(|e| e.to_string())?);
+                Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
             let profile = resolve_profile(opts);
             let network_allowed = resolve_network_allowed(opts, &cfg);
             let policy = EffectivePolicy::load(
@@ -10161,7 +10187,7 @@ fn handle_scheduler_cmd(
                 route.endpoint = ep.clone();
             }
             let caller: Arc<dyn ModelCaller> =
-                Arc::new(HttpModelCaller::new(300).map_err(|e| e.to_string())?);
+                Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
             let profile = resolve_profile(opts);
             let network_allowed = resolve_network_allowed(opts, &cfg);
             let policy = EffectivePolicy::load(

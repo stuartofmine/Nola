@@ -211,7 +211,6 @@ fun ConversationListScreen(
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier
                     .navigationBarsPadding()
-                    .padding(bottom = 76.dp)
                     .testTag("chat.conversations.new"),
             ) {
                 Icon(painterResource(R.drawable.nola_edit), stringResource(R.string.chat_new_chat))

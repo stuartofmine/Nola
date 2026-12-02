@@ -20,9 +20,8 @@ internal class ConversationDraftRepository(
             .takeIf { key.startsWith("conversation:") && it.isNotBlank() }
             ?.let { return it }
         if (key.startsWith("draft:")) {
-            return runCatching { bindings() }.getOrNull()
-                ?.entries
-                ?.firstOrNull { it.value == key }
+            return bindings().entries
+                .firstOrNull { it.value == key }
                 ?.key
                 ?.takeIf { it.isNotBlank() }
         }
@@ -36,7 +35,7 @@ internal class ConversationDraftRepository(
     }
     @Serializable data class Configuration(val model: com.nola.domain.model.ModelInfo?, val parameters: com.nola.domain.model.ModelParameters,
         val userConfigured: Boolean = true, val hostBinding: com.nola.domain.model.ExecutionHostBinding? = null)
-    @Serializable data class Snapshot(val text: String = "", val attachments: List<AndroidChatAttachment> = emptyList(), val missingAttachments: Int = 0, val configuration: Configuration? = null, val mentions: List<InlineExpertMention> = emptyList())
+    @Serializable data class Snapshot(val text: String = "", val attachments: List<AndroidChatAttachment> = emptyList(), val missingAttachments: Int = 0, val configuration: Configuration? = null, val mentions: List<InlineExpertMention> = emptyList(), @kotlinx.serialization.Transient val mirrorError: String? = null)
     data class SubmissionRevision(val owner: String, val revision: Long?)
     @Serializable private data class AttachmentRef(val id: String, val digest: String)
     @Serializable private data class Manifest(val owner: String, val revision: Long, val deleted: Boolean = false,
@@ -76,21 +75,19 @@ internal class ConversationDraftRepository(
     suspend fun bindConversation(conversationId: String, owner: String) = withContext(dispatcher) { locked {
         require(conversationId.isNotBlank() && owner.startsWith("draft:"))
         val current = bindings()
-        current[conversationId]?.let { require(it == owner); return@locked }
+        current[conversationId]?.let {
+            require(it == owner)
+            manifest(owner)?.let { value -> syncDraft(value, conversationId) }
+            return@locked
+        }
         require(owner !in current.values && manifest("conversation:$conversationId") == null)
         validateRevision(owner)
-        atomicWrite(File(root, "conversation-owners.json"), json.encodeToString(current + (conversationId to owner)))
         val existing = manifest(owner)
-        if (existing != null && !existing.deleted && existing.text.isNotEmpty()) {
-            runtimeBridge?.let { rt ->
-                runCatching {
-                    rt.patchConversationControlState(
-                        conversationId,
-                        com.nola.data.local.ConversationControlPatch(draftText = existing.text),
-                    )
-                }
-            }
+        if (runtimeBridge != null && existing != null && !existing.deleted && existing.text.isNotEmpty()) {
+            atomicWrite(mirrorMarker(existing), "")
         }
+        atomicWrite(File(root, "conversation-owners.json"), json.encodeToString(current + (conversationId to owner)))
+        existing?.let { syncDraft(it, conversationId) }
     } }
     suspend fun pendingOwner(): String = withContext(dispatcher) { locked {
         val index = File(root, "pending-owner.json")
@@ -112,9 +109,7 @@ internal class ConversationDraftRepository(
             val convId = conversationIdFor(key)
             val rt = runtimeBridge
             if (convId != null && rt != null) {
-                val remoteText = runCatching {
-                    rt.conversationRuntimeSnapshot(convId).control.draftText
-                }.getOrNull().orEmpty()
+                val remoteText = rt.conversationRuntimeSnapshot(convId).control.draftText
                 if (remoteText.isNotEmpty()) {
                     return Snapshot(text = remoteText)
                 }
@@ -137,7 +132,13 @@ internal class ConversationDraftRepository(
         val mentions = mentionFile(file(key), manifest.revision).takeIf { it.exists() }?.let {
             json.decodeFromString<List<InlineExpertMention>>(it.readText()).also { refs -> inlineSelection(manifest.text, refs) }
         }.orEmpty()
-        return Snapshot(manifest.text, attachments, missing, manifest.configuration.takeIf { key.startsWith("draft:") }, mentions)
+        val mirrorError = try {
+            conversationIdFor(key)?.let { syncDraft(manifest, it) }
+            null
+        } catch (error: Exception) {
+            error.localizedMessage ?: error.toString()
+        }
+        return Snapshot(manifest.text, attachments, missing, manifest.configuration.takeIf { key.startsWith("draft:") }, mentions, mirrorError)
     }
     suspend fun conditionalSave(key: String, value: Snapshot) = withContext(dispatcher) {
         locked { saveToDisk(key, value) }
@@ -166,22 +167,51 @@ internal class ConversationDraftRepository(
         val records = mentionFile(manifestFile, revision)
         if (value.mentions.isNotEmpty()) atomicWrite(records, json.encodeToString(value.mentions))
         else java.nio.file.Files.deleteIfExists(records.toPath())
-        atomicWrite(manifestFile, json.encodeToString(Manifest(key, revision, text = value.text,
-            attachments = references, configuration = value.configuration)))
-        previous?.let { mentionFile(manifestFile, it.revision).delete() }
-        revisions[key] = revision
-        conversationIdFor(key)?.let { convId ->
-            runtimeBridge?.let { rt ->
-                runCatching {
-                    rt.patchConversationControlState(
-                        convId,
-                        com.nola.data.local.ConversationControlPatch(draftText = value.text),
-                    )
-                }
-            }
+        val updated = Manifest(key, revision, text = value.text, attachments = references, configuration = value.configuration)
+        val conversationId = conversationIdFor(key)
+        if (runtimeBridge != null && conversationId != null &&
+            (previous?.text != value.text || mirrorMarker(previous).exists())) {
+            atomicWrite(mirrorMarker(updated), "")
         }
+        atomicWrite(manifestFile, json.encodeToString(updated))
+        revisions[key] = revision
+        previous?.let {
+            java.nio.file.Files.deleteIfExists(mentionFile(manifestFile, it.revision).toPath())
+            java.nio.file.Files.deleteIfExists(mirrorMarker(it).toPath())
+            cleanUnusedAttachments(it.attachments - references.toSet())
+        }
+        if (conversationId != null) syncDraft(updated, conversationId)
         return SubmissionRevision(key, revision)
     }
+    private fun mirrorMarker(value: Manifest) = File(root, "${file(value.owner).nameWithoutExtension}.${value.revision}.pending")
+
+    private fun syncDraft(value: Manifest, conversationId: String) {
+        val marker = mirrorMarker(value)
+        if (runtimeBridge == null || !marker.exists()) return
+        runtimeBridge.patchConversationControlState(conversationId,
+            com.nola.data.local.ConversationControlPatch(draftText = value.text))
+        java.nio.file.Files.deleteIfExists(marker.toPath())
+    }
+
+    private fun cleanUnusedAttachments(removed: List<AttachmentRef>) {
+        if (removed.isEmpty()) return
+        val unused = removed.toMutableSet()
+        // Published attachment blobs are shared across owners. Collect references
+        // under the same lock as manifest commits before unlinking any candidate.
+        val entries = root.listFiles() ?: throw java.io.IOException(root.path)
+        for (entry in entries) {
+            if (entry.extension != "json" || entry.nameWithoutExtension.length != 64) continue
+            val obj = json.parseToJsonElement(entry.readText()) as? kotlinx.serialization.json.JsonObject ?: continue
+            if (!obj.containsKey("owner") || !obj.containsKey("revision")) continue
+            val manifest = json.decodeFromString<Manifest>(obj.toString())
+            if (!manifest.deleted) unused.removeAll(manifest.attachments.toSet())
+            if (unused.isEmpty()) return
+        }
+        for (reference in unused) {
+            java.nio.file.Files.deleteIfExists(file("attachment:${reference.id}:${reference.digest}").toPath())
+        }
+    }
+
     suspend fun remove(key: String) = withContext(dispatcher) { locked { removeFromDisk(key) } }
     private fun validateRevision(key: String, allowObservedDeleted: Boolean = false) {
         val current = manifest(key)
@@ -208,20 +238,15 @@ internal class ConversationDraftRepository(
         true
     } }
     private fun removeFromDisk(key: String) {
-            val revision = Math.addExact(manifest(key)?.revision ?: 0L, 1L)
+            val previous = manifest(key)
+            val revision = Math.addExact(previous?.revision ?: 0L, 1L)
             val manifestFile = file(key)
             atomicWrite(manifestFile, json.encodeToString(Manifest(key, revision, deleted = true)))
-            revisions[key]?.let { mentionFile(manifestFile, it).delete() }
             revisions[key] = revision
-            conversationIdFor(key)?.let { convId ->
-                runtimeBridge?.let { rt ->
-                    runCatching {
-                        rt.patchConversationControlState(
-                            convId,
-                            com.nola.data.local.ConversationControlPatch(draftText = ""),
-                        )
-                    }
-                }
+            previous?.let {
+                java.nio.file.Files.deleteIfExists(mentionFile(manifestFile, it.revision).toPath())
+                java.nio.file.Files.deleteIfExists(mirrorMarker(it).toPath())
+                cleanUnusedAttachments(it.attachments)
             }
             if (key.startsWith("draft:")) {
                 val index = File(root, "pending-owner.json")

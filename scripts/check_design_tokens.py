@@ -31,8 +31,7 @@ REQUIRED_COLOR_ROLES = (
     "info",
 )
 
-FORBIDDEN_COLD_OR_OLED_SURFACES = {
-    "#000000",
+FORBIDDEN_COLD_SURFACES = {
     "#080808",
     "#0f1115",
     "#111111",
@@ -106,7 +105,7 @@ def scan_forbidden_hex_literals(
     root: Path,
     files: list[Path],
     errors: list[str],
-    forbidden: set[str] = FORBIDDEN_COLD_OR_OLED_SURFACES,
+    forbidden: set[str] = FORBIDDEN_COLD_SURFACES,
 ) -> None:
     for path in files:
         content = path.read_text(encoding="utf-8", errors="ignore")
@@ -115,7 +114,7 @@ def scan_forbidden_hex_literals(
                 normalized = normalize_opaque_hex(match.group(0))
                 if normalized in forbidden:
                     errors.append(
-                        f"{path.relative_to(root)}:{line_number}: contains forbidden cold/OLED literal {match.group(0)}"
+                        f"{path.relative_to(root)}:{line_number}: contains forbidden cold surface literal {match.group(0)}"
                     )
 
 
@@ -169,9 +168,10 @@ def check_tokens_schema_and_contrast(tokens: dict, errors: list[str]) -> int:
                 errors.append(f"tokens.json: color.{appearance}.{role} must be #RRGGBB, got {raw!r}")
                 continue
             normalized = normalize_hex(raw)
-            if appearance == "dark" and normalized in FORBIDDEN_COLD_OR_OLED_SURFACES:
+            if appearance == "dark" and (normalized in FORBIDDEN_COLD_SURFACES
+                                         or (normalized == "#000000" and role not in {"canvas", "onAccent"})):
                 errors.append(
-                    f"tokens.json: color.dark.{role} uses forbidden cold/OLED value {raw}"
+                    f"tokens.json: color.dark.{role} uses forbidden cold surface value {raw}"
                 )
 
         if any(role not in palette or not HEX_RE.match(str(palette[role])) for role in REQUIRED_COLOR_ROLES):
@@ -310,7 +310,7 @@ def check_prototype_css(root: Path, light: dict[str, str], dark: dict[str, str],
             {
                 "im-bg": light["canvas"],
                 "im-surface": light["surface"],
-                "im-active": light["surfaceSubtle"],
+                "im-active": light["accentSubtle"],
                 "im-text": light["ink"],
                 "im-muted": light["inkSecondary"],
                 "im-line": light["border"],
@@ -324,7 +324,7 @@ def check_prototype_css(root: Path, light: dict[str, str], dark: dict[str, str],
             {
                 "im-bg": dark["canvas"],
                 "im-surface": dark["surface"],
-                "im-active": dark["surfaceSubtle"],
+                "im-active": dark["accentSubtle"],
                 "im-text": dark["ink"],
                 "im-muted": dark["inkSecondary"],
                 "im-line": dark["border"],
@@ -356,9 +356,9 @@ def check_expert_bubble_colors(
             errors.append(f"apps/web/frontend/src/lib/expertBubbleColors.ts: missing color {color_name!r}")
             continue
         light_bg, dark_bg = parsed[color_name]
-        if light_bg in FORBIDDEN_COLD_OR_OLED_SURFACES or dark_bg in FORBIDDEN_COLD_OR_OLED_SURFACES:
+        if light_bg in FORBIDDEN_COLD_SURFACES or dark_bg in FORBIDDEN_COLD_SURFACES:
             errors.append(
-                f"apps/web/frontend/src/lib/expertBubbleColors.ts ({color_name}): uses forbidden cold/OLED value"
+                f"apps/web/frontend/src/lib/expertBubbleColors.ts ({color_name}): uses forbidden cold surface value"
             )
         for role_name, fg_hex, bg_hex, mode in (
             ("ink", light["ink"], light_bg, "light"),
@@ -469,7 +469,7 @@ def check_web_theme_css(root: Path, light: dict[str, str], dark: dict[str, str],
         for role_hex in (light["canvas"], light["ink"], dark["canvas"], dark["ink"]):
             if normalize_hex(role_hex) not in diagram_source:
                 errors.append(
-                    f"apps/web/frontend/src/lib/diagramDocument.ts: missing Warm Paper/Ink fallback {normalize_hex(role_hex)}"
+                    f"apps/web/frontend/src/lib/diagramDocument.ts: missing canonical theme fallback {normalize_hex(role_hex)}"
                 )
 
     web_src = root / "apps/web/frontend/src"
@@ -780,9 +780,9 @@ def check_apple_colorsets(root: Path, light: dict[str, str], dark: dict[str, str
                 if hx is None:
                     errors.append(f"{contents_path.relative_to(root)}: non-hex srgb components in entry")
                     continue
-                if hx in FORBIDDEN_COLD_OR_OLED_SURFACES:
+                if hx in FORBIDDEN_COLD_SURFACES:
                     errors.append(
-                        f"{contents_path.relative_to(root)}: contains forbidden cold/OLED surface {hx}"
+                        f"{contents_path.relative_to(root)}: contains forbidden cold surface {hx}"
                     )
                 if not appearances:
                     actual_light = hx

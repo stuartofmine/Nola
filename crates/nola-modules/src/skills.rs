@@ -76,9 +76,16 @@ fn read_skill_manifest(skill_file: &Path) -> Option<Value> {
 }
 
 pub fn discover_skills(workspace_root: &Path, user_home: Option<&Path>) -> Vec<SkillDescriptor> {
+    discover_skills_with_store(None, workspace_root, user_home)
+}
+
+pub fn discover_skills_with_store(store: Option<&Store>, workspace_root: &Path, user_home: Option<&Path>) -> Vec<SkillDescriptor> {
     let mut roots = vec![workspace_root.join(".nola/skills")];
     if let Some(home) = user_home {
         roots.push(home.join(".nola/skills"));
+    }
+    if let Some(store) = store {
+        roots.extend(crate::local_models_plugins::installed_skill_dirs(store, workspace_root));
     }
     let mut out = Vec::new();
     for root in roots {
@@ -94,6 +101,10 @@ pub fn discover_skills(workspace_root: &Path, user_home: Option<&Path>) -> Vec<S
             } else {
                 continue;
             };
+            if !fs::symlink_metadata(&skill_file).is_ok_and(|m| m.is_file())
+                || !path_within_workspace(&root, &skill_file) {
+                continue;
+            }
             if let Ok(raw) = fs::read_to_string(&skill_file) {
                 if let Some(mut desc) = parse_skill_md(&skill_file, &raw) {
                     if let Some(manifest) = read_skill_manifest(&skill_file) {
@@ -128,43 +139,146 @@ pub fn discover_skills(workspace_root: &Path, user_home: Option<&Path>) -> Vec<S
     out
 }
 
-/// Discover skills with rich metadata including `base_directory`, `enabled` state
-/// (persisted in `kv` `skill_disabled:{name}`), and parsed `NOLA_MANIFEST.json`.
+/// Store user-authored entries and edits independently of the live filesystem catalog.
+pub fn skill_settings_edits(
+    base: &[SkillDescriptor],
+    entries: &[Value],
+    baseline: &[Value],
+    previous: &[Value],
+) -> Result<Vec<Value>, &'static str> {
+    let mut edits = Vec::new();
+    let mut ids = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    for entry in entries {
+        let name = entry["name"]
+            .as_str()
+            .or(entry["id"].as_str())
+            .unwrap_or("")
+            .trim();
+        let id = entry["id"].as_str().unwrap_or(name).trim();
+        if name.is_empty()
+            || id.is_empty()
+            || !ids.insert(id)
+            || !names.insert(name.to_ascii_lowercase())
+        {
+            return Err("invalid_skill_identity");
+        }
+        let original = base.iter().find(|s| s.name == id);
+        if original.is_none()
+            && matches!(
+                entry["source"].as_str(),
+                Some("discovered" | "built_in" | "builtin")
+            )
+        {
+            continue;
+        }
+        let mut edit =
+            json!({"id":id, "source":if original.is_some() {"override"} else {"custom"}});
+        for (key, value, default) in [
+            ("name", Some(name), original.map(|s| s.name.as_str())),
+            (
+                "description",
+                entry["description"].as_str(),
+                original.map(|s| s.description.as_str()),
+            ),
+            (
+                "content",
+                entry["content"].as_str().or(entry["body"].as_str()),
+                original.map(|s| s.body.as_str()),
+            ),
+        ] {
+            if value.is_some() && value != default {
+                edit[key] = json!(value);
+            }
+        }
+        if original.is_none() || edit.as_object().is_some_and(|m| m.len() > 2) {
+            edits.push(edit);
+        }
+    }
+    for original in base {
+        if !ids.contains(original.name.as_str())
+            && !original.path.starts_with("builtin://")
+            && (baseline.iter().any(|row| row["id"] == original.name)
+                || previous
+                    .iter()
+                    .any(|row| row["id"] == original.name && row["source"] == "hidden"))
+        {
+            edits.push(json!({"id": original.name, "source":"hidden"}));
+        }
+    }
+    Ok(edits)
+}
+
+/// Shared catalog consumed by skill_load and settings. Filesystem paths and manifests
+/// always come from discovery; user-authored instructions have no backing directory.
 pub fn discover_skills_detailed(
     store: Option<&Store>,
     workspace_root: &Path,
     user_home: Option<&Path>,
 ) -> Vec<Value> {
-    discover_skills(workspace_root, user_home)
+    let settings = store.and_then(|s| s.get_kv("agent_settings").ok().flatten());
+    let edits = settings
+        .as_ref()
+        .and_then(|s| s["skills"].as_array())
         .into_iter()
-        .map(|s| {
-            let is_builtin = s.path.starts_with("builtin://");
-            let base_directory = if is_builtin {
-                Value::Null
-            } else {
-                Path::new(&s.path)
-                    .parent()
-                    .map(|p| json!(p.display().to_string()))
-                    .unwrap_or(Value::Null)
-            };
-            let manifest = if is_builtin {
-                Value::Null
-            } else {
-                read_skill_manifest(Path::new(&s.path)).unwrap_or(Value::Null)
-            };
-            let enabled = store
-                .map(|st| is_skill_enabled(st, &s.name))
-                .unwrap_or(true);
-            json!({
-                "name": s.name,
-                "description": s.description,
-                "path": s.path,
-                "base_directory": base_directory,
-                "enabled": enabled,
-                "source": if is_builtin { "builtin" } else { "discovered" },
-                "manifest": manifest,
-                "body": s.body
-            })
+        .flatten();
+    let mut catalog = std::collections::BTreeMap::new();
+    for skill in discover_skills_with_store(store, workspace_root, user_home) {
+        let built_in = skill.path.starts_with("builtin://");
+        let path = Path::new(&skill.path);
+        let base_directory = (!built_in).then(|| path.parent()).flatten();
+        let manifest = (!built_in).then(|| read_skill_manifest(path)).flatten();
+        let item = json!({
+            "id":skill.name, "name":skill.name, "description":skill.description, "body":skill.body,
+            "path":skill.path, "base_directory":base_directory, "manifest":manifest,
+            "source":if built_in {"builtin"} else {"discovered"}
+        });
+        catalog.insert(skill.name, item);
+    }
+    for entry in edits {
+        let Some(id) = entry["id"].as_str().or(entry["name"].as_str()) else {
+            continue;
+        };
+        match entry["source"].as_str() {
+            Some("hidden") => {
+                catalog.remove(id);
+            }
+            Some("override") => {
+                if let Some(item) = catalog.get_mut(id) {
+                    for (key, target) in [
+                        ("name", "name"),
+                        ("description", "description"),
+                        ("content", "body"),
+                    ] {
+                        if let Some(value) = entry[key].as_str() {
+                            item[target] = json!(value);
+                        }
+                    }
+                }
+            }
+            // Older saved settings can contain a materialized disk or built-in catalog.
+            Some("built_in" | "builtin" | "discovered") => {}
+            _ if !catalog.contains_key(id) => {
+                catalog.insert(
+                    id.to_owned(),
+                    json!({
+                        "id":id,"name":entry["name"].as_str().unwrap_or(id), "source":"custom",
+                        "description":entry["description"].as_str().unwrap_or(""),
+                        "body":entry["content"].as_str().or(entry["body"].as_str()).unwrap_or(""),
+                        "path":null,"manifest":null,"base_directory":null
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }
+    catalog
+        .into_values()
+        .map(|mut item| {
+            item["enabled"] = json!(
+                store.is_none_or(|s| is_skill_enabled(s, item["name"].as_str().unwrap_or("")))
+            );
+            item
         })
         .collect()
 }
@@ -446,6 +560,7 @@ impl ToolHandler for GithubSkillTool {
                         "action": { "type": "string", "enum": ["find", "install"] },
                         "query": { "type": "string", "description": "Search keywords (for action=find)" },
                         "repo": { "type": "string", "description": "owner/repo (for action=install)" },
+                        "branch": { "type": "string", "description": "Git ref (default HEAD)" },
                         "skill_path": { "type": "string", "description": "Path to SKILL.md in repo (default SKILL.md)" },
                         "name": { "type": "string", "description": "Local skill directory name" }
                     },
@@ -552,148 +667,55 @@ impl ToolHandler for GithubSkillTool {
                 if safe_name.is_empty() {
                     return ToolExecutionResult::err_structured("invalid_name", "invalid skill name", None);
                 }
-                let raw_url = format!(
-                    "https://raw.githubusercontent.com/{}/{}/HEAD/{skill_path}",
-                    parts[0], parts[1]
-                );
-                match client.get(&raw_url).send() {
-                    Ok(resp) if resp.status().is_success() => {
-                        let mut buf = Vec::new();
-                        if let Err(e) = resp
-                            .take(MAX_SKILL_DOWNLOAD_BYTES + 1)
-                            .read_to_end(&mut buf)
-                        {
-                            return ToolExecutionResult::err_structured("download_failed", e.to_string(), None);
-                        }
-                        if buf.len() as u64 > MAX_SKILL_DOWNLOAD_BYTES {
-                            return ToolExecutionResult::err_structured(
-                                "download_too_large",
-                                format!("skill exceeds {MAX_SKILL_DOWNLOAD_BYTES} byte limit"),
-                                None,
-                            );
-                        }
-                        // Fetch and validate NOLA_MANIFEST.json + declared supporting files BEFORE
-                        // creating `.nola/skills/{safe_name}/` or writing `SKILL.md` so rejected/malicious
-                        // skills never remain active on disk!
-                        let base_rel = Path::new(skill_path)
-                            .parent()
-                            .map(|p| p.to_string_lossy().replace('\\', "/"))
-                            .unwrap_or_default();
-                        let manifest_rel = if base_rel.is_empty() {
-                            "NOLA_MANIFEST.json".to_string()
-                        } else {
-                            format!("{base_rel}/NOLA_MANIFEST.json")
-                        };
-                        let manifest_url = format!(
-                            "https://raw.githubusercontent.com/{}/{}/HEAD/{manifest_rel}",
-                            parts[0], parts[1]
-                        );
-                        let mut manifest_bytes: Option<Vec<u8>> = None;
-                        let mut validated_rel_files: Vec<String> = Vec::new();
-                        if let Ok(m_resp) = client.get(&manifest_url).send() {
-                            if m_resp.status().is_success() {
-                                let mut m_buf = Vec::new();
-                                if m_resp
-                                    .take(MAX_SKILL_DOWNLOAD_BYTES + 1)
-                                    .read_to_end(&mut m_buf)
-                                    .is_ok()
-                                    && (m_buf.len() as u64) <= MAX_SKILL_DOWNLOAD_BYTES
-                                {
-                                    let manifest_val = match serde_json::from_slice::<Value>(&m_buf) {
-                                        Ok(v) => v,
-                                        Err(e) => {
-                                            return ToolExecutionResult::err_structured(
-                                                "invalid_manifest_json",
-                                                format!("invalid NOLA_MANIFEST.json: {e}"),
-                                                None,
-                                            );
-                                        }
-                                    };
-                                    match extract_manifest_supporting_files(&manifest_val) {
-                                        Ok(rel_files) => {
-                                            manifest_bytes = Some(m_buf);
-                                            validated_rel_files = rel_files;
-                                        }
-                                        Err(err) => {
-                                            return ToolExecutionResult::err_structured(
-                                                "invalid_manifest_files",
-                                                err,
-                                                None,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Download supporting files into memory before touching disk.
-                        let mut downloaded_support: Vec<(String, PathBuf, Vec<u8>)> = Vec::new();
-                        for rel in validated_rel_files {
-                            let Ok(clean_rel) = validate_skill_relative_file_path(&rel) else {
-                                return ToolExecutionResult::err_structured(
-                                    "invalid_manifest_files",
-                                    format!("invalid supporting file path '{rel}'"),
-                                    None,
-                                );
-                            };
-                            let file_url = if base_rel.is_empty() {
-                                format!(
-                                    "https://raw.githubusercontent.com/{}/{}/HEAD/{rel}",
-                                    parts[0], parts[1]
-                                )
-                            } else {
-                                format!(
-                                    "https://raw.githubusercontent.com/{}/{}/HEAD/{base_rel}/{rel}",
-                                    parts[0], parts[1]
-                                )
-                            };
-                            if let Ok(f_resp) = client.get(&file_url).send() {
-                                if f_resp.status().is_success() {
-                                    let mut f_buf = Vec::new();
-                                    if f_resp
-                                        .take(MAX_SKILL_DOWNLOAD_BYTES + 1)
-                                        .read_to_end(&mut f_buf)
-                                        .is_ok()
-                                        && (f_buf.len() as u64) <= MAX_SKILL_DOWNLOAD_BYTES
-                                    {
-                                        downloaded_support.push((rel, clean_rel, f_buf));
-                                    }
-                                }
-                            }
-                        }
-
-                        let skills_root = self.suite.workspace_root.join(".nola/skills");
-                        match install_skill_bundle_atomically(
-                            &skills_root,
-                            &safe_name,
-                            &buf,
-                            manifest_bytes.as_deref(),
-                            &downloaded_support,
-                        ) {
-                            Ok((dest, dest_dir, manifest_loaded, installed_files)) => {
-                                ToolExecutionResult::ok_structured(
-                                    json!({
-                                        "installed": true,
-                                        "name": safe_name,
-                                        "path": dest.display().to_string(),
-                                        "base_directory": dest_dir.display().to_string(),
-                                        "manifest_loaded": manifest_loaded,
-                                        "supporting_files": installed_files
-                                    }),
-                                    format!("Installed skill '{safe_name}' from {repo}"),
-                                )
-                            }
-                            Err((code, msg)) => {
-                                ToolExecutionResult::err_structured(code, msg, None)
-                            }
-                        }
+                let branch = args.get("branch").and_then(Value::as_str).unwrap_or("HEAD");
+                if !is_valid_github_segment(branch) {
+                    return ToolExecutionResult::err_structured("invalid_repo", "invalid GitHub ref", None);
+                }
+                let raw_url = format!("https://raw.githubusercontent.com/{repo}/{branch}/{skill_path}");
+                let fetch = |url: &str, optional: bool| -> Result<Option<Vec<u8>>, String> {
+                    let response = client.get(url).send().map_err(|e| e.to_string())?;
+                    if optional && response.status() == reqwest::StatusCode::NOT_FOUND {
+                        return Ok(None);
                     }
-                    Ok(resp) => ToolExecutionResult::err_structured(
-                        "download_failed",
-                        format!("GitHub raw fetch returned HTTP {}", resp.status()),
-                        None,
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("github_error", e.to_string(), None),
+                    if !response.status().is_success() {
+                        return Err(format!("{url}: HTTP {}", response.status()));
+                    }
+                    let mut bytes = Vec::new();
+                    response.take(MAX_SKILL_DOWNLOAD_BYTES + 1).read_to_end(&mut bytes)
+                        .map_err(|e| e.to_string())?;
+                    if bytes.len() as u64 > MAX_SKILL_DOWNLOAD_BYTES {
+                        return Err(format!("{url} exceeds {MAX_SKILL_DOWNLOAD_BYTES} bytes"));
+                    }
+                    Ok(Some(bytes))
+                };
+                let root = self.suite.workspace_root.join(".nola/skills");
+                match fetch_and_install_skill(&root, &safe_name, &raw_url, fetch) {
+                    Ok((dest, dest_dir, manifest_loaded, installed_files)) => {
+                        let catalog = discover_skills_detailed(
+                            Some(&self.suite.store), &self.suite.workspace_root, self.suite.user_home.as_deref(),
+                        );
+                        let load_name = catalog.iter()
+                            .find(|skill| skill["path"].as_str().is_some_and(|path| Path::new(path) == dest))
+                            .and_then(|skill| skill["name"].as_str());
+                        ToolExecutionResult::ok_structured(
+                            json!({
+                                "installed": true,
+                                "name": safe_name,
+                                "load_name": load_name,
+                                "path": dest.display().to_string(),
+                                "base_directory": dest_dir.display().to_string(),
+                                "manifest_loaded": manifest_loaded,
+                                "supporting_files": installed_files
+                            }),
+                            match load_name {
+                                Some(name) => format!("Installed {safe_name} from {repo}; load with skill_load(name={name:?})"),
+                                None => format!("Installed {safe_name} from {repo}; no visible skill catalog entry"),
+                            },
+                        )
+                    }
+                    Err((code, msg)) => {
+                        ToolExecutionResult::err_structured(code, msg, None)
+                    }
                 }
             }
             other => ToolExecutionResult::err_structured("invalid_action", format!("unsupported github_skill action '{other}'"), None),
@@ -710,11 +732,11 @@ impl ToolHandler for SkillLoadTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "skill_load".into(),
-                description: "List available skills or load a skill's instructions (injected at tail without invalidating prompt cache).".into(),
+                description: "List skills or load instructions by name. Call skill_load alone in its tool batch, then use the returned instructions before making other tool calls.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "name": { "type": "string", "description": "Skill name to load; omit to list all discovered skills" }
+                        "name": { "type": "string", "description": "Exact skill ID, unique display name, or unique installation directory. Omit to list skills and IDs." }
                     }
                 }),
             },
@@ -739,6 +761,7 @@ impl ToolHandler for SkillLoadTool {
                 .into_iter()
                 .map(|s| {
                     json!({
+                        "id": s["id"],
                         "name": s["name"],
                         "description": s["description"],
                         "path": s["path"],
@@ -754,11 +777,28 @@ impl ToolHandler for SkillLoadTool {
                 format!("Discovered {count} skill(s)"),
             );
         };
-        match detailed.into_iter().find(|s| {
-            s.get("name")
-                .and_then(|v| v.as_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case(name))
-        }) {
+        let name = name.trim();
+        let skill = if let Some(by_id) = detailed.iter().find(|s| s["id"].as_str() == Some(name)) {
+            Some(by_id)
+        } else {
+            let mut candidates: Vec<_> = detailed.iter()
+                .filter(|s| s["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+                .collect();
+            if candidates.is_empty() {
+                candidates.extend(detailed.iter().filter(|s| {
+                    s["base_directory"].as_str().and_then(|base| Path::new(base).file_name())
+                        .and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name))
+                }));
+            }
+            if candidates.len() > 1 {
+                let ids: Vec<_> = candidates.iter().filter_map(|s| s["id"].as_str()).collect();
+                return ToolExecutionResult::err_structured(
+                    "ambiguous_skill", ids.join(", "), Some(json!({"candidate_ids": ids})),
+                );
+            }
+            candidates.pop()
+        };
+        match skill {
             Some(skill) => {
                 if skill.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
                     return ToolExecutionResult::err_structured(
@@ -768,7 +808,7 @@ impl ToolHandler for SkillLoadTool {
                     );
                 }
                 let sname = skill["name"].as_str().unwrap_or(name).to_string();
-                ToolExecutionResult::ok_structured(skill, format!("Loaded skill '{sname}'"))
+                ToolExecutionResult::ok_structured(skill.clone(), format!("Loaded skill '{sname}'"))
             }
             None => ToolExecutionResult::err_structured(
                 "skill_not_found",
@@ -777,6 +817,35 @@ impl ToolHandler for SkillLoadTool {
             ),
         }
     }
+}
+
+fn fetch_and_install_skill(
+    root: &Path,
+    name: &str,
+    url: &str,
+    fetch: impl Fn(&str, bool) -> Result<Option<Vec<u8>>, String>,
+) -> Result<(PathBuf, PathBuf, bool, Vec<String>), (&'static str, String)> {
+    let required = |url: &str| {
+        fetch(url, false)
+            .and_then(|value| value.ok_or_else(|| format!("missing {url}")))
+            .map_err(|e| ("download_failed", e))
+    };
+    let base = url.rsplit_once('/').expect("validated GitHub URL").0;
+    let skill = required(url)?;
+    let manifest =
+        fetch(&format!("{base}/NOLA_MANIFEST.json"), true).map_err(|e| ("download_failed", e))?;
+    let mut files = Vec::new();
+    if let Some(bytes) = &manifest {
+        let value =
+            serde_json::from_slice(bytes).map_err(|e| ("invalid_manifest_json", e.to_string()))?;
+        for path in
+            extract_manifest_supporting_files(&value).map_err(|e| ("invalid_manifest_files", e))?
+        {
+            let bytes = required(&format!("{base}/{path}"))?;
+            files.push((path.clone(), PathBuf::from(path), bytes));
+        }
+    }
+    install_skill_bundle_atomically(root, name, &skill, manifest.as_deref(), &files)
 }
 
 fn install_skill_bundle_atomically(
@@ -977,7 +1046,7 @@ mod tests {
     #[test]
     fn skills_parse_manifest_persist_enabled_and_prepare_github_package() {
         let dir = tempfile::tempdir().unwrap();
-        let skill_dir = dir.path().join(".nola/skills/release");
+        let skill_dir = dir.path().join(".nola/skills/test-install-directory");
         fs::create_dir_all(&skill_dir).unwrap();
         fs::write(
             skill_dir.join("SKILL.md"),
@@ -1002,6 +1071,54 @@ mod tests {
         assert_eq!(rel["base_directory"], skill_dir.display().to_string());
         assert_eq!(rel["manifest"]["version"], "1.0.0");
 
+        let suite = Arc::new(ModulesSuite::new(store.clone(), dir.path().into(), None));
+        let loader = SkillLoadTool { suite };
+        let load = |name: &str| {
+            loader
+                .execute(&ToolContext::new(dir.path()), json!({"name":name}))
+                .payload
+                .to_model_value()
+        };
+        assert_eq!(load("test-install-directory")["error"], "skill_disabled");
+        let base = discover_skills(dir.path(), None);
+        let mut rows = detailed.clone();
+        rows.push(json!({"id":"editor-id","name":"reviewer","content":"first draft"}));
+        let mut edits = skill_settings_edits(&base, &rows, &detailed, &[]).unwrap();
+        assert_eq!(edits.len(), 1);
+        store
+            .set_kv("agent_settings", &json!({"skills":edits}))
+            .unwrap();
+        assert_eq!(load("reviewer")["body"], "first draft");
+        rows.last_mut().unwrap()["content"] = json!("revised draft");
+        edits = skill_settings_edits(&base, &rows, &detailed, &edits).unwrap();
+        store
+            .set_kv("agent_settings", &json!({"skills":edits}))
+            .unwrap();
+        assert_eq!(load("reviewer")["body"], "revised draft");
+        let mut duplicate = edits.clone();
+        duplicate.push(json!({"id":"second-reviewer","name":"Reviewer","content":"another review"}));
+        store.set_kv("agent_settings", &json!({"skills":duplicate})).unwrap();
+        assert_eq!(load(" reviewer ")["error"], "ambiguous_skill");
+        assert_eq!(load("editor-id")["body"], "revised draft");
+        assert_eq!(load("second-reviewer")["body"], "another review");
+        assert!(load("")["skills"].as_array().unwrap().iter().any(|s| s["id"] == "second-reviewer"));
+        store.set_kv("agent_settings", &json!({"skills":edits})).unwrap();
+        set_skill_enabled(&store, "reviewer", false).unwrap();
+        assert_eq!(load("reviewer")["error"], "skill_disabled");
+        rows.retain(|row| row["name"] != "reviewer");
+        edits = skill_settings_edits(&base, &rows, &detailed, &edits).unwrap();
+        store
+            .set_kv("agent_settings", &json!({"skills":edits}))
+            .unwrap();
+        assert_eq!(load("reviewer")["error"], "skill_not_found");
+        set_skill_enabled(&store, "release", true).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: release\n---\nFresh disk instructions.\n",
+        )
+        .unwrap();
+        assert_eq!(load("release")["body"], "Fresh disk instructions.");
+        assert_eq!(load("test-install-directory")["body"], load("release")["body"]);
         let pkg = prepare_github_skill_package(
             "https://github.com/acme/nola-skills/blob/main/skills/audit/SKILL.md",
             &dir.path().join(".nola/skills"),
@@ -1090,6 +1207,16 @@ mod tests {
         .unwrap_err();
         assert_eq!(err_json.0, "invalid_manifest_json");
         assert!(!skills_root.join("corrupt-skill").exists());
+
+        // A declared support file that fails to download must prevent publication.
+        let url = "https://raw.githubusercontent.com/example/repo/pinned/skills/demo/SKILL.md";
+        let result = fetch_and_install_skill(&skills_root, "incomplete", url, |url, optional| {
+            if url.ends_with("SKILL.md") { Ok(Some(b"# test".to_vec())) }
+            else if optional { Ok(Some(br#"{"files":["scripts/check.sh"]}"#.to_vec())) }
+            else { Err(format!("missing {url}")) }
+        });
+        assert!(result.unwrap_err().1.ends_with("/pinned/skills/demo/scripts/check.sh"));
+        assert!(!skills_root.join("incomplete").exists());
 
         // Valid bundle installs cleanly
         let valid_manifest = serde_json::to_vec(&json!({

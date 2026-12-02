@@ -112,11 +112,14 @@ pub(crate) fn build_responses_body(
                 if let Some(cont) = continuation.as_ref().filter(|c| {
                     c.protocol == protocol && c.model == route.model && !c.items.is_empty()
                 }) {
+                    // Previously compacted sessions may still have server-bound message
+                    // or function IDs after their associated reasoning items were pruned.
+                    let has_reasoning = cont.items.iter().any(|item| item["type"] == "reasoning");
                     for item in &cont.items {
-                        if force_store_false {
+                        if force_store_false || !has_reasoning {
                             let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
                             // Under store:false, drop reasoning items lacking encrypted_content and strip unstored server IDs
-                            if item_type == "reasoning" && item.get("encrypted_content").is_none() {
+                            if force_store_false && item_type == "reasoning" && item["encrypted_content"].as_str().is_none_or(str::is_empty) {
                                 continue;
                             }
                             let mut cleaned = item.clone();
@@ -238,6 +241,9 @@ pub(crate) fn build_responses_body(
                     "type": "function",
                     "name": t.name,
                     "description": t.description,
+                    // Keep optional parameters optional across providers. In particular,
+                    // tools with several actions have parameters specific to each action.
+                    "strict": false,
                     "parameters": t.parameters,
                 })
             })

@@ -573,6 +573,12 @@ class AndroidCoreContractsTest {
         val onlyCompleted = canonicalMessageBlocks(listOf(completedReasoning))
         assertFalse(isActivityBlockLive(onlyCompleted[0] as CanonicalMessageBlock.Activity, onlyCompleted, isStreaming = true))
 
+        val tool = projected(listOf(toolPart)).canonicalParts.single() as ConversationProjectionV1.Part.Tool
+        val settled = canonicalMessageBlocks(listOf(tool.copy(state = ConversationProjectionV1.ActivityState.Failed)))
+        val group = settled.single() as CanonicalMessageBlock.Activity
+        assertTrue(isActivityBlockLive(group, settled, isStreaming = true))
+        assertFalse(isActivityBlockLive(group, settled, isStreaming = false))
+
         // Tool full_output owner binding & private-field leakage rejection.
         val validTool = JsonObject(toolPart + ("full_output" to Json.parseToJsonElement("""{"message_id":"contract-assistant-1","part_id":"contract-assistant-1:tool:call-1","tool_call_id":"call-1"}""")))
         assertEquals(

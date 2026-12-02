@@ -20,11 +20,12 @@ use std::time::Instant;
 use chrono::Utc;
 use nola_engine::{
     compact_session_now, is_plan_mode, load_session_plan, load_session_todos, AgentEngine,
-    AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner, HttpModelCaller, ModelCaller,
+    AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
     SubagentManager,
 };
 use nola_llm::LlmClient;
 use nola_mcp::McpManager;
+use nola_modules::local_models_plugins::active_desktop_plugin_pages;
 use nola_modules::a2ui::{
     commit_ui_interaction, list_conversation_surfaces, preview_ui_surface, read_ui_surface_changes,
     read_ui_surface_revision, UiDraftPreviewInput, UiInteraction, UiSurfaceIdentity,
@@ -32,8 +33,9 @@ use nola_modules::a2ui::{
 };
 use nola_modules::automations_messaging::handle_inbound_webhook_turn_with_secret;
 use nola_modules::{
+    effective_mcp_servers,
     built_in_role_templates, check_for_update, download_update_package, index_data_source,
-    install_plugin_package, list_data_source_usage, list_desktop_plugin_pages,
+    install_plugin_package, list_data_source_usage,
     list_harness_plugins, parse_inbound_webhook_payload, probe_engine_status, probe_hardware,
     recommend_local_models, reconcile_enabled_plugins, run_engine_setup_with_opt_in,
     search_hub_models, spawn_background_goal_worker, verify_inbound_webhook_token,
@@ -63,7 +65,7 @@ use crate::web_api::{
     conversation_knowledge_key, ensure_host_id, ensure_source_store_epoch,
     infer_model_capabilities, load_conversation_knowledge, memory_item_to_record_with_store,
     memory_meta_key, ms_to_rfc3339, normalize_automation_record, normalize_data_source_record,
-    persist_memory_v2_metadata, project_skill_descriptor, reconstruct_v2_messages,
+    persist_memory_v2_metadata, host_skills, reconstruct_v2_messages,
     session_meta_key,
     session_to_conversation_json, session_usage_json, sync_agent_settings_mcp_servers,
     sync_web_model_profiles_cache,
@@ -71,6 +73,7 @@ use crate::web_api::{
 
 mod auth;
 mod helpers;
+pub(crate) use helpers::build_conversation_task_projection_items;
 mod interactions;
 mod paired;
 mod tailcat;
@@ -400,7 +403,7 @@ pub fn run_web_server(
     let mcp_manager = Arc::new(McpManager::new(vault_arc));
     let pty_manager = Arc::new(PtyManager::default());
     let shell_pipeline = Arc::new(ShellExecutionPipeline::default());
-    let initial_subagents = HttpModelCaller::new(300).ok().map(|caller| {
+    let initial_subagents = crate::config::http_model_caller(300).ok().map(|caller| {
         let caller: Arc<dyn ModelCaller> = Arc::new(
             caller.with_local_runtime_verifier(
                 nola_modules::LocalModelProcessManager::verifies_local_route,
@@ -1292,7 +1295,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Get, "/api/workspace/today") => {
             let offset = parse_query_i64(query, "offset").unwrap_or(0).max(0) as usize;
-            let sessions_list = store.list_sessions(50).unwrap_or_default();
+            let sessions_list = store.list_root_sessions(50).unwrap_or_default();
             let active_ids: HashSet<String> =
                 active_cancels.lock().unwrap().keys().cloned().collect();
             let to_fact = |s: &Session| {
@@ -1782,7 +1785,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/desktop-plugin-pages") => {
-            let pages = list_desktop_plugin_pages(&suite.workspace_root);
+            let records = match suite.list_records::<PluginRecord>("plugin") {
+                Ok(records) => records,
+                Err(err) => {
+                    let _ = respond_api_json(req, 500, &json!({"error":"plugin_error","message":err.to_string()}), crypto_tok);
+                    return;
+                }
+            };
+            let pages = active_desktop_plugin_pages(&suite.workspace_root, &records);
             if let Some(requested_id) = body
                 .get("id")
                 .and_then(|v| v.as_str())
@@ -1819,7 +1829,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
         // --- Conversations & Live Streaming Chat (v2 Native) ---
         (Method::Get, "/api/chat/conversations") | (Method::Get, "/api/sessions") => {
-            match store.list_sessions(200) {
+            let directory = if path == "/api/sessions" { store.list_sessions(200) } else { store.list_root_sessions(200) };
+            match directory {
                 Ok(list) => {
                     let conversations: Vec<Value> = list
                         .iter()
@@ -1862,7 +1873,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .and_then(|v| v.as_u64())
                     .unwrap_or(200)
                     .clamp(1, 500) as usize;
-                match store.list_sessions(limit) {
+                match store.list_root_sessions(limit) {
                     Ok(list) => {
                         let conversations: Vec<Value> = list
                             .iter()
@@ -2916,7 +2927,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let _ = respond_api_json(req, 200, &val, crypto_tok);
                 }
                 Err((code, message)) => {
-                    let status = if code == "storage_error" { 500 } else { 400 };
+                    let status = match code { "storage_error" => 500, "conversation_not_found" => 404, _ => 400 };
                     let _ = respond_api_json(
                         req,
                         status,
@@ -4226,13 +4237,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 mgr.cleanup_parent_session(&id);
                 mgr.clear_parent_for(&id);
             }
+            pty_manager.close_for_conversation(&id);
+            shell_pipeline.close_for_conversation(&id);
             crate::runtime_state::cleanup_conversation_durable_tasks(&store, &id);
-            crate::runtime_state::delete_conversation_control_state(
+            match crate::runtime_state::delete_conversation_control_state(
                 &store,
                 &pending_interactions.runtime,
                 &id,
-            );
-            match store.delete_session(&id) {
+            ) {
                 Ok(()) => {
                     let _ = respond_api_json(
                         req,
@@ -6576,64 +6588,153 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                 }
             }
-            if let Some(mcp_arr) = body.get("mcp_servers").and_then(|v| v.as_array()) {
-                let mut kept_ids: HashSet<String> = HashSet::new();
-                for entry in mcp_arr {
-                    let cfg = parse_mcp_server_config(entry, None);
-                    kept_ids.insert(cfg.id.clone());
-                    if store.upsert_mcp_server(&cfg).is_ok() {
-                        mcp_manager.evict(&cfg.id);
-                    }
-                }
-                for existing in store.list_mcp_servers().unwrap_or_default() {
-                    if !kept_ids.contains(&existing.id) {
-                        mcp_manager.disconnect(&existing.id);
-                        let _ = store.delete_mcp_server(&existing.id);
-                    }
-                }
-            }
-            if let Some(skills_arr) = body.get("skills").and_then(|v| v.as_array()) {
-                for sk in skills_arr {
-                    if let Some(name) = sk
-                        .get("name")
-                        .or_else(|| sk.get("id"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        let enabled = sk.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-                        let _ = nola_modules::skills::set_skill_enabled(&store, name, enabled);
-                    }
-                }
-            }
-            if let Some(disabled_arr) = body.get("disabled_skills").and_then(|v| v.as_array()) {
-                let disabled_set: HashSet<String> = disabled_arr
-                    .iter()
-                    .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                for sk in nola_modules::skills::discover_skills(
-                    &suite.workspace_root,
-                    suite.user_home.as_deref(),
+            let base = nola_modules::skills::discover_skills_with_store(
+                Some(&store),
+                &suite.workspace_root,
+                suite.user_home.as_deref(),
+            );
+            let skills = if let Some(rows) = body.get("skills") {
+                let Some(entries) = rows.as_array() else {
+                    let _ =
+                        respond_api_json(req, 400, &json!({"error":"invalid_skills"}), crypto_tok);
+                    return;
+                };
+                let saved = store
+                    .get_kv("agent_settings")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(Value::Null);
+                match nola_modules::skills::skill_settings_edits(
+                    &base,
+                    entries,
+                    body["skill_baseline"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                    saved["skills"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
                 ) {
-                    let enabled = !disabled_set.contains(&sk.name.to_ascii_lowercase());
-                    let _ = nola_modules::skills::set_skill_enabled(&store, &sk.name, enabled);
-                }
-                for name in &disabled_set {
-                    let _ = nola_modules::skills::set_skill_enabled(&store, name, false);
-                }
-            }
-            let mut merged = build_agent_settings_snapshot(&store, &suite);
-            if let (Some(dst), Some(src)) = (merged.as_object_mut(), body.as_object()) {
-                for (k, v) in src {
-                    if !k.ends_with("_baseline")
-                        && !matches!(k.as_str(), "mcp_servers" | "skills" | "expected_host_id")
-                    {
-                        dst.insert(k.clone(), v.clone());
+                    Ok(edits) => Some(edits),
+                    Err(reason) => {
+                        let _ = respond_api_json(req, 400, &json!({"error":reason}), crypto_tok);
+                        return;
                     }
                 }
+            } else {
+                None
+            };
+            if body.get("mcp_servers").is_some_and(|rows| !rows.is_array() || rows.as_array().is_some_and(|items| {
+                let mut ids = HashSet::new();
+                items.iter().any(|item| !item.is_object() || item["server_id"].as_str().or(item["id"].as_str()).is_some_and(|id| !ids.insert(id)))
+            })) {
+                let _ = respond_api_json(req, 400, &json!({"error":"invalid_mcp_servers"}), crypto_tok);
+                return;
             }
-            let _ = store.set_kv("agent_settings", &merged);
+            let mut changed_servers = Vec::new();
+            let mut removed_servers = Vec::new();
+            let saved = store.with_write_tx(|tx| {
+                let mut merged = tx.get_kv("agent_settings")?.unwrap_or_else(|| json!({}));
+                if let (Some(dst), Some(src)) = (merged.as_object_mut(), body.as_object()) {
+                    for (key, value) in src {
+                        if !key.ends_with("_baseline")
+                            && !matches!(key.as_str(), "mcp_servers" | "skills" | "expected_host_id")
+                        {
+                            dst.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                let current = tx.list_mcp_servers_with_revisions()?;
+                if let Some(baseline) = body.get("mcp_baseline") {
+                    if !mcp_baseline_matches(baseline, &merged["mcp_servers"], &current) {
+                        return Ok(Some("mcp_settings_conflict"));
+                    }
+                }
+                if let Some(edits) = skills {
+                    let revision = tx
+                        .get_kv("skill_settings_revision")?
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1);
+                    if body["skill_baseline"].as_array().is_some_and(|rows| {
+                        rows.iter()
+                            .any(|row| row["revision"].as_u64().is_some_and(|r| r != revision))
+                    }) {
+                        return Ok(Some("skill_settings_conflict"));
+                    }
+                    tx.set_kv(
+                        "skill_settings_revision",
+                        &json!(revision.saturating_add(1)),
+                    )?;
+                    merged["skills"] = json!(edits);
+                }
+                if let Some(entries) = body["mcp_servers"].as_array() {
+                    let (rows, changed, removed) = replace_settings_mcp_servers(tx, entries, &merged["mcp_servers"], &current)?;
+                    merged["mcp_servers"] = Value::Array(rows);
+                    changed_servers = changed;
+                    removed_servers = removed;
+                }
+                if let Some(obj) = merged.as_object_mut() {
+                    obj.remove("uploaded_skills");
+                }
+                if let Some(rows) = body["skills"].as_array() {
+                    for row in rows {
+                        let name = row["name"].as_str().or(row["id"].as_str()).unwrap_or("");
+                        let key = nola_modules::skills::skill_disabled_kv_key(name);
+                        tx.set_kv(&key, &json!(!row["enabled"].as_bool().unwrap_or(true)))?;
+                    }
+                }
+                if let Some(disabled) = body["disabled_skills"].as_array() {
+                    let names: HashSet<_> = disabled
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .collect();
+                    for name in base
+                        .iter()
+                        .map(|s| s.name.as_str())
+                        .chain(
+                            merged["skills"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|s| s["name"].as_str()),
+                        )
+                        .chain(names.iter().map(String::as_str))
+                    {
+                        tx.set_kv(
+                            &nola_modules::skills::skill_disabled_kv_key(name),
+                            &json!(names.contains(&name.to_ascii_lowercase())),
+                        )?;
+                    }
+                }
+                tx.set_kv("agent_settings", &merged)?;
+                Ok(None)
+            });
+            if let Ok(Some(code)) = saved {
+                let _ = respond_api_json(
+                    req,
+                    409,
+                    &json!({"error":code}),
+                    crypto_tok,
+                );
+                return;
+            }
+            if let Err(e) = saved {
+                let _ = respond_api_json(
+                    req,
+                    500,
+                    &json!({"error":"settings_write_failed","message":e.to_string()}),
+                    crypto_tok,
+                );
+                return;
+            }
+            for id in removed_servers {
+                mcp_manager.disconnect(&id);
+            }
+            for id in changed_servers {
+                mcp_manager.evict(&id);
+            }
             let _ = respond_api_json(
                 req,
                 200,
@@ -6719,20 +6820,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
         // --- Business Modules (Skills, Memory, Goals, Rooms, Experts, Automations, DataSources, MCP) ---
         (Method::Get, "/api/skills") | (Method::Get, "/api/automation-skills") => {
-            let mut seen_ids: HashSet<String> = HashSet::new();
-            let skills: Vec<Value> = nola_modules::skills::discover_skills(
-                &suite.workspace_root,
-                suite.user_home.as_deref(),
-            )
-            .into_iter()
-            .filter_map(|s| {
-                let trimmed = s.name.trim().to_string();
-                if trimmed.is_empty() || !seen_ids.insert(trimmed) {
-                    return None;
-                }
-                Some(project_skill_descriptor(&s, &store))
-            })
-            .collect();
+            let skills = host_skills(&store, &suite);
             let _ = respond_api_json(req, 200, &json!({"skills": skills}), crypto_tok);
         }
         (Method::Get, "/api/memory") => {
@@ -7003,7 +7091,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
         // --- MCP Server Full CRUD ---
         (Method::Get, "/api/mcp") => {
-            let servers = store.list_mcp_servers().unwrap_or_default();
+            let servers = effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default();
             let _ = respond_api_json(req, 200, &json!({"servers": servers}), crypto_tok);
         }
         (Method::Post, "/api/mcp") => {
@@ -7535,7 +7623,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let cfg = load_active_config(&store);
                 resolve_model_route(&cfg).and_then(|route| {
                     let caller: Arc<dyn ModelCaller> =
-                        Arc::new(HttpModelCaller::new(300).map_err(|e| e.to_string())?);
+                        Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
                     let trusted = spec_perm == PermissionProfile::AllowAll;
                     let policy = EffectivePolicy::load(
                         &ws_root_path,
@@ -8427,7 +8515,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let cfg = load_active_config(&store);
             match resolve_model_route(&cfg).and_then(|route| {
                 let caller: Arc<dyn ModelCaller> =
-                    Arc::new(HttpModelCaller::new(300).map_err(|e| e.to_string())?);
+                    Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
                 let policy = EffectivePolicy::load(
                     &suite.workspace_root,
                     suite.user_home.as_deref(),
@@ -8470,7 +8558,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let cfg = load_active_config(&store);
             match resolve_model_route(&cfg).and_then(|route| {
                 let caller: Arc<dyn ModelCaller> =
-                    Arc::new(HttpModelCaller::new(300).map_err(|e| e.to_string())?);
+                    Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
                 let policy = EffectivePolicy::load(
                     &suite.workspace_root,
                     suite.user_home.as_deref(),
@@ -8511,7 +8599,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let cfg = load_active_config(&store);
             match resolve_model_route(&cfg).and_then(|route| {
                 let caller: Arc<dyn ModelCaller> =
-                    Arc::new(HttpModelCaller::new(300).map_err(|e| e.to_string())?);
+                    Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
                 let policy = EffectivePolicy::load(
                     &suite.workspace_root,
                     suite.user_home.as_deref(),

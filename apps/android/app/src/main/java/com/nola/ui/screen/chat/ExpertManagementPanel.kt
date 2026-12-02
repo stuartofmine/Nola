@@ -319,7 +319,6 @@ internal fun ExpertManagementPanel(
     directory?.agents?.firstOrNull { it.id == colorID }?.let {
         ExpertBubbleColorEditor(it.id, it.name, onDismiss = { colorID = null })
     }
-    val editorScroll = rememberScrollState()
     val startCreateExpert: () -> Unit = {
         editingID = null; executorJSON = null; newAgentID = java.util.UUID.randomUUID().toString()
         name = ""; description = ""; effort = "automatic"; inheritModel = true; modelID = null
@@ -372,7 +371,7 @@ internal fun ExpertManagementPanel(
                 .fillMaxWidth()
                 .then(if (isFullScreen) Modifier.weight(1f) else Modifier)
                 .padding(horizontal = 20.dp, vertical = 8.dp)
-                .then(if (editing) Modifier.verticalScroll(editorScroll) else Modifier),
+                .then(if (editing) Modifier.verticalScroll(rememberScrollState()) else Modifier),
             verticalArrangement = if (editing) Arrangement.spacedBy(12.dp) else Arrangement.Top
         ) {
         error?.let {
@@ -774,7 +773,7 @@ internal fun ExpertManagementPanel(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedButton(
-                    onClick = { editing = false; editingID = null },
+                    onClick = { back() },
                     enabled = !busy,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.height(46.dp),

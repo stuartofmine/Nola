@@ -34,7 +34,7 @@ nonisolated struct MacConversationDraftRecord: Codable, Sendable {
 /// Files are local-only: never write drafts through sync-enabled product settings.
 nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
     private let directory: URL
-    private weak var store: MacApplicationPort?
+    private let store: MacApplicationPort
     private static let queue = DispatchQueue(label: "nola.conversation-drafts", qos: .utility)
     private var queue: DispatchQueue { Self.queue }
     private struct Envelope: Codable {
@@ -97,28 +97,39 @@ nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
         try JSONEncoder().encode(value).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
-    func load(_ id: String) async throws -> MacConversationDraftRecord? {
+    private func mirrorMarker(_ id: String, revision: Int64) -> URL {
+        file(id).appendingPathExtension("\(revision).pending")
+    }
+    private func syncDraft(_ value: Envelope) throws {
+        let marker = mirrorMarker(value.conversationID, revision: value.revision)
+        guard FileManager.default.fileExists(atPath: marker.path), let draft = value.draft else { return }
+        _ = try store.patchConversationControlState(conversationID: value.conversationID,
+            patch: AppleConversationControlPatch(draftText: draft.text))
+        try FileManager.default.removeItem(at: marker)
+    }
+    func load(_ id: String) async throws -> (draft: MacConversationDraftRecord?, mirrorFailed: Bool) {
         try await withCheckedThrowingContinuation { continuation in
             pendingLock.lock()
             pendingSaves.removeValue(forKey: id)
             queue.async { [self] in
                 do {
-                    let record: MacConversationDraftRecord? = try locked {
+                    let record: (MacConversationDraftRecord?, Bool) = try locked {
                         guard let value = try read(id) else {
                             revisions[id] = nil
-                            if let snap = try? store?.conversationRuntimeSnapshot(conversationID: id),
-                               !snap.control.draftText.isEmpty {
-                                return MacConversationDraftRecord(
+                            let snap = try store.conversationRuntimeSnapshot(conversationID: id)
+                            if !snap.control.draftText.isEmpty {
+                                return (MacConversationDraftRecord(
                                     conversationID: id,
                                     text: snap.control.draftText,
                                     attachments: []
-                                )
+                                ), false)
                             }
-                            return nil
+                            return (nil, false)
                         }
                         guard !value.deleted else { throw MacApplicationPortError.invalidResponse }
                         revisions[id] = value.revision
-                        return value.draft
+                        do { try syncDraft(value) } catch { return (value.draft, true) }
+                        return (value.draft, false)
                     }
                     continuation.resume(returning: record)
                 } catch { continuation.resume(throwing: error) }
@@ -150,14 +161,18 @@ nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
                     guard old?.deleted != true, old?.revision == revisions[snapshot.conversationID],
                           (old?.revision ?? 0) < Int64.max else { throw MacApplicationPortError.invalidResponse }
                     let revision = (old?.revision ?? 0) + 1
-                    try write(Envelope(conversationID: snapshot.conversationID, revision: revision, deleted: false, draft: snapshot))
+                    let value = Envelope(conversationID: snapshot.conversationID, revision: revision, deleted: false, draft: snapshot)
+                    let marker = mirrorMarker(snapshot.conversationID, revision: revision)
+                    let previousMarker = mirrorMarker(snapshot.conversationID, revision: revision - 1)
+                    if old?.draft?.text != snapshot.text || FileManager.default.fileExists(atPath: previousMarker.path) {
+                        try Data().write(to: marker, options: .atomic)
+                    }
+                    try write(value)
                     revisions[snapshot.conversationID] = revision
+                    if FileManager.default.fileExists(atPath: previousMarker.path) { try FileManager.default.removeItem(at: previousMarker) }
+                    try syncDraft(value)
                 }
                 succeeded = true
-                _ = try? store?.patchConversationControlState(
-                    conversationID: snapshot.conversationID,
-                    patch: AppleConversationControlPatch(draftText: snapshot.text)
-                )
             } catch { succeeded = false }
             completions.forEach { $0(succeeded) }
         }
@@ -176,12 +191,10 @@ nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
                     let revision = try read(id)?.revision ?? 0
                     guard revision < Int64.max else { throw MacApplicationPortError.invalidResponse }
                     try write(Envelope(conversationID: id, revision: revision + 1, deleted: true, draft: nil))
+                    let marker = mirrorMarker(id, revision: revision)
+                    if FileManager.default.fileExists(atPath: marker.path) { try FileManager.default.removeItem(at: marker) }
                 }
                 revisions[id] = nil
-                _ = try? store?.patchConversationControlState(
-                    conversationID: id,
-                    patch: AppleConversationControlPatch(draftText: "")
-                )
                 completion(true)
             }
             catch { completion(false) }

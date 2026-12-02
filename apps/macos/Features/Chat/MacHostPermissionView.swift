@@ -223,31 +223,33 @@ struct MacHostPermissionCard: View {
                     .macDisclosureTransition(reduceMotion: reduceMotion)
             }
 
-            DisclosureGroup(isExpanded: $showsInstruction) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(String(localized: "Guidance does not approve this operation or change its arguments.", table: "Chat"))
-                        .font(.caption).foregroundStyle(.secondary)
-                    TextField(String(localized: "Add guidance", table: "Chat"), text: $instructionComposer.text, axis: .vertical)
-                        .lineLimit(2...5)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier("chat.permission.guidance.input")
-                        .disabled(instructionComposer.isSending || isResolving)
-                    if let error = instructionComposer.error ?? instructionComposer.validationError(request: request) {
-                        Text(error).font(.caption).foregroundStyle(.red)
+            if request.allowsIntervention {
+                DisclosureGroup(isExpanded: $showsInstruction) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(String(localized: "Guidance does not approve this operation or change its arguments.", table: "Chat"))
+                            .font(.caption).foregroundStyle(.secondary)
+                        TextField(String(localized: "Add guidance", table: "Chat"), text: $instructionComposer.text, axis: .vertical)
+                            .lineLimit(2...5)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("chat.permission.guidance.input")
+                            .disabled(instructionComposer.isSending || isResolving)
+                        if let error = instructionComposer.error ?? instructionComposer.validationError(request: request) {
+                            Text(error).font(.caption).foregroundStyle(.red)
+                        }
+                        Button(String(localized: "Send guidance", table: "Chat")) {
+                            Task { await instructionComposer.submit(request: request, send: provideInstruction) }
+                        }
+                        .accessibilityIdentifier("chat.permission.guidance.send")
+                        .disabled(isResolving || !instructionComposer.canSubmit(request: request))
                     }
-                    Button(String(localized: "Send guidance", table: "Chat")) {
-                        Task { await instructionComposer.submit(request: request, send: provideInstruction) }
-                    }
-                    .accessibilityIdentifier("chat.permission.guidance.send")
-                    .disabled(isResolving || !instructionComposer.canSubmit(request: request))
+                    .padding(.top, 6)
+                } label: {
+                    Label(String(localized: "Add guidance", table: "Chat"), systemImage: "text.bubble")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.top, 6)
-            } label: {
-                Label(String(localized: "Add guidance", table: "Chat"), systemImage: "text.bubble")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
+                .disclosureGroupStyle(MacRowDisclosureStyle(toggleIdentifier: "chat.permission.guidance.open", isPlain: true))
             }
-            .disclosureGroupStyle(MacRowDisclosureStyle(toggleIdentifier: "chat.permission.guidance.open", isPlain: true))
         }
     }
 

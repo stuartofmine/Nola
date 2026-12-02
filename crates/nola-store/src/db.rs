@@ -155,7 +155,161 @@ pub struct StoreTx<'a> {
     tx: &'a rusqlite::Transaction<'a>,
 }
 
+/// Paired journals contain copies of the conversation outside the message table. Use their
+/// stored identities to identify runs, since conversation IDs may themselves contain colons.
+fn delete_paired_journals(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<(), StoreError> {
+    let mut runs = std::collections::BTreeSet::<String>::new();
+    let mut request_digests = std::collections::BTreeSet::<String>::new();
+    for (namespace, owner_path, run_path) in [
+        (
+            "remote_sub_server_receipt",
+            "$.identity.conversation_id",
+            "$.identity.submission_id",
+        ),
+        (
+            "source_submission",
+            "$.identity.conversation_id",
+            "$.identity.submission_id",
+        ),
+        (
+            "journal_head",
+            "$.identity.conversation_id",
+            "$.identity.run_id",
+        ),
+        (
+            "run_admission_head",
+            "$.identity.conversation_id",
+            "$.identity.run_id",
+        ),
+        (
+            "run_admissions",
+            "$[0].identity.conversation_id",
+            "$[0].identity.run_id",
+        ),
+        (
+            "run_terminal_seal",
+            "$.identity.conversation_id",
+            "$.identity.run_id",
+        ),
+        ("received_admission", "$.identity.conversation_id", "$.identity.run_id"),
+        ("received_journal", "$.identity.conversation_id", "$.identity.run_id"),
+        ("committed_run", "$.conversation_id", "$.run_id"),
+        ("run_terminal", "$.conversation_id", "$.run_id"),
+    ] {
+        let scope = match namespace {
+            "remote_sub_server_receipt" | "journal_head" | "run_admission_head" | "run_admissions"
+            | "run_terminal_seal" => format!("{namespace}:{id}"),
+            _ => namespace.to_owned(),
+        };
+        let mut stmt = tx.prepare(
+            "SELECT key, json_extract(value_json,?4), json_extract(value_json,'$.identity.client_id'),
+                    json_extract(value_json,'$.request_digest') FROM kv
+             WHERE key >= ?1 AND key < ?2 AND json_extract(value_json,?3)=?5"
+        )?;
+        let records = stmt
+            .query_map(
+                params![format!("{scope}:"), format!("{scope};"), owner_path, run_path, id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (key, run, client, digest) in records {
+            tx.execute("DELETE FROM kv WHERE key=?1", [&key])?;
+            if let Some(run) = run {
+                runs.insert(run);
+            }
+            if let Some(client) = client {
+                tx.execute(
+                    "DELETE FROM kv WHERE key=?1",
+                    [format!("paired_latest:{id}:{client}")],
+                )?;
+            }
+            if namespace == "source_submission" {
+                if let Some(digest) = digest {
+                    request_digests.insert(digest);
+                }
+            }
+        }
+    }
+    for run in runs {
+        for namespace in [
+            "source_submission_by_run",
+            "journal_records",
+            "run_terminal_manifest",
+        ] {
+            tx.execute(
+                "DELETE FROM kv WHERE key=?1",
+                [format!("{namespace}:{id}:{run}")],
+            )?;
+        }
+        for namespace in [
+            "assistant_journal_content",
+            "assistant_journal_content_by_root",
+        ] {
+            let key = format!("{namespace}:{id}:{run}");
+            tx.execute(
+                "DELETE FROM kv WHERE key>=?1 AND key<?2",
+                params![format!("{key}:"), format!("{key};")],
+            )?;
+        }
+    }
+    tx.execute(
+        "DELETE FROM module_records WHERE kind IN ('assistant_journal_part','assistant_journal_record')
+         AND COALESCE(json_extract(json,'$.identity.conversation_id'),json_extract(json,'$.header.identity.conversation_id'))=?1", [id],
+    )?;
+    for namespace in ["journal_heads_by_conv", "paired_worker", "active_run"] {
+        tx.execute("DELETE FROM kv WHERE key=?1", [format!("{namespace}:{id}")])?;
+    }
+    for digest in request_digests {
+        tx.execute(
+            "DELETE FROM kv WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM kv WHERE key >= 'source_submission:'
+             AND key < 'source_submission;' AND json_extract(value_json,'$.request_digest')=?2)",
+            params![format!("source_submission_req:{digest}"),digest],
+        )?;
+    }
+    Ok(())
+}
+
+fn read_mcp_rows(conn: &rusqlite::Connection) -> Result<Vec<(McpServerConfig, i64)>, StoreError> {
+    let mut stmt = conn.prepare("SELECT json, updated_at_ms FROM mcp_servers ORDER BY id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    rows.map(|row| {
+        let (raw, revision) = row?;
+        Ok((serde_json::from_str(&raw)?, revision))
+    })
+    .collect()
+}
+
 impl StoreTx<'_> {
+    pub fn list_mcp_servers_with_revisions(
+        &self,
+    ) -> Result<Vec<(McpServerConfig, i64)>, StoreError> {
+        read_mcp_rows(self.tx)
+    }
+
+    pub fn upsert_mcp_server(&self, cfg: &McpServerConfig) -> Result<(), StoreError> {
+        self.tx.execute(
+            "INSERT INTO mcp_servers (id, json, updated_at_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET json=excluded.json,
+             updated_at_ms=MAX(mcp_servers.updated_at_ms+1, excluded.updated_at_ms)",
+            params![cfg.id, serde_json::to_string(cfg)?, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_mcp_server(&self, id: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .tx
+            .execute("DELETE FROM mcp_servers WHERE id=?1", [id])?
+            > 0)
+    }
+
     pub fn set_kv(&self, key: &str, value: &Value) -> Result<(), StoreError> {
         let raw = serde_json::to_string(value)?;
         let ts = now_ms();
@@ -182,6 +336,14 @@ impl StoreTx<'_> {
         let mut stmt = self.tx.prepare_cached("DELETE FROM kv WHERE key = ?1")?;
         let affected = stmt.execute(params![key])?;
         Ok(affected > 0)
+    }
+
+    pub fn get_module_record<T: DeserializeOwned>(&self, kind: &str, id: &str) -> Result<Option<T>, StoreError> {
+        let raw: Option<String> = self.tx.query_row(
+            "SELECT json FROM module_records WHERE kind=?1 AND id=?2",
+            params![kind, id], |row| row.get(0),
+        ).optional()?;
+        raw.map(|value| serde_json::from_str(&value)).transpose().map_err(StoreError::from)
     }
 
     pub fn put_module_record<T: Serialize>(
@@ -663,13 +825,32 @@ impl Store {
     }
 
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> {
+        self.list_session_rows(limit, false)
+    }
+
+    /// Directory and resume views exclude owned expert conversations before applying their page limit.
+    pub fn list_root_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> {
+        self.list_session_rows(limit, true)
+    }
+
+    fn list_session_rows(&self, limit: usize, roots_only: bool) -> Result<Vec<Session>, StoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms
-                 FROM sessions ORDER BY updated_at_ms DESC LIMIT ?1",
+                 FROM sessions
+                 WHERE NOT ?2 OR (
+                    NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conversation_access_parent:' || sessions.id)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM module_records
+                        WHERE kind='durable_task' AND id=substr(sessions.id,5)
+                          AND json_extract(json,'$.session_id')=sessions.id
+                          AND length(json_extract(json,'$.parent_session_id'))>0
+                    )
+                 )
+                 ORDER BY updated_at_ms DESC, id LIMIT ?1",
             )?;
             let rows = stmt
-                .query_map(params![limit.max(1) as i64], |r| {
+                .query_map(params![limit.max(1) as i64, roots_only], |r| {
                     Ok(Session {
                         id: r.get(0)?,
                         title: r.get(1)?,
@@ -706,6 +887,10 @@ impl Store {
         let ts = now_ms();
         self.run_write_tx(|tx| {
             let deleted = tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
+            // New conversations may have a draft before their first persisted message.
+            // Record explicit deletion so a delayed control patch cannot revive that draft.
+            StoreTx { tx }.set_kv(&format!("conversation_tombstone:{id}"), &Value::from(ts))?;
+            delete_paired_journals(tx, id)?;
             tx.execute(
                 "DELETE FROM events WHERE scope IN (?1, ?2)",
                 params![id, proj_scope],
@@ -736,12 +921,16 @@ impl Store {
                 ],
             )?;
             tx.execute(
-                "DELETE FROM kv WHERE (key >= ?1 AND key < ?2) OR (key >= ?3 AND key < ?4)",
+                "DELETE FROM kv WHERE ((key >= ?1 AND key < ?2) OR (key >= ?3 AND key < ?4))
+                 AND (json_extract(value_json, '$.conversation_id')=?5
+                   OR (json_extract(value_json, '$.conversation_id') IS NULL AND
+                       instr(substr(key,1+CASE WHEN key>=?1 AND key<?2 THEN length(?1) ELSE length(?3) END), ':')=0))",
                 params![
                     exact_run_prefix,
                     exact_run_upper,
                     msg_admission_prefix,
-                    msg_admission_upper
+                    msg_admission_upper,
+                    id
                 ],
             )?;
             if deleted > 0 {
@@ -1020,10 +1209,43 @@ impl Store {
 
     // --- FTS5 Long-Term Memory ---
 
+    pub fn memory_by_id(&self, id: &str) -> Result<Option<MemoryItem>, StoreError> {
+        self.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
+                 FROM memory_items WHERE id = ?1", [id], |row| {
+                    let tags: String = row.get(4)?;
+                    Ok(MemoryItem {
+                        id: row.get(0)?, namespace: row.get(1)?, title: row.get(2)?,
+                        content: row.get(3)?, tags: serde_json::from_str(&tags).unwrap_or_default(),
+                        created_at_ms: row.get(5)?, updated_at_ms: row.get(6)?,
+                    })
+                },
+            ).optional()?)
+        })
+    }
+
     pub fn upsert_memory(&self, item: &MemoryItem) -> Result<(), StoreError> {
+        self.write_memory(item, None).map(|_| ())
+    }
+
+    pub fn revise_memory(&self, item: &MemoryItem, expected_updated_at_ms: i64) -> Result<bool, StoreError> {
+        self.write_memory(item, Some(expected_updated_at_ms))
+    }
+
+    fn write_memory(&self, item: &MemoryItem, expected_updated_at_ms: Option<i64>) -> Result<bool, StoreError> {
         let tags_json = serde_json::to_string(&item.tags)?;
         let tags_text = item.tags.join(" ");
         self.run_write_tx(|tx| {
+            if let Some(revision) = expected_updated_at_ms {
+                let matches: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memory_items WHERE id = ?1 AND updated_at_ms = ?2)",
+                    params![item.id, revision], |row| row.get(0),
+                )?;
+                if !matches {
+                    return Ok(false);
+                }
+            }
             tx.execute(
                 "INSERT INTO memory_items (id, namespace, title, content, tags_json, created_at_ms, updated_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -1049,7 +1271,7 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![item.id, item.namespace, item.title, item.content, tags_text],
             )?;
-            Ok(())
+            Ok(true)
         })
     }
 
@@ -1197,6 +1419,8 @@ impl Store {
         self.run_write_tx(|tx| {
             let n = tx.execute("DELETE FROM memory_items WHERE id = ?1", params![id])?;
             tx.execute("DELETE FROM memory_fts WHERE id = ?1", params![id])?;
+            tx.execute("DELETE FROM kv WHERE key = ?1", [format!("memory_meta:{id}")])?;
+            tx.execute("DELETE FROM module_records WHERE kind = 'memory_meta' AND id = ?1", [id])?;
             Ok(n > 0)
         })
     }
@@ -1319,35 +1543,19 @@ impl Store {
     // --- MCP Servers ---
 
     pub fn upsert_mcp_server(&self, cfg: &McpServerConfig) -> Result<(), StoreError> {
-        let raw = serde_json::to_string(cfg)?;
-        let ts = now_ms();
-        self.with_write_conn(|conn| {
-            conn.execute(
-                "INSERT INTO mcp_servers (id, json, updated_at_ms) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at_ms = excluded.updated_at_ms",
-                params![cfg.id, raw, ts],
-            )?;
-            Ok(())
-        })
+        self.with_write_tx(|tx| tx.upsert_mcp_server(cfg))
     }
 
     pub fn list_mcp_servers(&self) -> Result<Vec<McpServerConfig>, StoreError> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT json FROM mcp_servers ORDER BY id ASC")?;
-            let raws = stmt
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            raws.into_iter()
-                .map(|s| serde_json::from_str(&s).map_err(StoreError::from))
-                .collect()
-        })
+        Ok(self.list_mcp_servers_with_revisions()?.into_iter().map(|(cfg, _)| cfg).collect())
+    }
+
+    pub fn list_mcp_servers_with_revisions(&self) -> Result<Vec<(McpServerConfig, i64)>, StoreError> {
+        self.with_conn(|conn| read_mcp_rows(conn))
     }
 
     pub fn delete_mcp_server(&self, id: &str) -> Result<bool, StoreError> {
-        self.with_write_conn(|conn| {
-            let n = conn.execute("DELETE FROM mcp_servers WHERE id = ?1", params![id])?;
-            Ok(n > 0)
-        })
+        self.with_write_tx(|tx| tx.delete_mcp_server(id))
     }
 
     // --- Unified Generic Business-Module CRUD (Eliminates 15K+ lines of v1 DTO boilerplate!) ---
@@ -3224,11 +3432,30 @@ mod tests {
         store.set_kv(&format!("plan_mode:{sid}"), &serde_json::json!(true)).unwrap();
         store.set_kv(&format!("conv_perm:{sid}"), &serde_json::json!("cautious")).unwrap();
         store.set_kv(&format!("conv_settings:{sid}"), &serde_json::json!("{}")).unwrap();
+        let nested_receipt = format!("msg_admission:{sid}:sibling:m1");
+        store.set_kv(&nested_receipt, &serde_json::json!({"conversation_id":format!("{sid}:sibling")})).unwrap();
         // Unrelated session key must survive
         store.set_kv("msg_admission:other_sess:m1", &serde_json::json!({"keep": true})).unwrap();
 
+        for (owner, run) in [(sid, "r1"), ("other_sess", "r2")] {
+            let identity = serde_json::json!({"conversation_id":owner,"submission_id":run,"run_id":run,"client_id":"phone"});
+            store.set_kv(&format!("remote_sub_server_receipt:{owner}:{run}"), &serde_json::json!({"identity":identity})).unwrap();
+            store.set_kv(&format!("source_submission:h:phone:{owner}:{run}"), &serde_json::json!({"identity":identity,"request_digest":"shared"})).unwrap();
+            store.set_kv(&format!("assistant_journal_content:{owner}:{run}:p:text"), &serde_json::json!({"text":"saved output"})).unwrap();
+            store.put_module_record("assistant_journal_part", &format!("{owner}:{run}:p"), &serde_json::json!({"identity":identity})).unwrap();
+            store.set_kv(&format!("run_admissions:{owner}:{run}"), &serde_json::json!([{"identity":identity,"user_text":"saved input"}])).unwrap();
+            store.set_kv(&format!("paired_latest:{owner}:phone"), &serde_json::json!(run)).unwrap();
+        }
+        store.set_kv("source_submission_req:shared", &serde_json::json!({"text":"shared request"})).unwrap();
         store.delete_session(sid).unwrap();
+        assert!(store.get_kv(&nested_receipt).unwrap().is_some());
 
+        for key in [format!("run_admissions:{sid}:r1"),format!("assistant_journal_content:{sid}:r1:p:text"),format!("paired_latest:{sid}:phone")] {
+            assert!(store.get_kv(&key).unwrap().is_none(), "{key}");
+        }
+        assert!(store.get_kv("run_admissions:other_sess:r2").unwrap().is_some());
+        assert_eq!(store.list_module_records::<Value>("assistant_journal_part").unwrap().len(),1);
+        assert!(store.get_kv("source_submission_req:shared").unwrap().is_some());
         assert_eq!(store.latest_event_sequence(&format!("__proj__:{sid}")).unwrap(), 0);
         assert!(store.read_event_range(&format!("__proj__:{sid}"), 0, 10).unwrap().is_empty());
         assert!(store.get_kv(&format!("current_run:{sid}")).unwrap().is_none());
@@ -3242,5 +3469,7 @@ mod tests {
         assert!(store.get_kv(&format!("conv_perm:{sid}")).unwrap().is_none());
         assert!(store.get_kv(&format!("conv_settings:{sid}")).unwrap().is_none());
         assert!(store.get_kv("msg_admission:other_sess:m1").unwrap().is_some());
+        store.delete_session("other_sess").unwrap();
+        assert!(store.get_kv("source_submission_req:shared").unwrap().is_none());
     }
 }

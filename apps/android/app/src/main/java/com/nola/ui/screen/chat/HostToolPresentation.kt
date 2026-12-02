@@ -4,6 +4,8 @@
 
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.HostToolVisualKind
+import com.nola.ui.components.resolveHostToolVisualKind
 import com.nola.core.AgentCoreCapabilityActivationEnvelope
 import com.nola.domain.model.HostAgentPermissionRequest
 import com.nola.domain.model.HostAgentToolEvent
@@ -88,36 +90,19 @@ internal class CapabilityActivationBuffer(
     }
 }
 
-internal enum class HostToolActivityState {
-    PermissionRequired,
-    Running,
-    Failed,
-    Completed,
-}
-
 internal data class HostToolActivityPresentation(
-    val state: HostToolActivityState,
+    val state: HostToolVisualKind,
     val count: Int,
 )
 
 internal fun hostToolActivityPresentation(
     events: List<HostAgentToolEvent>
 ): HostToolActivityPresentation {
-    val permissionCount = events.count { it.status.contains("permission", ignoreCase = true) }
-    if (permissionCount > 0) {
-        return HostToolActivityPresentation(HostToolActivityState.PermissionRequired, permissionCount)
+    val counts = events.groupingBy { resolveHostToolVisualKind(it.status, it.error) }.eachCount()
+    for (active in listOf(HostToolVisualKind.PermissionRequired, HostToolVisualKind.Running)) {
+        counts[active]?.let { return HostToolActivityPresentation(active, it) }
     }
-    val runningCount = events.count { it.status.equals("running", ignoreCase = true) }
-    if (runningCount > 0) {
-        return HostToolActivityPresentation(HostToolActivityState.Running, runningCount)
-    }
-    val failedCount = events.count {
-        it.error || it.status.equals("failed", ignoreCase = true)
-    }
-    if (failedCount > 0) {
-        return HostToolActivityPresentation(HostToolActivityState.Failed, failedCount)
-    }
-    return HostToolActivityPresentation(HostToolActivityState.Completed, events.size)
+    return HostToolActivityPresentation(counts.keys.singleOrNull() ?: HostToolVisualKind.Neutral, events.size)
 }
 
 internal fun transitionHostToolPermission(

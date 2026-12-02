@@ -522,19 +522,31 @@ fn main() {
                             .path()
                             .download_dir()
                             .or_else(|_| native::desktop_data_dir(&download_handle));
-                        let Ok(dir) = target_dir else {
-                            return false;
+                        let dir = match target_dir.and_then(|dir| {
+                            std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+                            Ok(dir)
+                        }) {
+                            Ok(dir) => dir,
+                            Err(detail) => {
+                                native::report_tray_action_error(&download_handle, native::TrayActionError {
+                                    action: "download".into(),
+                                    message: native::label("downloadFolderFailed").into(),
+                                    detail,
+                                });
+                                return false;
+                            }
                         };
-                        if std::fs::create_dir_all(&dir).is_err() {
-                            return false;
-                        }
                         *destination = unique_download_path(&dir, &filename);
                         true
                     }
                     DownloadEvent::Finished { url, path, success } => {
-                        if success
-                            && url.path().starts_with("/api/software-update/package")
-                        {
+                        if !success {
+                            native::report_tray_action_error(&download_handle, native::TrayActionError {
+                                action: "download".into(),
+                                message: native::label("downloadFailed").into(),
+                                detail: String::new(),
+                            });
+                        } else if url.path().starts_with("/api/software-update/package") {
                             if let Some(parent) = path.as_deref().and_then(Path::parent) {
                                 let _ = open::that_detached(parent);
                             }

@@ -274,6 +274,7 @@ fn configure_process_group(cmd: &mut std::process::Command) {
 }
 
 struct BackgroundJob {
+    owner: String,
     command: String,
     child: Mutex<Child>,
     readers: Vec<thread::JoinHandle<()>>,
@@ -325,12 +326,28 @@ impl Drop for ShellExecutionPipeline {
 }
 
 impl ShellExecutionPipeline {
+    pub fn close_for_conversation(&self, owner: &str) {
+        let jobs: Vec<_> = self.jobs.lock().unwrap().extract_if(.., |_, job| job.owner == owner)
+            .map(|(_, job)| job).collect();
+        for job in jobs {
+            let mut child = job.child.lock().unwrap();
+            if matches!(child.try_wait(), Ok(None)) {
+                kill_process_group(&mut child);
+            }
+        }
+    }
+
     pub fn list_jobs(&self) -> Vec<Value> {
+        self.list_jobs_for(None)
+    }
+
+    pub(crate) fn list_jobs_for(&self, owner: Option<&str>) -> Vec<Value> {
         let Ok(guard) = self.jobs.lock() else {
             return Vec::new();
         };
         guard
             .iter()
+            .filter(|(_, job)| owner.is_none_or(|owner| job.owner == owner))
             .map(|(id, job)| {
                 let code = job.observed_exit_code();
                 json!({
@@ -343,7 +360,7 @@ impl ShellExecutionPipeline {
             .collect()
     }
 
-    fn spawn_background(&self, mut cmd: std::process::Command, raw_command: &str) -> Result<String, String> {
+    fn spawn_background(&self, mut cmd: std::process::Command, raw_command: &str, owner: &str) -> Result<String, String> {
         configure_process_group(&mut cmd);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd
@@ -369,6 +386,7 @@ impl ShellExecutionPipeline {
         };
         let job = Arc::new(BackgroundJob {
             command: raw_command.to_string(),
+            owner: owner.to_owned(),
             child: Mutex::new(child),
             readers,
             stdout: out_buf,
@@ -384,6 +402,7 @@ impl ShellExecutionPipeline {
     fn poll_job(
         &self,
         job_id: &str,
+        owner: &str,
         wait_ms: u64,
         stop: bool,
         cancel: Option<&Arc<AtomicBool>>,
@@ -393,6 +412,7 @@ impl ShellExecutionPipeline {
             .lock()
             .unwrap()
             .get(job_id)
+            .filter(|job| job.owner == owner)
             .cloned()
             .ok_or_else(|| format!("unknown background job '{job_id}'"))?;
 
@@ -606,7 +626,7 @@ impl ToolHandler for BashTool {
         };
 
         if background {
-            return match ctx.shell.spawn_background(cmd, command) {
+            return match ctx.shell.spawn_background(cmd, command, &ctx.session_id) {
                 Ok(job_id) => ToolExecutionResult::ok_structured(
                     json!({"job_id": job_id, "background": true, "command": command}),
                     format!("Started background shell {job_id}"),
@@ -867,7 +887,7 @@ impl ToolHandler for BashControlTool {
             _ => 0,
         };
         let stop = action == "stop";
-        match ctx.shell.poll_job(job_id, wait_ms, stop, ctx.cancel.as_ref()) {
+        match ctx.shell.poll_job(job_id, &ctx.session_id, wait_ms, stop, ctx.cancel.as_ref()) {
             Ok(data) => {
                 let running = data["running"].as_bool().unwrap_or(false);
                 ToolExecutionResult::ok_structured(
@@ -889,8 +909,11 @@ mod tests {
         let pipeline = ShellExecutionPipeline::default();
         let mut cmd = std::process::Command::new("/bin/bash");
         cmd.args(["-lc", "sleep 30"]);
-        let job_id = pipeline.spawn_background(cmd, "sleep 30").unwrap();
-        let stopped = pipeline.poll_job(&job_id, 0, true, None).unwrap();
+        let job_id = pipeline.spawn_background(cmd, "sleep 30", "owner").unwrap();
+        assert!(pipeline.list_jobs_for(Some("other")).is_empty());
+        assert_eq!(pipeline.list_jobs_for(Some("owner")).len(), 1);
+        assert!(pipeline.poll_job(&job_id, "other", 0, true, None).is_err());
+        let stopped = pipeline.poll_job(&job_id, "owner", 0, true, None).unwrap();
         assert_eq!(stopped["running"], json!(false));
         assert_eq!(stopped["exit_code"], json!(-1));
         assert_eq!(stopped["local_stop"], json!(true));

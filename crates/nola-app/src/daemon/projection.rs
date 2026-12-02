@@ -111,9 +111,12 @@ pub(super) fn dispatch_projection_snapshot(
         }));
     }
 
-    let sessions = store
-        .list_sessions(200)
-        .map_err(|e| ("storage_error", e.to_string()))?;
+    let sessions = if scope_type == "root_conversations" {
+        store.list_root_sessions(200)
+    } else {
+        store.list_sessions(200)
+    }
+    .map_err(|e| ("storage_error", e.to_string()))?;
     let conversations: Vec<Value> = sessions
         .iter()
         .map(|s| crate::web_api::session_to_conversation_json(store, s))

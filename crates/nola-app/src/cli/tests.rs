@@ -351,7 +351,7 @@ fn desktop_manage_supports_macos_runtime_profile_action_order_and_shorthand() {
     )
     .unwrap();
 
-    let (pages, profiles) = collect_desktop_plugin_pages(dir.path(), &db_path);
+    let (pages, profiles) = collect_desktop_plugin_pages(&store, dir.path(), &db_path).unwrap();
     let board = pages
         .iter()
         .find(|p| p.get("title").and_then(|v| v.as_str()) == Some("Task board"))
@@ -362,9 +362,37 @@ fn desktop_manage_supports_macos_runtime_profile_action_order_and_shorthand() {
         .iter()
         .any(|p| p.runtime == "dsh" && p.profile == "web" && !p.packages.is_empty()));
 
+    let mut record = PluginRecord {
+        id: "test-board".into(),
+        name: "test-board".into(),
+        version: "1".into(),
+        entry_path: String::new(),
+        enabled: false,
+        capabilities: vec!["runtime:dsh".into(), "profile:web".into()],
+    };
+    suite
+        .upsert_record(KIND_PLUGIN, &record.id, &record)
+        .unwrap();
+    let (disabled_pages, _) = collect_desktop_plugin_pages(&store, dir.path(), &db_path).unwrap();
+    assert!(disabled_pages
+        .iter()
+        .all(|page| page["package"] != "test-board"));
+    record.enabled = true;
+    suite
+        .upsert_record(KIND_PLUGIN, &record.id, &record)
+        .unwrap();
+    let (restored_pages, _) = collect_desktop_plugin_pages(&store, dir.path(), &db_path).unwrap();
+    assert_eq!(
+        restored_pages
+            .iter()
+            .filter(|page| page["package"] == "test-board")
+            .count(),
+        2
+    );
+
     // Removing dependency from profile package.json removes the pages immediately
     fs::write(web_profile.join("package.json"), r#"{"dependencies":{}}"#).unwrap();
-    let (pages_after, _) = collect_desktop_plugin_pages(dir.path(), &db_path);
+    let (pages_after, _) = collect_desktop_plugin_pages(&store, dir.path(), &db_path).unwrap();
     assert!(pages_after
         .iter()
         .all(|p| p.get("title").and_then(|v| v.as_str()) != Some("Task board")));
@@ -446,6 +474,12 @@ fn goal_lifecycle_and_sessions_and_wiki_subcommands_work() {
         true,
     )
     .unwrap();
+    for id in ["s-1", "s-2"] {
+        nola_modules::data_sources::record_data_source_usage(&store, id, "docs", id).unwrap();
+    }
+    let usage = session_source_usage(&store, "s-1");
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0]["summary"], "s-1");
     handle_sessions_cmd(&store, &["sources".into(), "s-1".into()], true).unwrap();
 
     // Wiki generation
@@ -487,6 +521,7 @@ fn goal_lifecycle_and_sessions_and_wiki_subcommands_work() {
             "--tags".into(),
             "cli,audit".into(),
         ],
+        Some("en"),
     )
     .unwrap();
     let created_mem = store
@@ -509,6 +544,7 @@ fn goal_lifecycle_and_sessions_and_wiki_subcommands_work() {
             "mem-cli-1".into(),
             "--content=Remember 43".into(),
         ],
+        Some("en"),
     )
     .unwrap();
     let revised_mem = store
@@ -520,6 +556,11 @@ fn goal_lifecycle_and_sessions_and_wiki_subcommands_work() {
     assert_eq!(revised_mem.title, "CLI Fact");
     assert_eq!(revised_mem.content, "Remember 43");
     assert_eq!(revised_mem.namespace, "project:fact");
+    assert!(store.delete_memory("mem-cli-1").unwrap());
+    assert!(!store.revise_memory(&revised_mem, revised_mem.updated_at_ms).unwrap());
+    assert!(store.get_kv("memory_meta:mem-cli-1").unwrap().is_none());
+    assert!(store.get_module_record::<Value>("memory_meta", "mem-cli-1").unwrap().is_none());
+    assert!(handle_memory_cmd(&store, &["revise".into(), "mem-cli-1".into(), "--content=x".into()], Some("en")).is_err());
 }
 
 #[test]
@@ -564,6 +605,17 @@ fn siwc_snapshot_probe_metadata_and_a2ui_surface_frames_match_mac_contracts() {
     assert_eq!(meta.display_name, "Stored OpenAI");
     assert_eq!(meta.account_id.as_deref(), Some("acct-99"));
     assert_eq!(meta.account_revision, Some(7));
+
+    // Probe the wire contract, including the upstream status on rejection.
+    let server = MockSseServer::spawn(1, |_, _| {
+        (400, "application/json", vec![r#"{"error":{"message":"bad request"}}"#.into()])
+    });
+    let error = perform_text_generation_probe("conn-store-1", &server.endpoint(), "responses", "probe-model", "").unwrap_err();
+    assert!(matches!(error, nola_llm::LlmError::Status { status: 400, .. }));
+    let sends = server.join_and_take_bodies();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0]["max_output_tokens"], 64);
+    assert!(sends[0].get("temperature").is_none());
 
     // 3. collect_a2ui_surface_frames emits ui_surface frames for rendered surfaces
     let owner = nola_modules::a2ui::UiSurfaceOwner {

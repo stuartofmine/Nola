@@ -23,6 +23,7 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.SeekableTransitionState
 import androidx.compose.animation.core.rememberTransition
+import com.nola.ui.components.HostToolVisualKind
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
@@ -5317,17 +5318,14 @@ private fun AnswerContextFooter(message: ConversationMessage) {
 }
 
 @Composable
-private fun HostToolTimeline(
+internal fun HostToolTimeline(
     events: List<HostAgentToolEvent>,
     modifier: Modifier = Modifier
 ) {
     val reduceMotion = rememberReduceMotionEnabled()
     val presentation = hostToolActivityPresentation(events)
     // Appending streamed events must not reset the user's disclosure choice.
-    var userExpanded by remember(events.firstOrNull()?.id) { mutableStateOf(false) }
-    val needsAttention = presentation.state == HostToolActivityState.PermissionRequired ||
-        presentation.state == HostToolActivityState.Failed
-    val expanded = userExpanded || needsAttention
+    var expanded by rememberSaveable(events.firstOrNull()?.id) { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -5344,7 +5342,7 @@ private fun HostToolTimeline(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(role = Role.Button) { userExpanded = !userExpanded }
+                .clickable(role = Role.Button) { expanded = !expanded }
                 .heightIn(min = 48.dp)
                 .padding(horizontal = 2.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -5364,21 +5362,23 @@ private fun HostToolTimeline(
             )
             Text(
                 when (presentation.state) {
-                    HostToolActivityState.PermissionRequired ->
+                    HostToolVisualKind.PermissionRequired ->
                         stringResource(R.string.chat_host_tool_status_permission_required)
-                    HostToolActivityState.Running ->
+                    HostToolVisualKind.Running ->
                         stringResource(R.string.chat_tool_activity_running_format, presentation.count)
-                    HostToolActivityState.Failed ->
+                    HostToolVisualKind.Failed ->
                         stringResource(R.string.chat_tool_activity_failed_format, presentation.count)
-                    HostToolActivityState.Completed ->
+                    HostToolVisualKind.Neutral -> stringResource(R.string.chat_steps_count, presentation.count)
+                    HostToolVisualKind.Completed ->
                         stringResource(R.string.chat_tool_activity_completed_format, presentation.count)
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = when (presentation.state) {
-                    HostToolActivityState.PermissionRequired -> MaterialTheme.colorScheme.tertiary
-                    HostToolActivityState.Running -> NolaColors.accent
-                    HostToolActivityState.Failed -> MaterialTheme.colorScheme.error
-                    HostToolActivityState.Completed -> NolaColors.success
+                    HostToolVisualKind.PermissionRequired -> MaterialTheme.colorScheme.tertiary
+                    HostToolVisualKind.Running -> NolaColors.accent
+                    HostToolVisualKind.Failed -> MaterialTheme.colorScheme.error
+                    HostToolVisualKind.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
+                    HostToolVisualKind.Completed -> NolaColors.success
                 }
             )
             Icon(

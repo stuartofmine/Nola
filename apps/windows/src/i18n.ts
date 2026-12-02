@@ -2,6 +2,8 @@ export type DesktopStrings = {
     updateDownload: string;
     updateReady: string;
     updateFailed: string;
+    downloadFailed: string;
+    downloadFolderFailed: string;
     showDownload: string;
     appName: string;
     startingTitle: string;
@@ -50,6 +52,8 @@ const english: DesktopStrings = {
     updateDownload: "Save verified Nola update",
     updateReady: "The verified update has been saved. Finish running tasks before opening the installer.",
     updateFailed: "The update download failed. Check for updates and try again.",
+    downloadFailed: "Download interrupted. Try again.",
+    downloadFolderFailed: "Could not open the download folder.",
     showDownload: "Show in folder",
     appName: "Nola",
     startingTitle: "Preparing Nola",
@@ -98,6 +102,8 @@ const simplifiedChinese: DesktopStrings = {
     updateDownload: "保存已校验的 Nola 更新",
     updateReady: "更新包已保存并通过校验。打开安装器前，请先结束运行中的任务。",
     updateFailed: "更新下载失败，请重新检查更新后再试。",
+    downloadFailed: "下载中断，请重试。",
+    downloadFolderFailed: "无法打开下载文件夹。",
     showDownload: "在文件夹中显示",
     appName: "Nola",
     startingTitle: "正在准备 Nola",
@@ -146,6 +152,8 @@ const traditionalChinese: DesktopStrings = {
     updateDownload: "儲存已驗證的 Nola 更新",
     updateReady: "更新套件已儲存並通過驗證。開啟安裝程式前，請先結束執行中的工作。",
     updateFailed: "更新下載失敗，請重新檢查更新後再試。",
+    downloadFailed: "下載中斷，請重試。",
+    downloadFolderFailed: "無法開啟下載資料夾。",
     showDownload: "在資料夾中顯示",
     appName: "Nola",
     startingTitle: "正在準備 Nola",
@@ -194,6 +202,8 @@ const japanese: DesktopStrings = {
     updateDownload: "検証済み Nola 更新を保存",
     updateReady: "検証済み更新を保存しました。インストール前に実行中のタスクを終了してください。",
     updateFailed: "更新をダウンロードできませんでした。再確認してください。",
+    downloadFailed: "ダウンロードが中断されました。もう一度お試しください。",
+    downloadFolderFailed: "ダウンロードフォルダを開けません。",
     showDownload: "フォルダーに表示",
     appName: "Nola",
     startingTitle: "Nola を準備しています",
@@ -242,6 +252,8 @@ const korean: DesktopStrings = {
     updateDownload: "검증된 Nola 업데이트 저장",
     updateReady: "업데이트가 검증되어 저장되었습니다. 설치 전에 실행 중인 작업을 완료하세요.",
     updateFailed: "업데이트 다운로드에 실패했습니다. 다시 확인하세요.",
+    downloadFailed: "다운로드가 중단되었습니다. 다시 시도하세요.",
+    downloadFolderFailed: "다운로드 폴더를 열 수 없습니다.",
     showDownload: "폴더에서 보기",
     appName: "Nola",
     startingTitle: "Nola 준비 중",
@@ -290,6 +302,8 @@ const german: DesktopStrings = {
     updateDownload: "Geprüftes Nola-Update speichern",
     updateReady: "Das geprüfte Update wurde gespeichert. Beenden Sie laufende Aufgaben, bevor Sie den Installer öffnen.",
     updateFailed: "Der Update-Download ist fehlgeschlagen. Prüfen Sie erneut auf Updates.",
+    downloadFailed: "Download unterbrochen. Versuchen Sie es erneut.",
+    downloadFolderFailed: "Der Downloadordner konnte nicht geöffnet werden.",
     showDownload: "Im Ordner anzeigen",
     appName: "Nola",
     startingTitle: "Nola wird vorbereitet",
@@ -338,6 +352,8 @@ const spanish: DesktopStrings = {
     updateDownload: "Guardar actualización verificada de Nola",
     updateReady: "La actualización verificada se ha guardado. Finaliza las tareas en curso antes de abrir el instalador.",
     updateFailed: "Error al descargar la actualización. Vuelve a comprobar si hay actualizaciones.",
+    downloadFailed: "Descarga interrumpida. Inténtalo de nuevo.",
+    downloadFolderFailed: "No se pudo abrir la carpeta de descargas.",
     showDownload: "Mostrar en la carpeta",
     appName: "Nola",
     startingTitle: "Preparando Nola",
@@ -386,6 +402,8 @@ const french: DesktopStrings = {
     updateDownload: "Enregistrer la mise à jour vérifiée de Nola",
     updateReady: "La mise à jour vérifiée a été enregistrée. Terminez les tâches en cours avant d’ouvrir le programme d’installation.",
     updateFailed: "Échec du téléchargement de la mise à jour. Vérifiez de nouveau les mises à jour.",
+    downloadFailed: "Téléchargement interrompu. Réessayez.",
+    downloadFolderFailed: "Impossible d’ouvrir le dossier de téléchargement.",
     showDownload: "Afficher dans le dossier",
     appName: "Nola",
     startingTitle: "Préparation de Nola",
@@ -434,6 +452,8 @@ const russian: DesktopStrings = {
     updateDownload: "Сохранить проверенное обновление Nola",
     updateReady: "Проверенное обновление сохранено. Завершите текущие задачи перед запуском установщика.",
     updateFailed: "Не удалось загрузить обновление. Проверьте обновления и повторите попытку.",
+    downloadFailed: "Загрузка прервана. Повторите попытку.",
+    downloadFolderFailed: "Не удалось открыть папку загрузок.",
     showDownload: "Показать в папке",
     appName: "Nola",
     startingTitle: "Подготовка Nola",

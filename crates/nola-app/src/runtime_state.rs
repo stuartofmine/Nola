@@ -6,7 +6,7 @@
 //! through this module so no client needs to maintain divergent local draft/mode state machines.
 
 use nola_engine::{
-    is_plan_mode, set_plan_mode, BackgroundTaskSummary, ConversationControlState,
+    is_plan_mode, BackgroundTaskSummary, ConversationControlState,
     ConversationRuntime, ConversationSnapshot,
 };
 use nola_store::Store;
@@ -276,153 +276,114 @@ pub fn patch_conversation_control_state(
     conversation_id: &str,
     patch: &Value,
 ) -> Result<ConversationSnapshot, (&'static str, String)> {
-    let mut state = load_conversation_control_state(store, conversation_id);
-
-    // 1. Validate permission_profile strictly BEFORE mutating anything.
-    let mut meta_dirty = false;
-    let mut model_changed = false;
-    let mut reasoning_changed = false;
-    if let Some(raw_val) = patch
-        .get("permission_profile")
-        .or_else(|| patch.get("permissionProfile"))
-    {
-        let Some(raw_perm) = raw_val.as_str() else {
-            return Err((
+    let field = |snake: &str, camel: &str| patch.get(snake).or_else(|| patch.get(camel));
+    let permission = field("permission_profile", "permissionProfile")
+        .map(|value| {
+            let raw = value.as_str().ok_or((
                 "invalid_permission_profile",
-                "permission_profile must be a string ('cautious' or 'allow_all')".to_string(),
-            ));
-        };
-        let parsed = PermissionProfile::parse_strict(raw_perm)
-            .map_err(|err| ("invalid_permission_profile", err))?;
-        state.permission_profile = parsed.as_str().to_string();
-        meta_dirty = true;
-    }
-
-    // 2. Apply draft text / attachments / model overrides / projection cursor.
-    if let Some(v) = patch
-        .get("draft_text")
-        .or_else(|| patch.get("draftText"))
-        .and_then(|v| v.as_str())
-    {
-        state.draft_text = v.to_string();
-    }
-    if let Some(arr) = patch
-        .get("draft_attachments")
-        .or_else(|| patch.get("draftAttachments"))
-        .and_then(|v| v.as_array())
-    {
-        state.draft_attachments = arr.clone();
-    }
-    if let Some(val) = patch
-        .get("model_override")
-        .or_else(|| patch.get("modelOverride"))
-    {
-        state.model_override = val
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-        model_changed = true;
-        meta_dirty = true;
-    }
-    if let Some(val) = patch
-        .get("reasoning_effort")
-        .or_else(|| patch.get("reasoningEffort"))
-    {
-        state.reasoning_effort = normalize_reasoning_effort(val.as_str());
-        reasoning_changed = true;
-        meta_dirty = true;
-    }
-    if let Some(cursor) = patch
-        .get("projection_cursor")
-        .or_else(|| patch.get("projectionCursor"))
-        .and_then(|v| v.as_u64())
-    {
-        let reset = patch
-            .get("reset_cursor")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        state.projection_cursor = if reset {
-            cursor
-        } else {
-            state.projection_cursor.max(cursor)
-        };
-    }
-
-    let mut plan_changed = None;
-    if let Some(enabled) = patch
-        .get("plan_mode")
-        .or_else(|| patch.get("planMode"))
-        .and_then(|v| v.as_bool())
-    {
-        state.plan_mode = enabled;
-        plan_changed = Some(enabled);
-    }
-
-    state.updated_at_ms = now_ms();
-
-    // 3. Persist to SQLite KV.
-    let draft_payload = json!({
-        "draft_text": state.draft_text,
-        "draft_attachments": state.draft_attachments,
-        "model_override": state.model_override,
-        "reasoning_effort": state.reasoning_effort,
-        "projection_cursor": state.projection_cursor,
-        "updated_at_ms": state.updated_at_ms,
-    });
-    store
-        .set_kv(&session_draft_key(conversation_id), &draft_payload)
-        .map_err(|e| ("storage_error", e.to_string()))?;
-
-    if meta_dirty {
-        let meta_key = session_meta_key(conversation_id);
-        let mut meta = store
-            .get_kv(&meta_key)
-            .ok()
-            .flatten()
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        meta.insert(
-            "permissionProfile".to_string(),
-            Value::String(state.permission_profile.clone()),
-        );
-        if model_changed {
-            match &state.model_override {
-                Some(m) => {
-                    meta.insert("selectedModelId".to_string(), Value::String(m.clone()));
-                    meta.remove("selected_model_id");
-                }
-                None => {
-                    meta.remove("selectedModelId");
-                    meta.remove("selected_model_id");
-                }
+                "permission_profile must be a string".to_owned(),
+            ))?;
+            PermissionProfile::parse_strict(raw)
+                .map_err(|error| ("invalid_permission_profile", error))
+        })
+        .transpose()?;
+    let model = field("model_override", "modelOverride");
+    let reasoning = field("reasoning_effort", "reasoningEffort");
+    let _guard = conversation_commit_guard();
+    let exists = store
+        .with_write_tx(|tx| {
+            if tx
+                .get_kv(&format!("conversation_tombstone:{conversation_id}"))?
+                .is_some()
+            {
+                return Ok(false);
             }
-        }
-        if reasoning_changed {
-            match &state.reasoning_effort {
-                Some(r) => {
-                    meta.insert("reasoningEffort".to_string(), Value::String(r.clone()));
-                    meta.remove("reasoning_effort");
-                }
-                None => {
-                    meta.remove("reasoningEffort");
-                    meta.remove("reasoning_effort");
-                }
+            let draft_key = session_draft_key(conversation_id);
+            let mut draft = tx.get_kv(&draft_key)?.unwrap_or_else(|| json!({}));
+            if !draft.is_object() {
+                return Err(nola_store::StoreError::Other(
+                    "invalid conversation draft".into(),
+                ));
             }
-        }
-        store
-            .set_kv(&meta_key, &Value::Object(meta))
-            .map_err(|e| ("storage_error", e.to_string()))?;
+            if let Some(text) = field("draft_text", "draftText").and_then(Value::as_str) {
+                draft["draft_text"] = json!(text);
+            }
+            if let Some(attachments) =
+                field("draft_attachments", "draftAttachments").filter(|v| v.is_array())
+            {
+                draft["draft_attachments"] = attachments.clone();
+            }
+            if let Some(cursor) =
+                field("projection_cursor", "projectionCursor").and_then(Value::as_u64)
+            {
+                let reset = patch["reset_cursor"].as_bool().unwrap_or(false);
+                draft["projection_cursor"] = json!(if reset {
+                    cursor
+                } else {
+                    cursor.max(draft["projection_cursor"].as_u64().unwrap_or(0))
+                });
+            }
+            if permission.is_some() || model.is_some() || reasoning.is_some() {
+                let meta_key = session_meta_key(conversation_id);
+                let mut meta = tx.get_kv(&meta_key)?.unwrap_or_else(|| json!({}));
+                let fields = meta.as_object_mut().ok_or_else(|| {
+                    nola_store::StoreError::Other("invalid conversation metadata".into())
+                })?;
+                if let Some(profile) = permission {
+                    fields.insert("permissionProfile".into(), json!(profile.as_str()));
+                }
+                for (incoming, draft_key, meta_key, alias) in [
+                    (
+                        model,
+                        "model_override",
+                        "selectedModelId",
+                        "selected_model_id",
+                    ),
+                    (
+                        reasoning,
+                        "reasoning_effort",
+                        "reasoningEffort",
+                        "reasoning_effort",
+                    ),
+                ] {
+                    if let Some(raw) = incoming {
+                        let value = if draft_key == "reasoning_effort" {
+                            normalize_reasoning_effort(raw.as_str())
+                        } else {
+                            raw.as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                        };
+                        draft[draft_key] = json!(value);
+                        fields.remove(alias);
+                        if let Some(value) = value {
+                            fields.insert(meta_key.into(), Value::String(value));
+                        } else {
+                            fields.remove(meta_key);
+                        }
+                    }
+                }
+                tx.set_kv(&meta_key, &meta)?;
+            }
+            draft["updated_at_ms"] = json!(now_ms());
+            tx.set_kv(&draft_key, &draft)?;
+            if let Some(enabled) = field("plan_mode", "planMode").and_then(Value::as_bool) {
+                tx.set_kv(&format!("plan_mode:{conversation_id}"), &json!(enabled))?;
+            }
+            Ok(true)
+        })
+        .map_err(|error| ("storage_error", error.to_string()))?;
+    if !exists {
+        return Err((
+            "conversation_not_found",
+            "Conversation no longer exists".into(),
+        ));
     }
-
-    if let Some(enabled) = plan_changed {
-        set_plan_mode(store, conversation_id, enabled)
-            .map_err(|e| ("storage_error", e.to_string()))?;
-    }
-
-    // 4. Sync into in-memory ConversationRuntime (bumps revision monotonically).
+    let state = load_conversation_control_state(store, conversation_id);
     runtime.set_control_state(conversation_id, state.clone());
     let mut snapshot = runtime.snapshot_with_control(conversation_id, state);
+    drop(_guard);
     snapshot.background_tasks = load_conversation_background_tasks(store, conversation_id);
     Ok(snapshot)
 }
@@ -466,14 +427,22 @@ pub fn cleanup_conversation_durable_tasks(store: &Store, conversation_id: &str) 
     removed
 }
 
-/// Remove persisted draft state and clear runtime state when a conversation is deleted.
+// Serialize publishing committed control changes into a shared in-process runtime with deletion.
+static CONTROL_COMMITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn conversation_commit_guard() -> std::sync::MutexGuard<'static, ()> {
+    CONTROL_COMMITS.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 pub fn delete_conversation_control_state(
     store: &Store,
     runtime: &ConversationRuntime,
     conversation_id: &str,
-) {
-    let _ = store.delete_kv(&session_draft_key(conversation_id));
+) -> Result<(), nola_store::StoreError> {
+    let _guard = conversation_commit_guard();
+    store.delete_session(conversation_id)?;
     runtime.delete_conversation(conversation_id);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -551,7 +520,15 @@ mod tests {
         assert_eq!(rehydrated.control.projection_cursor, 42);
 
         // Deletion cleans up draft KV and runtime state.
-        delete_conversation_control_state(&store, &runtime, conv_id);
+        std::thread::scope(|scope| {
+            scope.spawn(|| patch_conversation_control_state(&store, &runtime, conv_id, &json!({"draft_text":"new","projection_cursor":99})).unwrap());
+            scope.spawn(|| patch_conversation_control_state(&store, &runtime, conv_id, &json!({"reasoning_effort":"low","permission_profile":"cautious","projection_cursor":46})).unwrap());
+        });
+        let merged = load_conversation_control_state(&store, conv_id);
+        assert_eq!((merged.draft_text.as_str(), merged.projection_cursor, merged.permission_profile.as_str()), ("new", 99, "cautious"));
+        delete_conversation_control_state(&store, &runtime, conv_id).unwrap();
+        assert_eq!(patch_conversation_control_state(&store, &runtime, conv_id, &json!({"draft_text":"late"})).unwrap_err().0, "conversation_not_found");
+        assert!(store.get_kv(&session_draft_key(conv_id)).unwrap().is_none());
         let after_del = load_conversation_control_state(&store, conv_id);
         assert_eq!(after_del.draft_text, "");
     }

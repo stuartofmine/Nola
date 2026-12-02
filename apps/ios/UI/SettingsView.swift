@@ -594,7 +594,7 @@ struct SettingsView: View {
                 }
             }
             do {
-                try FileConversationDraftRepository.scoped(to: runtime.databaseURL).removeAll()
+                try FileConversationDraftRepository.scoped(to: runtime).removeAll()
             } catch {
                 ok = false
                 logger.log(.warn, "SettingsView", "Failed to clear persisted conversation drafts", metadata: ["error": error.localizedDescription])

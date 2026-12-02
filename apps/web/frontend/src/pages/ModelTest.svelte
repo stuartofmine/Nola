@@ -163,7 +163,7 @@
                 runController.signal,
             );
             activeConversationId = conv.conversationId;
-            await streamV2ChatMessage(
+            const result = await streamV2ChatMessage(
                 conv.conversationId,
                 prompt,
                 {
@@ -175,7 +175,11 @@
                         if (firstTokenMs === null) firstTokenMs = Date.now() - startedAt;
                         output += delta;
                     },
-                    onTurnCompleted: (_finalText, usage) => {
+                    onTurnCompleted: (finalText, usage) => {
+                        if (!output && finalText) {
+                            output = finalText;
+                            firstTokenMs ??= Date.now() - startedAt;
+                        }
                         if (usage) lastUsage = usage;
                     },
                     onError: msg => {
@@ -185,6 +189,9 @@
                 runController.signal,
                 { modelId: model.id, modelSource },
             );
+            if (!result.sawTerminalEvent && !runController.signal.aborted) {
+                error = t($locale, 'chatPage.uncertain');
+            }
             totalMs = Date.now() - startedAt;
         } catch (cause) {
             if (!runController.signal.aborted) error = errorMessage(cause);

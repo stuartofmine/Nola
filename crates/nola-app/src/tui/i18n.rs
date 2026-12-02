@@ -313,6 +313,23 @@ impl TuiLocale {
         }
     }
 
+    pub(super) fn tool_label(self, name: &str) -> &str {
+        static CATALOG: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../../shared/localization/tool-names.json"))
+                .expect("valid shared tool catalog")
+        });
+        let canonical = CATALOG["aliases"][name].as_str().unwrap_or(name);
+        CATALOG["labels"][canonical][self.code()].as_str().unwrap_or(name)
+    }
+
+    pub(super) fn completed_tool_calls(self, count: usize) -> String {
+        format!("{count} {}", self.pick([
+            "tool calls completed", "次工具调用已完成", "次工具呼叫已完成",
+            "件のツール呼び出しが完了", "건의 도구 호출 완료", "Werkzeugaufrufe abgeschlossen",
+            "llamadas a herramientas completadas", "appels d’outils terminés", "вызовов инструментов завершено",
+        ]))
+    }
+
     pub(super) fn format_scrollback_pill(self, lines: usize) -> String {
         match self {
             Self::En => format!(" ↑ {lines} lines above · PgDn/End to follow "),

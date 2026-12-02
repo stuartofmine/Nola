@@ -1598,10 +1598,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                     ? (scope == .conversation ? "allow_session" : "allow_once")
                     : "deny"
                 v2Payload["scope"] = scope == .conversation ? "session" : "once"
-            case .provideInstruction(let instruction):
-                v2Payload["allow"] = false
-                v2Payload["decision"] = "deny"
-                v2Payload["instruction"] = instruction
+            case .provideInstruction:
+                throw MacPermissionInstructionError.unsupported
             }
             try writeControlFrame(v2Payload, to: input)
             pendingPermissionRequests[conversationID]?.removeValue(forKey: request.id)
@@ -3246,7 +3244,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             }()
             let request = MacRemotePermissionRequest(
                 id: requestID,
-                allowConversation: true,
+                allowConversation: object["allow_session_grant"] as? Bool == true,
                 protocolVersion: MacRemotePermissionRequest.supportedProtocolVersion,
                 nonce: "v2-\(requestID)",
                 hostID: "local",
@@ -3571,6 +3569,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             toolName: toolName,
             arguments: jsonString(object["args"] ?? object["arguments"]) ?? "",
             permissionInstructions: instructions,
+            supportsIntervention: object["supports_intervention"] as? Bool,
             callID: optionalString(in: object, keys: ["call_id"]) ?? trace?.payload.callID,
             reason: reason,
             message: optionalString(in: object, keys: ["message"])

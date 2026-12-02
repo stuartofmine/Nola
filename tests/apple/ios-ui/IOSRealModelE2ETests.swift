@@ -182,12 +182,16 @@ final class IOSRealModelE2ETests: XCTestCase {
 
         // Tap Attach button to verify menu opens cleanly, then dismiss and go back to list
         let attachButton = app.buttons["chat.composer.attach"]
-        if attachButton.waitForExistence(timeout: 3) && attachButton.isHittable {
-            attachButton.tap()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-        }
+        XCTAssertTrue(attachButton.waitForExistence(timeout: 3) && attachButton.isHittable)
+        attachButton.tap()
+        let fileChoice = app.buttons["chat.composer.attach.files"]
+        let photoChoice = app.buttons["chat.composer.attach.photos"]
+        XCTAssertTrue(fileChoice.waitForExistence(timeout: 4))
+        XCTAssertTrue(photoChoice.isHittable)
+        saveEvidenceScreenshot("ios-attachment-menu.png")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        XCTAssertTrue(fileChoice.waitForNonExistence(timeout: 4))
+        XCTAssertEqual(input.value as? String, "Hello Nola UI check 123")
 
         let back = app.buttons["chat.navigation.back"]
         if back.waitForExistence(timeout: 4) && back.isHittable {
@@ -204,15 +208,58 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertTrue(app.buttons["activity.plans"].waitForExistence(timeout: 10), "Activity tab must render plans entry")
         saveEvidenceScreenshot("ios-xcuitest-activity.png")
 
+        app.buttons["activity.plans"].tap()
+        let schedule = app.navigationBars["自动化与计划"]
+        XCTAssertTrue(schedule.waitForExistence(timeout: 5))
+        saveEvidenceScreenshot("ios-schedule-destination.png")
+        schedule.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["activity.plans"].waitForExistence(timeout: 5))
+
         // 3. Library / Information tab
         tapRootTab("information", in: app)
         XCTAssertTrue(app.buttons["information.knowledge"].waitForExistence(timeout: 10), "Information/Library tab must render knowledge entry")
         saveEvidenceScreenshot("ios-xcuitest-library.png")
 
+        app.buttons["information.knowledge"].tap()
+        let knowledge = app.descendants(matching: .any)["information.knowledge.list"].firstMatch
+        XCTAssertTrue(knowledge.waitForExistence(timeout: 5))
+        saveEvidenceScreenshot("ios-knowledge-destination.png")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["information.knowledge"].waitForExistence(timeout: 5))
+
         // 4. Settings tab -> Models -> switch across all 3 source tabs
         tapRootTab("settings", in: app)
         XCTAssertTrue(app.buttons["settings.category.general"].waitForExistence(timeout: 10), "Settings tab must render General category")
         saveEvidenceScreenshot("ios-xcuitest-settings.png")
+
+        app.buttons["settings.category.agents"].tap()
+        let createExpert = app.buttons["experts.create"]
+        XCTAssertTrue(createExpert.waitForExistence(timeout: 6))
+        createExpert.tap()
+        let expertName = app.textFields["experts.name"]
+        let saveExpert = app.buttons["experts.save"]
+        XCTAssertTrue(expertName.waitForExistence(timeout: 5))
+        XCTAssertTrue(saveExpert.isHittable)
+        XCTAssertFalse(saveExpert.isEnabled)
+        expertName.tap()
+        expertName.typeText("QA Navigator")
+        XCTAssertTrue(saveExpert.isHittable && saveExpert.isEnabled)
+        saveEvidenceScreenshot("ios-expert-create.png")
+        saveExpert.tap()
+        XCTAssertTrue(expertName.waitForNonExistence(timeout: 6))
+        let searchExperts = app.textFields["experts.search"]
+        searchExperts.tap()
+        searchExperts.typeText("QA Navigator")
+        let savedRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "experts.edit.")).firstMatch
+        XCTAssertTrue(savedRow.waitForExistence(timeout: 5))
+        savedRow.tap()
+        XCTAssertTrue(expertName.waitForExistence(timeout: 5))
+        XCTAssertEqual(expertName.value as? String, "QA Navigator")
+        XCTAssertFalse(saveExpert.isEnabled)
+        app.buttons["experts.editor.cancel"].tap()
+        app.buttons["experts.search.clear"].tap()
+        XCTAssertFalse(app.buttons["experts.search.clear"].exists)
+        app.navigationBars.buttons.firstMatch.tap()
 
         let modelsButton = app.buttons["settings.models"]
         for _ in 0..<4 where !modelsButton.isHittable { app.swipeUp() }
@@ -266,6 +313,43 @@ final class IOSRealModelE2ETests: XCTestCase {
 
             }
         }
+        app.terminate()
+        app.launchArguments = ["-ui-testing", "-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR", "-nola.appearance", "light"]
+        app.launch()
+        tapRootTab("settings", in: app)
+        app.buttons["settings.category.agents"].tap()
+        XCTAssertTrue(searchExperts.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["전문가 관리"].exists)
+        XCTAssertEqual(searchExperts.placeholderValue, "전문가 또는 역할 템플릿 검색")
+        searchExperts.tap()
+        searchExperts.typeText("QA Navigator")
+        XCTAssertTrue(savedRow.waitForExistence(timeout: 5))
+        saveEvidenceScreenshot("ios-expert-restored-ko.png")
+        app.navigationBars.buttons.firstMatch.tap()
+        tapRootTab("information", in: app)
+        app.buttons["information.sources"].tap()
+        let contacts = app.buttons["data.center.source.contacts"]
+        XCTAssertTrue(contacts.waitForExistence(timeout: 8))
+        contacts.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["data.source.detail.contacts"].firstMatch.waitForExistence(timeout: 5))
+        saveEvidenceScreenshot("ios-contacts-detail-light.png")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        tapRootTab("chat", in: app)
+        newChat.tap()
+        XCTAssertTrue(app.staticTexts["무엇부터 시작할까요?"].waitForExistence(timeout: 5))
+        let accessButton = app.buttons["chat.access.open"]
+        XCTAssertTrue(accessButton.waitForExistence(timeout: 5))
+        accessButton.tap()
+        XCTAssertTrue(web.waitForExistence(timeout: 5))
+        XCTAssertTrue(web.label.contains("웹 검색 및 탐색"), "Access choices must use the currently selected language")
+        saveEvidenceScreenshot("ios-access-ko.png")
+        app.navigationBars.buttons.firstMatch.tap()
+        attachButton.tap()
+        XCTAssertTrue(fileChoice.waitForExistence(timeout: 4))
+        XCTAssertEqual(fileChoice.label, "파일 첨부")
+        XCTAssertEqual(photoChoice.label, "사진")
+        saveEvidenceScreenshot("ios-attachment-menu-ko.png")
         XCTAssertTrue(app.state == .runningForeground, "App must remain running smoothly in foreground after full click-through")
         #else
         throw XCTSkip("Requires iOS Simulator")
@@ -504,6 +588,8 @@ final class IOSRealModelE2ETests: XCTestCase {
         waitForIdle()
         saveEvidenceScreenshot("ios-02-chat-real-reply.png")
         let editButtons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.message.edit."))
+        let originalHeader = picker.label
+        XCTAssertTrue(originalHeader.contains("1+1"), "A new conversation must be named from the first message")
         let originalEditID = editButtons.firstMatch.identifier
         XCTAssertFalse(originalEditID.isEmpty)
         let back = app.buttons["chat.navigation.back"]
@@ -555,13 +641,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertTrue(selectionAction("Select All").waitForExistence(timeout: 5))
         saveEvidenceScreenshot("ios-edit-original-open.png")
         selectionAction("Select All").tap()
-        let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-        let firstKey = keyboard.keys.matching(NSPredicate(format: "label ==[c] %@", "r")).firstMatch
-        XCTAssertTrue(firstKey.waitForExistence(timeout: 5))
-        firstKey.tap()
-        XCTAssertEqual((editor.value as? String)?.lowercased(), "r")
-        editor.typeText("eply only OK_IOS_EDITED_ROOT.")
+        app.typeText("Reply only OK_IOS_EDITED_ROOT.")
         XCTAssertEqual((editor.value as? String)?.lowercased(), "reply only ok_ios_edited_root.")
         let saveEdit = app.buttons["chat.message.editor.save"]
         XCTAssertTrue(saveEdit.isEnabled)
@@ -581,6 +661,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertFalse(assistantText(containing: "OK_IOS_REAL_MODEL").exists)
         XCTAssertFalse(assistantText(containing: "OK_IOS_AFTER_STOP").exists)
         XCTAssertEqual(editButtons.count, 1)
+        XCTAssertEqual(picker.label, originalHeader, "Editing the first turn must preserve the existing conversation title")
         saveEvidenceScreenshot("ios-edited-root-relaunched.png")
 
         // Return to conversation list before traversing tabs

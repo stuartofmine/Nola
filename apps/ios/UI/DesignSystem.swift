@@ -48,7 +48,7 @@ struct DesignTokens {
     static let chromeColor = mobileColor(0xF6F6F8, 0x000000)
     static let surfaceColor = mobileColor(0xFFFFFF, 0x1C1C1E)
     static let cardBackgroundColor = surfaceColor
-    static let elevatedColor = mobileColor(0xEFEFF2, 0x242426)
+    static let elevatedColor = mobileColor(0xFFFFFF, 0x242426)
     static let rowFillColor = mobileColor(0xEFEFF2, 0x161618)
     static let userBubbleColor = mobileColor(0x18181B, 0x2C2C2E)
     static let userBubbleForegroundColor = mobileColor(0xFFFFFF, 0xF5F5F7)
