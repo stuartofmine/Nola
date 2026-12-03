@@ -246,10 +246,10 @@ extension ChatManager {
             try await selectedExecution.respondToV2UserQuestion(requestID: requestID, answer: answer)
             return
         }
-        let existingPrompt = pendingV2UserQuestion
-        let fallbackConversationID = existingPrompt?.requestID == requestID
-            ? existingPrompt?.conversationID
-            : currentConversationId?.uuidString
+        let existingIndex = pendingV2UserQuestions.firstIndex(where: { $0.requestID == requestID })
+        let existingPrompt = existingIndex.map { pendingV2UserQuestions[$0] }
+        let fallbackConversationID = existingPrompt?.conversationID
+            ?? currentConversationId?.uuidString
         let targetConversationID = v2SessionID ?? fallbackConversationID
         guard let targetConversationID, !targetConversationID.isEmpty else {
             throw IOSApplicationRuntimeError.rejected("No active conversation for user question")
@@ -262,9 +262,7 @@ extension ChatManager {
             throw IOSApplicationRuntimeError.rejected("No paired Web Agent Host provider available")
         }
         let requestGeneration = activeGenerationId
-        if pendingV2UserQuestion?.requestID == requestID {
-            pendingV2UserQuestion = nil
-        }
+        removePendingV2UserQuestion(requestID: requestID)
         do {
             try await provider.v2RespondUserInput(
                 conversationID: targetConversationID,
@@ -273,8 +271,10 @@ extension ChatManager {
             )
         } catch {
             if activeGenerationId == requestGeneration,
-               let existingPrompt, existingPrompt.requestID == requestID {
-                pendingV2UserQuestion = existingPrompt
+               let existingPrompt,
+               !pendingV2UserQuestions.contains(where: { $0.requestID == requestID }) {
+                let insertIndex = min(existingIndex ?? 0, pendingV2UserQuestions.count)
+                pendingV2UserQuestions.insert(existingPrompt, at: insertIndex)
             }
             throw error
         }

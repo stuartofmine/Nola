@@ -1030,8 +1030,8 @@ export async function setV2ConversationDataSource(
 export async function parseV2Attachment(
     payload: { filename: string; mimeType: string; dataBase64: string },
     signal?: AbortSignal,
-): Promise<{ text: string }> {
-    const res = await api<{ text?: string; content?: string }>('/api/attachments/parse', {
+): Promise<{ text: string; extracted: boolean }> {
+    const res = await api<{ text?: string; content?: string; extracted?: boolean }>('/api/attachments/parse', {
         method: 'POST',
         body: JSON.stringify({
             filename: payload.filename,
@@ -1040,7 +1040,8 @@ export async function parseV2Attachment(
         }),
         signal,
     });
-    return { text: typeof res.text === 'string' ? res.text : typeof res.content === 'string' ? res.content : '' };
+    const text = typeof res.text === 'string' ? res.text : typeof res.content === 'string' ? res.content : '';
+    return { text, extracted: res.extracted !== false && text.trim().length > 0 };
 }
 
 let cachedExperts: V2Expert[] | null = null;

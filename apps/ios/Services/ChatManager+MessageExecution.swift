@@ -122,6 +122,7 @@ extension ChatManager {
         }
         let useAutomaticDeviceAgent = !model.isWebBackend
         hostToolEvents = []
+        v2CompactionSummary = nil
         var enteredStreamingPhase = false
         defer {
             if !enteredStreamingPhase, activeGenerationId == myGeneration, processingState.blocksInput {
@@ -443,6 +444,7 @@ extension ChatManager {
             self.thinking = ""
             self.thinkingFinished = false
             self.hostToolEvents = []
+            self.v2CompactionSummary = nil
 
             // If retrieval is enabled, mark retrievalInProgress true until the first token arrives
             if self.enableRetrieval {
@@ -672,7 +674,7 @@ extension ChatManager {
                 defer {
                     if myGeneration == activeGenerationId {
                         cancelHostPermissionInteraction()
-                        pendingV2UserQuestion = nil
+                        clearPendingV2UserQuestions()
                     }
                 }
                 for try await event in eventStream {
@@ -1001,12 +1003,12 @@ extension ChatManager {
                             applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
                             self.retrievalInProgress = false
                             self.thinkingFinished = true
-                            self.pendingV2UserQuestion = V2UserQuestionPrompt(
+                            self.enqueuePendingV2UserQuestion(V2UserQuestionPrompt(
                                 requestID: requestID,
                                 conversationID: self.v2SessionID ?? conversationID,
                                 question: question,
                                 options: options
-                            )
+                            ))
                             self.processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
                         case .v2TurnCompleted(let sessionID, _):
                             guard sessionID == conversationID else {
@@ -1169,7 +1171,7 @@ extension ChatManager {
             // Ensure retrieval flag and pending questions are cleared on error
             self.retrievalInProgress = false
             if myGeneration == activeGenerationId {
-                self.pendingV2UserQuestion = nil
+                self.clearPendingV2UserQuestions()
             }
             // CancellationError from generation supersession is silent — newer
             // call owns processingState.

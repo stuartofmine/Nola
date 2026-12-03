@@ -70,35 +70,47 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
             if presentationOnly {
                 children(node, "child", presentationOnly: true)
             } else {
-            Button {
-                if let action = node.actions["action"] { dispatch(action) }
-            } label: {
-                children(node, "child", presentationOnly: true)
-                    .allowsHitTesting(false)
-                    .frame(maxWidth: .infinity, minHeight: controlHeight)
-                    .contentShape(Rectangle())
-            }
-            .modifier(AppleUIButtonVariant(variant: node.props["variant"]?.journalString ?? "default"))
-            .accessibilityIdentifier("a2ui.action.\(node.component_id)")
-            .disabled(actionsDisabled || node.actions["action"] == nil || !node.validation_errors.isEmpty)
+                let variant = node.props["variant"]?.journalString ?? "default"
+                Button {
+                    if let action = node.actions["action"] { dispatch(action) }
+                } label: {
+                    children(node, "child", presentationOnly: true)
+                        .allowsHitTesting(false)
+                        .frame(maxWidth: .infinity, minHeight: controlHeight)
+                }
+                .buttonStyle(AppleUIButtonStyle(variant: variant))
+                .accessibilityIdentifier("a2ui.action.\(node.component_id)")
+                .disabled(actionsDisabled || node.actions["action"] == nil || !node.validation_errors.isEmpty)
             }
         case "TextField":
+            let labelText = label(node)
+            let placeholder = node.props["placeholder"]?.journalString ?? ""
+            let isLongText = node.props["variant"]?.journalString == "longText"
             VStack(alignment: .leading, spacing: 6) {
-                Text(label(node))
-                    .contentShape(Rectangle())
-                    .onTapGesture { textFocused = true }
+                if !labelText.isEmpty {
+                    Text(labelText)
+                        .contentShape(Rectangle())
+                        .onTapGesture { textFocused = true }
+                }
                 if node.props["variant"]?.journalString == "obscured" {
-                    SecureField(label(node), text: binding(node, default: "")).focused($textFocused)
+                    SecureField(placeholder, text: binding(node, default: "")).focused($textFocused)
                         .modifier(AppleUITextFieldSurface())
                         .accessibilityIdentifier("a2ui.field.\(node.component_id)")
                 } else if node.props["variant"]?.journalString == "number" {
-                    TextField(label(node), text: numericBinding(node))
+                    TextField(placeholder, text: numericBinding(node))
                         .modifier(AppleUINumericInput(enabled: true))
                         .modifier(AppleUITextFieldSurface())
                         .focused($textFocused)
                         .accessibilityIdentifier("a2ui.field.\(node.component_id)")
+                } else if isLongText {
+                    TextField(placeholder, text: binding(node, default: ""), axis: .vertical)
+                        .lineLimit(3...6)
+                        .modifier(AppleUINumericInput(enabled: false))
+                        .modifier(AppleUITextFieldSurface())
+                        .focused($textFocused)
+                        .accessibilityIdentifier("a2ui.field.\(node.component_id)")
                 } else {
-                    TextField(label(node), text: binding(node, default: ""), axis: node.props["variant"]?.journalString == "longText" ? .vertical : .horizontal)
+                    TextField(placeholder, text: binding(node, default: ""), axis: .horizontal)
                         .modifier(AppleUINumericInput(enabled: false))
                         .modifier(AppleUITextFieldSurface())
                         .focused($textFocused)
@@ -124,8 +136,18 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
             let maximum = scalar(node.props["max"], as: Double.self) ?? 100
             if minimum < maximum {
                 let steps = scalar(node.props["steps"], as: Double.self) ?? 0
+                let currentValue = scalar(value(id, "value", node.props["value"]), as: Double.self) ?? minimum
+                let formattedValue = currentValue.rounded() == currentValue
+                    ? String(Int(currentValue.rounded()))
+                    : String(format: "%.1f", currentValue)
                 VStack(alignment: .leading) {
-                    Text(label(node))
+                    HStack {
+                        Text(label(node))
+                        Spacer()
+                        Text(formattedValue)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                     if steps > 0 {
                         Slider(value: binding(node, default: minimum), in: minimum...maximum, step: (maximum - minimum) / steps)
                     } else {
@@ -135,25 +157,32 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                     .disabled(node.bindings["value"] == nil)
             }
         case "ChoicePicker":
+            let labelText = label(node)
             VStack(alignment: .leading, spacing: 8) {
-                Text(label(node))
+                if !labelText.isEmpty {
+                    Text(labelText)
+                }
                 ForEach(Array((node.props["options"]?.journalArray ?? []).enumerated()), id: \.offset) { _, option in
                     if let fields = option.journalObject, let optionValue = fields["value"] {
                         let selected = value(id, "value", node.props["value"])?.journalArray ?? []
+                        let isSelected = selected.contains(optionValue)
                         Button {
                             var next = node.props["variant"]?.journalString == "multipleSelection" ? selected : []
                             if let index = next.firstIndex(of: optionValue) { next.remove(at: index) }
                             else { next.append(optionValue) }
                             if let encoded = encode(next) { edit(id, "value", encoded) }
                         } label: {
-                            HStack {
+                            HStack(spacing: 10) {
                                 Text(fields["label"]?.journalString ?? "")
-                                Spacer()
-                                Image(systemName: selected.contains(optionValue) ? "checkmark.circle.fill" : "circle")
-                            }.frame(minHeight: controlHeight).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                            .accessibilityAddTraits(selected.contains(optionValue) ? .isSelected : [])
-                            .disabled(node.bindings["value"] == nil)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(isSelected ? Color("AccentColor") : .secondary)
+                            }
+                            .frame(minHeight: controlHeight)
+                        }
+                        .buttonStyle(AppleUIChoiceOptionButtonStyle(isSelected: isSelected))
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .disabled(node.bindings["value"] == nil)
                     }
                 }
             }
@@ -285,48 +314,171 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
     }
 }
 
-private struct AppleUIButtonVariant: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
+private struct AppleUIButtonStyle: ButtonStyle {
     let variant: String
-    @ViewBuilder func body(content: Content) -> some View {
-        switch variant {
-        case "primary":
-            content
-                .buttonStyle(.plain)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(colorScheme == .dark ? Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255) : Color.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(colorScheme == .dark
-                            ? Color(red: 44 / 255, green: 44 / 255, blue: 46 / 255)
-                            : Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.18) : Color.clear, lineWidth: 1)
-                )
-        case "borderless":
-            content.buttonStyle(.borderless)
-        default:
-            content
-                .buttonStyle(.plain)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(colorScheme == .dark
-                            ? Color(red: 36 / 255, green: 36 / 255, blue: 38 / 255)
-                            : Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08), lineWidth: 1)
-                )
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        AppleUIButtonBody(
+            label: configuration.label,
+            variant: variant,
+            isPressed: configuration.isPressed,
+            isEnabled: isEnabled
+        )
+    }
+}
+
+private struct AppleUIButtonBody<Label: View>: View {
+    let label: Label
+    let variant: String
+    let isPressed: Bool
+    let isEnabled: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    private var isDestructive: Bool {
+        variant == "destructive" || variant == "danger"
+    }
+
+    private var foregroundColor: Color {
+        if variant == "primary" {
+            return Color("NolaOnAccent")
         }
+        if isDestructive {
+            return Color("NolaDanger")
+        }
+        if variant == "borderless" {
+            return Color("AccentColor")
+        }
+        return .primary
+    }
+
+    private var fillColor: Color {
+        if variant == "primary" {
+            if isEnabled && isPressed {
+                return Color("AccentColor").opacity(0.82)
+            }
+            if isEnabled && isHovered {
+                return Color("AccentColor").opacity(0.90)
+            }
+            return Color("AccentColor")
+        }
+        if isDestructive {
+            return Color("NolaDanger").opacity(
+                colorScheme == .dark
+                    ? (isEnabled && isPressed ? 0.24 : (isEnabled && isHovered ? 0.18 : 0.12))
+                    : (isEnabled && isPressed ? 0.18 : (isEnabled && isHovered ? 0.13 : 0.08))
+            )
+        }
+        if variant == "borderless" {
+            if isEnabled && isPressed {
+                return Color.primary.opacity(0.10)
+            }
+            if isEnabled && isHovered {
+                return Color.primary.opacity(0.06)
+            }
+            return Color.clear
+        }
+        if colorScheme == .dark {
+            if isEnabled && isPressed { return Color.primary.opacity(0.15) }
+            if isEnabled && isHovered { return Color.primary.opacity(0.12) }
+            return Color.primary.opacity(0.08)
+        }
+        if isEnabled && isPressed { return Color.black.opacity(0.10) }
+        if isEnabled && isHovered { return Color.black.opacity(0.08) }
+        return Color.black.opacity(0.05)
+    }
+
+    private var borderColor: Color {
+        if variant == "primary" || variant == "borderless" {
+            return Color.clear
+        }
+        if isDestructive {
+            return Color("NolaDanger").opacity(isEnabled && isHovered ? 0.45 : 0.30)
+        }
+        return Color("NolaDivider")
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        label
+            .font(.subheadline.weight((variant == "primary" || isDestructive) ? .semibold : .medium))
+            .foregroundStyle(foregroundColor)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(shape.fill(fillColor))
+            .overlay(shape.strokeBorder(borderColor, lineWidth: 1))
+            .contentShape(shape)
+            .opacity(isEnabled ? 1 : 0.45)
+            .onHover { isHovered = isEnabled && $0 }
+            .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .animation(.easeOut(duration: 0.10), value: isPressed)
+    }
+}
+
+private struct AppleUIChoiceOptionButtonStyle: ButtonStyle {
+    let isSelected: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        AppleUIChoiceOptionButtonBody(
+            label: configuration.label,
+            isSelected: isSelected,
+            isPressed: configuration.isPressed,
+            isEnabled: isEnabled
+        )
+    }
+}
+
+private struct AppleUIChoiceOptionButtonBody<Label: View>: View {
+    let label: Label
+    let isSelected: Bool
+    let isPressed: Bool
+    let isEnabled: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    private var fillColor: Color {
+        if isSelected {
+            if isEnabled && isPressed {
+                return Color("AccentColor").opacity(colorScheme == .dark ? 0.24 : 0.16)
+            }
+            if isEnabled && isHovered {
+                return Color("AccentColor").opacity(colorScheme == .dark ? 0.19 : 0.13)
+            }
+            return Color("AccentColor").opacity(colorScheme == .dark ? 0.15 : 0.10)
+        }
+        if colorScheme == .dark {
+            if isEnabled && isPressed { return Color.primary.opacity(0.12) }
+            if isEnabled && isHovered { return Color.primary.opacity(0.08) }
+            return Color.primary.opacity(0.04)
+        }
+        if isEnabled && isPressed { return Color.black.opacity(0.08) }
+        if isEnabled && isHovered { return Color.black.opacity(0.05) }
+        return Color.black.opacity(0.025)
+    }
+
+    private var borderColor: Color {
+        if isSelected {
+            return Color("AccentColor")
+        }
+        return Color("NolaDivider")
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        label
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(shape.fill(fillColor))
+            .overlay(shape.strokeBorder(borderColor, lineWidth: isSelected ? 1.25 : 1))
+            .contentShape(shape)
+            .opacity(isEnabled ? 1 : 0.45)
+            .onHover { isHovered = isEnabled && $0 }
+            .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .animation(.easeOut(duration: 0.10), value: isPressed)
     }
 }
 

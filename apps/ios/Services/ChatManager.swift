@@ -288,10 +288,29 @@ public final class ChatManager: ObservableObject {
     }
 
     @Published public var pendingHostPermissionRequest: HostAgentPermissionRequest?
-    @Published public var pendingV2UserQuestion: V2UserQuestionPrompt?
+    @Published public var pendingV2UserQuestions: [V2UserQuestionPrompt] = []
+    public var pendingV2UserQuestion: V2UserQuestionPrompt? {
+        pendingV2UserQuestions.first
+    }
     @Published public internal(set) var v2UiSurfaces: [AgentCoreJSONValue] = []
     @Published public internal(set) var v2SessionID: String?
     @Published public internal(set) var v2CompactionSummary: String?
+
+    func enqueuePendingV2UserQuestion(_ prompt: V2UserQuestionPrompt) {
+        if let index = pendingV2UserQuestions.firstIndex(where: { $0.requestID == prompt.requestID }) {
+            pendingV2UserQuestions[index] = prompt
+        } else {
+            pendingV2UserQuestions.append(prompt)
+        }
+    }
+
+    func removePendingV2UserQuestion(requestID: String) {
+        pendingV2UserQuestions.removeAll { $0.requestID == requestID }
+    }
+
+    func clearPendingV2UserQuestions() {
+        pendingV2UserQuestions.removeAll()
+    }
     /// Conversation that owns the suspended Host permission request. Keeping
     /// this separate from the request wire payload prevents a request from
     /// appearing in, or being resolved from, another conversation after the
@@ -383,7 +402,8 @@ public final class ChatManager: ObservableObject {
         bridgeScopedResourceContinuation?.resume(returning: nil)
         bridgeScopedResourceContinuation = nil
         cancelHostPermissionInteraction()
-        pendingV2UserQuestion = nil
+        clearPendingV2UserQuestions()
+        v2CompactionSummary = nil
         localAgentPermissionRequest = nil
         localAgentScopedResourceRequest = nil
         localAgentPermissionQueue.removeAll()
@@ -674,7 +694,7 @@ public final class ChatManager: ObservableObject {
             hostToolEvents = []
             pendingHostPermissionRequest = nil
             pendingHostPermissionConversationId = nil
-            pendingV2UserQuestion = nil
+            pendingV2UserQuestions = []
             v2UiSurfaces = []
             v2SessionID = nil
             v2CompactionSummary = nil
@@ -838,9 +858,9 @@ public final class ChatManager: ObservableObject {
             guard let self, let session, self.selectedExecution === session else { return }
             self.remoteSubmissionPending = value
         }.store(in: &selectedExecutionSubscriptions)
-        session.$pendingV2UserQuestion.sink { [weak self, weak session] value in
+        session.$pendingV2UserQuestions.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.pendingV2UserQuestion = value
+            self.pendingV2UserQuestions = value
         }.store(in: &selectedExecutionSubscriptions)
         session.$v2UiSurfaces.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
@@ -932,7 +952,7 @@ public final class ChatManager: ObservableObject {
                     generation: cancelledGeneration)
             }
             cancelHostPermissionInteraction()
-            pendingV2UserQuestion = nil
+            clearPendingV2UserQuestions()
             bridgeScopedResourceContinuation?.resume(returning: nil)
             bridgeScopedResourceContinuation = nil
             localAgentPermissionRequest = nil

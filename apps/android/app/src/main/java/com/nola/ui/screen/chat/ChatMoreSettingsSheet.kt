@@ -892,10 +892,14 @@ private fun PromptTemplateSelectorBlock(
 
     if (showCreateDialog) {
         com.nola.ui.components.NolaAlertDialog(
+            modifier = Modifier.imePadding(),
             onDismissRequest = { showCreateDialog = false },
             title = { Text(stringResource(R.string.chat_prompt_template_add)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
@@ -908,6 +912,7 @@ private fun PromptTemplateSelectorBlock(
                         onValueChange = { newContent = it },
                         label = { Text(stringResource(R.string.chat_prompt_template_content)) },
                         minLines = 3,
+                        maxLines = 6,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

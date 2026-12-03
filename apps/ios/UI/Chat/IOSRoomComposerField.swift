@@ -41,6 +41,13 @@ struct IOSRoomComposerField: UIViewRepresentable {
             }
         }
     }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: IOSRoomComposerTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let lineHeight = uiView.font?.lineHeight ?? 20
+        let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let composerHeight = min(max(lineHeight + 20, measured), 96)
+        return CGSize(width: width, height: max(40, composerHeight))
+    }
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: IOSRoomComposerField
         init(_ parent: IOSRoomComposerField) { self.parent = parent }

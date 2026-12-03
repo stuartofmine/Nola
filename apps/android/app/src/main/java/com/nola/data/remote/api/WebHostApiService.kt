@@ -71,6 +71,15 @@ interface WebHostApiService {
         pinnedCertificateSha256: String = ""
     )
 
+    suspend fun parseDocumentAttachment(
+        hostBaseUrl: String,
+        token: String,
+        filename: String,
+        mimeType: String,
+        base64Data: String,
+        pinnedCertificateSha256: String = ""
+    ): String? = null
+
     suspend fun cancelAdmittedRemoteSubmission(
         hostBaseUrl: String,
         token: String,

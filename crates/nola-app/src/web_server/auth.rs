@@ -20,7 +20,7 @@ use crate::config::default_home_dir;
 use super::static_assets::respond_json;
 
 pub(super) const MAX_TRACKED_NONCES: usize = 4_096;
-pub(super) const MAX_HTTP_BODY_BYTES: u64 = 16 * 1024 * 1024; // Allow image attachments up to 16 MiB
+pub(super) const MAX_HTTP_BODY_BYTES: u64 = 32 * 1024 * 1024; // Allow image & PDF attachments up to 20 MiB raw (~27 MiB base64)
 pub(super) const SESSION_TTL_MS: i64 = 7 * 24 * 3600 * 1000;
 pub(super) const MAX_SESSIONS: usize = 256;
 pub(super) const MOBILE_CRYPTO_AAD: &[u8] = b"nola-mobile-bridge-v1";

@@ -290,6 +290,42 @@ pub(super) fn handle_sse_chat_turn(
         route.reasoning_effort = Some(eff.to_string());
     }
 
+    // If a client attached raw PDF bytes (e.g. via dataUrl/data_base64) and the active model route
+    // does not declare `native_pdf_input`, extract the PDF text and inject it into the prompt
+    // instead of failing the turn with `model route does not declare native_pdf_input capability`.
+    if !route.capabilities.native_pdf_input
+        && user_media
+            .iter()
+            .any(|m| m.mime_type.eq_ignore_ascii_case("application/pdf"))
+    {
+        let mut retained_media = Vec::with_capacity(user_media.len());
+        for media in user_media {
+            if media.mime_type.eq_ignore_ascii_case("application/pdf") {
+                if let Ok(raw_bytes) = super::base64_decode(&media.bytes_base64) {
+                    if let Some(extracted) = nola_tools::extract_document_text_from_bytes(
+                        &media.filename,
+                        &media.mime_type,
+                        &raw_bytes,
+                    ) {
+                        let clipped: String = extracted.chars().take(64_000).collect();
+                        prompt.push_str(&format!(
+                            "\n\n[Attached PDF: {}]\n{}",
+                            media.filename, clipped
+                        ));
+                    } else {
+                        prompt.push_str(&format!(
+                            "\n\n[Attached PDF: {} (no selectable text extracted)]",
+                            media.filename
+                        ));
+                    }
+                }
+            } else {
+                retained_media.push(media);
+            }
+        }
+        user_media = retained_media;
+    }
+
     let fallback_routes = crate::config::resolve_fallback_routes(&cfg);
     let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
         Ok(c) => Arc::new(c.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route).with_fallbacks(fallback_routes.clone())),

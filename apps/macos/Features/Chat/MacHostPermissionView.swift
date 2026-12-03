@@ -347,14 +347,9 @@ private struct MacPermissionOptionRow: View {
             )
         }
         if isPrimary {
-            if colorScheme == .dark {
-                return isHovered
-                    ? Color(red: 54 / 255, green: 54 / 255, blue: 58 / 255)
-                    : Color(red: 44 / 255, green: 44 / 255, blue: 46 / 255)
-            }
             return isHovered
-                ? Color(red: 39 / 255, green: 39 / 255, blue: 43 / 255)
-                : Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255)
+                ? MacDesignColor.primaryAction.opacity(0.88)
+                : MacDesignColor.primaryAction
         }
         if colorScheme == .dark {
             return isHovered ? Color.white.opacity(0.09) : Color.white.opacity(0.05)
@@ -367,7 +362,7 @@ private struct MacPermissionOptionRow: View {
             return MacDesignColor.danger.opacity(isHovered ? 0.42 : 0.28)
         }
         if isPrimary {
-            return colorScheme == .dark ? Color.white.opacity(isHovered ? 0.24 : 0.18) : Color.clear
+            return Color.clear
         }
         return isHovered
             ? (colorScheme == .dark ? Color.white.opacity(0.16) : MacDesignColor.controlOutline)
@@ -376,13 +371,13 @@ private struct MacPermissionOptionRow: View {
 
     private var labelColor: Color {
         if isDestructive { return MacDesignColor.danger }
-        if isPrimary { return Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255) }
+        if isPrimary { return MacDesignColor.onPrimaryAction }
         return Color("NolaTextPrimary")
     }
 
     private var iconColor: Color {
         if isDestructive { return MacDesignColor.danger }
-        if isPrimary { return Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255) }
+        if isPrimary { return MacDesignColor.onPrimaryAction }
         return Color.secondary
     }
 
@@ -400,7 +395,7 @@ private struct MacPermissionOptionRow: View {
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isPrimary ? Color.white.opacity(0.45) : Color.secondary.opacity(0.6))
+                    .foregroundStyle(isPrimary ? MacDesignColor.onPrimaryAction.opacity(0.6) : Color.secondary.opacity(0.6))
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 14)

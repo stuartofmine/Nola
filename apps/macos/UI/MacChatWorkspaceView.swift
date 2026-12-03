@@ -2044,8 +2044,6 @@ struct MacChatWorkspaceView: View {
             .foregroundStyle(model.executionHost == .remote ? hostSelectorColor : .primary)
         }
         .menuStyle(MacPillMenuStyle(height: 28))
-        .fixedSize(horizontal: true, vertical: false)
-        .layoutPriority(1)
         .help({
             if usesNolaModelBackend,
                let status = model.selectedModelCapabilityStatus,

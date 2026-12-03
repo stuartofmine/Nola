@@ -896,9 +896,17 @@ fn project_single_node(
     for (binding_name, pointer) in &projected.bindings {
         let abs = absolute_pointer(scope, pointer);
         if let Some(bound_val) = json_pointer_get(data_model, &abs) {
+            let normalized_val = if projected.component == "ChoicePicker"
+                && binding_name == "value"
+                && bound_val.is_string()
+            {
+                Value::Array(vec![bound_val.clone()])
+            } else {
+                bound_val.clone()
+            };
             projected
                 .props
-                .insert(binding_name.clone(), bound_val.clone());
+                .insert(binding_name.clone(), normalized_val);
         }
         abs_bindings.insert(binding_name.clone(), abs);
     }
@@ -1606,6 +1614,47 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
             }
         }
     }
+    if component == "ChoicePicker" {
+        if let Some(Value::Array(raw_opts)) = props.get("options").cloned() {
+            let normalized_opts: Vec<Value> = raw_opts
+                .into_iter()
+                .filter_map(|item| match item {
+                    Value::String(s) if !s.trim().is_empty() => {
+                        Some(json!({ "label": s, "value": s }))
+                    }
+                    Value::Number(n) => {
+                        let s = n.to_string();
+                        Some(json!({ "label": s, "value": s }))
+                    }
+                    Value::Object(mut o) => {
+                        let label = o
+                            .get("label")
+                            .or_else(|| o.get("title"))
+                            .or_else(|| o.get("text"))
+                            .or_else(|| o.get("value"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let value = o
+                            .get("value")
+                            .cloned()
+                            .or_else(|| label.as_ref().map(|l| Value::String(l.clone())));
+                        match (label, value) {
+                            (Some(l), Some(v)) => {
+                                o.insert("label".into(), Value::String(l));
+                                o.insert("value".into(), v);
+                                Some(Value::Object(o))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !normalized_opts.is_empty() {
+                props.insert("options".into(), Value::Array(normalized_opts));
+            }
+        }
+    }
     if component == "DateTimeInput"
         && !props.contains_key("enableDate")
         && !props.contains_key("enableTime")
@@ -1773,6 +1822,17 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
         });
         props.insert(INTERNAL_ACTION_EVENT_PROP.into(), Value::Object(action_obj.clone()));
     }
+    // Forgive Button nodes where the model omitted `action` / `action_id`:
+    // synthesize a default action using the button's own id so the control is clickable.
+    if component == "Button" && actions.is_empty() {
+        actions.insert(
+            "action".into(),
+            UiActionRef {
+                instance_id: id.clone(),
+                action_id: id.clone(),
+            },
+        );
+    }
 
     Ok(UiNodeSnapshot {
         instance_id: id.clone(),
@@ -1857,6 +1917,135 @@ pub fn build_nodes_from_spec(
 
     validate_component_graph(&nodes)?;
     Ok((root, nodes))
+}
+
+/// Automatically bind interactive input components (`TextField`, `Slider`, `ChoicePicker`,
+/// `CheckBox`, `DateTimeInput`) when the LLM omitted explicit `bindings["value"]` / `value: {"path": ...}`
+/// so controls are never rendered permanently disabled. Matches existing `data_model` keys first
+/// (exact -> case-insensitive -> unique prefix like `dest` -> `destination`), falling back to `/<id>`,
+/// and seeds missing `data_model` entries from literal component defaults (e.g. `TextField.text`).
+fn auto_bind_unbound_input_nodes(
+    raw_nodes: &mut BTreeMap<String, UiNodeSnapshot>,
+    data_model: &mut Value,
+) {
+    if !data_model.is_object() {
+        *data_model = json!({});
+    }
+    // Collect already-claimed top-level pointers so prefix matching never steals another node's key.
+    let mut claimed: BTreeSet<String> = raw_nodes
+        .values()
+        .flat_map(|n| n.bindings.values().cloned())
+        .collect();
+    // Skip nodes referenced as template children (they resolve relative to a list item scope).
+    let template_children: BTreeSet<String> = raw_nodes
+        .values()
+        .filter_map(|n| {
+            n.props
+                .get(INTERNAL_TEMPLATE_PROP)
+                .and_then(|v| v.get("componentId"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+
+    let model_keys: Vec<String> = data_model
+        .as_object()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+
+    for node in raw_nodes.values_mut() {
+        if !matches!(
+            node.component.as_str(),
+            "TextField" | "Slider" | "ChoicePicker" | "CheckBox" | "DateTimeInput"
+        ) {
+            continue;
+        }
+        if node.bindings.contains_key("value") || template_children.contains(&node.component_id) {
+            continue;
+        }
+        let cid = node.component_id.as_str();
+        let cid_lc = cid.to_ascii_lowercase();
+        let matched_key = model_keys
+            .iter()
+            .find(|k| k.as_str() == cid && !claimed.contains(&format!("/{k}")))
+            .or_else(|| {
+                model_keys
+                    .iter()
+                    .find(|k| k.to_ascii_lowercase() == cid_lc && !claimed.contains(&format!("/{k}")))
+            })
+            .or_else(|| {
+                let prefix_hits: Vec<&String> = model_keys
+                    .iter()
+                    .filter(|k| {
+                        let klc = k.to_ascii_lowercase();
+                        (klc.starts_with(&cid_lc) || cid_lc.starts_with(&klc))
+                            && !claimed.contains(&format!("/{k}"))
+                    })
+                    .collect();
+                if prefix_hits.len() == 1 {
+                    Some(prefix_hits[0])
+                } else {
+                    None
+                }
+            })
+            .cloned()
+            .unwrap_or_else(|| cid.to_string());
+
+        let ptr = format!("/{matched_key}");
+        claimed.insert(ptr.clone());
+        node.bindings.insert("value".into(), ptr.clone());
+
+        if let Some(obj) = data_model.as_object_mut() {
+            if !obj.contains_key(&matched_key) {
+                let seed = match node.component.as_str() {
+                    "TextField" => node
+                        .props
+                        .get("text")
+                        .or_else(|| node.props.get("value"))
+                        .or_else(|| node.props.get("defaultValue"))
+                        .filter(|v| v.is_string())
+                        .cloned()
+                        .unwrap_or_else(|| Value::String(String::new())),
+                    "Slider" => node
+                        .props
+                        .get("value")
+                        .or_else(|| node.props.get("defaultValue"))
+                        .or_else(|| node.props.get("min"))
+                        .filter(|v| v.is_number())
+                        .cloned()
+                        .unwrap_or_else(|| json!(0)),
+                    "CheckBox" => node
+                        .props
+                        .get("checked")
+                        .or_else(|| node.props.get("value"))
+                        .filter(|v| v.is_boolean())
+                        .cloned()
+                        .unwrap_or(Value::Bool(false)),
+                    "ChoicePicker" => match node
+                        .props
+                        .get("value")
+                        .or_else(|| node.props.get("defaultValue"))
+                    {
+                        Some(Value::Array(arr)) => Value::Array(arr.clone()),
+                        Some(Value::String(s)) if !s.is_empty() => {
+                            Value::Array(vec![Value::String(s.clone())])
+                        }
+                        _ => Value::Array(Vec::new()),
+                    },
+                    "DateTimeInput" => node
+                        .props
+                        .get("value")
+                        .filter(|v| v.is_string())
+                        .cloned()
+                        .unwrap_or_else(|| Value::String(String::new())),
+                    _ => Value::Null,
+                };
+                if !seed.is_null() {
+                    obj.insert(matched_key, seed);
+                }
+            }
+        }
+    }
 }
 
 /// Upsert a surface in SQLite and return the projected `UiSnapshot`.
@@ -1948,6 +2137,10 @@ pub fn upsert_ui_surface_with_options(
         ),
         None => (1, 1, BTreeMap::new(), BTreeMap::new()),
     };
+
+    let mut raw_nodes = raw_nodes;
+    let mut data_model = data_model;
+    auto_bind_unbound_input_nodes(&mut raw_nodes, &mut data_model);
 
     let (projected_root, projected) =
         project_surface_nodes(root_instance_id.as_deref(), &raw_nodes, &data_model, false)?;
@@ -3796,5 +3989,74 @@ mod tests {
         assert_eq!(surfaces[0].identity.owner.originating_run_id, "run-abc");
         assert_eq!(surfaces[0].identity.owner.message_id, "msg-xyz");
         assert_eq!(surfaces[0].identity.owner.part_id, "part-env_surf");
+    }
+
+    #[test]
+    fn real_llm_omitted_bindings_string_options_and_button_action_auto_repair() {
+        let store = Store::open_in_memory().unwrap();
+        let suite = Arc::new(ModulesSuite::new(
+            store.clone(),
+            std::path::PathBuf::from("."),
+            None,
+        ));
+        let mut reg = ToolRegistry::with_builtin_tools();
+        register_scoped_tools(&suite, &mut reg, "epoch-1", "conv-paris");
+        let ctx = ToolContext::new(".");
+
+        // Exact payload emitted by openrouter/free on macOS:
+        // omitted bindings on TextField/Slider/ChoicePicker, string-array options,
+        // scalar string ChoicePicker value in data_model, and omitted action on Button.
+        let res = reg.execute(
+            "render_ui_surface",
+            &ctx,
+            json!({
+                "surface_id": "paris_planner",
+                "summary": "Paris Trip Planner",
+                "root_id": "card",
+                "data_model": {
+                    "days": 5,
+                    "destination": "巴黎",
+                    "style": "适中"
+                },
+                "components": [
+                    { "id": "card", "component": "Card", "child": "col" },
+                    { "id": "col", "component": "Column", "children": ["title", "dest", "days", "style", "go"] },
+                    { "id": "title", "component": "Text", "text": "巴黎之旅规划", "variant": "h3" },
+                    { "id": "dest", "component": "TextField", "label": "目的地", "placeholder": "默认：巴黎", "text": "巴黎" },
+                    { "id": "days", "component": "Slider", "label": "旅行天数", "min": 1, "max": 14, "step": 1 },
+                    { "id": "style", "component": "ChoicePicker", "label": "行程风格", "options": ["悠闲", "适中", "紧凑"] },
+                    { "id": "go", "component": "Button", "variant": "primary", "child": "go_lbl" },
+                    { "id": "go_lbl", "component": "Text", "text": "生成行程" }
+                ]
+            }),
+        );
+        assert!(!res.is_error, "render failed: {:?}", res.payload);
+
+        let surfaces = list_conversation_surfaces(&store, "conv-paris");
+        assert_eq!(surfaces.len(), 1);
+        let snap = &surfaces[0];
+
+        // TextField auto-bound to `/destination` with initial value `"巴黎"`
+        assert_eq!(snap.nodes["dest"].bindings.get("value").map(String::as_str), Some("/destination"));
+        assert_eq!(snap.nodes["dest"].props.get("value"), Some(&json!("巴黎")));
+
+        // Slider auto-bound to `/days` with initial value `5`
+        assert_eq!(snap.nodes["days"].bindings.get("value").map(String::as_str), Some("/days"));
+        assert_eq!(snap.nodes["days"].props.get("value"), Some(&json!(5)));
+
+        // ChoicePicker options normalized from strings to `{label, value}` AND scalar `"适中"` projected as `["适中"]`
+        assert_eq!(snap.nodes["style"].bindings.get("value").map(String::as_str), Some("/style"));
+        assert_eq!(snap.nodes["style"].props.get("value"), Some(&json!(["适中"])));
+        assert_eq!(
+            snap.nodes["style"].props.get("options"),
+            Some(&json!([
+                { "label": "悠闲", "value": "悠闲" },
+                { "label": "适中", "value": "适中" },
+                { "label": "紧凑", "value": "紧凑" }
+            ]))
+        );
+
+        // Button auto-synthesized clickable action `"go"`
+        assert_eq!(snap.nodes["go"].actions.get("action").map(|a| a.action_id.as_str()), Some("go"));
     }
 }

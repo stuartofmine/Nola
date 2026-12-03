@@ -19,12 +19,16 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private const val MAX_CHAT_ATTACHMENT_CHARS = 40_000
+private const val MAX_CHAT_ATTACHMENT_CHARS = 64_000
 private const val MAX_CHAT_ATTACHMENT_BYTES = 30 * 1024 * 1024
 private const val MAX_DOCX_DOCUMENT_XML_BYTES = 4 * 1024 * 1024
+private const val DOCX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+private const val PPTX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+private const val XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 internal data class AndroidAttachmentImportRequest(
     val uris: List<Uri>,
+    val hostDocumentParser: (suspend (filename: String, mimeType: String, bytes: ByteArray) -> String?)? = null,
 )
 
 internal data class AndroidAttachmentImportFailure(
@@ -86,7 +90,7 @@ internal class AndroidAttachmentImportCoordinator(
 
             request.uris.forEach { uri ->
                 runCatching {
-                    importOne(uri).also(::recordImport)
+                    importOne(uri, request.hostDocumentParser).also(::recordImport)
                 }
                     .onSuccess { attachment ->
                         attachments += attachment
@@ -101,13 +105,16 @@ internal class AndroidAttachmentImportCoordinator(
             AndroidAttachmentImportResult(attachments, failures)
         }
 
-    private fun importOne(uri: Uri): AndroidChatAttachment {
+    private suspend fun importOne(
+        uri: Uri,
+        hostDocumentParser: (suspend (filename: String, mimeType: String, bytes: ByteArray) -> String?)?,
+    ): AndroidChatAttachment {
         val bytes = contentResolver.openInputStream(uri)?.use { input ->
             readLimitedAttachmentBytes(input)
         } ?: ByteArray(0)
         val name = displayName(uri) ?: uri.lastPathSegment ?: defaultAttachmentName()
         val declaredMimeType = contentResolver.getType(uri) ?: "*/*"
-        val parsed = parseAttachment(name, declaredMimeType, bytes)
+        val parsed = parseAttachment(name, declaredMimeType, bytes, hostDocumentParser)
         val attachmentId = UUID.randomUUID().toString()
         val directory = java.io.File(applicationContext.filesDir, "chat-attachments").also { check(it.isDirectory || it.mkdirs()) }
         val ownedFile = java.io.File(directory, attachmentId)
@@ -123,7 +130,7 @@ internal class AndroidAttachmentImportCoordinator(
             extractionLabel = parsed.extractionLabel,
             contentDigest = attachmentDigest(bytes),
             uri = ownedUri.toString(),
-            mimeType = parsed.image?.mimeType ?: declaredMimeType,
+            mimeType = parsed.image?.mimeType ?: parsed.resolvedMimeType ?: declaredMimeType,
             base64Data = parsed.image?.bytes?.let { normalizedBytes ->
                 Base64.encodeToString(normalizedBytes, Base64.NO_WRAP)
             },
@@ -139,38 +146,102 @@ internal class AndroidAttachmentImportCoordinator(
     private fun defaultAttachmentName(): String =
         applicationContext.getString(com.nola.R.string.chat_attachment_default_name)
 
-    private fun parseAttachment(
+    private suspend fun parseAttachment(
         name: String,
         declaredMimeType: String,
         bytes: ByteArray,
+        hostDocumentParser: (suspend (filename: String, mimeType: String, bytes: ByteArray) -> String?)?,
     ): ParsedAndroidAttachment {
         val image = prepareAndroidAttachmentImage(name, declaredMimeType, bytes)
         if (image != null) {
-            return ParsedAndroidAttachment("IMAGE", "Image", "", image)
+            return ParsedAndroidAttachment("IMAGE", "Image", "", image, image.mimeType)
         }
 
         val extension = name.substringAfterLast('.', "").lowercase()
-        return when (extension) {
-            "pdf" -> {
-                com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
-                val text = com.tom_roush.pdfbox.pdmodel.PDDocument.load(bytes).use { document ->
-                    com.tom_roush.pdfbox.text.PDFTextStripper().getText(document)
-                }.trim().take(MAX_CHAT_ATTACHMENT_CHARS)
-                require(text.isNotEmpty()) { "PDF does not contain extractable text" }
-                ParsedAndroidAttachment("PDF", "PDF text", text)
+        return when (classifyAndroidDocumentKind(name, declaredMimeType, bytes)) {
+            AndroidDocumentKind.Pdf -> {
+                val localText = runCatching {
+                    com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
+                    com.tom_roush.pdfbox.pdmodel.PDDocument.load(bytes).use { document ->
+                        com.tom_roush.pdfbox.text.PDFTextStripper().getText(document)
+                    }.trim()
+                }.getOrNull()?.takeIf { it.isNotEmpty() }
+                if (localText != null) {
+                    ParsedAndroidAttachment(
+                        typeLabel = "PDF",
+                        extractionLabel = "PDF text",
+                        content = localText.take(MAX_CHAT_ATTACHMENT_CHARS),
+                        resolvedMimeType = "application/pdf",
+                    )
+                } else {
+                    val hostText = hostDocumentParser?.invoke(name, "application/pdf", bytes)
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                    require(hostText != null) { "PDF does not contain extractable text" }
+                    ParsedAndroidAttachment(
+                        typeLabel = "PDF",
+                        extractionLabel = "Host parser",
+                        content = hostText.take(MAX_CHAT_ATTACHMENT_CHARS),
+                        resolvedMimeType = "application/pdf",
+                    )
+                }
             }
-            "docx" -> {
-                val text = extractDocxText(bytes).trim().take(MAX_CHAT_ATTACHMENT_CHARS)
-                require(text.isNotEmpty()) { "DOCX does not contain extractable text" }
-                ParsedAndroidAttachment("DOCX", "DOCX text", text)
+            AndroidDocumentKind.Docx -> {
+                val localText = runCatching { extractDocxText(bytes).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+                val text = localText ?: hostDocumentParser?.invoke(name, DOCX_MIME_TYPE, bytes)?.trim()
+                require(!text.isNullOrEmpty()) { "DOCX does not contain extractable text" }
+                ParsedAndroidAttachment(
+                    typeLabel = "DOCX",
+                    extractionLabel = if (localText != null) "DOCX text" else "Host parser",
+                    content = text.take(MAX_CHAT_ATTACHMENT_CHARS),
+                    resolvedMimeType = DOCX_MIME_TYPE,
+                )
             }
-            "txt", "md", "markdown", "csv", "tsv", "json", "xml", "yaml", "yml", "log",
-            "kt", "kts", "java", "swift", "rs", "py", "js", "ts", "tsx", "jsx", "html", "css" -> {
+            AndroidDocumentKind.Pptx -> {
+                val localText = runCatching { extractPptxText(bytes).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+                val text = localText ?: hostDocumentParser?.invoke(name, PPTX_MIME_TYPE, bytes)?.trim()
+                require(!text.isNullOrEmpty()) { "PPTX does not contain extractable text" }
+                ParsedAndroidAttachment(
+                    typeLabel = "PPTX",
+                    extractionLabel = if (localText != null) "PPTX text" else "Host parser",
+                    content = text.take(MAX_CHAT_ATTACHMENT_CHARS),
+                    resolvedMimeType = PPTX_MIME_TYPE,
+                )
+            }
+            AndroidDocumentKind.Xlsx -> {
+                val localText = runCatching { extractXlsxText(bytes).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+                val text = localText ?: hostDocumentParser?.invoke(name, XLSX_MIME_TYPE, bytes)?.trim()
+                require(!text.isNullOrEmpty()) { "XLSX does not contain extractable text" }
+                ParsedAndroidAttachment(
+                    typeLabel = "XLSX",
+                    extractionLabel = if (localText != null) "XLSX text" else "Host parser",
+                    content = text.take(MAX_CHAT_ATTACHMENT_CHARS),
+                    resolvedMimeType = XLSX_MIME_TYPE,
+                )
+            }
+            AndroidDocumentKind.PlainText -> {
                 val text = bytes.toString(Charsets.UTF_8).trim().take(MAX_CHAT_ATTACHMENT_CHARS)
                 require(text.isNotEmpty()) { "Text file is empty" }
-                ParsedAndroidAttachment(extension.uppercase(), "Local text", text)
+                val label = extension.takeIf { it.isNotEmpty() }?.uppercase() ?: "TEXT"
+                val resolvedMime = if (declaredMimeType.isBlank() || declaredMimeType == "*/*") "text/plain" else declaredMimeType
+                ParsedAndroidAttachment(label, "Local text", text, resolvedMimeType = resolvedMime)
             }
-            else -> error("Unsupported attachment type: .$extension")
+            AndroidDocumentKind.Unsupported -> {
+                val hostText = hostDocumentParser?.invoke(name, declaredMimeType, bytes)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                if (hostText != null) {
+                    val label = extension.takeIf { it.isNotEmpty() }?.uppercase() ?: "FILE"
+                    ParsedAndroidAttachment(
+                        typeLabel = label,
+                        extractionLabel = "Host parser",
+                        content = hostText.take(MAX_CHAT_ATTACHMENT_CHARS),
+                        resolvedMimeType = declaredMimeType,
+                    )
+                } else {
+                    error("Unsupported attachment type: .$extension")
+                }
+            }
         }
     }
 
@@ -239,11 +310,83 @@ internal class AndroidAttachmentImportCoordinator(
     }
 }
 
+internal enum class AndroidDocumentKind {
+    Pdf,
+    Docx,
+    Pptx,
+    Xlsx,
+    PlainText,
+    Unsupported,
+}
+
+private val PLAIN_TEXT_EXTENSIONS = setOf(
+    "txt", "md", "markdown", "csv", "tsv", "json", "xml", "yaml", "yml", "log",
+    "kt", "kts", "java", "swift", "rs", "py", "js", "ts", "tsx", "jsx", "html", "css",
+)
+
+internal fun isPdfMagicBytes(bytes: ByteArray): Boolean =
+    bytes.size >= 5 &&
+        bytes[0] == '%'.code.toByte() &&
+        bytes[1] == 'P'.code.toByte() &&
+        bytes[2] == 'D'.code.toByte() &&
+        bytes[3] == 'F'.code.toByte() &&
+        bytes[4] == '-'.code.toByte()
+
+private fun isZipMagicBytes(bytes: ByteArray): Boolean =
+    bytes.size >= 4 &&
+        bytes[0] == 'P'.code.toByte() &&
+        bytes[1] == 'K'.code.toByte() &&
+        ((bytes[2] == 3.toByte() && bytes[3] == 4.toByte()) ||
+            (bytes[2] == 5.toByte() && bytes[3] == 6.toByte()))
+
+private fun sniffOpenXmlKind(bytes: ByteArray): AndroidDocumentKind? {
+    if (!isZipMagicBytes(bytes)) return null
+    return runCatching {
+        ZipInputStream(ByteArrayInputStream(bytes)).use { archive ->
+            var entries = 0
+            while (entries < 256) {
+                val entry = archive.nextEntry ?: break
+                entries += 1
+                when {
+                    entry.name == "word/document.xml" -> return@use AndroidDocumentKind.Docx
+                    entry.name == "ppt/presentation.xml" || entry.name.startsWith("ppt/slides/slide") ->
+                        return@use AndroidDocumentKind.Pptx
+                    entry.name == "xl/workbook.xml" -> return@use AndroidDocumentKind.Xlsx
+                }
+            }
+            null
+        }
+    }.getOrNull()
+}
+
+internal fun classifyAndroidDocumentKind(
+    name: String,
+    declaredMimeType: String,
+    bytes: ByteArray,
+): AndroidDocumentKind {
+    val extension = name.substringAfterLast('.', "").lowercase()
+    val mime = declaredMimeType.substringBefore(';').trim().lowercase()
+    return when {
+        extension == "pdf" || mime == "application/pdf" || isPdfMagicBytes(bytes) -> AndroidDocumentKind.Pdf
+        extension == "docx" || mime == DOCX_MIME_TYPE -> AndroidDocumentKind.Docx
+        extension == "pptx" || mime == PPTX_MIME_TYPE -> AndroidDocumentKind.Pptx
+        extension == "xlsx" || mime == XLSX_MIME_TYPE -> AndroidDocumentKind.Xlsx
+        else -> sniffOpenXmlKind(bytes) ?: when {
+            extension in PLAIN_TEXT_EXTENSIONS ||
+                mime.startsWith("text/") ||
+                mime == "application/json" ||
+                mime == "application/xml" -> AndroidDocumentKind.PlainText
+            else -> AndroidDocumentKind.Unsupported
+        }
+    }
+}
+
 private data class ParsedAndroidAttachment(
     val typeLabel: String,
     val extractionLabel: String,
     val content: String,
     val image: PreparedAndroidImage? = null,
+    val resolvedMimeType: String? = null,
 )
 
 private fun extractDocxText(bytes: ByteArray): String {
@@ -268,6 +411,115 @@ private fun extractDocxText(bytes: ByteArray): String {
         }
     }
     return ""
+}
+
+private fun decodeXmlEntities(text: String): String =
+    text.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+
+internal fun extractPptxText(bytes: ByteArray): String {
+    val slides = mutableListOf<Pair<Int, String>>()
+    val notes = mutableListOf<Pair<Int, String>>()
+    ZipInputStream(ByteArrayInputStream(bytes)).use { archive ->
+        while (true) {
+            val entry = archive.nextEntry ?: break
+            val slideNum = entry.name.removePrefix("ppt/slides/slide").removeSuffix(".xml")
+                .takeIf { entry.name.startsWith("ppt/slides/slide") && entry.name.endsWith(".xml") }
+                ?.toIntOrNull()
+            val noteNum = entry.name.removePrefix("ppt/notesSlides/notesSlide").removeSuffix(".xml")
+                .takeIf { entry.name.startsWith("ppt/notesSlides/notesSlide") && entry.name.endsWith(".xml") }
+                ?.toIntOrNull()
+            if (slideNum != null || noteNum != null) {
+                val xml = readLimitedAttachmentBytes(
+                    input = archive,
+                    maximumBytes = MAX_DOCX_DOCUMENT_XML_BYTES,
+                ).toString(Charsets.UTF_8)
+                val text = decodeXmlEntities(
+                    xml.replace(Regex("</a:p>"), "\n")
+                        .replace(Regex("<a:br\\s*/>"), "\n")
+                        .replace(Regex("<[^>]+>"), "")
+                ).lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+                if (text.isNotEmpty()) {
+                    if (slideNum != null) slides += slideNum to text
+                    if (noteNum != null) notes += noteNum to text
+                }
+            }
+        }
+    }
+    val sections = buildList {
+        slides.sortedBy { it.first }.forEach { (idx, text) -> add("[Slide $idx]\n$text") }
+        notes.sortedBy { it.first }.forEach { (idx, text) -> add("[Slide $idx Notes]\n$text") }
+    }
+    return sections.joinToString("\n\n").take(MAX_CHAT_ATTACHMENT_CHARS)
+}
+
+internal fun extractXlsxText(bytes: ByteArray): String {
+    var sharedStringsXml: String? = null
+    val sheets = mutableListOf<Pair<Int, String>>()
+    ZipInputStream(ByteArrayInputStream(bytes)).use { archive ->
+        while (true) {
+            val entry = archive.nextEntry ?: break
+            when {
+                entry.name == "xl/sharedStrings.xml" -> {
+                    sharedStringsXml = readLimitedAttachmentBytes(
+                        input = archive,
+                        maximumBytes = MAX_DOCX_DOCUMENT_XML_BYTES,
+                    ).toString(Charsets.UTF_8)
+                }
+                entry.name.startsWith("xl/worksheets/sheet") && entry.name.endsWith(".xml") -> {
+                    val sheetNum = entry.name.removePrefix("xl/worksheets/sheet")
+                        .removeSuffix(".xml").toIntOrNull()
+                    if (sheetNum != null) {
+                        val xml = readLimitedAttachmentBytes(
+                            input = archive,
+                            maximumBytes = MAX_DOCX_DOCUMENT_XML_BYTES,
+                        ).toString(Charsets.UTF_8)
+                        sheets += sheetNum to xml
+                    }
+                }
+            }
+        }
+    }
+    val sharedStrings = sharedStringsXml?.let { xml ->
+        Regex("<si\\b[^>]*>(.*?)</si>", RegexOption.DOT_MATCHES_ALL)
+            .findAll(xml)
+            .map { match ->
+                decodeXmlEntities(
+                    Regex("<t\\b[^>]*>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
+                        .findAll(match.groupValues[1])
+                        .joinToString("") { it.groupValues[1] }
+                )
+            }
+            .toList()
+    } ?: emptyList()
+
+    val rowRegex = Regex("<row\\b[^>]*>(.*?)</row>", RegexOption.DOT_MATCHES_ALL)
+    val cellRegex = Regex("<c\\b([^>]*)>(.*?)</c>", RegexOption.DOT_MATCHES_ALL)
+    val valRegex = Regex("<(?:v|t)\\b[^>]*>(.*?)</(?:v|t)>", RegexOption.DOT_MATCHES_ALL)
+    val typeAttrRegex = Regex("""\bt="([^"]+)"""")
+
+    val sections = sheets.sortedBy { it.first }.mapNotNull { (idx, xml) ->
+        val rows = rowRegex.findAll(xml).take(500).mapNotNull { rowMatch ->
+            val cells = cellRegex.findAll(rowMatch.groupValues[1]).map { cellMatch ->
+                val attrs = cellMatch.groupValues[1]
+                val body = cellMatch.groupValues[2]
+                val cellType = typeAttrRegex.find(attrs)?.groupValues?.get(1) ?: ""
+                val rawVal = valRegex.findAll(body).joinToString("") { it.groupValues[1] }
+                val resolved = if (cellType == "s") {
+                    rawVal.trim().toIntOrNull()?.let { sharedStrings.getOrNull(it) } ?: rawVal
+                } else {
+                    decodeXmlEntities(rawVal)
+                }
+                resolved.trim()
+            }.toList()
+            cells.takeIf { list -> list.any { it.isNotEmpty() } }?.joinToString(" | ")
+        }.toList()
+        rows.takeIf { it.isNotEmpty() }?.let { "[Sheet $idx]\n${it.joinToString("\n")}" }
+    }
+    return sections.joinToString("\n\n").take(MAX_CHAT_ATTACHMENT_CHARS)
 }
 
 private fun attachmentDigest(bytes: ByteArray): String =

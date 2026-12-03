@@ -847,7 +847,7 @@ impl ToolHandler for AutomationManageTool {
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "action": { "type": "string", "enum": ["create", "list", "delete"] },
+                        "action": { "type": "string", "enum": ["create", "list", "enable", "disable", "delete"] },
                         "id": { "type": "string" },
                         "name": { "type": "string" },
                         "schedule": { "type": "string" },
@@ -864,26 +864,57 @@ impl ToolHandler for AutomationManageTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        match args.get("action").and_then(|v| v.as_str()).unwrap_or("") {
+        let action_norm = args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let action = match action_norm.as_str() {
+            "create" | "add" | "new" => "create",
+            "list" | "ls" | "get" => "list",
+            "enable" | "resume" => "enable",
+            "disable" | "pause" => "disable",
+            "delete" | "remove" => "delete",
+            other => {
+                return ToolExecutionResult::err_structured(
+                    "invalid_action",
+                    format!("unsupported automation action '{other}'"),
+                    None,
+                );
+            }
+        };
+        let id_arg = args
+            .get("id")
+            .or_else(|| args.get("automation_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        match action {
             "create" => {
                 let rec = AutomationRecord {
-                    id: args
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(new_id),
+                    id: id_arg.map(ToString::to_string).unwrap_or_else(new_id),
                     name: args
                         .get("name")
+                        .or_else(|| args.get("title"))
                         .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
                         .unwrap_or("Automation")
                         .to_string(),
                     schedule: args
                         .get("schedule")
+                        .or_else(|| args.get("cron"))
                         .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
                         .unwrap_or("0 * * * *")
                         .to_string(),
                     prompt: args
                         .get("prompt")
+                        .or_else(|| args.get("task"))
+                        .or_else(|| args.get("message"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string(),
@@ -919,8 +950,42 @@ impl ToolHandler for AutomationManageTool {
                 }
                 Err(e) => ToolExecutionResult::err_structured("automation_error", e.to_string(), None),
             },
+            "enable" | "disable" => {
+                let Some(id) = id_arg else {
+                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                };
+                let Ok(Some(raw)) = self.suite.get_record::<Value>(KIND_AUTOMATION, id) else {
+                    return ToolExecutionResult::err_structured(
+                        "not_found",
+                        format!("automation '{id}' not found"),
+                        None,
+                    );
+                };
+                let Some(mut rec) =
+                    crate::scheduler::parse_automation_value(&raw, &self.suite.workspace_root)
+                else {
+                    return ToolExecutionResult::err_structured(
+                        "automation_error",
+                        format!("automation '{id}' record is malformed"),
+                        None,
+                    );
+                };
+                rec.enabled = action == "enable";
+                rec.updated_at_ms = now_ms();
+                match self.suite.upsert_record(KIND_AUTOMATION, &rec.id, &rec) {
+                    Ok(()) => ToolExecutionResult::ok_structured(
+                        serde_json::to_value(&rec).unwrap_or(json!({})),
+                        format!(
+                            "{} automation '{}'",
+                            if rec.enabled { "Enabled" } else { "Disabled" },
+                            rec.name
+                        ),
+                    ),
+                    Err(e) => ToolExecutionResult::err_structured("automation_error", e.to_string(), None),
+                }
+            }
             "delete" => {
-                let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
+                let Some(id) = id_arg else {
                     return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
                 };
                 match self.suite.delete_record(KIND_AUTOMATION, id) {
@@ -1285,5 +1350,74 @@ mod tests {
         assert_eq!(val["automations"][0]["id"], "web-auto-list-1");
         assert_eq!(val["automations"][0]["schedule"], "15 9 * * 0");
         assert_eq!(val["automations"][0]["prompt"], "Summarize news");
+    }
+
+    #[test]
+    fn automation_manage_supports_enable_disable_pause_resume_and_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let suite = Arc::new(ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None));
+        let mut reg = ToolRegistry::default();
+        register_tools(&suite, &mut reg);
+        let ctx = ToolContext::new(dir.path());
+
+        let created = reg.execute(
+            "automation_manage",
+            &ctx,
+            json!({
+                "action": " ADD ",
+                "automation_id": "auto-weak-1",
+                "title": "Nightly Check",
+                "cron": "0 2 * * *",
+                "task": "Run health checks"
+            }),
+        );
+        assert!(!created.is_error, "create failed: {:?}", created.payload);
+        let cv = created.payload.to_model_value();
+        assert_eq!(cv["id"], "auto-weak-1");
+        assert_eq!(cv["name"], "Nightly Check");
+        assert_eq!(cv["schedule"], "0 2 * * *");
+        assert_eq!(cv["prompt"], "Run health checks");
+        assert_eq!(cv["enabled"], true);
+
+        let paused = reg.execute(
+            "automation_manage",
+            &ctx,
+            json!({"action": "pause", "automation_id": "auto-weak-1"}),
+        );
+        assert!(!paused.is_error, "pause failed: {:?}", paused.payload);
+        assert_eq!(paused.payload.to_model_value()["enabled"], false);
+
+        let resumed = reg.execute(
+            "automation_manage",
+            &ctx,
+            json!({"action": " RESUME ", "id": "auto-weak-1"}),
+        );
+        assert!(!resumed.is_error, "resume failed: {:?}", resumed.payload);
+        assert_eq!(resumed.payload.to_model_value()["enabled"], true);
+
+        let disabled = reg.execute(
+            "automation_manage",
+            &ctx,
+            json!({"action": "disable", "id": "auto-weak-1"}),
+        );
+        assert!(!disabled.is_error);
+        assert_eq!(disabled.payload.to_model_value()["enabled"], false);
+
+        let enabled = reg.execute(
+            "automation_manage",
+            &ctx,
+            json!({"action": "enable", "id": "auto-weak-1"}),
+        );
+        assert!(!enabled.is_error);
+        assert_eq!(enabled.payload.to_model_value()["enabled"], true);
+
+        let removed = reg.execute(
+            "automation_manage",
+            &ctx,
+            json!({"action": "remove", "automation_id": "auto-weak-1"}),
+        );
+        assert!(!removed.is_error);
+        assert_eq!(removed.payload.to_model_value()["deleted"], true);
     }
 }
