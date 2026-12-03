@@ -47,6 +47,7 @@ struct MacConversationCanvas: View {
     @State private var dismissedCommand: String?
     @State private var isCanvasDropTargeted = false
     @State private var composerActions: MacComposerActionSink
+    @State private var mountedInlineSurfaceIDsByConversation: [String: Set<String>] = [:]
 
     init(
         model: MacWorkspaceModel,
@@ -435,20 +436,23 @@ struct MacConversationCanvas: View {
                     if let conversationID = model.selectedConversationID {
                         let dockedSurfaces = unrenderedV2UISurfaces(for: conversationID)
                         if !dockedSurfaces.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(dockedSurfaces, id: \.key) { item in
-                                    MacV2UISurfaceCard(
-                                        snapshotJSON: item.json,
-                                        conversationID: conversationID,
-                                        onSubmit: { convID, interactionData in
-                                            try await model.submitV2UIInteraction(
-                                                conversationId: convID,
-                                                interactionData: interactionData
-                                            )
-                                        }
-                                    )
+                            ScrollView(.vertical) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ForEach(dockedSurfaces, id: \.key) { item in
+                                        MacV2UISurfaceCard(
+                                            snapshotJSON: item.json,
+                                            conversationID: conversationID,
+                                            onSubmit: { convID, interactionData in
+                                                try await model.submitV2UIInteraction(
+                                                    conversationId: convID,
+                                                    interactionData: interactionData
+                                                )
+                                            }
+                                        )
+                                    }
                                 }
                             }
+                            .frame(maxHeight: 320)
                             .accessibilityIdentifier("chat.v2.uiSurfaces")
                         }
                     }
@@ -646,6 +650,18 @@ struct MacConversationCanvas: View {
             }
             // Do not animate this ancestor: permission changes can coincide
             // with streamed text reflow and must not animate the transcript.
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .macInlineUISurfaceMounted)) { note in
+            guard let convID = note.userInfo?["conversationID"] as? String,
+                  let sid = note.userInfo?["surfaceID"] as? String,
+                  !convID.isEmpty, !sid.isEmpty else { return }
+            mountedInlineSurfaceIDsByConversation[convID, default: []].insert(sid)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .macInlineUISurfaceUnmounted)) { note in
+            guard let convID = note.userInfo?["conversationID"] as? String,
+                  let sid = note.userInfo?["surfaceID"] as? String,
+                  !convID.isEmpty, !sid.isEmpty else { return }
+            mountedInlineSurfaceIDsByConversation[convID]?.remove(sid)
         }
         .onChange(of: model.selectedComposerState.conversationID) { _, _ in
             pendingExpertReintroduction = nil
@@ -863,23 +879,49 @@ struct MacConversationCanvas: View {
     }
 
     /// Filter out v2 A2UI surfaces that are already rendered inline inside the conversation's
-    /// transcript messages so the same surface is never duplicated in the composer dock.
+    /// transcript messages (including journal-backed messages whose parts are loaded lazily)
+    /// so the same surface is never duplicated in the composer dock.
     private func unrenderedV2UISurfaces(for conversationID: String) -> [(key: String, json: String)] {
         guard let v2Surfaces = model.v2UISurfacesByConversation[conversationID], !v2Surfaces.isEmpty else {
             return []
         }
-        var inlineSurfaceIDs = Set<String>()
-        for message in model.selectedMessages {
+        return Self.filterUnrenderedV2UISurfaces(
+            v2Surfaces: v2Surfaces,
+            messages: model.selectedMessages,
+            mountedInlineSurfaceIDs: mountedInlineSurfaceIDsByConversation[conversationID] ?? []
+        )
+    }
+
+    static func filterUnrenderedV2UISurfaces(
+        v2Surfaces: [String],
+        messages: [MacChatMessage],
+        mountedInlineSurfaceIDs: Set<String> = []
+    ) -> [(key: String, json: String)] {
+        guard !v2Surfaces.isEmpty else { return [] }
+        var inlineSurfaceIDs = mountedInlineSurfaceIDs
+        var inlineOwnerMessageIDs = Set<String>()
+        for message in messages {
             for part in message.uiSurfaceParts {
                 inlineSurfaceIDs.insert(part.surface.identity.surface_id)
             }
             for ref in message.uiHistoryReferences {
                 inlineSurfaceIDs.insert(ref.identity.surface_id)
             }
+            if let journalMsgID = message.journalReference?.cursor.identity.assistant_message_id,
+               !journalMsgID.isEmpty {
+                inlineOwnerMessageIDs.insert(journalMsgID)
+            }
+            if let canonicalMsgID = message.canonicalMessageID, !canonicalMsgID.isEmpty {
+                inlineOwnerMessageIDs.insert(canonicalMsgID)
+            }
         }
         return v2Surfaces.enumerated().compactMap { index, json in
             let key = MacV2UISurfaceCard.surfaceKey(for: json, index: index)
             if inlineSurfaceIDs.contains(key) {
+                return nil
+            }
+            if let ownerMessageID = MacV2UISurfaceCard.ownerMessageID(for: json),
+               inlineOwnerMessageIDs.contains(ownerMessageID) {
                 return nil
             }
             return (key: key, json: json)
@@ -906,6 +948,23 @@ private struct MacV2UISurfaceCard: View {
             }
         }
         return "surface-\(index)"
+    }
+
+    static func ownerMessageID(for snapshotJSON: String) -> String? {
+        guard let data = snapshotJSON.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        if let identity = root["identity"] as? [String: Any],
+           let owner = identity["owner"] as? [String: Any],
+           let msgID = owner["message_id"] as? String,
+           !msgID.isEmpty {
+            return msgID
+        }
+        if let msgID = root["message_id"] as? String, !msgID.isEmpty {
+            return msgID
+        }
+        return nil
     }
 
     private var decodedSnapshot: AppleUISnapshot<MacCanonicalJSONValue>? {

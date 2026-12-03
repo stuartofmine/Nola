@@ -71,4 +71,58 @@ final class MacConversationRuntimeSnapshotTests: XCTestCase {
         XCTAssertEqual(snap.pendingApprovals.map(\.requestID), ["zzz-first", "aaa-second"])
         XCTAssertEqual(snap.pendingQuestions.map(\.requestID), ["q-1"])
     }
+
+    @MainActor
+    func testJournalBackedAssistantMessageSuppressesDuplicateDockedV2UISurface() {
+        let parisSurfaceJSON = """
+        {
+          "identity": {
+            "surface_id": "paris_trip",
+            "owner": {
+              "conversation_id": "conv-paris",
+              "message_id": "msg-assistant-1",
+              "originating_run_id": "run-1"
+            }
+          },
+          "revision": 1
+        }
+        """
+        let mountedSurfaceJSON = """
+        {
+          "surface_id": "mounted_inline_card",
+          "revision": 1
+        }
+        """
+        let orphanSurfaceJSON = """
+        {
+          "identity": {
+            "surface_id": "orphan_card",
+            "owner": {
+              "conversation_id": "conv-paris",
+              "message_id": "msg-not-in-transcript"
+            }
+          },
+          "revision": 1
+        }
+        """
+
+        // Journal-backed assistant message has empty uiSurfaceParts because
+        // MacJournalMessageTextView loads its parts lazily from the journal store.
+        let assistantMessage = MacChatMessage(
+            role: .assistant,
+            text: "我来帮你规划巴黎之旅！",
+            createdAt: Date(),
+            canonicalMessageID: "msg-assistant-1",
+            uiSurfaceParts: [],
+            uiHistoryReferences: []
+        )
+
+        let filtered = MacConversationCanvas.filterUnrenderedV2UISurfaces(
+            v2Surfaces: [parisSurfaceJSON, mountedSurfaceJSON, orphanSurfaceJSON],
+            messages: [assistantMessage],
+            mountedInlineSurfaceIDs: ["mounted_inline_card"]
+        )
+
+        XCTAssertEqual(filtered.map(\.key), ["orphan_card"])
+    }
 }
