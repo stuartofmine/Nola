@@ -4059,10 +4059,11 @@ struct ChatView: View {
     }
 
     /// Filter out v2 A2UI surfaces already rendered inline inside the visible transcript's
-    /// canonical message parts so iOS never duplicates the same card in the bottom dock.
+    /// canonical or journal-backed message parts so iOS never duplicates the same card in the bottom dock.
     private var unrenderedV2UISurfaces: [(key: String, surface: AgentCoreJSONValue)] {
         guard !v2UiSurfaces.isEmpty else { return [] }
         var inlineSurfaceIDs = Set<String>()
+        var inlineOwnerMessageIDs = Set<String>()
         for message in messages {
             for part in message.canonicalParts {
                 switch part {
@@ -4076,14 +4077,37 @@ struct ChatView: View {
                     break
                 }
             }
+            if message.role == .assistant {
+                inlineOwnerMessageIDs.insert(message.id.uuidString)
+                inlineOwnerMessageIDs.insert(message.id.uuidString.lowercased())
+            }
         }
         return v2UiSurfaces.enumerated().compactMap { index, surface in
             let key = Self.v2SurfaceKey(for: surface, index: index)
             if inlineSurfaceIDs.contains(key) {
                 return nil
             }
+            if let ownerMsgID = Self.v2SurfaceOwnerMessageID(for: surface),
+               inlineOwnerMessageIDs.contains(ownerMsgID) || inlineOwnerMessageIDs.contains(ownerMsgID.lowercased()) {
+                return nil
+            }
             return (key: key, surface: surface)
         }
+    }
+
+    private static func v2SurfaceOwnerMessageID(for surface: AgentCoreJSONValue) -> String? {
+        if case .object(let root) = surface {
+            if case .object(let identity)? = root["identity"],
+               case .object(let owner)? = identity["owner"],
+               case .string(let msgID)? = owner["message_id"],
+               !msgID.isEmpty {
+                return msgID
+            }
+            if case .string(let msgID)? = root["message_id"], !msgID.isEmpty {
+                return msgID
+            }
+        }
+        return nil
     }
 
     private static func v2SurfaceKey(for surface: AgentCoreJSONValue, index: Int) -> String {
