@@ -149,6 +149,7 @@ internal fun PermissionModeSelector(
                     index,
                     AndroidAgentPermissionMode.entries.size,
                 ),
+                colors = com.nola.ui.components.nolaSegmentedButtonColors(),
                 modifier = Modifier
                     .weight(1f)
                     .testTag("permission-mode-${mode.wireValue}"),
@@ -312,7 +313,7 @@ fun ChatMoreSettingsScreen(
         val parsedOutput = outputLimitText.trim().takeIf(String::isNotEmpty)?.toIntOrNull()
         val contextValid = contextLimitText.isBlank() || parsedContext in ModelParameterLimits.remoteContextTokens
         val outputValid = outputLimitText.isBlank() || parsedOutput in ModelParameterLimits.outputTokens
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             modifier = Modifier.dismissImeOnBlankTap().imePadding(),
             onDismissRequest = { if (!conversationLimitsSaving) showConversationLimits = false },
             title = { Text(stringResource(R.string.chat_conversation_limits_title)) },
@@ -573,6 +574,9 @@ fun ChatMoreSettingsScreen(
 
             OutlinedButton(
                 onClick = { requestLeave(onOpenContextSettings) },
+                shape = com.nola.ui.components.NolaDialogTokens.optionShape,
+                colors = com.nola.ui.components.nolaOptionButtonColors(),
+                border = com.nola.ui.components.nolaOptionButtonBorder(),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(Icons.Filled.Storage, null, Modifier.size(18.dp))
@@ -615,9 +619,12 @@ fun ChatMoreSettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs),
                 ) {
                     responseStyles.forEachIndexed { index, style ->
+                        val isSelected = localResponseStyle == style
                         FilterChip(
-                            selected = localResponseStyle == style,
+                            selected = isSelected,
                             onClick = { localResponseStyle = style },
+                            colors = com.nola.ui.components.nolaChoiceChipColors(),
+                            border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
                             modifier = Modifier.heightIn(min = 48.dp),
                             label = { Text(responseStyleLabels[index]) },
                         )
@@ -862,15 +869,21 @@ private fun PromptTemplateSelectorBlock(
             horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm),
             verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs),
         ) {
+            val noneSelected = currentInstructions.isBlank()
             FilterChip(
-                selected = currentInstructions.isBlank(),
+                selected = noneSelected,
                 onClick = { onApply("") },
+                colors = com.nola.ui.components.nolaChoiceChipColors(),
+                border = com.nola.ui.components.nolaChoiceChipBorder(selected = noneSelected),
                 label = { Text(stringResource(R.string.chat_prompt_template_none)) },
             )
             templates.forEach { (name, content) ->
+                val templateSelected = currentInstructions.trim() == content.trim() && content.isNotBlank()
                 FilterChip(
-                    selected = currentInstructions.trim() == content.trim() && content.isNotBlank(),
+                    selected = templateSelected,
                     onClick = { onApply(content) },
+                    colors = com.nola.ui.components.nolaChoiceChipColors(),
+                    border = com.nola.ui.components.nolaChoiceChipBorder(selected = templateSelected),
                     label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
             }
@@ -878,7 +891,7 @@ private fun PromptTemplateSelectorBlock(
     }
 
     if (showCreateDialog) {
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { showCreateDialog = false },
             title = { Text(stringResource(R.string.chat_prompt_template_add)) },
             text = {

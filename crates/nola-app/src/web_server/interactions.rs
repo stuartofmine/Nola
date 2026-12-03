@@ -147,6 +147,8 @@ impl PendingInteractions {
             .has_session_grant(conv_id, tool_name, target_key)
     }
 
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn register_approval(
         &self,
         request_id: String,
@@ -160,6 +162,30 @@ impl PendingInteractions {
         self.runtime.interactions().register_approval(
             request_id,
             conversation_id,
+            tool_name,
+            target_key,
+            reason,
+            arguments,
+            expires_at_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn register_approval_for_run(
+        &self,
+        request_id: String,
+        conversation_id: String,
+        run_id: Option<String>,
+        tool_name: String,
+        target_key: String,
+        reason: String,
+        arguments: Value,
+        expires_at_ms: i64,
+    ) -> mpsc::Receiver<bool> {
+        self.runtime.interactions().register_approval_for_run(
+            request_id,
+            conversation_id,
+            run_id,
             tool_name,
             target_key,
             reason,
@@ -521,8 +547,4 @@ impl ToolHandler for DeviceToolProxy {
             ),
         }
     }
-}
-
-pub(super) fn approval_target_key(args: &Value) -> String {
-    nola_engine::policy::approval_target_key(args)
 }

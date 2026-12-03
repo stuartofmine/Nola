@@ -210,7 +210,7 @@ struct MacInspectorKnowledgeView: View {
                     Button(String(localized: "Discard Unsaved Edits", table: "Chat"), role: .destructive) {
                         showsDiscardConfirmation = true
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(MacActionButtonStyle())
                 }
             }
         }

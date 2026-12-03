@@ -186,7 +186,7 @@ struct ModelTestView: View {
                                             Image(systemName: "trash.fill")
                                                 .font(.caption)
                                         }
-                                        .buttonStyle(.bordered)
+                                        .buttonStyle(NolaSecondaryButtonStyle())
                                     }
                                     TextEditor(text: $promptText)
                                         .frame(minHeight: 80)
@@ -204,7 +204,7 @@ struct ModelTestView: View {
                                                     .font(.caption2)
                                                     .lineLimit(1)
                                             }
-                                            .buttonStyle(.bordered)
+                                            .buttonStyle(NolaSecondaryButtonStyle())
                                         }
                                         Spacer()
                                     }
@@ -356,9 +356,15 @@ struct ModelTestView: View {
                                 }
                                 .frame(height: 50)
                                 .frame(maxWidth: .infinity)
-                                .background(isRunning ? DesignTokens.dangerColor : DesignTokens.actionColor)
-                                .foregroundColor(DesignTokens.onActionColor)
-                                .cornerRadius(12)
+                                .background(
+                                    isRunning ? DesignTokens.dangerColor : DesignTokens.choiceSelectedFillColor,
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(isRunning ? Color.clear : DesignTokens.choiceSelectedBorderColor, lineWidth: 1)
+                                )
+                                .foregroundColor(isRunning ? Color.white : DesignTokens.choiceSelectedForegroundColor)
                             }
                             .disabled(!isRunning && promptText.isEmpty)
                             .padding(16)
@@ -773,7 +779,7 @@ struct SettingsSheet: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(NolaSecondaryButtonStyle())
                     }
                 }
                 

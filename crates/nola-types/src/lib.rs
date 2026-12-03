@@ -12,12 +12,14 @@
 
 pub mod budget;
 pub mod conversation_access;
+pub mod error;
 pub mod model;
 pub mod modules;
 pub mod policy;
 pub mod tool;
 
 pub use budget::*;
+pub use error::{CanonicalError, ErrorCategory, RecoveryAction};
 pub use model::*;
 pub use modules::*;
 pub use policy::*;

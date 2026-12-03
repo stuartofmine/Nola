@@ -2191,7 +2191,6 @@
     }
     .source-item.blocked {
         opacity: 0.65;
-        border-style: dashed;
         background: var(--panel);
     }
     .source-toggle {
@@ -2266,8 +2265,8 @@
         flex-shrink: 0;
     }
     .focus-dot.live {
-        background: var(--action);
-        box-shadow: 0 0 0 3px color-mix(in srgb, var(--action) 20%, transparent);
+        background: var(--success);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 20%, transparent);
     }
     .focus-eyebrow {
         font-size: 10px;
@@ -2342,7 +2341,7 @@
     .focus-progress-fill {
         height: 100%;
         border-radius: 999px;
-        background: var(--action);
+        background: var(--info);
         transition: width 180ms ease;
     }
     .focus-progress-count {
@@ -2355,7 +2354,7 @@
         border: none;
         padding: 0;
         font-size: 11px;
-        color: var(--action);
+        color: var(--accent);
         cursor: pointer;
     }
     .delegation-graph {
@@ -2373,7 +2372,7 @@
         background: var(--surface);
     }
     .main-session-root.active {
-        border-color: color-mix(in srgb, var(--action) 38%, var(--border));
+        border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
     }
     .root-monogram {
         width: 28px;
@@ -2384,8 +2383,9 @@
         justify-content: center;
         font-size: 13px;
         font-weight: 700;
-        background: var(--action);
-        color: var(--on-action);
+        background: var(--primary-bg);
+        border: 1px solid var(--primary-border);
+        color: var(--on-primary);
         flex-shrink: 0;
     }
     .root-copy {
@@ -2402,7 +2402,7 @@
     .delegation-empty {
         margin: 8px 0 0 14px;
         padding-left: 12px;
-        border-left: 1.5px dashed var(--border);
+        border-left: 1.5px solid var(--border);
     }
     .delegation-branches {
         list-style: none;

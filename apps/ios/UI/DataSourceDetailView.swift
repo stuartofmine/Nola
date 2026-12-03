@@ -108,12 +108,9 @@ struct DataSourceDetailView: View {
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 15))
                 .accessibilityIdentifier("data.source.primaryAction")
-                .foregroundStyle(DesignTokens.onActionColor)
-                .background(DesignTokens.actionColor, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                 .disabled(!primaryActionEnabled)
-                .opacity(primaryActionEnabled ? 1 : 0.48)
 
                 if sourceType == .health, runtimeState.phase == .ready || healthDashboard.snapshot != nil {
                     DataSourceDetailCard(
@@ -780,7 +777,7 @@ struct PermissionRow: View {
                 Button(L10n.dataSourceDetailPermissionRequestButton) {
                     onRequestPermission()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(NolaSecondaryButtonStyle())
                 .controlSize(.small)
             }
         }

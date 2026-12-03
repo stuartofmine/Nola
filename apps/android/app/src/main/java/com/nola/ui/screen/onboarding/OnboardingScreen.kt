@@ -1,6 +1,7 @@
 package com.nola.ui.screen.onboarding
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -94,11 +95,13 @@ internal fun OnboardingContent(uiState: OnboardingUiState, onComplete: (openMode
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        val logoShape = NolaContinuousShape(NolaRadius.xl)
                         Box(
                             modifier = Modifier
                                 .size(64.dp)
-                                .clip(NolaContinuousShape(NolaRadius.xl))
-                                .background(MaterialTheme.colorScheme.primary),
+                                .clip(logoShape)
+                                .background(com.nola.ui.components.NolaDialogTokens.primaryCtaContainerColor)
+                                .border(1.dp, com.nola.ui.components.NolaDialogTokens.primaryCtaBorderColor, logoShape),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -107,7 +110,7 @@ internal fun OnboardingContent(uiState: OnboardingUiState, onComplete: (openMode
                                     fontSize = 36.sp,
                                     fontWeight = FontWeight.Bold,
                                 ),
-                                color = MaterialTheme.colorScheme.onPrimary,
+                                color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor,
                             )
                         }
                         Column(

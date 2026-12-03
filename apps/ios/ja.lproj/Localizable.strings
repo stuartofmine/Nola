@@ -3490,3 +3490,16 @@
 "chat.more_settings.select_conversation_first" = "パラメータを編集する前に会話を選択してください";
 "chat.context.reload_memory_before_saving" = "保存する前にメモリプロファイルを再読み込みしてください";
 "chat.more_settings.conversation_model_limits.invalid" = "許可された範囲内の有効なトークン上限を入力してください（コンテキスト: 512–4,000,000、出力: 64–1,000,000）。";
+"chat.host.waiting_submission_confirmation" = "ホストによる元の送信確認を待っています。再送せずにキャンセルできます。";
+"error.networking.server_error" = "サーバーエラー (%d)";
+"error.networking.unknown" = "ネットワークエラー: %@";
+"error.llm.network" = "モデルのネットワークエラー: %@";
+"error.llm.model_load_failed" = "ローカルモデルの読み込みに失敗しました: %@";
+"error.llm.inference_error" = "推論エラー: %@";
+"error.llm.invalid_input" = "無効な入力: %@";
+"error.llm.invalid_response" = "無効な応答: %@";
+"error.storage.save_failed" = "保存に失敗しました: %@";
+"error.storage.load_failed" = "読み込みに失敗しました: %@";
+"error.storage.delete_failed" = "削除に失敗しました: %@";
+"error.data_source.permission_denied" = "%@ のアクセス権限が拒否されました";
+"error.data_source.unknown" = "データソースエラー: %@";

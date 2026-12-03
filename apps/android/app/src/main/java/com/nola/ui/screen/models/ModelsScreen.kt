@@ -204,13 +204,20 @@ fun ModelsScreen(
     val modelToDelete = modelToDeleteId?.let { id -> allKnownModels.firstOrNull { it.selectionId == id } }
 
     modelToDelete?.let { model ->
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { modelToDeleteId = null },
             title = { Text(stringResource(R.string.common_delete)) },
             text = { Text(stringResource(R.string.ui_delete_model_message, model.name)) },
             confirmButton = {
-                TextButton(onClick = { viewModel.deleteModel(model); modelToDeleteId = null }) {
-                    Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
+                Button(
+                    onClick = { viewModel.deleteModel(model); modelToDeleteId = null },
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Text(stringResource(R.string.common_delete))
                 }
             },
             dismissButton = { TextButton(onClick = { modelToDeleteId = null }) { Text(stringResource(R.string.common_cancel)) } },
@@ -826,6 +833,9 @@ private fun ModelExecutionCapabilitiesSheet(
     ModalBottomSheet(
         modifier = Modifier.dismissImeOnBlankTap(),
         onDismissRequest = requestDismiss,
+        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
         contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0) },
         sheetState = com.nola.ui.components.rememberGuardedEditorSheetState(saving, dirty) { showDiscardDialog = true }) {
         Column(
@@ -857,12 +867,21 @@ private fun ModelExecutionCapabilitiesSheet(
                 }
             }
             if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = requestDismiss, enabled = !saving) { Text(stringResource(R.string.common_cancel)) }
-                Button(onClick = { onSave(initial.copy(
-                    toolCalls = toolCalls, imageInput = imageInput, samplingParameters = samplingParameters,
-                    chatOutputTokenField = outputField,
-                )) }, enabled = (dirty || !model.executionCapabilitiesDeclared) && !saving) { Text(stringResource(R.string.common_save)) }
+                val saveCapEnabled = (dirty || !model.executionCapabilitiesDeclared) && !saving
+                Button(
+                    onClick = { onSave(initial.copy(
+                        toolCalls = toolCalls, imageInput = imageInput, samplingParameters = samplingParameters,
+                        chatOutputTokenField = outputField,
+                    )) },
+                    enabled = saveCapEnabled,
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveCapEnabled),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) { Text(stringResource(R.string.common_save)) }
             }
         }
     }
@@ -1350,6 +1369,9 @@ internal fun ModelInferenceTestSheet(
     ModalBottomSheet(
         modifier = Modifier.dismissImeOnBlankTap(),
         onDismissRequest = onDismiss,
+        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         Column(
@@ -1377,12 +1399,21 @@ internal fun ModelInferenceTestSheet(
                 minLines = 3,
                 enabled = !running,
             )
-            Button(onClick = if (running) onStop else onRun, enabled = running || prompt.isNotBlank()) {
+            val runTestEnabled = running || prompt.isNotBlank()
+            Button(
+                onClick = if (running) onStop else onRun,
+                enabled = runTestEnabled,
+                shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                colors = if (running) com.nola.ui.components.nolaDestructiveButtonColors() else com.nola.ui.components.nolaPrimaryButtonColors(),
+                border = if (running) com.nola.ui.components.nolaDestructiveButtonBorder() else com.nola.ui.components.nolaPrimaryButtonBorder(enabled = runTestEnabled),
+                elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                modifier = Modifier.heightIn(min = 46.dp),
+            ) {
                 if (running) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = com.nola.ui.components.NolaDialogTokens.destructiveContentColor,
                     )
                     Spacer(Modifier.size(8.dp))
                 }
@@ -1445,17 +1476,16 @@ private fun ConnectionTestRow(
             onClick = onClick,
             enabled = enabled,
             modifier = Modifier.heightIn(min = 48.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            )
+            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = enabled),
+            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
         ) {
             if (testing) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary
+                    color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor
                 )
                 Spacer(Modifier.size(7.dp))
             } else {
@@ -1541,6 +1571,9 @@ fun EndpointConfigSheet(
 
     ModalBottomSheet(
         modifier = Modifier.dismissImeOnBlankTap(),
+        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
         onDismissRequest = requestDismiss, sheetState = sheetState) {
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(24.dp)
             .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -1840,13 +1873,10 @@ private fun EndpointConfigFields(
                     selected = isSelected,
                     enabled = !saving,
                     shape = CircleShape,
-                    border = FilterChipDefaults.filterChipBorder(
+                    colors = com.nola.ui.components.nolaChoiceChipColors(),
+                    border = com.nola.ui.components.nolaChoiceChipBorder(
                         enabled = !saving,
                         selected = isSelected,
-                        borderColor = NolaColors.hairlineBorder,
-                        selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                        borderWidth = 1.dp,
-                        selectedBorderWidth = 1.dp,
                     ),
                     onClick = {
                         if (preset.id != "custom") {
@@ -1981,10 +2011,13 @@ private fun EndpointConfigFields(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     discoveredModels.take(40).forEach { id ->
+                        val modelSelected = model.trim() == id
                         FilterChip(
-                            selected = model.trim() == id,
+                            selected = modelSelected,
                             onClick = { model = id },
                             shape = CircleShape,
+                            colors = com.nola.ui.components.nolaChoiceChipColors(),
+                            border = com.nola.ui.components.nolaChoiceChipBorder(selected = modelSelected),
                             label = { Text(id, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
@@ -2023,13 +2056,18 @@ private fun EndpointConfigFields(
         Text(stringResource(R.string.models_manual_setup_summary), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        val saveEndpointEnabled = !saving && RemoteModelEndpointURL.isValid(endpoint) && model.isNotBlank()
         Button(onClick = {
             focusManager.clearFocus(); keyboard?.hide()
             onSave(endpoint.trim(), key, model.trim(), protocol)
         },
-            enabled = !saving && RemoteModelEndpointURL.isValid(endpoint) && model.isNotBlank(),
+            enabled = saveEndpointEnabled,
+            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveEndpointEnabled),
+            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("model.setup.save")) {
-            if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor)
             else Text(stringResource(R.string.models_save_and_use))
         }
     }
@@ -2085,6 +2123,9 @@ fun WebHostConfigSheet(
     ModalBottomSheet(
         modifier = Modifier.dismissImeOnBlankTap(),
         onDismissRequest = { if (!isConnecting) requestDismiss() },
+        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
         contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0) },
         sheetState = sheetState
     ) {
@@ -2298,10 +2339,14 @@ fun WebHostConfigSheet(
                         Button(
                             onClick = ::submit,
                             enabled = canSubmit,
-                            modifier = Modifier.fillMaxWidth()
+                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = canSubmit),
+                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
                         ) {
                             if (isConnecting) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor)
                                 Spacer(Modifier.width(6.dp))
                             }
                             Text(stringResource(actionRes), textAlign = TextAlign.Center)
@@ -2324,10 +2369,14 @@ fun WebHostConfigSheet(
                         Button(
                             onClick = ::submit,
                             enabled = canSubmit,
-                            modifier = Modifier.weight(1f)
+                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = canSubmit),
+                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                            modifier = Modifier.weight(1f).heightIn(min = 46.dp)
                         ) {
                             if (isConnecting) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor)
                                 Spacer(Modifier.width(6.dp))
                             }
                             Text(stringResource(actionRes), textAlign = TextAlign.Center)

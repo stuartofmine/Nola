@@ -381,7 +381,7 @@ internal fun CanonicalSourceCards(parts: List<ConversationProjectionV1.Part>, on
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     IconButton(onClick = { details = true }) { Icon(Icons.Filled.Info, stringResource(R.string.canonical_details), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
-                if (details) AlertDialog(onDismissRequest = { details = false }, title = { Text(facts.title) },
+                if (details) com.nola.ui.components.NolaAlertDialog(onDismissRequest = { details = false }, title = { Text(facts.title) },
                     text = { SelectionContainer { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(facts.uri, style = MaterialTheme.typography.bodySmall)
                         facts.location?.let { Text(listOfNotNull(it.section, it.page?.let { "p. $it" }, it.lineStart?.let { start -> "L$start–${it.lineEnd ?: start}" }).joinToString(" · ")) }

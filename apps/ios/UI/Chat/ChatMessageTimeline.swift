@@ -904,6 +904,7 @@ struct ChatLearningFeedbackDraft {
 private struct ChatLearningFeedbackSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     let message: ChatMessage
     let onSave: (String, Bool) -> Bool
 
@@ -944,14 +945,20 @@ private struct ChatLearningFeedbackSheet: View {
                                 } label: {
                                     Text(item.title)
                                         .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(draft.focus == item ? DesignTokens.onActionColor : DesignTokens.contentColor)
-                                        .padding(.horizontal, 13)
+                                        .foregroundStyle(draft.focus == item ? DesignTokens.choiceSelectedForegroundColor : DesignTokens.contentColor)
+                                        .padding(.horizontal, 14)
                                         .frame(minHeight: 44)
                                         .background(
-                                            Capsule().fill(draft.focus == item ? DesignTokens.actionColor : DesignTokens.elevatedColor)
+                                            Capsule().fill(draft.focus == item ? DesignTokens.choiceSelectedFillColor : DesignTokens.choiceFillColor)
+                                        )
+                                        .overlay(
+                                            Capsule().strokeBorder(
+                                                draft.focus == item ? DesignTokens.choiceSelectedBorderColor(for: colorScheme) : DesignTokens.borderColor,
+                                                lineWidth: 1
+                                            )
                                         )
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.nolaTactileControl)
                                 .accessibilityAddTraits(draft.focus == item ? .isSelected : [])
                             }
                         }

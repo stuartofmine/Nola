@@ -3077,14 +3077,55 @@ pub(super) fn dispatch_domain_command(
 
         // --- Skill Domain ---
         ("skill", "list" | "list_editors") => {
-            let persisted: Vec<Value> = suite
-                .list_records::<Value>("skill")
-                .unwrap_or_default()
+            let all_persisted: Vec<Value> = suite.list_records::<Value>("skill").unwrap_or_default();
+            let mut known_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for rec in &all_persisted {
+                if let Some(id) = rec.get("id").and_then(|v| v.as_str()) {
+                    known_keys.insert(id.trim().to_ascii_lowercase());
+                }
+                if let Some(name) = rec
+                    .get("display_name")
+                    .or_else(|| rec.get("name"))
+                    .and_then(|v| v.as_str())
+                {
+                    known_keys.insert(name.trim().to_ascii_lowercase());
+                }
+            }
+            let mut combined: Vec<Value> = all_persisted
                 .into_iter()
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .collect();
+            for (idx, builtin) in nola_modules::skills::builtin_skills().into_iter().enumerate() {
+                let stable_id = format!("22222222-2222-4222-8222-2222222222{:02}", idx + 1);
+                let name_key = builtin.name.trim().to_ascii_lowercase();
+                if known_keys.contains(&stable_id) || known_keys.contains(&name_key) {
+                    continue;
+                }
+                let category = match name_key.as_str() {
+                    "code-review" | "debugging" | "tdd" => "workspace",
+                    "deep-research" => "research",
+                    "writing-polish" | "meeting-summary" => "communication",
+                    _ => "general",
+                };
+                combined.push(json!({
+                    "id": stable_id,
+                    "source": "built_in",
+                    "display_name": builtin.name,
+                    "name": builtin.name,
+                    "summary": builtin.description,
+                    "description": builtin.description,
+                    "category": category,
+                    "instructions_ref": builtin.path,
+                    "instructions_text": builtin.body,
+                    "required_tools": [],
+                    "default_mode": "inline",
+                    "version": "1.0.0",
+                    "enabled": nola_modules::skills::is_skill_enabled(store, &builtin.name),
+                    "revision": 1
+                }));
+            }
             if op == "list_editors" {
-                let items: Vec<Value> = persisted
+                let items: Vec<Value> = combined
                     .iter()
                     .map(|raw| {
                         let rev = raw.get("revision").and_then(|v| v.as_u64()).unwrap_or(1);
@@ -3093,7 +3134,7 @@ pub(super) fn dispatch_domain_command(
                     .collect();
                 return Ok(json!({"kind": "skill", "items": items, "skills": items}));
             }
-            let items: Vec<Value> = persisted
+            let items: Vec<Value> = combined
                 .iter()
                 .map(|raw| {
                     let rev = raw.get("revision").and_then(|v| v.as_u64()).unwrap_or(1);

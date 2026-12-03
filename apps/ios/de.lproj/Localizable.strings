@@ -3505,3 +3505,16 @@
 "chat.more_settings.select_conversation_first" = "Wähle zuerst eine Unterhaltung aus, bevor du Parameter bearbeitest";
 "chat.context.reload_memory_before_saving" = "Lade das Speicherprofil vor dem Speichern neu";
 "chat.more_settings.conversation_model_limits.invalid" = "Gib gültige Token-Limits im erlaubten Bereich ein (Kontext: 512–4.000.000, Ausgabe: 64–1.000.000).";
+"chat.host.waiting_submission_confirmation" = "Warten auf Bestätigung der ursprünglichen Übermittlung durch den Host. Sie können abbrechen, ohne erneut zu senden.";
+"error.networking.server_error" = "Serverfehler (%d)";
+"error.networking.unknown" = "Netzwerkfehler: %@";
+"error.llm.network" = "Modell-Netzwerkfehler: %@";
+"error.llm.model_load_failed" = "Lokales Modell konnte nicht geladen werden: %@";
+"error.llm.inference_error" = "Inferenzfehler: %@";
+"error.llm.invalid_input" = "Ungültige Eingabe: %@";
+"error.llm.invalid_response" = "Ungültige Antwort: %@";
+"error.storage.save_failed" = "Speichern fehlgeschlagen: %@";
+"error.storage.load_failed" = "Laden fehlgeschlagen: %@";
+"error.storage.delete_failed" = "Löschen fehlgeschlagen: %@";
+"error.data_source.permission_denied" = "Berechtigung für %@ verweigert";
+"error.data_source.unknown" = "Datenquellenfehler: %@";

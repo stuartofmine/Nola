@@ -271,7 +271,7 @@ struct ScheduledActionRunDetailScreen: View {
                     Button(NSLocalizedString("common.retry", value: "Retry", comment: "Retry action")) {
                         Task { await loadJournalIfNeeded() }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(NolaSecondaryButtonStyle())
                     .controlSize(.small)
                 }
             } else if let journal {
@@ -598,7 +598,7 @@ private struct JournalDetailSheet: View {
                             Button(NSLocalizedString("common.retry", value: "Retry", comment: "Retry action")) {
                                 Task { await load() }
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(NolaSecondaryButtonStyle())
                             .frame(minHeight: 44)
                         }
                     } else if let journal = journal {

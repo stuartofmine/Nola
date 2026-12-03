@@ -245,7 +245,7 @@ struct NotificationDetailView: View {
                                     HStack(spacing: 8) {
                                         if isProcessing {
                                             ProgressView()
-                                                .tint(DesignTokens.onActionColor)
+                                                .tint(DesignTokens.choiceSelectedForegroundColor)
                                         } else {
                                             Image(systemName: "checkmark")
                                                 .font(.system(size: 14, weight: .bold))
@@ -255,10 +255,7 @@ struct NotificationDetailView: View {
                                     }
                                     .frame(maxWidth: .infinity)
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .tint(DesignTokens.successColor)
-                                .foregroundStyle(DesignTokens.onActionColor)
-                                .controlSize(.large)
+                                .buttonStyle(NolaPrimaryButtonStyle())
                                 .disabled(isProcessing)
                             }
                             .padding(16)

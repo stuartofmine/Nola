@@ -819,31 +819,198 @@ fun NolaPrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val isDark = NolaColors.isDark
+    val interactionSource = remember { MutableInteractionSource() }
     androidx.compose.material3.Button(
         onClick = onClick,
         enabled = enabled,
+        interactionSource = interactionSource,
         shape = CircleShape,
+        border = nolaPrimaryButtonBorder(enabled = enabled),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            disabledContainerColor = if (isDark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-        ),
-        elevation = androidx.compose.material3.ButtonDefaults.buttonElevation(
-            defaultElevation = 0.dp,
-            pressedElevation = 0.dp,
-            focusedElevation = 0.dp,
-            hoveredElevation = 0.dp,
-            disabledElevation = 0.dp,
-        ),
+        colors = nolaPrimaryButtonColors(),
+        elevation = nolaFlatButtonElevation(),
         modifier = modifier
             .fillMaxWidth()
+            .nolaTactilePress(
+                interactionSource = interactionSource,
+                pressedScale = NolaMotion.tactileRowScale,
+            )
             .heightIn(min = 48.dp),
     ) {
         Text(text, style = MaterialTheme.typography.labelLarge)
     }
+}
+
+// ============================================================
+// Liquid Obsidian & Porcelain Dialog / Popup / Button System
+// ============================================================
+
+object NolaDialogTokens {
+    val shape = RoundedCornerShape(20.dp)
+    val buttonShape = RoundedCornerShape(12.dp)
+    val optionShape = RoundedCornerShape(12.dp)
+    val sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+
+    val containerColor: Color
+        @Composable get() = MaterialTheme.colorScheme.surface
+
+    val borderColor: Color
+        @Composable get() = MaterialTheme.colorScheme.outlineVariant
+
+    val optionContainerColor: Color
+        @Composable get() = if (NolaColors.isDark) Color(0xFF2C2C2E) else Color(0xFFF2F2F7)
+
+    val optionSelectedContainerColor: Color
+        @Composable get() = if (NolaColors.isDark) Color(0xFF3A3A3D) else Color(0xFFE5E5EA)
+
+    val optionBorderColor: Color
+        @Composable get() = if (NolaColors.isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+
+    val primaryCtaContainerColor: Color
+        @Composable get() = if (NolaColors.isDark) Color(0xFF2E2E32) else Color(0xFF18181B)
+
+    val primaryCtaContentColor: Color
+        @Composable get() = if (NolaColors.isDark) Color(0xFFF5F5F7) else Color(0xFFFFFFFF)
+
+    val primaryCtaBorderColor: Color
+        @Composable get() = if (NolaColors.isDark) Color.White.copy(alpha = 0.20f) else Color.Transparent
+
+    val destructiveContainerColor: Color
+        @Composable get() = MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+
+    val destructiveContentColor: Color
+        @Composable get() = MaterialTheme.colorScheme.error
+
+    val destructiveBorderColor: Color
+        @Composable get() = MaterialTheme.colorScheme.error.copy(alpha = 0.28f)
+}
+
+@Composable
+fun nolaFlatButtonElevation() = androidx.compose.material3.ButtonDefaults.buttonElevation(
+    defaultElevation = 0.dp,
+    pressedElevation = 0.dp,
+    focusedElevation = 0.dp,
+    hoveredElevation = 0.dp,
+    disabledElevation = 0.dp,
+)
+
+@Composable
+fun nolaPrimaryButtonColors() = androidx.compose.material3.ButtonDefaults.buttonColors(
+    containerColor = NolaDialogTokens.primaryCtaContainerColor,
+    contentColor = NolaDialogTokens.primaryCtaContentColor,
+    disabledContainerColor = if (NolaColors.isDark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+)
+
+@Composable
+fun nolaPrimaryButtonBorder(enabled: Boolean = true): androidx.compose.foundation.BorderStroke? =
+    if (NolaColors.isDark) {
+        androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (enabled) NolaDialogTokens.primaryCtaBorderColor else Color.White.copy(alpha = 0.08f),
+        )
+    } else null
+
+@Composable
+fun nolaOptionButtonColors() = androidx.compose.material3.ButtonDefaults.buttonColors(
+    containerColor = NolaDialogTokens.optionContainerColor,
+    contentColor = MaterialTheme.colorScheme.onSurface,
+    disabledContainerColor = NolaDialogTokens.optionContainerColor.copy(alpha = 0.5f),
+    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+)
+
+@Composable
+fun nolaOptionButtonBorder(): androidx.compose.foundation.BorderStroke =
+    androidx.compose.foundation.BorderStroke(1.dp, NolaDialogTokens.optionBorderColor)
+
+@Composable
+fun nolaDestructiveButtonColors() = androidx.compose.material3.ButtonDefaults.buttonColors(
+    containerColor = NolaDialogTokens.destructiveContainerColor,
+    contentColor = NolaDialogTokens.destructiveContentColor,
+    disabledContainerColor = NolaDialogTokens.destructiveContainerColor.copy(alpha = 0.4f),
+    disabledContentColor = NolaDialogTokens.destructiveContentColor.copy(alpha = 0.5f),
+)
+
+@Composable
+fun nolaDestructiveButtonBorder(): androidx.compose.foundation.BorderStroke =
+    androidx.compose.foundation.BorderStroke(1.dp, NolaDialogTokens.destructiveBorderColor)
+
+@Composable
+fun nolaChoiceChipColors() = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+    containerColor = if (NolaColors.isDark) Color.White.copy(alpha = 0.045f) else MaterialTheme.colorScheme.surfaceVariant,
+    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    selectedContainerColor = if (NolaColors.isDark) Color(0xFF2C2C2E) else MaterialTheme.colorScheme.primaryContainer,
+    selectedLabelColor = if (NolaColors.isDark) Color(0xFFF5F5F7) else MaterialTheme.colorScheme.onPrimaryContainer,
+    selectedLeadingIconColor = if (NolaColors.isDark) Color(0xFFF5F5F7) else MaterialTheme.colorScheme.onPrimaryContainer,
+    selectedTrailingIconColor = if (NolaColors.isDark) Color(0xFFF5F5F7) else MaterialTheme.colorScheme.onPrimaryContainer,
+)
+
+@Composable
+fun nolaChoiceChipBorder(
+    enabled: Boolean = true,
+    selected: Boolean = false,
+) = androidx.compose.material3.FilterChipDefaults.filterChipBorder(
+    enabled = enabled,
+    selected = selected,
+    borderColor = NolaColors.hairlineBorder,
+    selectedBorderColor = if (NolaColors.isDark) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+    borderWidth = 0.75.dp,
+    selectedBorderWidth = 1.dp,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun nolaSegmentedButtonColors() = androidx.compose.material3.SegmentedButtonDefaults.colors(
+    activeContainerColor = if (NolaColors.isDark) Color(0xFF2C2C2E) else MaterialTheme.colorScheme.primaryContainer,
+    activeContentColor = if (NolaColors.isDark) Color(0xFFF5F5F7) else MaterialTheme.colorScheme.onPrimaryContainer,
+    activeBorderColor = if (NolaColors.isDark) Color.White.copy(alpha = 0.20f) else MaterialTheme.colorScheme.outlineVariant,
+    inactiveContainerColor = if (NolaColors.isDark) Color(0xFF161618) else MaterialTheme.colorScheme.surface,
+    inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    inactiveBorderColor = MaterialTheme.colorScheme.outlineVariant,
+)
+
+@Composable
+fun nolaCheckboxColors() = androidx.compose.material3.CheckboxDefaults.colors(
+    checkedColor = if (NolaColors.isDark) Color(0xFF3A3A3D) else Color(0xFF18181B),
+    checkmarkColor = if (NolaColors.isDark) Color(0xFFF5F5F7) else Color(0xFFFFFFFF),
+    uncheckedColor = MaterialTheme.colorScheme.outline,
+)
+
+@Composable
+fun nolaRadioButtonColors() = androidx.compose.material3.RadioButtonDefaults.colors(
+    selectedColor = if (NolaColors.isDark) Color(0xFFE5E5EA) else Color(0xFF18181B),
+    unselectedColor = MaterialTheme.colorScheme.outline,
+)
+
+/**
+ * Liquid Obsidian & Porcelain AlertDialog: matte obsidian surface (#1C1C1E in dark,
+ * porcelain #FFFFFF in light), 20.dp rounded corners, and a subtle 1.dp outlineVariant rim.
+ */
+@Composable
+fun NolaAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+    icon: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismissRequest,
+        confirmButton = confirmButton,
+        modifier = modifier.border(1.dp, NolaDialogTokens.borderColor, NolaDialogTokens.shape),
+        dismissButton = dismissButton,
+        icon = icon,
+        title = title,
+        text = text,
+        shape = NolaDialogTokens.shape,
+        containerColor = NolaDialogTokens.containerColor,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        tonalElevation = 0.dp,
+    )
 }
 
 @Composable

@@ -69,7 +69,13 @@ internal fun ConversationAccessSheet(
             catch (_: Exception) { failed = true }
         }
     }
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -113,6 +119,8 @@ internal fun ConversationAccessSheet(
                                     FilledTonalButton(
                                         onClick = openSettings,
                                         shape = RoundedCornerShape(999.dp),
+                                        colors = com.nola.ui.components.nolaOptionButtonColors(),
+                                        border = com.nola.ui.components.nolaOptionButtonBorder(),
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                     ) { Text(stringResource(R.string.settings_agent_mode), style = MaterialTheme.typography.labelMedium) }
                                 }
@@ -120,6 +128,8 @@ internal fun ConversationAccessSheet(
                                     FilledTonalButton(
                                         onClick = openModels,
                                         shape = RoundedCornerShape(999.dp),
+                                        colors = com.nola.ui.components.nolaOptionButtonColors(),
+                                        border = com.nola.ui.components.nolaOptionButtonBorder(),
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                     ) { Text(stringResource(R.string.models_title), style = MaterialTheme.typography.labelMedium) }
                                 }
@@ -277,6 +287,6 @@ private fun AccessSwitchRow(tag: String, title: String, checked: Boolean, enable
             Text(title, style = MaterialTheme.typography.bodyLarge)
             detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        com.nola.ui.components.NolaSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }

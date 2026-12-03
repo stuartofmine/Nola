@@ -61,6 +61,60 @@ internal fun decodeWebHostChatHistory(
                 it.getValue("question").jsonPrimitive.content, (it["options"] as? JsonArray).orEmpty().map { option -> option.jsonPrimitive.content }))
         }
     }
-    return WebHostChatHistory(messages, progress.getValue("active").jsonPrimitive.boolean, pending,
-        rows.flatMap { (it["uiSurfaces"] as? JsonArray).orEmpty().mapNotNull { item -> item as? JsonObject } })
+    val rawSurfaces = rows.flatMap { (it["uiSurfaces"] as? JsonArray).orEmpty().mapNotNull { item -> item as? JsonObject } }
+    return WebHostChatHistory(
+        messages,
+        progress.getValue("active").jsonPrimitive.boolean,
+        pending,
+        deduplicateWebHostUiSurfaces(rawSurfaces),
+    )
+}
+
+internal fun deduplicateWebHostUiSurfaces(surfaces: List<JsonObject>): List<JsonObject> {
+    val byId = LinkedHashMap<String, Pair<Int, JsonObject>>()
+    val unnamed = mutableListOf<Pair<Int, JsonObject>>()
+    surfaces.forEachIndexed { index, snapshot ->
+        val surfaceId = uiSurfaceId(snapshot)
+        if (surfaceId == null) {
+            if (!isDeletedUiSurface(snapshot)) unnamed += index to snapshot
+            return@forEachIndexed
+        }
+        val existing = byId[surfaceId]
+        if (existing == null || shouldReplaceUiSurface(existing.second, snapshot)) {
+            byId[surfaceId] = index to snapshot
+        }
+    }
+    return (byId.values.filterNot { isDeletedUiSurface(it.second) } + unnamed)
+        .sortedBy { it.first }
+        .map { it.second }
+}
+
+private fun uiSurfaceId(snapshot: JsonObject): String? =
+    (snapshot["surface_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        ?: ((snapshot["identity"] as? JsonObject)?.get("surface_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+private fun uiSurfaceGeneration(snapshot: JsonObject): Long? =
+    ((snapshot["identity"] as? JsonObject)?.get("generation") as? JsonPrimitive)?.longOrNull
+        ?: (snapshot["generation"] as? JsonPrimitive)?.longOrNull
+
+private fun uiSurfaceRevision(snapshot: JsonObject): Long? =
+    (snapshot["revision"] as? JsonPrimitive)?.longOrNull
+
+private fun isDeletedUiSurface(snapshot: JsonObject): Boolean =
+    (snapshot["phase"] as? JsonPrimitive)?.contentOrNull?.equals("deleted", ignoreCase = true) == true
+
+private fun shouldReplaceUiSurface(existing: JsonObject, candidate: JsonObject): Boolean {
+    val existingGen = uiSurfaceGeneration(existing)
+    val candidateGen = uiSurfaceGeneration(candidate)
+    if (existingGen != null && candidateGen != null && candidateGen != existingGen) {
+        return candidateGen > existingGen
+    }
+    val existingRev = uiSurfaceRevision(existing)
+    val candidateRev = uiSurfaceRevision(candidate)
+    return when {
+        existingRev != null && candidateRev != null -> candidateRev >= existingRev
+        candidateRev != null -> true
+        existingRev != null -> false
+        else -> true
+    }
 }

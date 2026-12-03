@@ -550,6 +550,17 @@ enum MacComputerUseService {
         return .ok(["x": point.x, "y": point.y], String(localized: "Pointer moved"))
     }
 
+    private static func mouseEventTypes(for button: CGMouseButton) -> (down: CGEventType, dragged: CGEventType, up: CGEventType) {
+        switch button {
+        case .right:
+            return (.rightMouseDown, .rightMouseDragged, .rightMouseUp)
+        case .center:
+            return (.otherMouseDown, .otherMouseDragged, .otherMouseUp)
+        default:
+            return (.leftMouseDown, .leftMouseDragged, .leftMouseUp)
+        }
+    }
+
     private static func mouseButton(_ arguments: [String: Any], down: Bool) -> Result {
         if let failure = accessibilityInputFailure() { return failure }
         let point = CGPoint(
@@ -557,11 +568,14 @@ enum MacComputerUseService {
             y: number(arguments["y"]) ?? CGEvent(source: nil)?.location.y ?? 0
         )
         let button = mouseButton(arguments)
-        let type: CGEventType = button == .right
-            ? (down ? .rightMouseDown : .rightMouseUp)
-            : (down ? .leftMouseDown : .leftMouseUp)
+        let types = mouseEventTypes(for: button)
+        let type = down ? types.down : types.up
+        let flags = MacKeyboardEventMapper.flags(for: stringArray(arguments["modifiers"]) ?? [])
         guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) else {
             return .failure(String(localized: "Unable to create a pointer event."))
+        }
+        if !flags.isEmpty {
+            event.flags = flags
         }
         event.post(tap: .cghidEventTap)
         return .ok(
@@ -571,25 +585,50 @@ enum MacComputerUseService {
     }
 
     private static func click(_ arguments: [String: Any]) -> Result {
-        let down = mouseButton(arguments, down: true)
-        guard !down.isError else { return down }
-        return mouseButton(arguments, down: false)
+        if let failure = accessibilityInputFailure() { return failure }
+        let point = CGPoint(
+            x: number(arguments["x"]) ?? CGEvent(source: nil)?.location.x ?? 0,
+            y: number(arguments["y"]) ?? CGEvent(source: nil)?.location.y ?? 0
+        )
+        let button = mouseButton(arguments)
+        let types = mouseEventTypes(for: button)
+        let clicks = integer(arguments["clicks"], default: 1, range: 1...5)
+        let flags = MacKeyboardEventMapper.flags(for: stringArray(arguments["modifiers"]) ?? [])
+        for clickState in 1...clicks {
+            guard let downEvent = CGEvent(mouseEventSource: nil, mouseType: types.down, mouseCursorPosition: point, mouseButton: button),
+                  let upEvent = CGEvent(mouseEventSource: nil, mouseType: types.up, mouseCursorPosition: point, mouseButton: button) else {
+                return .failure(String(localized: "Unable to create a pointer event."))
+            }
+            if !flags.isEmpty {
+                downEvent.flags = flags
+                upEvent.flags = flags
+            }
+            downEvent.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+            upEvent.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+            downEvent.post(tap: .cghidEventTap)
+            upEvent.post(tap: .cghidEventTap)
+        }
+        return .ok(
+            ["x": point.x, "y": point.y, "clicks": clicks],
+            String(localized: "Pointer clicked")
+        )
     }
 
     private static func drag(_ arguments: [String: Any]) -> Result {
         if let failure = accessibilityInputFailure() { return failure }
-        guard let fromX = number(arguments["from_x"] ?? arguments["x"]),
-              let fromY = number(arguments["from_y"] ?? arguments["y"]),
-              let toX = number(arguments["to_x"]),
-              let toY = number(arguments["to_y"]) else {
+        guard let fromX = number(arguments["from_x"] ?? arguments["start_x"] ?? arguments["x"]),
+              let fromY = number(arguments["from_y"] ?? arguments["start_y"] ?? arguments["y"]),
+              let toX = number(arguments["to_x"] ?? arguments["end_x"]),
+              let toY = number(arguments["to_y"] ?? arguments["end_y"]) else {
             return .failure(String(localized: "from_x, from_y, to_x, and to_y are required."))
         }
         let button = mouseButton(arguments)
+        let types = mouseEventTypes(for: button)
         let start = CGPoint(x: fromX, y: fromY)
         let end = CGPoint(x: toX, y: toY)
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: button)?.post(tap: .cghidEventTap)
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: end, mouseButton: button)?.post(tap: .cghidEventTap)
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: button)?.post(tap: .cghidEventTap)
+        CGEvent(mouseEventSource: nil, mouseType: types.down, mouseCursorPosition: start, mouseButton: button)?.post(tap: .cghidEventTap)
+        CGEvent(mouseEventSource: nil, mouseType: types.dragged, mouseCursorPosition: end, mouseButton: button)?.post(tap: .cghidEventTap)
+        CGEvent(mouseEventSource: nil, mouseType: types.up, mouseCursorPosition: end, mouseButton: button)?.post(tap: .cghidEventTap)
         return .ok(
             ["from": [fromX, fromY], "to": [toX, toY]],
             String(localized: "Pointer dragged")
@@ -598,8 +637,12 @@ enum MacComputerUseService {
 
     private static func scroll(_ arguments: [String: Any]) -> Result {
         if let failure = accessibilityInputFailure() { return failure }
-        let vertical = Int32(number(arguments["delta_y"] ?? arguments["y"] ?? arguments["amount"]) ?? 0)
-        let horizontal = Int32(number(arguments["delta_x"] ?? arguments["x"]) ?? 0)
+        if let x = number(arguments["x"]), let y = number(arguments["y"]) {
+            let moved = postMove(CGPoint(x: x, y: y))
+            if moved.isError { return moved }
+        }
+        let vertical = Int32(number(arguments["delta_y"] ?? arguments["amount"]) ?? 0)
+        let horizontal = Int32(number(arguments["delta_x"]) ?? 0)
         guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: vertical, wheel2: horizontal, wheel3: 0) else {
             return .failure(String(localized: "Unable to create a scroll event."))
         }

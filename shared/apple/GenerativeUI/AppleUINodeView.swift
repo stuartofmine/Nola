@@ -17,6 +17,7 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
     var actionsDisabled = false
     var onTextFocusChanged: (String, Bool) -> Void = { _, _ in }
     @State private var selectedTab = 0
+    @State private var numericDraft: String?
     @FocusState private var textFocused: Bool
 
     var body: some View {
@@ -91,21 +92,27 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                         .modifier(AppleUITextFieldSurface())
                         .accessibilityIdentifier("a2ui.field.\(node.component_id)")
                 } else if node.props["variant"]?.journalString == "number" {
-                    TextField(label(node), value: binding(node, default: ""), formatter: AppleUINumberFormatter())
+                    TextField(label(node), text: numericBinding(node))
                         .modifier(AppleUINumericInput(enabled: true))
                         .modifier(AppleUITextFieldSurface())
                         .focused($textFocused)
                         .accessibilityIdentifier("a2ui.field.\(node.component_id)")
                 } else {
                     TextField(label(node), text: binding(node, default: ""), axis: node.props["variant"]?.journalString == "longText" ? .vertical : .horizontal)
-                        .modifier(AppleUINumericInput(enabled: node.props["variant"]?.journalString == "number"))
+                        .modifier(AppleUINumericInput(enabled: false))
                         .modifier(AppleUITextFieldSurface())
                         .focused($textFocused)
                         .accessibilityIdentifier("a2ui.field.\(node.component_id)")
                 }
             }.frame(minHeight: controlHeight)
                 .disabled(node.bindings["value"] == nil)
-                .onChange(of: textFocused) { _, focused in onTextFocusChanged(id, focused) }
+                .onChange(of: textFocused) { _, focused in
+                    if !focused { numericDraft = nil }
+                    onTextFocusChanged(id, focused)
+                }
+                .onChange(of: snapshot.revision) { _, _ in
+                    if !textFocused { numericDraft = nil }
+                }
                 .onDisappear { onTextFocusChanged(id, false) }
         case "CheckBox":
             Toggle(label(node), isOn: binding(node, default: false))
@@ -206,6 +213,48 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
         Binding(get: { scalar(value(id, "value", node.props["value"]), as: T.self) ?? fallback },
             set: { newValue in if let encoded = encode(newValue) { edit(id, "value", encoded) } })
     }
+    private func numericBinding(_ node: AppleUINode<JSON>) -> Binding<String> {
+        Binding(
+            get: {
+                if let numericDraft { return numericDraft }
+                let current = value(id, "value", node.props["value"])
+                if let str = scalar(current, as: String.self) { return str }
+                if let intVal = scalar(current, as: Int64.self) { return String(intVal) }
+                if let doubleVal = scalar(current, as: Double.self) {
+                    if doubleVal.isFinite,
+                       doubleVal.truncatingRemainder(dividingBy: 1) == 0,
+                       doubleVal >= Double(Int64.min),
+                       doubleVal <= Double(Int64.max) {
+                        return String(Int64(doubleVal))
+                    }
+                    return String(doubleVal)
+                }
+                return ""
+            },
+            set: { newValue in
+                numericDraft = newValue
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    if let encoded = encode("") { edit(id, "value", encoded) }
+                } else if let intVal = Int64(trimmed), let encoded = encode(intVal) {
+                    edit(id, "value", encoded)
+                } else if let doubleVal = Self.parseNumeric(trimmed), doubleVal.isFinite, let encoded = encode(doubleVal) {
+                    edit(id, "value", encoded)
+                } else if let encoded = encode(newValue) {
+                    edit(id, "value", encoded)
+                }
+            }
+        )
+    }
+    private static func parseNumeric(_ text: String) -> Double? {
+        if let direct = Double(text) { return direct }
+        let scanner = Scanner(string: text)
+        scanner.locale = Locale.current
+        if let decimal = scanner.scanDecimal(), scanner.isAtEnd {
+            return NSDecimalNumber(decimal: decimal).doubleValue
+        }
+        return nil
+    }
     private func encode<T: Encodable>(_ value: T) -> JSON? {
         guard let data = try? JSONEncoder().encode(value) else { return nil }
         return try? JSONDecoder().decode(JSON.self, from: data)
@@ -237,14 +286,46 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
 }
 
 private struct AppleUIButtonVariant: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
     let variant: String
     @ViewBuilder func body(content: Content) -> some View {
         switch variant {
-        case "primary": content.buttonStyle(.borderedProminent)
-            .tint(Color("AccentColor"))
-            .foregroundStyle(Color("NolaOnAccent"))
-        case "borderless": content.buttonStyle(.borderless)
-        default: content.buttonStyle(.bordered)
+        case "primary":
+            content
+                .buttonStyle(.plain)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(colorScheme == .dark ? Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255) : Color.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(colorScheme == .dark
+                            ? Color(red: 44 / 255, green: 44 / 255, blue: 46 / 255)
+                            : Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.18) : Color.clear, lineWidth: 1)
+                )
+        case "borderless":
+            content.buttonStyle(.borderless)
+        default:
+            content
+                .buttonStyle(.plain)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(colorScheme == .dark
+                            ? Color(red: 36 / 255, green: 36 / 255, blue: 38 / 255)
+                            : Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08), lineWidth: 1)
+                )
         }
     }
 }
@@ -271,10 +352,8 @@ private struct AppleUINumericInput: ViewModifier {
     let enabled: Bool
     @ViewBuilder func body(content: Content) -> some View {
         #if os(iOS)
-        content.keyboardType(enabled ? .numbersAndPunctuation : .default)
+        content.keyboardType(enabled ? .decimalPad : .default)
         #else
-        // The protocol value remains a string. Do not rewrite composed text or
-        // parse it into a number before Core validates the committed edit.
         content
         #endif
     }

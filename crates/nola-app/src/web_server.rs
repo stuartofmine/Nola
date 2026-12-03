@@ -44,7 +44,8 @@ use nola_modules::{
 };
 use nola_store::{EventPage, Store, Vault};
 use nola_tools::{
-    NativeBrowserBridge, PtyManager, ShellExecutionPipeline, ToolContext, ToolRegistry,
+    BrowserManager, NativeBrowserBridge, PtyManager, ShellExecutionPipeline, ToolContext,
+    ToolRegistry,
 };
 use nola_types::{
     new_id, now_ms, sha256_hex, HostCapabilities, MemoryItem, ModelCapabilities, PermissionProfile,
@@ -71,21 +72,39 @@ use crate::web_api::{
     sync_web_model_profiles_cache,
 };
 
+mod activity;
+pub(crate) use activity::build_conversation_task_projection_items;
+mod attachments;
 mod auth;
+mod chat_sse;
+mod gateway;
 mod helpers;
-pub(crate) use helpers::build_conversation_task_projection_items;
 mod interactions;
+mod model_import;
+mod model_inventory;
+mod network_guard;
+mod oauth;
 mod paired;
+mod static_assets;
 mod tailcat;
 #[cfg(test)]
 mod tests;
 
 pub use auth::{validate_native_browser_token, validate_same_origin, BoundedNonceCache};
 
+use activity::*;
+use attachments::*;
 use auth::*;
+use chat_sse::*;
+use gateway::*;
 use helpers::*;
 use interactions::*;
+use model_import::*;
+use model_inventory::*;
+use network_guard::*;
+use oauth::*;
 use paired::*;
+use static_assets::*;
 use tailcat::*;
 
 const MAX_CONCURRENT_REQUESTS: usize = 32;
@@ -105,6 +124,7 @@ struct WebServerState {
     active_cancels: Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
     pending_interactions: Arc<PendingInteractions>,
     native_browser: Arc<NativeBrowserBridge>,
+    browser_manager: Arc<BrowserManager>,
     tool_plans: Arc<Mutex<BTreeMap<String, Value>>>,
     mcp_manager: Arc<McpManager>,
     pty_manager: Arc<PtyManager>,
@@ -115,6 +135,7 @@ struct WebServerState {
     messaging_worker: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     oauth_flows: Arc<Mutex<BTreeMap<String, OAuthFlowState>>>,
     auxiliary_ops: Arc<Mutex<BTreeMap<String, Value>>>,
+    self_lan_host: Option<crate::lan_discovery::DiscoveredLanHost>,
 }
 
 struct RequestSlotGuard {
@@ -387,6 +408,9 @@ pub fn run_web_server(
         crate::shared_conversation_runtime(),
     ));
     let native_browser = Arc::new(NativeBrowserBridge::default());
+    let browser_manager = Arc::new(BrowserManager::with_native_bridge(Arc::clone(
+        &native_browser,
+    )));
     let tool_plans: Arc<Mutex<BTreeMap<String, Value>>> = Arc::new(Mutex::new(BTreeMap::new()));
     let tailcat_leases = Arc::new(TailcatLeaseManager::default());
     let messaging_worker: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::new(Mutex::new(None));
@@ -441,6 +465,41 @@ pub fn run_web_server(
     // Start messaging channel worker if enabled in persisted KV settings.
     let _ = reconcile_messaging_worker(&messaging_worker, &store, &suite.workspace_root);
 
+    let (self_lan_host, lan_advertiser) = if !loopback {
+        let advertised_ip = if is_wildcard_bind_host(&host) {
+            crate::lan_discovery::select_best_lan_ipv4()
+        } else {
+            host.parse::<std::net::Ipv4Addr>()
+                .ok()
+                .filter(|ip| !ip.is_unspecified() && !ip.is_loopback())
+                .or_else(crate::lan_discovery::select_best_lan_ipv4)
+        };
+        if let Some(ip) = advertised_ip {
+            let announcement = crate::lan_discovery::LanHostAnnouncement {
+                host_id: host_id.clone(),
+                name: crate::lan_discovery::local_host_display_name(),
+                ip,
+                port: bound_port,
+                version: "2.0.0".to_string(),
+                tailcat: tailcat.ingress,
+            };
+            let self_host = announcement.to_discovered_host();
+            let advertiser = crate::lan_discovery::LanDiscoveryAdvertiser::start(announcement);
+            (Some(self_host), Some(advertiser))
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
+    let reconciled_orphans = reconcile_orphaned_paired_workers(&store);
+    if reconciled_orphans > 0 {
+        eprintln!(
+            "[nola-web] INFO reconciled {reconciled_orphans} orphaned paired run(s) from previous host process"
+        );
+    }
+
     if json_mode {
         println!(
             "{}",
@@ -466,6 +525,7 @@ pub fn run_web_server(
         active_cancels,
         pending_interactions,
         native_browser,
+        browser_manager,
         tool_plans,
         mcp_manager,
         pty_manager,
@@ -476,6 +536,7 @@ pub fn run_web_server(
         messaging_worker: Arc::clone(&messaging_worker),
         oauth_flows,
         auxiliary_ops,
+        self_lan_host,
     });
     let request_limiter = Arc::new((Mutex::new(0usize), Condvar::new()));
 
@@ -493,6 +554,7 @@ pub fn run_web_server(
             });
     }
 
+    drop(lan_advertiser);
     scheduler_stop.store(true, Ordering::Relaxed);
     goal_worker_stop.store(true, Ordering::Relaxed);
     if let Ok(mut guard) = messaging_worker.lock() {
@@ -522,6 +584,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     let active_cancels = &state.active_cancels;
     let pending_interactions = &state.pending_interactions;
     let native_browser = &state.native_browser;
+    let browser_manager = &state.browser_manager;
     let tool_plans = &state.tool_plans;
     let mcp_manager = &state.mcp_manager;
     let pty_manager = &state.pty_manager;
@@ -554,7 +617,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     let is_inbound_webhook_route = is_inbound_webhook_path(path);
 
     if is_native_browser_host_route {
-        if !validate_native_browser_token(&req) {
+        if !validate_native_browser_token_with_store(&req, Some(&store)) {
             let _ = respond_json(
                 req,
                 401,
@@ -670,6 +733,22 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         "id": host_id,
                         "permissionProtocolVersion": 1
                     }
+                }),
+                crypto_tok,
+            );
+        }
+        (Method::Get, "/api/lan/hosts") => {
+            let discovered = crate::lan_discovery::discover_lan_hosts(350);
+            let hosts = crate::lan_discovery::merge_discovered_hosts(
+                discovered,
+                state.self_lan_host.clone(),
+            );
+            let _ = respond_api_json(
+                req,
+                200,
+                &json!({
+                    "ok": true,
+                    "hosts": hosts
                 }),
                 crypto_tok,
             );
@@ -2343,11 +2422,49 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             .unwrap_or(1)
                             .max(1);
                         let (msgs, _) = reconstruct_v2_messages(&store, &id);
-                        let last_id = msgs
-                            .last()
+                        let last_msg = msgs.last();
+                        let last_msg_id = last_msg
                             .and_then(|m| m.get("id").and_then(|v| v.as_str()))
-                            .map(|s| json!(s))
-                            .unwrap_or(Value::Null);
+                            .map(ToString::to_string);
+                        let paired_last_id = store
+                            .get_kv(&format!("paired_latest:{id}:{client_id}"))
+                            .ok()
+                            .flatten()
+                            .and_then(|v| v.as_str().map(ToString::to_string))
+                            .and_then(|run_id| {
+                                let seal = store
+                                    .get_kv(&format!("run_terminal_seal:{id}:{run_id}"))
+                                    .ok()
+                                    .flatten()?;
+                                if seal.is_null() {
+                                    return None;
+                                }
+                                store
+                                    .get_kv(&format!("remote_sub_server_receipt:{id}:{run_id}"))
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|r| {
+                                        r.pointer("/identity/assistant_message_id")
+                                            .and_then(|v| v.as_str())
+                                            .map(ToString::to_string)
+                                    })
+                            });
+                        // When the latest reconstructed message is a synthetic `msg-<seq>` from a
+                        // sealed paired turn, return the canonical paired `assistant_message_id`
+                        // so iOS/macOS multi-turn frontier validation matches its observed parent.
+                        let last_id = match (paired_last_id, last_msg_id) {
+                            (Some(paired_id), Some(raw_id))
+                                if raw_id.starts_with("msg-")
+                                    && last_msg
+                                        .and_then(|m| m.get("role").and_then(|v| v.as_str()))
+                                        == Some("assistant") =>
+                            {
+                                json!(paired_id)
+                            }
+                            (Some(paired_id), None) => json!(paired_id),
+                            (_, Some(raw_id)) => json!(raw_id),
+                            (None, None) => Value::Null,
+                        };
                         (json!(rev), last_id)
                     }
                     _ => (Value::Null, Value::Null),
@@ -3008,14 +3125,20 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/ui-surfaces"),
             );
-            let surfaces = list_conversation_surfaces(&store, &conv_id);
-            let paired = has_expected_host_id(&body)
+            let surfaces: Vec<_> = list_conversation_surfaces(&store, &conv_id)
+                .into_iter()
+                .filter(|s| s.phase != "deleted")
+                .collect();
+            let is_mobile = raw_path.starts_with("/api/mobile/");
+            let paired = is_mobile
+                || has_expected_host_id(&body)
                 || parse_query_str(query, "expected_host_id").is_some_and(|s| !s.trim().is_empty());
             let resp_val = if paired {
-                json!({
-                    "source_host_id": host_id,
-                    "result": surfaces
-                })
+                wrap_paired_envelope(
+                    &store,
+                    host_id,
+                    serde_json::to_value(&surfaces).unwrap_or_else(|_| json!([])),
+                )
             } else {
                 json!({"surfaces": surfaces})
             };
@@ -3028,16 +3151,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/ui-surface-revision"),
             );
+            let is_mobile = raw_path.starts_with("/api/mobile/");
+            let paired = is_mobile || has_expected_host_id(&body);
             let payload = unwrap_input_envelope(&body);
             match serde_json::from_value::<UiSurfaceRevisionRef>(payload) {
                 Ok(reference) if reference.identity.owner.conversation_id == conv_id => {
                     match read_ui_surface_revision(&store, &reference) {
                         Ok(snapshot) => {
-                            let resp_val = if has_expected_host_id(&body) {
-                                json!({
-                                    "source_host_id": host_id,
-                                    "result": snapshot
-                                })
+                            let resp_val = if paired {
+                                wrap_paired_envelope(
+                                    &store,
+                                    host_id,
+                                    serde_json::to_value(&snapshot).unwrap_or(Value::Null),
+                                )
                             } else {
                                 json!({"snapshot": snapshot})
                             };
@@ -3065,6 +3191,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/ui-surface-changes"),
             );
+            let is_mobile = raw_path.starts_with("/api/mobile/");
+            let paired = is_mobile || has_expected_host_id(&body);
             let payload = unwrap_input_envelope(&body);
             let identity = payload
                 .get("identity")
@@ -3075,11 +3203,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Some(id) if id.owner.conversation_id == conv_id => {
                     match read_ui_surface_changes(&store, &id, base_rev) {
                         Ok(update) => {
-                            let resp_val = if has_expected_host_id(&body) {
-                                json!({
-                                    "source_host_id": host_id,
-                                    "result": update
-                                })
+                            let resp_val = if paired {
+                                wrap_paired_envelope(&store, host_id, update)
                             } else {
                                 json!({"update": update})
                             };
@@ -3107,16 +3232,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/ui-surface-preview"),
             );
+            let is_mobile = raw_path.starts_with("/api/mobile/");
+            let paired = is_mobile || has_expected_host_id(&body);
             let payload = unwrap_input_envelope(&body);
             match serde_json::from_value::<UiDraftPreviewInput>(payload) {
                 Ok(input) if input.identity.owner.conversation_id == conv_id => {
                     match preview_ui_surface(&store, &input) {
                         Ok(preview) => {
-                            let resp_val = if has_expected_host_id(&body) {
-                                json!({
-                                    "source_host_id": host_id,
-                                    "result": preview
-                                })
+                            let resp_val = if paired {
+                                wrap_paired_envelope(
+                                    &store,
+                                    host_id,
+                                    serde_json::to_value(&preview).unwrap_or(Value::Null),
+                                )
                             } else {
                                 json!({"preview": preview})
                             };
@@ -3144,6 +3272,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/ui-interactions"),
             );
+            let is_mobile = raw_path.starts_with("/api/mobile/");
+            let paired = is_mobile || has_expected_host_id(&body);
             let payload = unwrap_input_envelope(&body);
             let queued_submission_id = payload
                 .get("submission_id")
@@ -3170,7 +3300,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Ok(interaction) if interaction.identity.owner.conversation_id == conv_id => {
                     match commit_ui_interaction(&store, &interaction) {
                         Ok(committed) => {
-                            let inner = json!({
+                            let receipt_sub_id = if committed.action_id.is_some() {
+                                Some(queued_submission_id)
+                            } else {
+                                None
+                            };
+                            let mut inner = json!({
                                 "status": "committed",
                                 "snapshot": committed.snapshot,
                                 "dataModel": committed.data_model,
@@ -3178,35 +3313,51 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 "summary": committed.summary,
                                 "receipt": {
                                     "snapshot": committed.snapshot,
-                                    "queued_submission_id": queued_submission_id,
+                                    "queued_submission_id": receipt_sub_id,
                                     "action_id": committed.action_id
                                 }
                             });
-                            let resp_val = wrap_paired_result(&store, host_id, &body, inner);
+                            if let Some(ref client_dm) = committed.a2ui_client_data_model {
+                                inner["a2uiClientDataModel"] = client_dm.clone();
+                            }
+                            let resp_val = if paired {
+                                wrap_paired_envelope(&store, host_id, inner)
+                            } else {
+                                inner
+                            };
                             let _ = respond_api_json(req, 200, &resp_val, crypto_tok);
                         }
                         Err(e) => {
-                            let status = if e.contains("revision conflict") {
-                                409
+                            let is_conflict = e.contains("revision conflict")
+                                || e.contains("generation conflict");
+                            let status_str = if is_conflict { "conflict" } else { "rejected" };
+                            let err_payload = json!({
+                                "status": status_str,
+                                "message": e,
+                                "error": e
+                            });
+                            if paired {
+                                let resp_val = wrap_paired_envelope(&store, host_id, err_payload);
+                                let _ = respond_api_json(req, 200, &resp_val, crypto_tok);
                             } else {
-                                422
-                            };
-                            let _ = respond_api_json(
-                                req,
-                                status,
-                                &json!({"status": "rejected", "error": e}),
-                                crypto_tok,
-                            );
+                                let http_status = if is_conflict { 409 } else { 422 };
+                                let _ = respond_api_json(req, http_status, &err_payload, crypto_tok);
+                            }
                         }
                     }
                 }
                 _ => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"status": "rejected", "error": "invalid_ui_interaction"}),
-                        crypto_tok,
-                    );
+                    let err_payload = json!({
+                        "status": "rejected",
+                        "message": "invalid_ui_interaction",
+                        "error": "invalid_ui_interaction"
+                    });
+                    if paired {
+                        let resp_val = wrap_paired_envelope(&store, host_id, err_payload);
+                        let _ = respond_api_json(req, 200, &resp_val, crypto_tok);
+                    } else {
+                        let _ = respond_api_json(req, 400, &err_payload, crypto_tok);
+                    }
                 }
             }
         }
@@ -3781,7 +3932,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             match conversation_source_projection(&store, &suite, &conv_id) {
                 Ok(payload) => { let _ = respond_api_json(req, 200, &payload, crypto_tok); }
-                Err((code, message)) => { let _ = respond_api_json(req, 500, &json!({"error":code,"message":message}), crypto_tok); }
+                Err((code, message)) => {
+                    let status = if code == "not_found" {
+                        404
+                    } else if code.starts_with("invalid_") {
+                        400
+                    } else {
+                        500
+                    };
+                    let _ = respond_api_json(req, status, &json!({"error":code,"message":message}), crypto_tok);
+                }
             }
         }
         (Method::Patch, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") => {
@@ -3793,7 +3953,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match result {
                 Ok(_) => { let _ = respond_api_json(req, 200, &json!({"ok":true}), crypto_tok); }
                 Err((code, message)) => {
-                    let status = if code == "storage_error" { 500 } else { 400 };
+                    let status = match code {
+                        "storage_error" => 500,
+                        "not_found" => 404,
+                        _ => 400,
+                    };
                     let _ = respond_api_json(req, status, &json!({"error":code,"message":message}), crypto_tok);
                 }
             }
@@ -4054,7 +4218,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let suite_c = Arc::clone(&suite);
             let cancels_c = Arc::clone(active_cancels);
             let pending_c = Arc::clone(pending_interactions);
-            let browser_c = Arc::clone(native_browser);
+            let browser_c = Arc::clone(browser_manager);
             let mcp_c = Arc::clone(mcp_manager);
             let pty_c = Arc::clone(pty_manager);
             let shell_c = Arc::clone(shell_pipeline);

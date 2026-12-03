@@ -286,7 +286,11 @@ fun ModelParametersContent(
                 )
                 if (dismissOnSubmit) onDismiss()
             },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp).testTag("model-parameters-save"),
+            shape = NolaDialogTokens.buttonShape,
+            colors = nolaPrimaryButtonColors(),
+            border = nolaPrimaryButtonBorder(enabled = dirty && valid && !saving),
+            elevation = nolaFlatButtonElevation(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp).heightIn(min = 48.dp).testTag("model-parameters-save"),
             enabled = dirty && valid && !saving
         ) {
             Text(stringResource(R.string.models_save_parameters))
@@ -374,6 +378,9 @@ fun ModelParametersSheet(
         modifier = Modifier.dismissImeOnBlankTap(),
         onDismissRequest = requestDismiss,
         sheetState = sheetState,
+        containerColor = NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = NolaDialogTokens.sheetShape,
         contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0) },
     ) {
         ModelParametersContent(
@@ -409,16 +416,20 @@ fun ModelParametersSheet(
 
 @Composable
 internal fun DiscardChangesDialog(onDiscard: () -> Unit, onKeepEditing: () -> Unit) {
-    AlertDialog(
+    NolaAlertDialog(
         onDismissRequest = onKeepEditing,
         title = { Text(stringResource(R.string.models_discard_changes_title)) },
         text = { Text(stringResource(R.string.ui_unsaved_changes)) },
         confirmButton = {
-            TextButton(onClick = onDiscard) {
-                Text(
-                    stringResource(R.string.models_discard_changes_action),
-                    color = MaterialTheme.colorScheme.error
-                )
+            Button(
+                onClick = onDiscard,
+                shape = NolaDialogTokens.buttonShape,
+                colors = nolaDestructiveButtonColors(),
+                border = nolaDestructiveButtonBorder(),
+                elevation = nolaFlatButtonElevation(),
+                modifier = Modifier.heightIn(min = 44.dp),
+            ) {
+                Text(stringResource(R.string.models_discard_changes_action))
             }
         },
         dismissButton = {

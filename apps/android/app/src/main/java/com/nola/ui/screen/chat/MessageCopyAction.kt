@@ -104,7 +104,7 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
         }
     }
     manualText?.let { captured ->
-        AlertDialog(onDismissRequest = { manualText = null },
+        com.nola.ui.components.NolaAlertDialog(onDismissRequest = { manualText = null },
             title = { Text(stringResource(R.string.chat_copy_manually)) },
             text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 SelectionContainer { Text(captured, style = MaterialTheme.typography.bodyLarge) }

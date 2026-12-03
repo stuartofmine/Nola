@@ -200,7 +200,7 @@ struct NotificationCenterView: View {
                                         Button(L10n.notificationsMarkRead) {
                                             Task { await markRead(item) }
                                         }
-                                        .tint(DesignTokens.primaryColor)
+                                        .tint(DesignTokens.choiceSelectedFillColor)
                                     }
                                 }
                                 .contextMenu {

@@ -179,7 +179,7 @@ struct MacInspectorBrowserView: View {
                 }
             }
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(MacActionButtonStyle())
         .controlSize(.small)
     }
 

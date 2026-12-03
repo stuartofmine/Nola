@@ -37,11 +37,9 @@ pub(super) fn host_worker_alive(owner: &Value) -> Option<bool> {
     let pid = i32::try_from(owner["host_worker_pid"].as_u64()?)
         .ok()
         .filter(|pid| *pid > 1)?;
-    if let (Some(expected), Some(started)) = (
-        owner["host_worker_birth"].as_u64(),
-        host_worker_birth(pid as u32),
-    ) {
-        return Some(expected == started);
+    #[cfg(target_os = "macos")]
+    if let Some(expected) = owner.get("host_worker_birth").and_then(|v| v.as_u64()) {
+        return Some(host_worker_birth(pid as u32) == Some(expected));
     }
     Some(
         unsafe { libc::kill(pid, 0) } == 0
@@ -259,4 +257,38 @@ pub(super) fn inspect(
         "pending_effect_count": owners.map_or(0, Vec::len),
         "deliveries": deliveries.into_iter().map(|(state, count)| json!({"state":state,"count":count})).collect::<Vec<_>>()
     }))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_worker_alive_rejects_mismatched_or_unreadable_birth() {
+        let pid = std::process::id();
+        let birth = host_worker_birth(pid).expect("current process birth time");
+        assert_eq!(
+            host_worker_alive(&json!({
+                "host_worker_pid": pid,
+                "host_worker_birth": birth,
+            })),
+            Some(true)
+        );
+        assert_eq!(
+            host_worker_alive(&json!({
+                "host_worker_pid": pid,
+                "host_worker_birth": birth.wrapping_add(1),
+            })),
+            Some(false)
+        );
+        // PID 1 is filtered out (> 1), and an unreachable/non-existent PID with a birth
+        // timestamp must return Some(false) without falling back to kill(pid, 0).
+        assert_eq!(
+            host_worker_alive(&json!({
+                "host_worker_pid": i32::MAX as u64,
+                "host_worker_birth": birth,
+            })),
+            Some(false)
+        );
+    }
 }

@@ -11,6 +11,8 @@
 //! - Native Desktop Automation (`computer` + `computer_helper.py`)
 //! - Bounded QuickJS sandbox (`code_exec`) with optional host `tools` proxy dispatch
 
+#![recursion_limit = "256"]
+
 pub mod binary_docs;
 pub mod browser;
 pub mod code_mode;
@@ -153,7 +155,7 @@ pub struct ToolRegistry {
 impl ToolRegistry {
     pub fn with_builtin_tools() -> Self {
         let mut reg = Self::default();
-        // --- Turn-0 Core orthogonal primitives (12 tools) ---
+        // --- Turn-0 Core orthogonal primitives (13 tools) ---
         reg.register(Arc::new(file_pipeline::ReadFileTool));
         reg.register(Arc::new(file_pipeline::WriteFileTool));
         reg.register(Arc::new(file_pipeline::EditFileTool));
@@ -166,6 +168,7 @@ impl ToolRegistry {
         reg.register(Arc::new(shell_pipeline::BashControlTool));
         reg.register(Arc::new(git::GitTool));
         reg.register(Arc::new(ToolSearchTool));
+        reg.register(Arc::new(SetWorkspaceTool));
 
         // --- Deferred full-capability tools (tail-activated on demand via `tool_search`) ---
         reg.register(Arc::new(pty::PtyExecTool));
@@ -196,6 +199,11 @@ impl ToolRegistry {
         self.handlers.insert(name, handler);
     }
 
+    pub fn unregister(&mut self, name: &str) {
+        self.handlers.remove(name);
+        self.order.retain(|n| n != name);
+    }
+
     pub fn get(&self, name: &str) -> Option<Arc<dyn ToolHandler>> {
         self.handlers.get(name).cloned()
     }
@@ -208,22 +216,55 @@ impl ToolRegistry {
     }
 
     pub fn search_specs(&self, query: &str) -> Vec<ToolSpec> {
-        let q = query.trim().to_ascii_lowercase();
-        let terms: Vec<&str> = q.split_whitespace().collect();
-        self.all_specs()
-            .into_iter()
-            .filter(|spec| {
-                if terms.is_empty() {
-                    return true;
+        let q_raw = query.trim().to_ascii_lowercase();
+        let q_norm = q_raw.replace(['_', '-'], " ");
+        let terms: Vec<&str> = q_norm.split_whitespace().collect();
+        if terms.is_empty() {
+            return self.all_specs();
+        }
+        let q_underscored = terms.join("_");
+        let mut scored: Vec<(i32, usize, ToolSpec)> = Vec::new();
+        for (idx, spec) in self.all_specs().into_iter().enumerate() {
+            let name_lower = spec.schema.name.to_ascii_lowercase();
+            let name_spaced = name_lower.replace(['_', '-'], " ");
+            let desc_lower = spec.schema.description.to_ascii_lowercase();
+            let desc_spaced = desc_lower.replace(['_', '-'], " ");
+
+            let mut name_hits = 0i32;
+            let mut desc_hits = 0i32;
+            let mut matched_terms = 0usize;
+            for t in &terms {
+                let in_name = name_lower.contains(t) || name_spaced.contains(t);
+                let in_desc = desc_lower.contains(t) || desc_spaced.contains(t);
+                if in_name {
+                    name_hits += 1;
+                } else if in_desc {
+                    desc_hits += 1;
                 }
-                let hay = format!(
-                    "{} {}",
-                    spec.schema.name.to_ascii_lowercase(),
-                    spec.schema.description.to_ascii_lowercase()
-                );
-                terms.iter().any(|t| hay.contains(t))
-            })
-            .collect()
+                if in_name || in_desc {
+                    matched_terms += 1;
+                }
+            }
+            if matched_terms == 0 {
+                continue;
+            }
+            let mut score = 0i32;
+            if name_lower == q_raw || name_lower == q_underscored || name_spaced == q_norm {
+                score += 1000;
+            }
+            if matched_terms == terms.len() {
+                score += 400;
+            }
+            if name_lower.contains(&q_underscored) || name_spaced.contains(&q_norm) {
+                score += 200;
+            }
+            score += name_hits * 50;
+            score += desc_hits * 15;
+            score += (matched_terms as i32) * 10;
+            scored.push((score, idx, spec));
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, _, spec)| spec).collect()
     }
 
     pub fn execute(&self, name: &str, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
@@ -361,5 +402,140 @@ impl ToolHandler for ToolSearchTool {
             json!({ "query": query, "count": 0, "tools": [] }),
             format!("Tool search query '{query}'"),
         )
+    }
+}
+
+/// Resolve and validate a target workspace directory for `set_workspace`.
+/// Expands leading `~`, canonicalizes symlinks, ensures the target is an existing
+/// directory, and blocks sensitive system/credential/Nola-internal directories.
+pub fn resolve_and_validate_workspace_path(
+    raw: &str,
+    current_root: &Path,
+) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("missing non-empty 'path' for set_workspace".into());
+    }
+    let expanded = if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .ok_or_else(|| "cannot expand '~': HOME environment variable is not set".to_string())?;
+        if trimmed == "~" {
+            home
+        } else {
+            home.join(&trimmed[2..])
+        }
+    } else {
+        let p = PathBuf::from(trimmed);
+        if p.is_absolute() {
+            p
+        } else {
+            current_root.join(p)
+        }
+    };
+    if !expanded.exists() {
+        return Err(format!("workspace directory does not exist: {}", expanded.display()));
+    }
+    let canonical = std::fs::canonicalize(&expanded)
+        .map_err(|e| format!("failed to canonicalize '{}': {e}", expanded.display()))?;
+    if !canonical.is_dir() {
+        return Err(format!("workspace target is not a directory: {}", canonical.display()));
+    }
+    let norm = canonical.to_string_lossy().replace('\\', "/");
+    let lower = norm.to_ascii_lowercase();
+    let blocked_exact = ["/", "/var", "/private/var", "/library"];
+    if blocked_exact.iter().any(|b| lower == *b) {
+        return Err(format!(
+            "refusing to set system root directory '{}' as workspace",
+            canonical.display()
+        ));
+    }
+    let blocked_prefixes = [
+        "/etc",
+        "/private/etc",
+        "/system",
+        "/dev",
+        "/proc",
+        "/sys",
+        "/usr",
+        "/bin",
+        "/sbin",
+    ];
+    if blocked_prefixes
+        .iter()
+        .any(|p| lower == *p || lower.starts_with(&format!("{p}/")))
+    {
+        return Err(format!(
+            "refusing to set system directory '{}' as workspace",
+            canonical.display()
+        ));
+    }
+    let blocked_segments = [
+        "/.ssh", "/.gnupg", "/.aws", "/.kube", "/.nola", "/library/keychains",
+        "/application support/nola",
+    ];
+    if blocked_segments
+        .iter()
+        .any(|seg| lower == *seg || lower.ends_with(seg) || lower.contains(&format!("{seg}/")))
+    {
+        return Err(format!(
+            "refusing to set sensitive/internal directory '{}' as workspace",
+            canonical.display()
+        ));
+    }
+    Ok(canonical)
+}
+
+/// Core tool allowing the assistant to request switching the active conversation
+/// workspace root (with user confirmation in cautious mode) instead of asking the
+/// user to manually reconfigure the app.
+pub struct SetWorkspaceTool;
+
+impl ToolHandler for SetWorkspaceTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            schema: ToolSchema {
+                name: "set_workspace".into(),
+                description: "Switch the active conversation workspace root to an existing local project directory (expands '~'). Use this when the user asks to work on a repository or folder outside the current workspace, or asks you to set/switch the workspace. Requires user approval in cautious mode and takes effect immediately for subsequent tools in this turn.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Path to the target project directory (e.g. '~/Desktop/Nola' or '/Users/me/project')"
+                        }
+                    },
+                    "required": ["path"]
+                }),
+            },
+            tier: ToolTier::Core,
+            domain: CapabilityDomain::System,
+            read_only: false,
+        }
+    }
+
+    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+        let raw = args
+            .get("path")
+            .or_else(|| args.get("workspace_root"))
+            .or_else(|| args.get("directory"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        match resolve_and_validate_workspace_path(raw, &ctx.workspace_root) {
+            Ok(canonical) => {
+                let new_ws = canonical.display().to_string();
+                let prev_ws = ctx.workspace_root.display().to_string();
+                ToolExecutionResult::ok_structured(
+                    json!({
+                        "workspace_root": new_ws,
+                        "previous_workspace_root": prev_ws,
+                        "switched": true
+                    }),
+                    format!("Switched active workspace to {new_ws}"),
+                )
+            }
+            Err(err) => ToolExecutionResult::err_structured("invalid_workspace", err, None),
+        }
     }
 }

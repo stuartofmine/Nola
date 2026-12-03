@@ -432,7 +432,7 @@ struct IOSInformationView: View {
                         NolaCard {
                             Text(directoryError).font(.footnote).foregroundStyle(.secondary)
                             Button("common.retry") { Task { await loadDirectory(force: true) } }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(NolaSecondaryButtonStyle())
                                 .frame(minHeight: 44)
                         }
                     }
@@ -821,7 +821,7 @@ struct IOSConversationActivityView: View {
                 Button(NSLocalizedString("common.retry", value: "Retry", comment: "Retry")) {
                     Task { await loadNextPlan(force: true) }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(NolaSecondaryButtonStyle())
                 .frame(minHeight: 44)
             }
             .padding(.horizontal, pageInset)
@@ -942,7 +942,7 @@ private struct IOSActivityFeedView: View {
                     Toggle("workspace.today.needsResponse", isOn: $attention)
                         .labelsHidden()
                         .toggleStyle(.switch)
-                        .tint(DesignTokens.actionColor)
+                        .tint(DesignTokens.switchTintColor)
                         .controlSize(.small)
                 }
                 .padding(.horizontal, 14)
@@ -1068,7 +1068,7 @@ private struct IOSActivityFeedView: View {
 
                         if source != "all" || attention || !query.isEmpty {
                             Button("Reset Filters") { source = "all"; attention = false; query = "" }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(NolaSecondaryButtonStyle())
                                 .frame(minHeight: actionSize)
                                 .accessibilityIdentifier("activity.resetFilters")
                         }

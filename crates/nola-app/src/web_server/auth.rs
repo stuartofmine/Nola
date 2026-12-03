@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use nola_types::{new_id, now_ms, sha256_hex};
+use nola_types::{new_id, now_ms, sha256_hex, CanonicalError, ErrorCategory, RecoveryAction};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tiny_http::{Header, Method, Request, Response, StatusCode};
@@ -17,7 +17,7 @@ use url::Url;
 
 use crate::config::default_home_dir;
 
-use super::helpers::respond_json;
+use super::static_assets::respond_json;
 
 pub(super) const MAX_TRACKED_NONCES: usize = 4_096;
 pub(super) const MAX_HTTP_BODY_BYTES: u64 = 16 * 1024 * 1024; // Allow image attachments up to 16 MiB
@@ -436,6 +436,25 @@ pub(super) fn compute_local_trust(
     loopback && !env_token_override && !is_mobile_api && !has_explicit_auth
 }
 
+pub(super) fn is_wildcard_bind_host(host: &str) -> bool {
+    matches!(host.trim(), "0.0.0.0" | "::" | "[::]")
+}
+
+pub(super) fn resolve_advertised_origin(host: &str, bound_port: u16) -> String {
+    let trimmed = host.trim();
+    if is_wildcard_bind_host(trimmed) {
+        let ip = crate::lan_discovery::select_best_lan_ipv4()
+            .unwrap_or(std::net::Ipv4Addr::LOCALHOST);
+        return format!("http://{ip}:{bound_port}");
+    }
+    let host_part = if trimmed.contains(':') && !trimmed.starts_with('[') {
+        format!("[{trimmed}]")
+    } else {
+        trimmed.to_string()
+    };
+    format!("http://{host_part}:{bound_port}")
+}
+
 pub(super) fn server_started_handshake_full(
     host: &str,
     bound_port: u16,
@@ -443,16 +462,12 @@ pub(super) fn server_started_handshake_full(
     access_token: &str,
     credentials_path: &Path,
 ) -> Value {
-    let host_part = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
-    let origin = format!("http://{host_part}:{bound_port}");
+    let origin = resolve_advertised_origin(host, bound_port);
     json!({
         "type": "server.started",
         "protocol_version": 1,
         "loopback": is_loopback_host(host),
+        "bind_host": host,
         "origin": origin,
         "client_api": format!("{origin}/api/mobile"),
         "host_id": host_id,
@@ -475,23 +490,79 @@ pub(super) fn server_started_handshake(host: &str, bound_port: u16) -> Value {
     )
 }
 
+fn native_browser_host_config_path() -> PathBuf {
+    if let Ok(cfg) = std::env::var("NOLA_NATIVE_BROWSER_CONFIG") {
+        let trimmed = cfg.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(nola_home) = std::env::var("NOLA_HOME") {
+        let trimmed = nola_home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("native_browser_host.json");
+        }
+    }
+    default_home_dir().join(".nola/native_browser_host.json")
+}
+
+fn load_native_browser_host_file_token() -> Option<String> {
+    let path = native_browser_host_config_path();
+    let raw = fs::read_to_string(path).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    val.get("token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
 /// Fail-closed validation for Chrome Native Browser Extension host routes:
-/// requires a non-empty `NOLA_NATIVE_BROWSER_TOKEN` matching `X-Nola-Browser-Token`,
+/// accepts tokens configured via `NOLA_NATIVE_BROWSER_TOKEN`, SQLite KV `native_browser_token`,
+/// or `~/.nola/native_browser_host.json` (`token` field), matched against `X-Nola-Browser-Token`,
 /// `X-Nola-Native-Browser-Token`, or `Authorization: Bearer <token>`.
-pub fn validate_native_browser_token(request: &Request) -> bool {
-    let expected = match std::env::var("NOLA_NATIVE_BROWSER_TOKEN") {
-        Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
-        _ => return false,
-    };
+pub fn validate_native_browser_token_with_store(
+    request: &Request,
+    store: Option<&nola_store::Store>,
+) -> bool {
+    let mut expected_tokens: Vec<String> = Vec::new();
+    if let Ok(v) = std::env::var("NOLA_NATIVE_BROWSER_TOKEN") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            expected_tokens.push(trimmed.to_string());
+        }
+    }
+    if let Some(st) = store {
+        if let Ok(Some(val)) = st.get_kv("native_browser_token") {
+            if let Some(tok) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if !expected_tokens.iter().any(|t| ct_eq(t, tok)) {
+                    expected_tokens.push(tok.to_string());
+                }
+            }
+        }
+    }
+    if let Some(file_tok) = load_native_browser_host_file_token() {
+        if !expected_tokens.iter().any(|t| ct_eq(t, &file_tok)) {
+            expected_tokens.push(file_tok);
+        }
+    }
+    if expected_tokens.is_empty() {
+        return false;
+    }
     let supplied = header_value(request, "x-nola-browser-token")
         .or_else(|| header_value(request, "x-nola-native-browser-token"))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or_else(|| extract_bearer_token(request));
     match supplied {
-        Some(tok) => ct_eq(tok, &expected),
+        Some(tok) => expected_tokens.iter().any(|exp| ct_eq(tok, exp)),
         None => false,
     }
+}
+
+/// Fail-closed validation for Chrome Native Browser Extension host routes without a `Store` handle.
+pub fn validate_native_browser_token(request: &Request) -> bool {
+    validate_native_browser_token_with_store(request, None)
 }
 
 pub(super) fn method_as_str(m: &Method) -> &'static str {
@@ -588,13 +659,138 @@ pub(super) fn maybe_encrypt_api_payload(value: &Value, encrypt_for_token: Option
     value.clone()
 }
 
+fn looks_like_machine_error_code(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn default_code_for_http_status(status: u16) -> &'static str {
+    match status {
+        400 => "bad_request",
+        401 => "unauthorized",
+        403 => "forbidden",
+        404 => "not_found",
+        408 => "network_timeout",
+        409 => "conflict",
+        429 => "rate_limited",
+        499 => "cancelled",
+        502 => "upstream_error",
+        503 => "network_error",
+        504 => "gateway_timeout",
+        500..=599 => "internal_error",
+        _ => "bad_request",
+    }
+}
+
+fn derive_canonical_error_from_http(
+    status: u16,
+    map: &serde_json::Map<String, Value>,
+) -> CanonicalError {
+    let code_val = map
+        .get("code")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let error_obj = map.get("error").and_then(Value::as_object);
+    let error_str = map
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let nested_code = error_obj
+        .and_then(|o| o.get("code"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let nested_msg = error_obj
+        .and_then(|o| o.get("message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let message_val = map
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let raw_code = code_val
+        .or(nested_code)
+        .or_else(|| error_str.filter(|e| looks_like_machine_error_code(e)))
+        .unwrap_or_else(|| default_code_for_http_status(status));
+
+    let user_message = message_val
+        .or(nested_msg)
+        .or(error_str)
+        .or(code_val)
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("HTTP {status}"));
+
+    let mut ce = CanonicalError::from_code(raw_code, user_message).with_http_status(status);
+    // When `from_code` fell back to generic `Internal` for an unrecognized custom code,
+    // refine category/retryability/recovery_action from the HTTP status code.
+    if ce.category == ErrorCategory::Internal && status != 500 {
+        let (cat, retryable, action) = match status {
+            400 | 422 => (ErrorCategory::Validation, false, RecoveryAction::EditAndRetry),
+            401 | 403 => (ErrorCategory::Auth, false, RecoveryAction::Reauthenticate),
+            404 => (ErrorCategory::NotFound, false, RecoveryAction::RefreshState),
+            409 => (ErrorCategory::Conflict, false, RecoveryAction::RefreshState),
+            429 => (ErrorCategory::RateLimit, true, RecoveryAction::WaitAndRetry),
+            499 => (ErrorCategory::Cancelled, false, RecoveryAction::None),
+            502 => (ErrorCategory::Upstream, true, RecoveryAction::Retry),
+            503 | 504 => (ErrorCategory::Network, true, RecoveryAction::CheckNetwork),
+            _ => (ce.category, ce.retryable, ce.recovery_action),
+        };
+        ce.category = cat;
+        ce.retryable = retryable;
+        ce.recovery_action = action;
+    }
+    ce
+}
+
+pub(super) fn enrich_api_error_payload(status: u16, value: &Value) -> Value {
+    if status < 400 {
+        return value.clone();
+    }
+    let Some(map) = value.as_object() else {
+        return value.clone();
+    };
+    if map.contains_key("error_detail") {
+        return value.clone();
+    }
+    let ce = derive_canonical_error_from_http(status, map);
+    let mut enriched = map.clone();
+    if let Ok(detail) = serde_json::to_value(&ce) {
+        enriched.insert("error_detail".to_string(), detail);
+    }
+    Value::Object(enriched)
+}
+
+#[allow(dead_code)]
+pub(super) fn respond_api_error(
+    req: Request,
+    err: &CanonicalError,
+    encrypt_for_token: Option<&str>,
+) -> std::io::Result<()> {
+    let payload = json!({
+        "ok": false,
+        "code": err.code,
+        "error": err.code,
+        "message": err.user_message,
+        "error_detail": err,
+    });
+    respond_api_json(req, err.default_http_status(), &payload, encrypt_for_token)
+}
+
 pub(super) fn respond_api_json(
     req: Request,
     status: u16,
     value: &Value,
     encrypt_for_token: Option<&str>,
 ) -> std::io::Result<()> {
-    let body = maybe_encrypt_api_payload(value, encrypt_for_token);
+    let enriched = enrich_api_error_payload(status, value);
+    let body = maybe_encrypt_api_payload(&enriched, encrypt_for_token);
     respond_json(req, status, &body)
 }
 
@@ -605,7 +801,8 @@ pub(super) fn respond_api_json_with_headers(
     extra_headers: Vec<Header>,
     encrypt_for_token: Option<&str>,
 ) -> std::io::Result<()> {
-    let body = maybe_encrypt_api_payload(value, encrypt_for_token);
+    let enriched = enrich_api_error_payload(status, value);
+    let body = maybe_encrypt_api_payload(&enriched, encrypt_for_token);
     respond_json_with_headers(req, status, &body, extra_headers)
 }
 

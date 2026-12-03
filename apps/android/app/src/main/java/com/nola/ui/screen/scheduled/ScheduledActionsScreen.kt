@@ -181,18 +181,23 @@ fun ScheduledActionsScreen(
     }
 
     pendingDelete?.let { action ->
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { pendingDeleteId = null },
             title = { Text(stringResource(R.string.scheduled_delete_confirm_title)) },
             text = { Text(stringResource(R.string.scheduled_delete_confirm_message, action.name)) },
             confirmButton = {
-                TextButton(
+                androidx.compose.material3.Button(
                     onClick = {
                         viewModel.delete(action.id)
                         pendingDeleteId = null
-                    }
+                    },
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
                 ) {
-                    Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
+                    Text(stringResource(R.string.common_delete))
                 }
             },
             dismissButton = {
@@ -440,11 +445,18 @@ fun ScheduledActionsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            androidx.compose.material3.Button(onClick = {
-                                viewModel.beginEditing()
-                                editingActionId = null
-                                creatingAction = true
-                            }) { Text(stringResource(R.string.scheduled_action_editor_new)) }
+                            androidx.compose.material3.Button(
+                                onClick = {
+                                    viewModel.beginEditing()
+                                    editingActionId = null
+                                    creatingAction = true
+                                },
+                                shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                                colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                                border = com.nola.ui.components.nolaPrimaryButtonBorder(),
+                                elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) { Text(stringResource(R.string.scheduled_action_editor_new)) }
                             TextButton(onClick = onCreateInChat) { Text(stringResource(R.string.scheduled_create_in_chat)) }
                         }
                     }
@@ -609,9 +621,12 @@ private fun ScheduledActionsFilterBar(
                     ScheduledActionFilter.PAUSED -> R.string.scheduled_filter_paused
                     ScheduledActionFilter.ATTENTION -> R.string.scheduled_filter_attention
                 }
+                val isSelected = selectedFilter == filter
                 FilterChip(
-                    selected = selectedFilter == filter,
+                    selected = isSelected,
                     onClick = { onFilterChange(filter) },
+                    colors = com.nola.ui.components.nolaChoiceChipColors(),
+                    border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
                     label = { Text("${stringResource(label)} ($count)") }
                 )
             }
@@ -949,6 +964,9 @@ internal fun ExecutionResultDetailSheet(
     ModalBottomSheet(
         modifier = Modifier.dismissImeOnBlankTap(),
         onDismissRequest = onDismiss,
+        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
         sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         LazyColumn(
@@ -1301,21 +1319,23 @@ fun ScheduledActionEditorSheet(
     }
 
     if (showDiscardConfirmation) {
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { showDiscardConfirmation = false },
             title = { Text(stringResource(R.string.scheduled_discard_title)) },
             text = { Text(stringResource(R.string.scheduled_discard_message)) },
             confirmButton = {
-                TextButton(
+                androidx.compose.material3.Button(
                     onClick = {
                         showDiscardConfirmation = false
                         onDismiss()
-                    }
+                    },
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
                 ) {
-                    Text(
-                        stringResource(R.string.scheduled_discard_changes),
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    Text(stringResource(R.string.scheduled_discard_changes))
                 }
             },
             dismissButton = {
@@ -1329,6 +1349,9 @@ fun ScheduledActionEditorSheet(
     androidx.compose.material3.ModalBottomSheet(
         modifier = Modifier.dismissImeOnBlankTap(),
         onDismissRequest = requestDismiss,
+        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
         sheetState = com.nola.ui.components.rememberGuardedEditorSheetState(isSaving, isDirty) { showDiscardConfirmation = true },
     ) {
         LazyColumn(modifier = Modifier.imePadding().navigationBarsPadding().padding(24.dp).testTag("scheduled.editor")) {
@@ -1395,9 +1418,12 @@ fun ScheduledActionEditorSheet(
                         "daily" to stringResource(R.string.scheduled_daily),
                         "weekly" to stringResource(R.string.scheduled_weekly)
                     ).forEach { (value, label) ->
+                        val freqSelected = scheduleFrequency == value
                         FilterChip(
-                            selected = scheduleFrequency == value,
+                            selected = freqSelected,
                             enabled = !isSaving,
+                            colors = com.nola.ui.components.nolaChoiceChipColors(),
+                            border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !isSaving, selected = freqSelected),
                             onClick = {
                                 if (scheduleFrequency != value) {
                                     scheduledTimeIso = if (value == "once") {
@@ -1427,9 +1453,12 @@ fun ScheduledActionEditorSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             weekdayLabels.forEach { (day, label) ->
+                                val daySelected = scheduledWeekday == day.toString()
                                 FilterChip(
-                                    selected = scheduledWeekday == day.toString(),
+                                    selected = daySelected,
                                     enabled = !isSaving,
+                                    colors = com.nola.ui.components.nolaChoiceChipColors(),
+                                    border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !isSaving, selected = daySelected),
                                     onClick = { scheduledWeekday = day.toString() },
                                     label = { Text(label) }
                                 )
@@ -1489,7 +1518,11 @@ fun ScheduledActionEditorSheet(
                         )
                         onSave(action)
                     },
-                    modifier = Modifier.fillMaxWidth().testTag("schedule-save"),
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = canSave),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("schedule-save"),
                     enabled = canSave
                 ) { Text(stringResource(if (isSaving) R.string.scheduled_saving else R.string.common_save)) }
                 TextButton(onClick = requestDismiss, enabled = !isSaving, modifier = Modifier.fillMaxWidth()) {

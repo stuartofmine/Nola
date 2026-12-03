@@ -41,7 +41,7 @@ internal fun ChatSkillEditorDialog(
     val requestDismiss = { if (!saving) { if (dirty) discard = true else onDismiss() } }
     if (discard) DiscardChangesDialog(onDiscard = onDismiss, onKeepEditing = { discard = false })
     val scope = rememberCoroutineScope()
-    AlertDialog(
+    com.nola.ui.components.NolaAlertDialog(
         modifier = Modifier.dismissImeOnBlankTap().imePadding(),
         onDismissRequest = requestDismiss,
         title = { Text(stringResource(R.string.chat_skill_content)) },

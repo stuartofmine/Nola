@@ -198,7 +198,7 @@ fn gate4_multi_turn_kv_prefix_byte_equality_across_all_4_protocols() {
         .map(|t| t.name.as_str())
         .collect();
     assert_eq!(&t1_names[..t0_names.len()], &t0_names[..]);
-    assert!(t1_names.ends_with(&["code_exec"]));
+    assert_eq!(t1_names.get(t0_names.len()), Some(&"code_exec"));
 
     // Verify across ALL 5 wire protocols: frozen system prefix is byte-identical across all 3 turns!
     for proto in [
@@ -1878,7 +1878,12 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
     assert!(!captured[0].ephemeral_tail_reminders.iter().any(|r|r.tag=="recalled_memory"));
     assert_eq!(js_tool_msg["result"]["webVisible"],false);
     assert_eq!(js_tool_msg["result"]["webFound"],false);
-    assert!(js_tool_msg["result"]["webError"].as_str().unwrap().contains("conversation_access_denied"));
+    let web_err = js_tool_msg["result"]["webError"].as_str().unwrap();
+    assert!(
+        web_err.contains("conversation_access_denied")
+            || web_err.contains("not allowed in this code_exec context"),
+        "unexpected webError: {web_err}"
+    );
     let last = captured.last().unwrap();
     assert!(!last.prefix_stable_tools.iter().any(|s|s.name=="read_file"));
     assert!(last.history.iter().any(|m| matches!(m,HistoryMessage::Tool{call_id,is_error:true,payload,..} if call_id=="late-read" && payload.to_model_string().contains("conversation_access_denied"))));
@@ -2729,7 +2734,7 @@ fn resume_honors_permission_profile_upgrade_and_downgrade() {
             tool_calls: vec![ModelToolCall {
                 call_id: "tc-bash-deny".into(),
                 name: "bash".into(),
-                arguments: json!({"command": "echo SHOULD_ASK"}),
+                arguments: json!({"command": "echo SHOULD_ASK > should_ask.txt"}),
             }],
             stop_reason: ModelStopReason::ToolCalls,
             usage: TokenUsage::default(),
@@ -3035,7 +3040,7 @@ fn real_scenario_five_turn_permission_matrix_on_same_session() {
             tool_calls: vec![ModelToolCall {
                 call_id: "t1_bash".into(),
                 name: "bash".into(),
-                arguments: json!({"command": "echo turn1_should_deny"}),
+                arguments: json!({"command": "echo turn1_should_deny > turn1.txt"}),
             }],
             stop_reason: ModelStopReason::ToolCalls,
             usage: TokenUsage::default(),
@@ -3252,7 +3257,7 @@ fn real_scenario_five_turn_permission_matrix_on_same_session() {
                 ModelToolCall {
                     call_id: "t4_bash_blocked".into(),
                     name: "bash".into(),
-                    arguments: json!({"command": "echo should_be_blocked"}),
+                    arguments: json!({"command": "echo should_be_blocked > blocked_bash.txt"}),
                 },
             ],
             stop_reason: ModelStopReason::ToolCalls,
@@ -5408,5 +5413,519 @@ fn cautious_policy_allows_new_files_and_reversible_actions_while_asking_on_overw
             )
             .action,
         PermissionAction::Ask
+    );
+}
+
+#[test]
+fn set_workspace_enforces_policy_and_switches_live_workspace_in_turn() {
+    use nola_tools::ToolHandler;
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let dir_b_canon = std::fs::canonicalize(dir_b.path()).unwrap();
+
+    // 1. Policy checks: cautious -> Ask, allow_all -> Allow, sensitive/root -> Deny
+    let spec = nola_tools::SetWorkspaceTool.spec();
+    let cautious = EffectivePolicy::load(dir_a.path(), None, true, Some(PermissionProfile::Cautious), true);
+    let allow_all = EffectivePolicy::load(dir_a.path(), None, true, Some(PermissionProfile::AllowAll), true);
+
+    assert_eq!(
+        cautious
+            .evaluate(&spec, &json!({"path": dir_b.path().display().to_string()}), dir_a.path())
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        allow_all
+            .evaluate(&spec, &json!({"path": dir_b.path().display().to_string()}), dir_a.path())
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        allow_all
+            .evaluate(&spec, &json!({"path": "/"}), dir_a.path())
+            .action,
+        PermissionAction::Deny
+    );
+    assert_eq!(
+        allow_all
+            .evaluate(&spec, &json!({"path": "/etc"}), dir_a.path())
+            .action,
+        PermissionAction::Deny
+    );
+
+    // 2. Live in-turn switch: start in dir_a, call set_workspace(dir_b), then write_file("switched.txt")
+    //    in the SAME turn — must land in dir_b and persist onto SQLite sessions.workspace_root!
+    let db_dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&db_dir.path().join("nola.db")).unwrap();
+    let sess_id = "sess-live-ws-switch";
+    let reg = Arc::new(ToolRegistry::with_builtin_tools());
+    let caller = Arc::new(ScriptedCaller::new(vec![
+        NormalizedModelResponse {
+            response_id: Some("r1".into()),
+            response_model: Some("mock".into()),
+            content: String::new(),
+            reasoning: None,
+            tool_calls: vec![ModelToolCall {
+                call_id: "c1".into(),
+                name: "set_workspace".into(),
+                arguments: json!({"path": dir_b.path().display().to_string()}),
+            }],
+            stop_reason: ModelStopReason::ToolCalls,
+            usage: TokenUsage::default(),
+            continuation: None,
+        },
+        NormalizedModelResponse {
+            response_id: Some("r2".into()),
+            response_model: Some("mock".into()),
+            content: String::new(),
+            reasoning: None,
+            tool_calls: vec![ModelToolCall {
+                call_id: "c2".into(),
+                name: "write_file".into(),
+                arguments: json!({"path": "switched.txt", "content": "live switched ok"}),
+            }],
+            stop_reason: ModelStopReason::ToolCalls,
+            usage: TokenUsage::default(),
+            continuation: None,
+        },
+        NormalizedModelResponse {
+            response_id: Some("r3".into()),
+            response_model: Some("mock".into()),
+            content: "Switched workspace and wrote switched.txt.".into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            stop_reason: ModelStopReason::Stop,
+            usage: TokenUsage::default(),
+            continuation: None,
+        },
+    ]));
+
+    let engine = AgentEngine::new(store.clone(), reg, caller);
+    let ctx = ToolContext::new(dir_a.path());
+    let cfg = AgentRunConfig {
+        session_id: Some(sess_id.into()),
+        resume: false,
+        route: mock_route(ModelProtocol::OpenAiChat),
+        frozen_system_blocks: vec![FrozenSystemBlock {
+            id: "sys".into(),
+            text: "System prompt.".into(),
+        }],
+        host_capabilities: HostCapabilities {
+            interactive_user_input: false,
+            network_allowed: false,
+        },
+        policy: allow_all,
+        hooks: HookRunner::default(),
+        approval: None,
+        max_steps: 8,
+        force_tool_set: ForceToolSet::Auto,
+        stream: false,
+        json_schema: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        auto_recall_memory: false,
+        inbox: None,
+    };
+
+    let res = engine
+        .run(&ctx, "switch to dir_b and write switched.txt", cfg, |_| {})
+        .unwrap();
+    assert!(!res.cancelled);
+    assert!(dir_b_canon.join("switched.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir_b_canon.join("switched.txt")).unwrap(),
+        "live switched ok"
+    );
+    assert!(!dir_a.path().join("switched.txt").exists());
+
+    let persisted = store.get_session(sess_id).unwrap().unwrap();
+    assert_eq!(persisted.workspace_root, dir_b_canon.display().to_string());
+}
+
+#[test]
+fn permission_audit_sensitive_quoted_bash_pty_exec_and_durable_grant_rejection() {
+    use crate::policy::{
+        bash_command_sensitive_reason, classify_approval_metadata,
+        load_active_permission_grants, persist_session_target_approval,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+    let bash_spec = reg.get("bash").unwrap().spec();
+    let pty_spec = reg.get("pty_exec").unwrap().spec();
+    let read_spec = reg.get("read_file").unwrap().spec();
+    let cautious = EffectivePolicy::default();
+
+    // Quoted & redirection-joined sensitive shell commands must ALWAYS be detected
+    assert_eq!(bash_command_sensitive_reason("bash -c 'cat<.env'"), Some(".env"));
+    assert_eq!(
+        bash_command_sensitive_reason("sh -c \"head -n 5 ~/.ssh/id_rsa\""),
+        Some(".ssh")
+    );
+    assert_eq!(
+        bash_command_sensitive_reason("FOO=.env cat .env"),
+        Some(".env")
+    );
+
+    // `bash` and `pty_exec` parity on sensitive paths
+    let bash_dec = cautious.evaluate(&bash_spec, &json!({"command": "bash -c 'cat<.env'"}), dir.path());
+    assert_eq!(bash_dec.action, PermissionAction::Ask);
+    assert!(bash_dec.reason.contains(".env"), "reason: {}", bash_dec.reason);
+
+    let pty_dec = cautious.evaluate(&pty_spec, &json!({"command": "cat .env"}), dir.path());
+    assert_eq!(pty_dec.action, PermissionAction::Ask);
+    assert!(pty_dec.reason.contains(".env"), "reason: {}", pty_dec.reason);
+
+    let pty_meta = classify_approval_metadata("pty_exec", &json!({"command": "cat .env"}), "ask");
+    assert_eq!(pty_meta.risk_level, "high");
+    assert!(!pty_meta.allow_session_grant);
+
+    // `persist_session_target_approval` must refuse persisting ANY durable grant for sensitive targets
+    persist_session_target_approval(
+        &store,
+        "sess-sens",
+        dir.path(),
+        "bash",
+        &json!({"command": "bash -c 'cat<.env'"}),
+    )
+    .unwrap();
+    persist_session_target_approval(
+        &store,
+        "sess-sens",
+        dir.path(),
+        "pty_exec",
+        &json!({"command": "cat .env"}),
+    )
+    .unwrap();
+    persist_session_target_approval(
+        &store,
+        "sess-sens",
+        dir.path(),
+        "read_file",
+        &json!({"path": ".env"}),
+    )
+    .unwrap();
+    assert!(
+        load_active_permission_grants(&store, "sess-sens", dir.path()).is_empty(),
+        "sensitive bash, pty_exec, and file paths must never persist durable grants"
+    );
+
+    // Non-sensitive target still persists normally
+    let _ = read_spec;
+    persist_session_target_approval(
+        &store,
+        "sess-sens",
+        dir.path(),
+        "write_file",
+        &json!({"path": "notes.txt"}),
+    )
+    .unwrap();
+    assert_eq!(
+        load_active_permission_grants(&store, "sess-sens", dir.path()).len(),
+        1
+    );
+}
+
+#[test]
+fn permission_audit_readonly_safe_shell_command_and_cautious_plan_mode_wiring() {
+    use crate::policy::is_readonly_safe_shell_command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let subdir = dir.path().join("src");
+    std::fs::create_dir_all(&subdir).unwrap();
+
+    // Allowed strict read-only commands & safe pipes
+    for ok_cmd in [
+        "git status",
+        "git log -n 5",
+        "ls -la",
+        "rg foo src | head -n 20",
+        "git -C src status",
+        "git branch --show-current",
+        "git stash list",
+        "env",
+        "find src -name '*.rs'",
+    ] {
+        assert!(
+            is_readonly_safe_shell_command(ok_cmd, dir.path()),
+            "expected read-only safe command to be allowed: {ok_cmd}"
+        );
+    }
+
+    // Rejected mutating, chained, redirecting, sensitive, escaping, or interpreter commands
+    for bad_cmd in [
+        "",
+        "   ",
+        "git status\nrm -rf /",
+        "git diff --output=x",
+        "git diff --ext-diff",
+        "git -c core.pager=sh status",
+        "git -C /etc status",
+        "git branch -D main",
+        "git branch new-branch",
+        "git remote add origin https://example.com/repo.git",
+        "git tag -d v1.0",
+        "git stash pop",
+        "rg --pre sh foo",
+        "rg --pre-glob='*.txt' foo",
+        "find . -delete",
+        "find . -exec id \\;",
+        "git status && rm -rf /",
+        "git status || id",
+        "git status; rm -rf /",
+        "cat .env",
+        "cd /etc && ls",
+        "awk 'BEGIN { system (\"id\") }'",
+        "sed -i 's/a/b/' file.txt",
+        "python3 -c 'print(1)'",
+        "node -e 'console.log(1)'",
+        "sh -c 'rm -rf /tmp/x'",
+        "xargs rm",
+        "echo hi > out.txt",
+        "echo $(id)",
+        "echo `id`",
+        "env FOO=1 ls",
+        "cargo test",
+        "rm a.txt",
+    ] {
+        assert!(
+            !is_readonly_safe_shell_command(bad_cmd, dir.path()),
+            "expected unsafe command to be rejected: {bad_cmd}"
+        );
+    }
+
+    let reg = ToolRegistry::with_builtin_tools();
+    let bash_spec = reg.get("bash").unwrap().spec();
+    let cautious = EffectivePolicy::default();
+    let plan_mode = EffectivePolicy::default().with_plan_mode(true);
+
+    // Cautious auto-allows read-only safe bash inside workspace
+    assert_eq!(
+        cautious
+            .evaluate(&bash_spec, &json!({"command": "git status"}), dir.path())
+            .action,
+        PermissionAction::Allow
+    );
+    // Cautious asks for non-readonly bash commands
+    assert_eq!(
+        cautious
+            .evaluate(&bash_spec, &json!({"command": "cargo test"}), dir.path())
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&bash_spec, &json!({"command": "rm a.txt"}), dir.path())
+            .action,
+        PermissionAction::Ask
+    );
+    // Cautious asks if cwd escapes workspace
+    assert_eq!(
+        cautious
+            .evaluate(
+                &bash_spec,
+                &json!({"command": "git status", "cwd": "/etc"}),
+                dir.path()
+            )
+            .action,
+        PermissionAction::Ask
+    );
+    // Plan Mode allows safe read-only bash inside workspace, denies mutating/sensitive bash
+    assert_eq!(
+        plan_mode
+            .evaluate(&bash_spec, &json!({"command": "git status"}), dir.path())
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        plan_mode
+            .evaluate(&bash_spec, &json!({"command": "cargo test"}), dir.path())
+            .action,
+        PermissionAction::Deny
+    );
+    assert_eq!(
+        plan_mode
+            .evaluate(&bash_spec, &json!({"command": "cat .env"}), dir.path())
+            .action,
+        PermissionAction::Deny
+    );
+}
+
+#[test]
+fn permission_audit_canonical_approval_target_key_and_git_worktree_integrate() {
+    use crate::policy::approval_target_key_for_workspace;
+
+    let dir = tempfile::tempdir().unwrap();
+    let canon = std::fs::canonicalize(dir.path()).unwrap();
+
+    // Canonical path normalization for path / file_path
+    let k1 = approval_target_key_for_workspace("edit_file", &json!({"path": "./src/main.rs"}), dir.path());
+    let k2 = approval_target_key_for_workspace("edit_file", &json!({"file_path": "src/main.rs"}), dir.path());
+    assert_eq!(k1, k2);
+    assert!(k1.contains(&canon.join("src/main.rs").display().to_string()));
+
+    // bash / pty_exec includes normalized cwd + command
+    let b1 = approval_target_key_for_workspace(
+        "bash",
+        &json!({"command": "cargo test", "cwd": "."}),
+        dir.path(),
+    );
+    let b2 = approval_target_key_for_workspace(
+        "pty_exec",
+        &json!({"command": "cargo test"}),
+        dir.path(),
+    );
+    assert_eq!(b1, b2);
+    assert!(b1.contains(&format!("cwd:{}", canon.display())));
+    assert!(b1.contains("|command:cargo test"));
+
+    // move_file includes normalized source + destination
+    let mv = approval_target_key_for_workspace(
+        "move_file",
+        &json!({"source": "a.txt", "destination": "b.txt"}),
+        dir.path(),
+    );
+    assert!(mv.contains("source:"));
+    assert!(mv.contains("destination:"));
+
+    // git includes action + worktree_path + target
+    let gt = approval_target_key_for_workspace(
+        "git",
+        &json!({"action": "worktree_integrate", "worktree_path": "wt1"}),
+        dir.path(),
+    );
+    assert!(gt.contains("action:worktree_integrate"));
+    assert!(gt.contains("worktree_path:"));
+
+    // git worktree_integrate with worktree_path outside workspace must be denied under Cautious
+    let reg = ToolRegistry::with_builtin_tools();
+    let git_spec = reg.get("git").unwrap().spec();
+    let cautious = EffectivePolicy::default();
+    let dec = cautious.evaluate(
+        &git_spec,
+        &json!({"action": "worktree_integrate", "worktree_path": "/tmp/escaped_worktree"}),
+        dir.path(),
+    );
+    assert_eq!(dec.action, PermissionAction::Deny);
+    assert!(dec.reason.contains("escapes workspace boundary"));
+}
+
+#[test]
+fn permission_audit_code_exec_uses_live_workspace_and_policy_after_set_workspace() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let dir_b_canon = std::fs::canonicalize(dir_b.path()).unwrap();
+    std::fs::write(dir_a.path().join("marker.txt"), "from_workspace_a").unwrap();
+    std::fs::write(dir_b.path().join("marker.txt"), "from_workspace_b").unwrap();
+
+    let store = Store::open_in_memory().unwrap();
+    let reg = Arc::new(ToolRegistry::with_builtin_tools());
+    let sess_id = "sess-live-code-exec-ws";
+
+    // Step 1: set_workspace -> dir_b
+    // Step 2: code_exec reads `marker.txt` via `tools.read_file` (must read from dir_b, NOT stale dir_a!)
+    let caller = Arc::new(ScriptedCaller::new(vec![
+        NormalizedModelResponse {
+            response_id: Some("r1".into()),
+            response_model: Some("mock".into()),
+            content: String::new(),
+            reasoning: None,
+            tool_calls: vec![ModelToolCall {
+                call_id: "c1".into(),
+                name: "set_workspace".into(),
+                arguments: json!({"path": dir_b.path().display().to_string()}),
+            }],
+            stop_reason: ModelStopReason::ToolCalls,
+            usage: TokenUsage::default(),
+            continuation: None,
+        },
+        NormalizedModelResponse {
+            response_id: Some("r2".into()),
+            response_model: Some("mock".into()),
+            content: String::new(),
+            reasoning: None,
+            tool_calls: vec![ModelToolCall {
+                call_id: "c2".into(),
+                name: "code_exec".into(),
+                arguments: json!({
+                    "code": r#"
+                        const r = tools.read_file({ path: "marker.txt" });
+                        return { content: r.content };
+                    "#
+                }),
+            }],
+            stop_reason: ModelStopReason::ToolCalls,
+            usage: TokenUsage::default(),
+            continuation: None,
+        },
+        NormalizedModelResponse {
+            response_id: Some("r3".into()),
+            response_model: Some("mock".into()),
+            content: "Done.".into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            stop_reason: ModelStopReason::Stop,
+            usage: TokenUsage::default(),
+            continuation: None,
+        },
+    ]));
+
+    let engine = AgentEngine::new(store.clone(), reg, caller.clone());
+    let ctx = ToolContext::new(dir_a.path());
+    let cfg = AgentRunConfig {
+        session_id: Some(sess_id.into()),
+        resume: false,
+        route: mock_route(ModelProtocol::OpenAiChat),
+        frozen_system_blocks: vec![FrozenSystemBlock {
+            id: "sys".into(),
+            text: "System prompt.".into(),
+        }],
+        host_capabilities: HostCapabilities {
+            interactive_user_input: false,
+            network_allowed: false,
+        },
+        policy: EffectivePolicy {
+            profile: PermissionProfile::AllowAll,
+            workspace_trusted: true,
+            network_allowed: false,
+            rules: vec![],
+            plan_mode: false,
+        },
+        hooks: HookRunner::default(),
+        approval: None,
+        max_steps: 8,
+        force_tool_set: ForceToolSet::All,
+        stream: false,
+        json_schema: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        auto_recall_memory: false,
+        inbox: None,
+    };
+
+    let res = engine
+        .run(&ctx, "switch workspace and read marker via code_exec", cfg, |_| {})
+        .unwrap();
+    assert!(!res.cancelled);
+
+    let captured = caller.captured.lock().unwrap();
+    let code_exec_val = captured
+        .last()
+        .unwrap()
+        .history
+        .iter()
+        .find_map(|m| match m {
+            HistoryMessage::Tool {
+                tool_name, payload, ..
+            } if tool_name == "code_exec" => Some(payload.to_model_value()),
+            _ => None,
+        })
+        .expect("expected code_exec tool result");
+    let content = code_exec_val["result"]["content"]
+        .as_str()
+        .expect("expected string content from tools.read_file");
+    assert!(
+        content.contains("from_workspace_b"),
+        "expected code_exec inner read_file to read from updated workspace {}, got: {content}",
+        dir_b_canon.display()
     );
 }

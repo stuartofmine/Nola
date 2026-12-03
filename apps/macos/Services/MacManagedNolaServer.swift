@@ -25,19 +25,84 @@ nonisolated enum MacHostAdvertisedAddress {
         var interfaces: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&interfaces) == 0 else { return [] }
         defer { freeifaddrs(interfaces) }
-        var addresses: [(String, String)] = []
+        var candidates: [(interface: String, address: String)] = []
         var current = interfaces
         while let item = current {
             defer { current = item.pointee.ifa_next }
             let flags = Int32(item.pointee.ifa_flags)
-            guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0,
-                  let address = item.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) else { continue }
+            guard flags & IFF_UP != 0,
+                  flags & IFF_RUNNING != 0,
+                  flags & IFF_LOOPBACK == 0,
+                  flags & IFF_POINTOPOINT == 0,
+                  let address = item.pointee.ifa_addr,
+                  address.pointee.sa_family == UInt8(AF_INET) else { continue }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
-                addresses.append((String(cString: item.pointee.ifa_name), String(cString: host)))
+                candidates.append((interface: String(cString: item.pointee.ifa_name), address: String(cString: host)))
             }
         }
-        return addresses.sorted { $0.0.hasPrefix("en") && !$1.0.hasPrefix("en") }.map(\.1)
+        return prioritizeAddresses(candidates)
+    }
+
+    static func prioritizeAddresses(_ candidates: [(interface: String, address: String)]) -> [String] {
+        let filtered = candidates.filter { candidate in
+            guard let octets = ipv4Octets(candidate.address) else { return false }
+            // Exclude unspecified (0.0.0.0) and loopback (127.0.0.0/8).
+            return octets[0] != 0 && octets[0] != 127
+        }
+        let sorted = filtered.sorted { lhs, rhs in
+            let lhsTier = addressTier(lhs.address)
+            let rhsTier = addressTier(rhs.address)
+            if lhsTier != rhsTier {
+                return lhsTier < rhsTier
+            }
+            let lhsEn = interfaceSortKey(lhs.interface)
+            let rhsEn = interfaceSortKey(rhs.interface)
+            if lhsEn != rhsEn {
+                return lhsEn < rhsEn
+            }
+            return lhs.address < rhs.address
+        }
+        var seen: Set<String> = []
+        var result: [String] = []
+        for entry in sorted where seen.insert(entry.address).inserted {
+            result.append(entry.address)
+        }
+        return result
+    }
+
+    private static func addressTier(_ address: String) -> Int {
+        guard let octets = ipv4Octets(address) else { return 3 }
+        // Tier 0: RFC1918 private LAN addresses (192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12).
+        if (octets[0] == 192 && octets[1] == 168)
+            || octets[0] == 10
+            || (octets[0] == 172 && (16...31).contains(octets[1])) {
+            return 0
+        }
+        // Tier 2: Link-local / APIPA (169.254.0.0/16) — strictly behind real LAN addresses.
+        if octets[0] == 169 && octets[1] == 254 {
+            return 2
+        }
+        // Tier 1: Other routable/non-link-local IPv4 addresses.
+        return 1
+    }
+
+    private static func ipv4Octets(_ address: String) -> [Int]? {
+        let labels = address.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count == 4 else { return nil }
+        let parts = labels.compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else { return nil }
+        return parts
+    }
+
+    private static func interfaceSortKey(_ name: String) -> (Int, String, Int, String) {
+        if name.hasPrefix("en"), let index = Int(name.dropFirst(2)) {
+            return (0, "en", index, name)
+        }
+        if name.hasPrefix("en") {
+            return (1, "en", Int.max, name)
+        }
+        return (2, name, Int.max, name)
     }
 }
 

@@ -89,7 +89,7 @@ internal fun HistoricalPartDetail(
             if (coroutineContext[kotlinx.coroutines.Job]?.isActive == true) loading = false
         }
     }
-    AlertDialog(
+    com.nola.ui.components.NolaAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.historical_details)) },
         text = {

@@ -288,6 +288,14 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
         Ok(EventPage::Events(ev)) => ev,
         _ => Vec::new(),
     };
+    let live_surfaces: std::collections::HashMap<(String, u64), Value> =
+        nola_modules::a2ui::list_conversation_surfaces(store, conversation_id)
+            .into_iter()
+            .filter_map(|snap| {
+                let key = (snap.identity.surface_id.clone(), snap.identity.generation);
+                serde_json::to_value(snap).ok().map(|v| (key, v))
+            })
+            .collect();
     let mut messages: Vec<Value> = Vec::new();
     let mut raw_events: Vec<Value> = Vec::new();
     let mut last_was_turn_completed = false;
@@ -328,6 +336,14 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     "attachments": attachments,
                     "createdAtMs": ev.created_at_ms
                 });
+                if let Some(run_id) = ev
+                    .payload
+                    .get("run_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    entry["run_id"] = json!(run_id);
+                }
                 if let Some(mentions) = ev.payload.get("expertMentions").filter(|v| v.is_array()) {
                     entry["expertMentions"] = mentions.clone();
                 }
@@ -353,11 +369,35 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     .filter(|calls| calls.as_array().is_some_and(|items| !items.is_empty()))
                     .cloned()
                     .unwrap_or(Value::Array(recorded));
-                let ui_surfaces = ev
-                    .payload
-                    .get("uiSurfaces")
-                    .cloned()
-                    .unwrap_or_else(|| json!([]));
+                let ui_surfaces = match ev.payload.get("uiSurfaces").and_then(Value::as_array) {
+                    Some(arr) if !arr.is_empty() && !live_surfaces.is_empty() => {
+                        let hydrated: Vec<Value> = arr
+                            .iter()
+                            .map(|surf| {
+                                let conv = surf
+                                    .pointer("/identity/owner/conversation_id")
+                                    .and_then(Value::as_str);
+                                let sid = surf
+                                    .pointer("/identity/surface_id")
+                                    .and_then(Value::as_str);
+                                let gen = surf
+                                    .pointer("/identity/generation")
+                                    .and_then(Value::as_u64);
+                                if let (Some(c), Some(s), Some(g)) = (conv, sid, gen) {
+                                    if c == conversation_id {
+                                        if let Some(live) = live_surfaces.get(&(s.to_string(), g)) {
+                                            return live.clone();
+                                        }
+                                    }
+                                }
+                                surf.clone()
+                            })
+                            .collect();
+                        Value::Array(hydrated)
+                    }
+                    Some(arr) => Value::Array(arr.clone()),
+                    None => json!([]),
+                };
                 let expert_replies = ev
                     .payload
                     .get("expertReplies")
@@ -379,12 +419,18 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                 let status = ev.payload["status"].as_str()
                     .or_else(|| (ev.payload["cancelled"] == true).then_some("cancelled"))
                     .or_else(|| stop_reason.map(|_| "incomplete"));
+                let run_id = ev
+                    .payload
+                    .get("run_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty());
                 if matches!(status, Some("failed" | "cancelled" | "incomplete"))
                     || !text.is_empty()
                     || !reasoning.is_empty()
                     || has_surfaces
                     || has_tools
                     || has_expert_replies
+                    || (ev.kind == "assistant_message" && run_id.is_some())
                 {
                     let msg_id = ev
                         .payload
@@ -404,6 +450,9 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                         "uiSurfaces": ui_surfaces,
                         "createdAtMs": ev.created_at_ms
                     });
+                    if let Some(run_id) = run_id {
+                        entry["run_id"] = json!(run_id);
+                    }
                     if let Some(status) = status {
                         entry["status"] = json!(status);
                     }
@@ -460,6 +509,11 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                                 entry["status"] = last["status"].clone();
                                 entry["stop_reason"] = last["stop_reason"].clone();
                             }
+                            if entry.get("run_id").is_none() {
+                                if let Some(prev_run) = last.get("run_id").filter(|v| v.is_string()) {
+                                    entry["run_id"] = prev_run.clone();
+                                }
+                            }
                             *last = entry;
                         }
                         last_was_turn_completed = false;
@@ -507,7 +561,7 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                         .filter(|s| !s.trim().is_empty())
                         .map(ToString::to_string)
                         .unwrap_or_else(|| format!("msg-{}", ev.seq));
-                    messages.push(json!({
+                    let mut failed_entry = json!({
                         "id": msg_id,
                         "seq": ev.seq,
                         "role": "assistant",
@@ -518,7 +572,16 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                         "uiSurfaces": [],
                         "error": detail,
                         "createdAtMs": ev.created_at_ms
-                    }));
+                    });
+                    if let Some(run_id) = ev
+                        .payload
+                        .get("run_id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        failed_entry["run_id"] = json!(run_id);
+                    }
+                    messages.push(failed_entry);
                 }
                 last_was_turn_completed = false;
             }
@@ -546,11 +609,12 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     if !recorded.is_empty() && message["toolCalls"].as_array().is_none_or(Vec::is_empty) {
                         message["toolCalls"] = Value::Array(recorded);
                     }
+                    message["run_id"] = json!(run);
                     message["status"] = json!(state);
                     message["error"] = json!(detail);
                 } else {
                     messages.push(json!({
-                        "id": id, "seq": ev.seq, "role": "assistant", "status": state,
+                        "id": id, "seq": ev.seq, "run_id": run, "role": "assistant", "status": state,
                         "content": detail, "error": detail, "toolCalls": recorded, "createdAtMs": ev.created_at_ms
                     }));
                 }
@@ -3032,5 +3096,101 @@ mod tests {
         assert_eq!(history[0]["role"], "user");
         assert_eq!(history[1]["status"], "failed");
         assert_eq!(history[1]["error"], "Worker timeout");
+    }
+
+    #[test]
+    fn reconstruct_v2_messages_hydrates_embedded_ui_surfaces_from_live_store() {
+        let store = Store::open_in_memory().unwrap();
+        let conv_id = "conv-ui-hydrate";
+        let owner = nola_modules::a2ui::UiSurfaceOwner {
+            authority_id: ensure_source_store_epoch(&store),
+            conversation_id: conv_id.into(),
+            participant_id: "assistant".into(),
+            context_id: "conversation".into(),
+            originating_run_id: "run-1".into(),
+            message_id: "msg-1".into(),
+            part_id: "part-prefs".into(),
+        };
+        let (root, nodes) = nola_modules::a2ui::build_nodes_from_spec(&json!({
+            "root_id": "inp",
+            "components": [
+                { "id": "inp", "component": "TextField", "label": "Name", "bind": "/name" }
+            ]
+        }))
+        .unwrap();
+        let rev1 = nola_modules::a2ui::upsert_ui_surface(
+            &store,
+            owner.clone(),
+            "prefs",
+            "Prefs",
+            root.clone(),
+            nodes.clone(),
+            json!({ "name": "Alice" }),
+        )
+        .unwrap();
+        assert_eq!(rev1.revision, 1);
+
+        // Persist chat_assistant with the initial rev 1 snapshot
+        store
+            .append_event(
+                conv_id,
+                "chat_assistant",
+                json!({
+                    "id": "msg-1",
+                    "content": "Here is your form.",
+                    "uiSurfaces": [rev1]
+                }),
+                100,
+            )
+            .unwrap();
+
+        // User edits surface -> live store advances to rev 2
+        let committed = nola_modules::a2ui::commit_ui_interaction(
+            &store,
+            &nola_modules::a2ui::UiInteraction {
+                identity: rev1.identity.clone(),
+                expected_surface_revision: 1,
+                edits: vec![nola_modules::a2ui::UiEdit::Set {
+                    instance_id: "inp".into(),
+                    binding: "value".into(),
+                    value: json!("Bob"),
+                }],
+                action: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(committed.snapshot.revision, 2);
+
+        // Reload must hydrate to live rev 2
+        let (msgs, _) = reconstruct_v2_messages(&store, conv_id);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["uiSurfaces"][0]["revision"], json!(2));
+        assert_eq!(
+            msgs[0]["uiSurfaces"][0]["nodes"]["inp"]["props"]["value"],
+            json!("Bob")
+        );
+
+        // Delete surface -> live store advances to rev 3 (phase = "deleted", same generation 1)
+        let _ = nola_modules::a2ui::delete_ui_surface(&store, conv_id, "prefs").unwrap();
+        let (msgs_del, _) = reconstruct_v2_messages(&store, conv_id);
+        assert_eq!(msgs_del[0]["uiSurfaces"][0]["phase"], json!("deleted"));
+
+        // Recreate surface -> generation 2; historical gen-1 message must NOT be overwritten by gen 2
+        let rev1_gen2 = nola_modules::a2ui::upsert_ui_surface(
+            &store,
+            owner,
+            "prefs",
+            "Prefs Gen 2",
+            root,
+            nodes,
+            json!({ "name": "Charlie" }),
+        )
+        .unwrap();
+        assert_eq!(rev1_gen2.identity.generation, 2);
+        let (msgs_gen2, _) = reconstruct_v2_messages(&store, conv_id);
+        assert_eq!(
+            msgs_gen2[0]["uiSurfaces"][0]["identity"]["generation"],
+            json!(1)
+        );
     }
 }

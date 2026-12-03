@@ -3669,3 +3669,16 @@
 "chat.more_settings.select_conversation_first" = "请先选择对话再编辑参数";
 "chat.context.reload_memory_before_saving" = "保存前请先重新加载记忆配置";
 "chat.more_settings.conversation_model_limits.invalid" = "请输入允许范围内的有效 Token 上限（上下文：512–4,000,000，输出：64–1,000,000）。";
+"chat.host.waiting_submission_confirmation" = "正在等待宿主机确认原提交。你可以直接取消，不必重新发送。";
+"error.networking.server_error" = "服务器错误（%d）";
+"error.networking.unknown" = "网络错误：%@";
+"error.llm.network" = "模型网络错误：%@";
+"error.llm.model_load_failed" = "本地模型加载失败：%@";
+"error.llm.inference_error" = "推理错误：%@";
+"error.llm.invalid_input" = "输入无效：%@";
+"error.llm.invalid_response" = "响应无效：%@";
+"error.storage.save_failed" = "保存失败：%@";
+"error.storage.load_failed" = "加载失败：%@";
+"error.storage.delete_failed" = "删除失败：%@";
+"error.data_source.permission_denied" = "%@ 权限被拒绝";
+"error.data_source.unknown" = "数据源错误：%@";

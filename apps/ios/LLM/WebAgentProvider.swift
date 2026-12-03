@@ -2445,6 +2445,39 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return object
     }
 
+    public func v2ListUiSurfaces(conversationId: String) async throws -> [AgentCoreJSONValue] {
+        var req = URLRequest(url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(conversationId)/ui-surfaces"))
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        Self.applyMobileAuth(to: &req, token: config.token)
+        let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
+        defer { if session !== URLSession.shared { session.finishTasksAndInvalidate() } }
+        let (data, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NolaError.llm(.invalidResponse(reason: "UI surfaces fetch failed (\(http.statusCode))"))
+        }
+        guard let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        let object: [String: Any]
+        if rawObject["type"] as? String == "encrypted", !config.token.isEmpty {
+            object = (try? Self.decryptMobileJSON(rawObject, token: config.token)) ?? rawObject
+        } else {
+            object = rawObject
+        }
+        let rawSurfaces = (object["surfaces"] as? [Any]) ?? (object["result"] as? [Any]) ?? []
+        var result: [AgentCoreJSONValue] = []
+        for item in rawSurfaces {
+            if let dict = item as? [String: Any],
+               let phase = (dict["phase"] as? String)?.lowercased(),
+               phase == "deleted" {
+                continue
+            }
+            if let value = Self.coreJSONValue(from: item) {
+                result.append(value)
+            }
+        }
+        return result
+    }
+
     public func v2TruncateConversation(conversationID: String, fromSeq: Int64) async throws {
         var req = URLRequest(url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(conversationID)/truncate"))
         req.httpMethod = "POST"
@@ -3316,6 +3349,9 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                     return .error("Agent Host protocol violation: malformed context usage projection")
                 }
                 return .contextUsageUpdated(projection)
+            case "status_notice":
+                // Transient Host retry / backoff notice (e.g. HTTP 429/5xx retry); not a protocol error.
+                return nil
             case "error":
                 if let code = (object["reason_code"] ?? object["code"]) as? String,
                    AppleMainExpertDispatchRejection(rawValue: code) != nil { return .error(code) }

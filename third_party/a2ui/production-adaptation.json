@@ -3,7 +3,7 @@
   "upstream_commit": "d0345eeb52c4c84871c82c4f9c0e43f078ac3ffc",
   "production_root": "apps/web/frontend/src/vendor/a2ui-svelte",
   "patch": "production-adaptation.patch",
-  "patch_sha256": "089455ba2395ef60e2c50ff581dc8dca401d5533e05afca94cf4da502ff8037d",
+  "patch_sha256": "327ac5cd897833767029240cf2abbaa41592f653337687791dbe964a66541979",
   "files": [
     {
       "path": "ADAPTATION.md",
@@ -109,7 +109,7 @@
     },
     {
       "path": "catalog/basic/Text.svelte",
-      "sha256": "e01b4b540e0c87bc20d5c83fba5bd71cf1e123eaf14a90ef9553fa5af2ae4008",
+      "sha256": "6d640cbc83f1fcc00078ec7d708b3215613fff231ea96ac38677f11e16374c51",
       "source": "third_party/a2ui/svelte/src/lib/catalog/basic/Text.svelte",
       "source_sha256": "e01b4b540e0c87bc20d5c83fba5bd71cf1e123eaf14a90ef9553fa5af2ae4008"
     },
@@ -121,7 +121,7 @@
     },
     {
       "path": "catalog/basic/ValidationMessages.svelte",
-      "sha256": "7d561251f06c075e198fbc7449ec2f135880254aed6e5c04b515811572dd9b66",
+      "sha256": "8e283dfa1e598a74b1c033772093d9e4f1a7ca4f4c0a0d2fe13de04ba5cf96b7",
       "source": "third_party/a2ui/svelte/src/lib/catalog/basic/ValidationMessages.svelte",
       "source_sha256": "604fe831bec24aeda9da51a6423ee99c3d8f57f04bef41b30edaa08579c2a6f3"
     },
@@ -175,7 +175,7 @@
     },
     {
       "path": "render/Surface.svelte",
-      "sha256": "9e0a44fac00eaab15b291c1f3a8ad115c8e5c3c6c836e918e7fac35272e92683",
+      "sha256": "8ac715721e0e038b874584d06f336cd18a046c2dc17b510acbd3a8e256fda9cb",
       "source": "third_party/a2ui/svelte/src/lib/render/Surface.svelte",
       "source_sha256": "550d3542ffd8adbbb6344825ac5534106850178034555149f66b9584a6c69610"
     },

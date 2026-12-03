@@ -228,6 +228,7 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
     let control: AppleConversationControlState
     public var backgroundTasks: [AppleBackgroundTaskSummary]
     let lastError: String?
+    public var lastErrorDetail: AppleCanonicalError?
     let updatedAtMs: Int64
 
     enum CodingKeys: String, CodingKey {
@@ -241,6 +242,7 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
         case control
         case backgroundTasks = "background_tasks"
         case lastError = "last_error"
+        case lastErrorDetail = "last_error_detail"
         case updatedAtMs = "updated_at_ms"
     }
 
@@ -256,6 +258,7 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
         self.control = try c.decodeIfPresent(AppleConversationControlState.self, forKey: .control) ?? AppleConversationControlState()
         self.backgroundTasks = try c.decodeIfPresent([AppleBackgroundTaskSummary].self, forKey: .backgroundTasks) ?? []
         self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        self.lastErrorDetail = try c.decodeIfPresent(AppleCanonicalError.self, forKey: .lastErrorDetail)
         self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
     }
 

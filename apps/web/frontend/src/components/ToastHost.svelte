@@ -49,9 +49,9 @@
         justify-content: space-between;
         gap: 10px;
         padding: 10px 14px;
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        background: var(--surface-elevated);
+        border: 1px solid var(--dialog-border);
+        border-radius: 14px;
+        background: var(--dialog-bg, var(--surface));
         color: var(--content);
         font-size: .875rem;
         box-shadow: var(--dialog-shadow);

@@ -222,53 +222,60 @@ struct MacConversationCanvas: View {
                     }
                     if let failure = model.localSubmissionFailure,
                        failure.conversationID == model.selectedConversationID {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label(String(localized: "Message was not submitted", table: "Chat"),
-                                  systemImage: "exclamationmark.triangle")
-                                .font(.callout.weight(.semibold))
-                            DisclosureGroup(String(localized: "Diagnostic details", table: "Chat")) {
-                                Text(failure.message)
-                                    .font(.callout.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                            }
-                            .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
-                            Text(String(localized: "Your draft has been kept. Review it and send again when ready.", table: "Chat"))
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(MacDesignColor.danger)
+                                .accessibilityHidden(true)
+                            Text(failure.message.isEmpty
+                                ? String(localized: "Message was not submitted", table: "Chat")
+                                : failure.message)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Button(String(localized: "Dismiss", table: "Chat")) {
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Button {
                                 model.dismissLocalSubmissionFailure()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(String(localized: "Dismiss", table: "Chat"))
                             .accessibilityIdentifier("chat.local.dismissSubmissionFailure")
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 4)
                         .accessibilityIdentifier("chat.local.submissionFailure")
                     }
                     if let recovery = model.localRunRecovery,
                        recovery.conversationID == model.selectedConversationID {
                         VStack(alignment: .leading, spacing: 6) {
-                            Label(model.isAwaitingUserInput ? String(localized: "Waiting for your answer") : recovery.title,
-                                  systemImage: model.isAwaitingUserInput || recovery.restoredFromStorage ? "pause.circle" : "exclamationmark.triangle")
-                                .font(.caption)
-                            if let error = model.localRecoveryError {
-                                DisclosureGroup(String(localized: "Diagnostic details", table: "Chat")) {
-                                    Text(error).font(.caption)
-                                        .foregroundStyle(.secondary).textSelection(.enabled)
-                                    if let inspection = model.localRecoveryInspection, !model.isAwaitingUserInput {
-                                        Text(MacRunRecoveryPresentation.detail(inspection.observation))
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
+                            HStack(spacing: 8) {
+                                Image(systemName: model.localRecoveryError != nil
+                                    ? "exclamationmark.circle.fill"
+                                    : (model.isAwaitingUserInput || recovery.restoredFromStorage ? "pause.circle" : "exclamationmark.triangle.fill"))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(model.localRecoveryError != nil ? MacDesignColor.danger : MacDesignColor.warning)
+                                    .accessibilityHidden(true)
+                                Text(model.localRecoveryError
+                                    ?? (model.isAwaitingUserInput ? String(localized: "Waiting for your answer") : recovery.title))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 4)
+                                HStack(spacing: 8) {
+                                    localRecoveryActions
                                 }
-                                .font(.caption)
-                                .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(MacDesignColor.brand)
+                                .buttonStyle(.plain)
                             }
-                            if model.localRecoveryError == nil,
-                               let inspection = model.localRecoveryInspection, !model.isAwaitingUserInput {
-                                Text(MacRunRecoveryPresentation.detail(inspection.observation))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 4)
                             if let presentation = model.currentUnknownEffectRecovery {
                                 MacUnknownEffectRecoveryView(presentation: presentation,
                                     isBusy: model.isResolvingUnknownEffects,
@@ -279,69 +286,143 @@ struct MacConversationCanvas: View {
                                     })
                                     .id(presentation.id)
                             }
-                            ViewThatFits(in: .horizontal) {
-                                HStack { localRecoveryActions }
-                                VStack(alignment: .leading) { localRecoveryActions }
-                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if model.canCancelRejectedUIQueue {
-                        VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(MacDesignColor.danger)
+                                .accessibilityHidden(true)
                             Text(model.remoteRecoveryError ?? String(localized: "Form action was not executed", table: "Chat"))
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
                             Button(String(localized: "Remove pending form action", table: "Chat")) {
                                 Task { await model.cancelRejectedUIQueue() }
                             }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(MacDesignColor.brand)
+                            .buttonStyle(.plain)
                             .accessibilityIdentifier("chat.ui.cancelRejectedQueue")
                         }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 4)
                     }
                     if let pending = model.remotePendingSubmission, pending.identity.conversation_id == model.selectedConversationID {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(String(localized: "Waiting for the host to confirm this submission.", table: "Chat")).font(.caption)
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(MacDesignColor.warning)
+                                .accessibilityHidden(true)
+                            Text(String(localized: "Waiting for the host to confirm this submission.", table: "Chat"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Button(String(localized: "Retry")) { model.recheckRemoteRun() }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(MacDesignColor.brand)
+                                .buttonStyle(.plain)
                             Button(String(localized: "Cancel")) {
                                 Task { await model.cancelPendingRemoteSubmission() }
-                            }.accessibilityIdentifier("chat.remote.cancelSubmission")
-                            Button(String(localized: "Retry")) { model.recheckRemoteRun() }
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("chat.remote.cancelSubmission")
                         }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 4)
                     }
                     if let recovery = model.remoteRunRecovery,
                        recovery.conversationID == model.selectedConversationID {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(recovery.expectedRunID == nil
+                        HStack(spacing: 8) {
+                            Image(systemName: model.remoteRecoveryError != nil ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(model.remoteRecoveryError != nil ? MacDesignColor.danger : MacDesignColor.warning)
+                                .accessibilityHidden(true)
+                            Text(model.remoteRecoveryError ?? (recovery.expectedRunID == nil
                                 ? String(localized: "Remote run state needs confirmation. No canonical Run ID is available.", table: "Chat")
                                 : model.remoteRecoveryIsCancellationPending
                                     ? String(localized: "Cancellation requested. Waiting for the remote run to confirm its final state.", table: "Chat")
-                                : String(localized: "Connection interrupted. Resume the existing remote run without sending a new message.", table: "Chat"))
+                                : String(localized: "Connection interrupted. Resume the existing remote run without sending a new message.", table: "Chat")))
                                 .font(.caption)
-                            if let error = model.remoteRecoveryError { Text(error).font(.caption).foregroundStyle(.secondary) }
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
                             Button(model.remoteRecoveryIsCancellationPending
                                 ? String(localized: "Check cancellation status", table: "Chat")
                                 : String(localized: "Resume remote run", table: "Chat")) {
                                 Task { await model.resumeRemoteRun() }
                             }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(MacDesignColor.brand)
+                            .buttonStyle(.plain)
                             .disabled(!model.canRecoverRemoteRun)
                             .accessibilityIdentifier("chat.remote.resume")
                             Button(String(localized: "Check run status", table: "Chat")) {
                                 model.recheckRemoteRun()
                             }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .buttonStyle(.plain)
                             .disabled(!model.canRecheckRemoteRun)
                             .accessibilityIdentifier("chat.remote.recheck")
                         }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 4)
                     }
                     if model.remoteRunRecovery == nil, model.remoteObservationNeedsAttention {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let error = model.remoteRecoveryError { Text(error).font(.caption).foregroundStyle(.secondary) }
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(MacDesignColor.danger)
+                                .accessibilityHidden(true)
+                            Text(model.remoteRecoveryError ?? String(localized: "Connection interrupted. Resume the existing remote run without sending a new message.", table: "Chat"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
                             Button(String(localized: "Retry")) { model.recheckRemoteRun() }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(MacDesignColor.brand)
+                                .buttonStyle(.plain)
                                 .accessibilityIdentifier("chat.remote.recheck")
                         }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 4)
                     }
                     if let permissionError = model.selectedPermissionResolutionError {
-                        MacInlineNotice(
-                            message: permissionError,
-                            kind: .failure,
-                            dismiss: { model.dismissPermissionResolutionError() }
-                        )
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(MacDesignColor.danger)
+                                .accessibilityHidden(true)
+                            Text(permissionError)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Button {
+                                model.dismissPermissionResolutionError()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(String(localized: "Dismiss", table: "Chat"))
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 4)
                     }
                     if let compactionSummary = model.v2CompactionSummary, !compactionSummary.isEmpty {
                         MacInlineNotice(
@@ -411,26 +492,55 @@ struct MacConversationCanvas: View {
                         .disabled(model.resolvingUserInputWaitIDs.contains(request.id))
                         .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
                     } else if let error = model.selectedUserInputSubmissionError {
-                        MacInlineNotice(
-                            message: error,
-                            kind: .failure,
-                            dismiss: { model.dismissUserInputSubmissionError() }
-                        )
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(MacDesignColor.danger)
+                                .accessibilityHidden(true)
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Button {
+                                model.dismissUserInputSubmissionError()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(String(localized: "Dismiss", table: "Chat"))
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 4)
                     }
                     if model.hasDeferredUserInputWaits {
                         Button(String(localized: "Show pending questions")) { model.reopenUserInputWaits() }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(MacActionButtonStyle())
                     }
                     if let error = model.selectedUserInputWaitError {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(String(localized: "Unable to refresh pending questions. Please retry."))
-                                .font(.callout)
-                            DisclosureGroup(String(localized: "Diagnostic details", table: "Chat")) {
-                                Text(error).font(.caption).textSelection(.enabled)
-                            }
-                            .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(MacDesignColor.danger)
+                                .accessibilityHidden(true)
+                            Text(error.isEmpty
+                                ? String(localized: "Unable to refresh pending questions. Please retry.")
+                                : error)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
                             Button(String(localized: "Show pending questions")) { model.reopenUserInputWaits() }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(MacDesignColor.brand)
+                                .buttonStyle(.plain)
                         }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 4)
                     }
                     }
                     }
@@ -444,11 +554,24 @@ struct MacConversationCanvas: View {
                         .accessibilityElement(children: .combine)
                     }
                     if model.selectedDraftPersistenceFailed {
-                        HStack {
-                            Label(String(localized: "Local draft storage is unavailable. Keep this window open.", table: "Chat"), systemImage: "exclamationmark.triangle")
-                                .font(.callout)
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(MacDesignColor.danger)
+                                .accessibilityHidden(true)
+                            Text(String(localized: "Local draft storage is unavailable. Keep this window open.", table: "Chat"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
                             Button(String(localized: "Retry")) { model.retrySelectedDraftStorage() }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(MacDesignColor.brand)
+                                .buttonStyle(.plain)
                         }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 4)
                         .accessibilityIdentifier("chat.draft-storage-error")
                     }
                     if showsComposer {
@@ -792,7 +915,8 @@ private struct MacV2UISurfaceCard: View {
                     }
                     return snapshot
                 }()
-                let targetConvID = conversationID.isEmpty ? activeSnapshot.identity.owner.conversation_id : conversationID
+                let ownerConvID = activeSnapshot.identity.owner.conversation_id
+                let targetConvID = ownerConvID.isEmpty ? conversationID : ownerConvID
                 AppleUISurfaceView(
                     snapshot: activeSnapshot,
                     submit: { submission in
