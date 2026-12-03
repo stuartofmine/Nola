@@ -12,18 +12,43 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
+internal fun parseIsoDateBoundMillis(
+    raw: String?,
+    isMax: Boolean,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): Long? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    runCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrNull()?.let { return it }
+    runCatching { Instant.parse(trimmed).toEpochMilli() }.getOrNull()?.let { return it }
+    runCatching { LocalDateTime.parse(trimmed).atZone(zoneId).toInstant().toEpochMilli() }.getOrNull()?.let { return it }
+    runCatching { LocalDate.parse(trimmed) }.getOrNull()?.let { localDate ->
+        val zdt = if (isMax) {
+            localDate.atTime(LocalTime.MAX).atZone(zoneId)
+        } else {
+            localDate.atStartOfDay(zoneId)
+        }
+        return zdt.toInstant().toEpochMilli()
+    }
+    return null
+}
+
 /** Native editing only; Core validates the submitted range and wire value. */
 @Composable
 internal fun GenerativeUiDateInput(
     label: String, value: String, enableDate: Boolean, enableTime: Boolean,
-    enabled: Boolean, changed: (String) -> Unit,
+    enabled: Boolean,
+    min: String? = null,
+    max: String? = null,
+    changed: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val latestChanged by rememberUpdatedState(changed)
@@ -55,7 +80,11 @@ internal fun GenerativeUiDateInput(
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (label.isNotEmpty()) Text(label)
-        OutlinedButton(enabled = enabled && (enableDate || enableTime),
+        OutlinedButton(
+            enabled = enabled && (enableDate || enableTime),
+            shape = com.nola.ui.components.NolaDialogTokens.optionShape,
+            colors = com.nola.ui.components.nolaOptionButtonColors(),
+            border = com.nola.ui.components.nolaOptionButtonBorder(),
             modifier = Modifier.heightIn(min = 48.dp), onClick = {
                 val now = ZonedDateTime.now()
                 val instant = runCatching { OffsetDateTime.parse(value).atZoneSameInstant(ZoneId.systemDefault()) }.getOrNull()
@@ -69,11 +98,20 @@ internal fun GenerativeUiDateInput(
                     }, time.hour, time.minute, android.text.format.DateFormat.is24HourFormat(context)))
                 }
                 if (enableDate) {
-                    show(DatePickerDialog(context, { _, year, month, day ->
+                    val dialog = DatePickerDialog(context, { _, year, month, day ->
                         if (!lifetime.active || !latestEnabled) return@DatePickerDialog
                         val selected = LocalDate.of(year, month + 1, day)
                         if (enableTime) pickTime(selected) else write(selected.toString())
-                    }, date.year, date.monthValue - 1, date.dayOfMonth))
+                    }, date.year, date.monthValue - 1, date.dayOfMonth)
+                    val minMillis = parseIsoDateBoundMillis(min, isMax = false)
+                    val maxMillis = parseIsoDateBoundMillis(max, isMax = true)
+                    if (minMillis != null && (maxMillis == null || minMillis <= maxMillis)) {
+                        dialog.datePicker.minDate = minMillis
+                    }
+                    if (maxMillis != null && (minMillis == null || minMillis <= maxMillis)) {
+                        dialog.datePicker.maxDate = maxMillis
+                    }
+                    show(dialog)
                 } else pickTime(null)
             }) {
             Text(value.ifEmpty { context.getString(R.string.ui_pick_datetime) })

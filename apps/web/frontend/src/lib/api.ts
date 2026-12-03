@@ -1,11 +1,178 @@
 import { get } from 'svelte/store';
 import { locale } from './i18n.ts';
 
+export type ErrorCategory =
+    | 'validation'
+    | 'auth'
+    | 'not_found'
+    | 'conflict'
+    | 'rate_limit'
+    | 'upstream'
+    | 'network'
+    | 'cancelled'
+    | 'storage'
+    | 'internal';
+
+export type RecoveryAction =
+    | 'none'
+    | 'retry'
+    | 'edit_and_retry'
+    | 'refresh_state'
+    | 'switch_model'
+    | 'configure_model'
+    | 'reauthenticate'
+    | 'reconnect_host'
+    | 'check_network'
+    | 'wait_and_retry'
+    | 'cancel_active_turn';
+
+export interface CanonicalError {
+    schema_version: number;
+    code: string;
+    category: ErrorCategory;
+    retryable: boolean;
+    recovery_action: RecoveryAction;
+    user_message: string;
+    debug_detail?: string;
+    retry_after_ms?: number;
+    http_status?: number;
+    request_id?: string;
+    metadata?: Record<string, unknown>;
+}
+
+const VALID_ERROR_CATEGORIES: ReadonlySet<ErrorCategory> = new Set<ErrorCategory>([
+    'validation',
+    'auth',
+    'not_found',
+    'conflict',
+    'rate_limit',
+    'upstream',
+    'network',
+    'cancelled',
+    'storage',
+    'internal',
+]);
+
+const VALID_RECOVERY_ACTIONS: ReadonlySet<RecoveryAction> = new Set<RecoveryAction>([
+    'none',
+    'retry',
+    'edit_and_retry',
+    'refresh_state',
+    'switch_model',
+    'configure_model',
+    'reauthenticate',
+    'reconnect_host',
+    'check_network',
+    'wait_and_retry',
+    'cancel_active_turn',
+]);
+
+function parseCanonicalErrorObject(candidate: unknown, status?: number): CanonicalError | undefined {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return undefined;
+    const record = candidate as Record<string, unknown>;
+
+    const category = record.category;
+    if (typeof category !== 'string' || !VALID_ERROR_CATEGORIES.has(category as ErrorCategory)) {
+        return undefined;
+    }
+
+    const code = typeof record.code === 'string' ? record.code.trim() : '';
+    const userMessage = typeof record.user_message === 'string' ? record.user_message.trim() : '';
+    if (!code || !userMessage) return undefined;
+
+    let schemaVersion = 1;
+    if (record.schema_version !== undefined) {
+        if (
+            typeof record.schema_version !== 'number' ||
+            !Number.isInteger(record.schema_version) ||
+            record.schema_version < 1
+        ) {
+            return undefined;
+        }
+        schemaVersion = record.schema_version;
+    }
+
+    const retryable = typeof record.retryable === 'boolean' ? record.retryable : false;
+    const recoveryAction: RecoveryAction =
+        typeof record.recovery_action === 'string' &&
+        VALID_RECOVERY_ACTIONS.has(record.recovery_action as RecoveryAction)
+            ? (record.recovery_action as RecoveryAction)
+            : 'none';
+
+    const parsed: CanonicalError = {
+        schema_version: schemaVersion,
+        code,
+        category: category as ErrorCategory,
+        retryable,
+        recovery_action: recoveryAction,
+        user_message: userMessage,
+    };
+
+    if (typeof record.debug_detail === 'string' && record.debug_detail.length > 0) {
+        parsed.debug_detail = record.debug_detail;
+    }
+    if (
+        typeof record.retry_after_ms === 'number' &&
+        Number.isFinite(record.retry_after_ms) &&
+        record.retry_after_ms >= 0
+    ) {
+        parsed.retry_after_ms = Math.round(record.retry_after_ms);
+    }
+    if (
+        typeof record.http_status === 'number' &&
+        Number.isInteger(record.http_status) &&
+        record.http_status >= 100 &&
+        record.http_status <= 599
+    ) {
+        parsed.http_status = record.http_status;
+    } else if (
+        typeof status === 'number' &&
+        Number.isInteger(status) &&
+        status >= 100 &&
+        status <= 599
+    ) {
+        parsed.http_status = status;
+    }
+    if (typeof record.request_id === 'string' && record.request_id.trim().length > 0) {
+        parsed.request_id = record.request_id.trim();
+    }
+    if (record.metadata && typeof record.metadata === 'object' && !Array.isArray(record.metadata)) {
+        parsed.metadata = record.metadata as Record<string, unknown>;
+    }
+
+    return parsed;
+}
+
+export function parseCanonicalError(value: unknown, status?: number): CanonicalError | undefined {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    const record = value as Record<string, unknown>;
+
+    if ('error_detail' in record && record.error_detail !== undefined && record.error_detail !== null) {
+        const fromDetail = parseCanonicalErrorObject(record.error_detail, status);
+        if (fromDetail) return fromDetail;
+    }
+
+    if (record.error && typeof record.error === 'object' && !Array.isArray(record.error)) {
+        const errRecord = record.error as Record<string, unknown>;
+        if ('schema_version' in errRecord && 'category' in errRecord) {
+            const fromError = parseCanonicalErrorObject(errRecord, status);
+            if (fromError) return fromError;
+        }
+    }
+
+    return parseCanonicalErrorObject(record, status);
+}
+
 export class ApiError extends Error {
     status: number;
     code?: string;
-    constructor(status: number, message: string, code?: string) {
-        super(message); this.status = status; this.code = code;
+    readonly canonical?: CanonicalError;
+    constructor(status: number, message: string, code?: string, canonical?: CanonicalError) {
+        const resolvedMessage = canonical?.user_message?.trim() || message;
+        super(resolvedMessage);
+        this.status = status;
+        this.code = code ?? canonical?.code;
+        this.canonical = canonical;
     }
 }
 
@@ -31,6 +198,10 @@ export function extractErrorText(value: unknown, fallback = 'Unknown error'): st
         const trimmed = value.trim();
         return trimmed || fallback;
     }
+    const canonical = parseCanonicalError(value);
+    if (canonical) {
+        return canonical.user_message;
+    }
     if (value && typeof value === 'object') {
         const record = value as Record<string, unknown>;
         for (const candidate of [record.message, record.error, record.detail]) {
@@ -55,25 +226,107 @@ export function extractErrorText(value: unknown, fallback = 'Unknown error'): st
     return fallback;
 }
 
+export function apiErrorFromPayload(status: number, value: unknown): ApiError {
+    const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+    const canonical = parseCanonicalError(record, status);
+    const errObj = record.error && typeof record.error === 'object' ? (record.error as Record<string, unknown>) : undefined;
+    const message =
+        canonical?.user_message ||
+        extractErrorText(record.error ?? record.detail ?? record.message ?? record, `HTTP ${status}`);
+    const code =
+        canonical?.code ??
+        (typeof record.code === 'string'
+            ? record.code
+            : typeof record.errorCode === 'string'
+              ? record.errorCode
+              : typeof errObj?.code === 'string'
+                ? errObj.code
+                : undefined);
+    return new ApiError(status, message, code, canonical);
+}
+
+function sanitizeUserErrorString(raw: string): string | undefined {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+
+    if (
+        (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+        (trimmed.startsWith('[') && trimmed.endsWith(']'))
+    ) {
+        try {
+            const parsed: unknown = JSON.parse(trimmed);
+            const canonical = parseCanonicalError(parsed);
+            if (canonical) return canonical.user_message;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                const rec = parsed as Record<string, unknown>;
+                for (const candidate of [rec.user_message, rec.message, rec.detail, rec.error]) {
+                    if (typeof candidate === 'string') {
+                        const clean = sanitizeUserErrorString(candidate);
+                        if (clean) return clean;
+                    }
+                }
+            }
+            return undefined;
+        } catch {
+            // Not valid JSON; continue to stack-trace stripping.
+        }
+    }
+
+    const stackFrameIndex = trimmed.search(/\r?\n\s+at\s+/);
+    const withoutStack = stackFrameIndex >= 0 ? trimmed.slice(0, stackFrameIndex).trim() : trimmed;
+    if (!withoutStack || /^at\s+\S+\s*\(/.test(withoutStack)) {
+        return undefined;
+    }
+    return withoutStack;
+}
+
+export function formatUserError(cause: unknown, fallback = 'Request failed'): string {
+    if (cause instanceof ApiError) {
+        if (cause.canonical?.user_message?.trim()) {
+            return cause.canonical.user_message.trim();
+        }
+        return sanitizeUserErrorString(cause.message) ?? fallback;
+    }
+    if (cause instanceof Error) {
+        const maybeCanonical = parseCanonicalError((cause as { canonical?: unknown }).canonical);
+        if (maybeCanonical) {
+            return maybeCanonical.user_message;
+        }
+        return sanitizeUserErrorString(cause.message) ?? fallback;
+    }
+    if (typeof cause === 'string') {
+        return sanitizeUserErrorString(cause) ?? fallback;
+    }
+    if (cause && typeof cause === 'object') {
+        const canonical = parseCanonicalError(cause);
+        if (canonical) {
+            return canonical.user_message;
+        }
+        const record = cause as Record<string, unknown>;
+        for (const candidate of [record.user_message, record.message, record.detail, record.error]) {
+            if (typeof candidate === 'string') {
+                const clean = sanitizeUserErrorString(candidate);
+                if (clean) return clean;
+            } else if (candidate && typeof candidate === 'object') {
+                const nested = formatUserError(candidate, '');
+                if (nested) return nested;
+            }
+        }
+    }
+    return fallback;
+}
+
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
     const response = await apiResponse(path, options);
     const value = await response.json().catch(() => ({} as Record<string, unknown>));
     if (!response.ok) {
-        const errObj = value.error && typeof value.error === 'object' ? (value.error as Record<string, unknown>) : undefined;
-        const message = extractErrorText(value.error ?? value.detail ?? value.message ?? value, `HTTP ${response.status}`);
-        const code =
-            typeof value.code === 'string'
-                ? value.code
-                : typeof value.errorCode === 'string'
-                  ? value.errorCode
-                  : typeof errObj?.code === 'string'
-                    ? errObj.code
-                    : undefined;
-        throw new ApiError(response.status, message, code);
+        throw apiErrorFromPayload(response.status, value);
     }
     return value as T;
 }
 
 export function errorMessage(error: unknown): string {
+    const canonical = parseCanonicalError(error);
+    if (canonical) return canonical.user_message;
     return error instanceof Error ? error.message : String(error);
 }

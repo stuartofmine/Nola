@@ -33,7 +33,32 @@ extension IOSApplicationRuntimeError: LocalizedError {
         case .invalidResponse:
             return "The Nola Application runtime returned an invalid response."
         case .rejected(let detail):
-            return AppleMainExpertDispatchRejection(rawValue: detail)?.localizedDescription ?? "The Nola Application command was rejected: \(detail)"
+            if let known = AppleMainExpertDispatchRejection(rawValue: detail)?.localizedDescription {
+                return known
+            }
+            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let data = trimmed.data(using: .utf8) {
+                if let canonical = AppleCanonicalError.decodeFromErrorPayload(data),
+                   !canonical.userMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return canonical.userMessage
+                }
+                if trimmed.hasPrefix("{"),
+                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if let userMessage = object["user_message"] as? String,
+                       !userMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        return userMessage
+                    }
+                    if let detailObj = object["error_detail"] as? [String: Any],
+                       let userMessage = detailObj["user_message"] as? String,
+                       !userMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        return userMessage
+                    }
+                }
+            }
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+            return String(localized: "The request could not be completed.")
         case .revisionConflict(let scope, let expected, let actual):
             return String(format: String(localized: "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)."), scope, expected, actual)
         }
@@ -2732,7 +2757,8 @@ nonisolated extension UserUploadedContextItem {
 
 nonisolated extension IOSCanonicalSkill {
     var uploadedContextItem: UserUploadedContextItem? {
-        guard source == "user", let uuid = UUID(uuidString: id) else { return nil }
+        guard source == "user" || source == "built_in" || source == "builtin" else { return nil }
+        guard let uuid = UUID(uuidString: id) else { return nil }
         let tools = requiredTools.compactMap { reference -> String? in
             guard case .builtin(let toolName) = reference else { return nil }
             return toolName

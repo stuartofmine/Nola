@@ -9,11 +9,11 @@
 //! - Supports `zoom` (pinpoint regional capture) and `include_screenshot: true` (Act-then-Observe)
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::Ordering;
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as B64;
@@ -28,7 +28,170 @@ use crate::{ToolContext, ToolHandler};
 
 const COMPUTER_HELPER_PY: &str = include_str!("computer_helper.py");
 const COMPUTER_TIMEOUT_SECS: u64 = 30;
+const MAX_COMPUTER_TIMEOUT_SECS: u64 = 120;
 const DEFAULT_MAX_SCREENSHOT_WIDTH: u32 = 1280;
+const MAX_STDERR_BYTES: usize = 4096;
+
+static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LogicalScreenRect {
+    pub width: f64,
+    pub height: f64,
+    pub origin_x: f64,
+    pub origin_y: f64,
+}
+
+/// Extract logical screen dimensions from helper JSON output (direct fields or `Screen details:` line).
+pub(crate) fn extract_logical_screen_rect(parsed: &Value) -> Option<LogicalScreenRect> {
+    if let (Some(w), Some(h)) = (
+        parsed.get("logical_width").and_then(|v| v.as_f64()),
+        parsed.get("logical_height").and_then(|v| v.as_f64()),
+    ) {
+        if w > 0.0 && h > 0.0 {
+            return Some(LogicalScreenRect {
+                width: w,
+                height: h,
+                origin_x: parsed.get("origin_x").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                origin_y: parsed.get("origin_y").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            });
+        }
+    }
+    if let Some(region) = parsed.get("region").and_then(|v| v.as_object()) {
+        if let (Some(w), Some(h)) = (
+            region.get("width").and_then(|v| v.as_f64()),
+            region.get("height").and_then(|v| v.as_f64()),
+        ) {
+            if w > 0.0 && h > 0.0 {
+                return Some(LogicalScreenRect {
+                    width: w,
+                    height: h,
+                    origin_x: region.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    origin_y: region.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                });
+            }
+        }
+    }
+    if let Some(text) = parsed.get("text").and_then(|v| v.as_str()) {
+        for line in text.lines() {
+            if let Some(rest) = line.trim().strip_prefix("Screen details:") {
+                if let Ok(details) = serde_json::from_str::<Value>(rest.trim()) {
+                    let w = details
+                        .get("width")
+                        .or_else(|| details.get("coordinate_width"))
+                        .and_then(|v| v.as_f64());
+                    let h = details
+                        .get("height")
+                        .or_else(|| details.get("coordinate_height"))
+                        .and_then(|v| v.as_f64());
+                    if let (Some(w), Some(h)) = (w, h) {
+                        if w > 0.0 && h > 0.0 {
+                            let ox = details
+                                .get("origin_x")
+                                .or_else(|| details.get("coordinate_x"))
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0);
+                            let oy = details
+                                .get("origin_y")
+                                .or_else(|| details.get("coordinate_y"))
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0);
+                            return Some(LogicalScreenRect {
+                                width: w,
+                                height: h,
+                                origin_x: ox,
+                                origin_y: oy,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Compute `coordinate_space` metadata mapping image pixels to logical screen points.
+/// Uses true logical screen dimensions when available so Retina 2x captures do not double-scale.
+pub(crate) fn compute_coordinate_space(
+    orig_w: u32,
+    orig_h: u32,
+    img_w: u32,
+    img_h: u32,
+    resized: bool,
+    logical: Option<LogicalScreenRect>,
+) -> Value {
+    let (logical_w, logical_h, origin_x, origin_y) = match logical {
+        Some(r) if r.width > 0.0 && r.height > 0.0 => (r.width, r.height, r.origin_x, r.origin_y),
+        _ => (orig_w as f64, orig_h as f64, 0.0, 0.0),
+    };
+    let scale_x = logical_w / (img_w.max(1) as f64);
+    let scale_y = logical_h / (img_h.max(1) as f64);
+    json!({
+        "original_width": orig_w,
+        "original_height": orig_h,
+        "logical_width": logical_w,
+        "logical_height": logical_h,
+        "origin_x": origin_x,
+        "origin_y": origin_y,
+        "image_width": img_w,
+        "image_height": img_h,
+        "scale_x": scale_x,
+        "scale_y": scale_y,
+        "resized": resized
+    })
+}
+
+/// Returns true only for read-only computer actions that are safe to retry after an unexpected worker crash.
+pub(crate) fn is_read_only_computer_action(action: &str) -> bool {
+    let normalized = action
+        .trim()
+        .strip_prefix("computer_")
+        .unwrap_or(action.trim())
+        .to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "status"
+            | "screenshot"
+            | "screenshot_window"
+            | "screenshot_element"
+            | "zoom"
+            | "observe"
+            | "accessibility_snapshot"
+            | "list_displays"
+            | "list_windows"
+            | "list_apps"
+            | "get_position"
+            | "read_text"
+            | "find_text"
+            | "element_at"
+            | "get_clipboard"
+    )
+}
+
+/// Compute the effective timeout honoring `timeout_ms` / `duration_ms` up to 120s.
+pub(crate) fn effective_timeout(params: &Value) -> Duration {
+    let req_ms = params
+        .get("timeout_ms")
+        .and_then(|v| v.as_u64())
+        .into_iter()
+        .chain(params.get("duration_ms").and_then(|v| v.as_u64()))
+        .chain(
+            params
+                .get("timeout_sec")
+                .and_then(|v| v.as_u64())
+                .map(|s| s.saturating_mul(1000)),
+        )
+        .max()
+        .unwrap_or(0);
+    let with_grace_secs = if req_ms > 0 {
+        (req_ms.saturating_add(5_000)).div_ceil(1000)
+    } else {
+        COMPUTER_TIMEOUT_SECS
+    };
+    let clamped = with_grace_secs.clamp(COMPUTER_TIMEOUT_SECS, MAX_COMPUTER_TIMEOUT_SECS);
+    Duration::from_secs(clamped)
+}
 
 fn materialize_private_helper() -> Result<PathBuf, String> {
     let base = std::env::var("HOME")
@@ -72,7 +235,11 @@ pub(crate) fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 
 /// Downscale oversized Retina PNG screenshots on macOS using built-in `sips` so VLM coordinates
 /// stay crisp and token-efficient. Returns `(bytes, coordinate_space_json)`.
-fn load_and_scale_screenshot(path: &Path, max_width: u32) -> Option<(Vec<u8>, Value)> {
+fn load_and_scale_screenshot(
+    path: &Path,
+    max_width: u32,
+    logical: Option<LogicalScreenRect>,
+) -> Option<(Vec<u8>, Value)> {
     let orig_bytes = fs::read(path).ok()?;
     let (orig_w, orig_h) = png_dimensions(&orig_bytes)?;
     #[allow(unused_variables)]
@@ -100,15 +267,7 @@ fn load_and_scale_screenshot(path: &Path, max_width: u32) -> Option<(Vec<u8>, Va
                 if let Some((img_w, img_h)) = png_dimensions(&scaled_bytes) {
                     return Some((
                         scaled_bytes,
-                        json!({
-                            "original_width": orig_w,
-                            "original_height": orig_h,
-                            "image_width": img_w,
-                            "image_height": img_h,
-                            "scale_x": (orig_w as f64) / (img_w as f64),
-                            "scale_y": (orig_h as f64) / (img_h as f64),
-                            "resized": true
-                        }),
+                        compute_coordinate_space(orig_w, orig_h, img_w, img_h, true, logical),
                     ));
                 }
             }
@@ -118,15 +277,7 @@ fn load_and_scale_screenshot(path: &Path, max_width: u32) -> Option<(Vec<u8>, Va
 
     Some((
         orig_bytes,
-        json!({
-            "original_width": orig_w,
-            "original_height": orig_h,
-            "image_width": orig_w,
-            "image_height": orig_h,
-            "scale_x": 1.0,
-            "scale_y": 1.0,
-            "resized": false
-        }),
+        compute_coordinate_space(orig_w, orig_h, orig_w, orig_h, false, logical),
     ))
 }
 
@@ -134,6 +285,7 @@ struct ComputerWorker {
     child: Child,
     stdin: ChildStdin,
     rx: mpsc::Receiver<Result<String, String>>,
+    stderr_buf: Arc<Mutex<String>>,
     helper_path: PathBuf,
 }
 
@@ -144,7 +296,7 @@ impl ComputerWorker {
             .arg("--serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -161,6 +313,31 @@ impl ComputerWorker {
             .stdout
             .take()
             .ok_or_else(|| "computer worker missing stdout".to_string())?;
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        if let Some(mut stderr) = child.stderr.take() {
+            let buf_clone = Arc::clone(&stderr_buf);
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 1024];
+                loop {
+                    match stderr.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let piece = String::from_utf8_lossy(&chunk[..n]);
+                            let mut guard = buf_clone.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.push_str(&piece);
+                            if guard.len() > MAX_STDERR_BYTES {
+                                let drain_to = guard.len() - MAX_STDERR_BYTES;
+                                let mut boundary = drain_to;
+                                while !guard.is_char_boundary(boundary) && boundary < guard.len() {
+                                    boundary += 1;
+                                }
+                                guard.drain(..boundary);
+                            }
+                        }
+                    }
+                }
+            });
+        }
         let (tx, rx) = mpsc::channel::<Result<String, String>>();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -187,8 +364,26 @@ impl ComputerWorker {
             child,
             stdin,
             rx,
+            stderr_buf,
             helper_path: helper_path.to_path_buf(),
         })
+    }
+
+    fn stderr_tail(&self) -> String {
+        self.stderr_buf
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trim()
+            .to_string()
+    }
+
+    fn annotate_err(&self, base: String) -> String {
+        let tail = self.stderr_tail();
+        if tail.is_empty() {
+            base
+        } else {
+            format!("{base} (stderr: {tail})")
+        }
     }
 
     fn kill_group(&mut self) {
@@ -206,12 +401,17 @@ impl ComputerWorker {
         timeout: Duration,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<String, String> {
-        let mut line = request.to_string();
+        let req_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
+        let mut framed = request.clone();
+        if let Some(obj) = framed.as_object_mut() {
+            obj.insert("req_id".into(), json!(req_id));
+        }
+        let mut line = framed.to_string();
         line.push('\n');
         self.stdin
             .write_all(line.as_bytes())
             .and_then(|_| self.stdin.flush())
-            .map_err(|e| format!("computer worker write failed: {e}"))?;
+            .map_err(|e| self.annotate_err(format!("computer worker write failed: {e}")))?;
 
         let deadline = Instant::now() + timeout;
         loop {
@@ -224,11 +424,23 @@ impl ComputerWorker {
             }
             let wait = (deadline - now).min(Duration::from_millis(50));
             match self.rx.recv_timeout(wait) {
-                Ok(Ok(reply)) => return Ok(reply.trim().to_string()),
-                Ok(Err(e)) => return Err(e),
+                Ok(Ok(reply)) => {
+                    let trimmed = reply.trim().to_string();
+                    if let Ok(val) = serde_json::from_str::<Value>(&trimmed) {
+                        if let Some(resp_id) = val.get("req_id").and_then(|v| v.as_u64()) {
+                            if resp_id != req_id {
+                                return Err(self.annotate_err(format!(
+                                    "computer worker framing desync: expected req_id {req_id}, got {resp_id}"
+                                )));
+                            }
+                        }
+                    }
+                    return Ok(trimmed);
+                }
+                Ok(Err(e)) => return Err(self.annotate_err(e)),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("computer worker disconnected".into());
+                    return Err(self.annotate_err("computer worker disconnected".into()));
                 }
             }
         }
@@ -251,8 +463,9 @@ fn call_persistent_worker(
     request: &Value,
     timeout: Duration,
     cancel: Option<&std::sync::atomic::AtomicBool>,
+    allow_retry: bool,
 ) -> Result<String, String> {
-    let mut guard = worker_pool().lock().unwrap();
+    let mut guard = worker_pool().lock().unwrap_or_else(|e| e.into_inner());
     // Ensure a live worker exists for this helper_path
     let needs_spawn = match guard.as_mut() {
         Some(w) => w.helper_path != helper_path || matches!(w.child.try_wait(), Ok(Some(_))),
@@ -269,9 +482,13 @@ fn call_persistent_worker(
             *guard = None;
             Err(err)
         }
-        Err(_) => {
-            // Worker died unexpectedly -> restart once cleanly
+        Err(err) => {
+            // Worker died or desynced -> drop broken worker immediately.
+            // Never blindly retry mutating actions; only retry read-only actions once.
             *guard = None;
+            if !allow_retry {
+                return Err(err);
+            }
             let mut fresh = ComputerWorker::spawn(helper_path)?;
             let second = fresh.call(request, timeout, cancel);
             if second.is_ok() {
@@ -367,6 +584,8 @@ impl ToolHandler for ComputerTool {
                         },
                         "x": { "type": "number", "description": "Logical screen X coordinate (for click/move_mouse/scroll/element_at/drag start)" },
                         "y": { "type": "number", "description": "Logical screen Y coordinate (for click/move_mouse/scroll/element_at/drag start)" },
+                        "start_x": { "type": "number", "description": "Start X coordinate for drag (alias for x)" },
+                        "start_y": { "type": "number", "description": "Start Y coordinate for drag (alias for y)" },
                         "end_x": { "type": "number", "description": "Target X coordinate for drag" },
                         "end_y": { "type": "number", "description": "Target Y coordinate for drag" },
                         "region": {
@@ -380,6 +599,7 @@ impl ToolHandler for ComputerTool {
                             }
                         },
                         "text": { "type": "string", "description": "Text to type, search, or click" },
+                        "value": { "type": "string", "description": "Value to set on an accessibility element (set_element_value)" },
                         "key": { "type": "string", "description": "Single key name for press_key (e.g. 'Enter', 'Tab', 'Escape')" },
                         "keys": { "type": "array", "items": { "type": "string" }, "description": "Key chord for hotkey (e.g. ['Command', 'c'])" },
                         "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "Mouse button (default 'left')" },
@@ -388,9 +608,15 @@ impl ToolHandler for ComputerTool {
                         "delta_y": { "type": "integer", "description": "Vertical scroll delta" },
                         "app": { "type": "string", "description": "Target application name (e.g. 'Safari', 'Finder')" },
                         "window": { "type": "string", "description": "Target window title or substring" },
+                        "window_action": { "type": "string", "description": "Sub-action for perform_window_action (raise, minimize, zoom, enter_full_screen, exit_full_screen, toggle_full_screen)" },
                         "query": { "type": "string", "description": "Accessibility/OCR search query" },
                         "element_id": { "type": "string", "description": "Element ID from accessibility_snapshot/observe" },
+                        "element_action": { "type": "string", "description": "AX sub-action for perform_element_action (e.g. 'AXPress', 'AXShowMenu')" },
                         "role": { "type": "string", "description": "Optional AX role filter (e.g. 'AXButton', 'AXTextField')" },
+                        "menu_path": { "type": "array", "items": { "type": "string" }, "description": "Menu item path for select_menu (e.g. ['File', 'New Window'])" },
+                        "target": { "type": "string", "description": "File path or URL target for open_item" },
+                        "duration_ms": { "type": "integer", "description": "Duration in ms for wait or drag (up to 120000ms)" },
+                        "timeout_ms": { "type": "integer", "description": "Timeout in ms for wait_for_* actions (up to 120000ms)" },
                         "include_screenshot": { "type": "boolean", "description": "Act-then-Observe: wait settle_ms after a mutating action and return a fresh screenshot in the same turn" },
                         "settle_ms": { "type": "integer", "description": "Post-action settle delay in ms when include_screenshot=true (default 250)" },
                         "max_width": { "type": "integer", "description": "Max screenshot width in pixels (default 1280 for token-efficient VLM grounding)" },
@@ -435,6 +661,12 @@ impl ToolHandler for ComputerTool {
             .and_then(|v| v.as_u64())
             .map(|n| n as u32)
             .unwrap_or(DEFAULT_MAX_SCREENSHOT_WIDTH);
+        let timeout = effective_timeout(&params);
+        let allow_retry = is_read_only_computer_action(action);
+        let user_supplied_path = params
+            .get("path")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
         let request = json!({
             "action": helper_action,
             "args": params
@@ -443,8 +675,9 @@ impl ToolHandler for ComputerTool {
         let stdout = match call_persistent_worker(
             &helper,
             &request,
-            Duration::from_secs(COMPUTER_TIMEOUT_SECS),
+            timeout,
             ctx.cancel.as_deref(),
+            allow_retry,
         ) {
             Ok(s) => s,
             Err(e) if e.contains("timed out") => {
@@ -477,11 +710,13 @@ impl ToolHandler for ComputerTool {
                 })
             });
 
+        let logical_rect = extract_logical_screen_rect(&parsed);
+
         let mut media = Vec::new();
         if let Some(sp) = shot_path.as_deref() {
             if sp.ends_with(".png") {
                 if let Some((bytes, coord_space)) =
-                    load_and_scale_screenshot(Path::new(sp), max_width)
+                    load_and_scale_screenshot(Path::new(sp), max_width, logical_rect)
                 {
                     if bytes.len() <= 20 * 1024 * 1024 {
                         if let Some(obj) = parsed.as_object_mut() {
@@ -495,6 +730,9 @@ impl ToolHandler for ComputerTool {
                             bytes_base64: B64.encode(&bytes),
                         });
                     }
+                }
+                if !user_supplied_path {
+                    let _ = fs::remove_file(Path::new(sp));
                 }
             }
         }
@@ -559,6 +797,126 @@ mod tests {
     }
 
     #[test]
+    fn retina_2x_coordinate_space_uses_logical_dimensions_not_physical() {
+        // 2880x1800 Retina 2x PNG on a 1440x900 logical display, downscaled to 1280x800:
+        // true scale_x = 1440 / 1280 = 1.125 (NOT 2880 / 1280 = 2.25!)
+        let logical = LogicalScreenRect {
+            width: 1440.0,
+            height: 900.0,
+            origin_x: 0.0,
+            origin_y: 0.0,
+        };
+        let cs = compute_coordinate_space(2880, 1800, 1280, 800, true, Some(logical));
+        assert_eq!(cs["original_width"], 2880);
+        assert_eq!(cs["original_height"], 1800);
+        assert_eq!(cs["logical_width"], 1440.0);
+        assert_eq!(cs["logical_height"], 900.0);
+        assert_eq!(cs["origin_x"], 0.0);
+        assert_eq!(cs["origin_y"], 0.0);
+        assert_eq!(cs["image_width"], 1280);
+        assert_eq!(cs["image_height"], 800);
+        assert!((cs["scale_x"].as_f64().unwrap() - 1.125).abs() < 1e-9);
+        assert!((cs["scale_y"].as_f64().unwrap() - 1.125).abs() < 1e-9);
+        assert_eq!(cs["resized"], true);
+
+        // Fallback when logical dimensions are unavailable uses orig_w / img_w
+        let fallback = compute_coordinate_space(2560, 1600, 1280, 800, true, None);
+        assert!((fallback["scale_x"].as_f64().unwrap() - 2.0).abs() < 1e-9);
+        assert!((fallback["scale_y"].as_f64().unwrap() - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn extract_logical_screen_rect_reads_top_level_and_text_details() {
+        let direct = json!({
+            "logical_width": 1512.0,
+            "logical_height": 982.0,
+            "origin_x": 0.0,
+            "origin_y": 0.0
+        });
+        assert_eq!(
+            extract_logical_screen_rect(&direct),
+            Some(LogicalScreenRect {
+                width: 1512.0,
+                height: 982.0,
+                origin_x: 0.0,
+                origin_y: 0.0,
+            })
+        );
+
+        let from_text = json!({
+            "text": "Computer action: screenshot\nScreen details: {\"width\": 1728.0, \"height\": 1117.0, \"origin_x\": 100.0, \"origin_y\": 50.0}"
+        });
+        assert_eq!(
+            extract_logical_screen_rect(&from_text),
+            Some(LogicalScreenRect {
+                width: 1728.0,
+                height: 1117.0,
+                origin_x: 100.0,
+                origin_y: 50.0,
+            })
+        );
+    }
+
+    #[test]
+    fn is_read_only_computer_action_distinguishes_reads_from_mutations() {
+        for ro in [
+            "screenshot",
+            "computer_screenshot",
+            "observe",
+            "accessibility_snapshot",
+            "list_windows",
+            "list_apps",
+            "get_position",
+            "read_text",
+            "find_text",
+            "get_clipboard",
+            "status",
+        ] {
+            assert!(
+                is_read_only_computer_action(ro),
+                "expected '{ro}' to be read-only"
+            );
+        }
+        for mutating in [
+            "click",
+            "computer_click",
+            "type_text",
+            "drag",
+            "hotkey",
+            "press_key",
+            "scroll",
+            "set_clipboard",
+            "copy_selection",
+            "list_menus",
+            "open_item",
+            "quit_app",
+            "close_window",
+        ] {
+            assert!(
+                !is_read_only_computer_action(mutating),
+                "expected '{mutating}' NOT to be read-only"
+            );
+        }
+    }
+
+    #[test]
+    fn effective_timeout_honors_requested_duration_up_to_120s() {
+        assert_eq!(effective_timeout(&json!({})), Duration::from_secs(30));
+        assert_eq!(
+            effective_timeout(&json!({"timeout_ms": 60_000})),
+            Duration::from_secs(65)
+        );
+        assert_eq!(
+            effective_timeout(&json!({"duration_ms": 90_000})),
+            Duration::from_secs(95)
+        );
+        assert_eq!(
+            effective_timeout(&json!({"timeout_ms": 500_000})),
+            Duration::from_secs(120)
+        );
+    }
+
+    #[test]
     fn computer_schema_and_persistent_worker_handle_status_and_zoom_validation() {
         let spec = ComputerTool.spec();
         let props = &spec.schema.parameters["properties"];
@@ -566,12 +924,26 @@ mod tests {
             "action",
             "x",
             "y",
+            "start_x",
+            "start_y",
+            "end_x",
+            "end_y",
             "region",
             "text",
+            "value",
             "key",
             "keys",
+            "delta_x",
+            "delta_y",
             "app",
+            "window",
+            "window_action",
             "element_id",
+            "element_action",
+            "menu_path",
+            "target",
+            "duration_ms",
+            "timeout_ms",
             "include_screenshot",
             "max_width",
             "params",

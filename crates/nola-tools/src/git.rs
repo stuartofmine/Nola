@@ -2,8 +2,13 @@
 //! Native Git tool (`status`, `diff`, `log`, `show`, `blame`, `commit`,
 //! `worktree_list`, `worktree_create`, `worktree_remove`, `worktree_integrate`).
 
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use nola_types::{
     CapabilityDomain, ContentVersion, ResourceEffect, ResourceOperation, ToolExecutionResult,
@@ -15,12 +20,32 @@ use crate::file_pipeline::{path_within_workspace, resolve_path};
 use crate::{ToolContext, ToolHandler};
 
 const MAX_BLAME_LINES: usize = 500;
+const GIT_TIMEOUT_SECS: u64 = 60;
+const MAX_GIT_STDOUT_BYTES: usize = 128 * 1024;
+const MAX_GIT_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 
 fn reject_flag_injection(val: &str, name: &str) -> Result<(), ToolExecutionResult> {
     if val.starts_with('-') {
         return Err(ToolExecutionResult::err_structured(
             "invalid_param",
             format!("'{name}' cannot start with '-'"),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+fn validate_workspace_path(
+    ctx: &ToolContext,
+    raw: &str,
+    param_name: &str,
+) -> Result<(), ToolExecutionResult> {
+    reject_flag_injection(raw, param_name)?;
+    let resolved = resolve_path(&ctx.workspace_root, raw);
+    if !path_within_workspace(&ctx.workspace_root, &resolved) {
+        return Err(ToolExecutionResult::err_structured(
+            "path_outside_workspace",
+            format!("path '{}' escapes workspace root", resolved.display()),
             None,
         ));
     }
@@ -58,15 +83,16 @@ impl ToolHandler for GitTool {
                         "message": { "type": "string", "description": "Commit message (for action=commit)" },
                         "author": { "type": "string", "description": "Optional commit author 'Name <email>' (for action=commit)" },
                         "target": { "type": "string", "description": "Commit ref (show), file path (blame), or worktree path (worktree_create/remove/integrate)" },
-                        "path": { "type": "string", "description": "Optional file/directory filter for diff, log, or add/stage" },
+                        "worktree_path": { "type": "string", "description": "Alias for target worktree path in worktree_create/remove/integrate" },
+                        "path": { "type": "string", "description": "Optional file/directory filter for diff, log, blame, or add/stage" },
                         "paths": {
                             "type": "array",
                             "items": { "type": "string" },
                             "description": "File paths to stage for action=add/stage"
                         },
-                        "all": { "type": "boolean", "description": "Stage all modified/untracked files (-A) for action=add/stage" },
+                        "all": { "type": "boolean", "description": "Stage all modified/untracked files within workspace (-A -- .) for action=add/stage" },
                         "staged": { "type": "boolean", "description": "Diff staged changes (--cached) for action=diff" },
-                        "stat_only": { "type": "boolean", "description": "Return compact --stat summary for action=diff" },
+                        "stat_only": { "type": "boolean", "description": "Return compact --stat summary for action=diff (default false) or action=show (default true)" },
                         "branch": { "type": "string", "description": "Optional branch name for worktree_create or worktree_integrate" },
                         "force": { "type": "boolean", "description": "Force removal of dirty worktree for action=worktree_remove (default false)" },
                         "strategy": {
@@ -130,8 +156,13 @@ impl ToolHandler for GitTool {
                 if stat_only {
                     cmd_args.push("--stat");
                 }
-                if let Some(p) = args.get("path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                    if let Err(e) = reject_flag_injection(p, "path") {
+                if let Some(p) = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if let Err(e) = validate_workspace_path(ctx, p, "path") {
                         return e;
                     }
                     cmd_args.push("--");
@@ -148,8 +179,13 @@ impl ToolHandler for GitTool {
                     .clamp(1, 100);
                 let n_str = n.to_string();
                 let mut cmd_args: Vec<&str> = vec!["log", "--oneline", "-n", &n_str];
-                if let Some(p) = args.get("path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                    if let Err(e) = reject_flag_injection(p, "path") {
+                if let Some(p) = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if let Err(e) = validate_workspace_path(ctx, p, "path") {
                         return e;
                     }
                     cmd_args.push("--");
@@ -167,22 +203,28 @@ impl ToolHandler for GitTool {
                 if let Err(e) = reject_flag_injection(rev, "target") {
                     return e;
                 }
-                run_git(ctx, &["show", "--stat", rev, "--"], "git show")
+                let stat_only = args.get("stat_only").and_then(|v| v.as_bool()).unwrap_or(true);
+                if stat_only {
+                    run_git(ctx, &["show", "--stat", rev, "--"], "git show")
+                } else {
+                    run_git(ctx, &["show", rev, "--"], "git show")
+                }
             }
             "blame" => {
                 let Some(path) = args
                     .get("target")
+                    .or_else(|| args.get("path"))
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 else {
                     return ToolExecutionResult::err_structured(
                         "missing_param",
-                        "blame requires 'target' file path",
+                        "blame requires 'target' (or 'path') file path",
                         None,
                     );
                 };
-                if let Err(e) = reject_flag_injection(path, "target") {
+                if let Err(e) = validate_workspace_path(ctx, path, "target") {
                     return e;
                 }
                 let start_line = args
@@ -210,8 +252,18 @@ impl ToolHandler for GitTool {
             }
             "worktree_list" => run_git(ctx, &["worktree", "list", "--porcelain"], "git worktree list"),
             "worktree_create" => {
-                let Some(path) = args.get("target").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured("missing_param", "worktree_create requires 'target' path", None);
+                let Some(path) = args
+                    .get("target")
+                    .or_else(|| args.get("worktree_path"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return ToolExecutionResult::err_structured(
+                        "missing_param",
+                        "worktree_create requires 'target' (or 'worktree_path') path",
+                        None,
+                    );
                 };
                 if let Err(e) = reject_flag_injection(path, "target") {
                     return e;
@@ -242,8 +294,18 @@ impl ToolHandler for GitTool {
                 }
             }
             "worktree_remove" => {
-                let Some(path) = args.get("target").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured("missing_param", "worktree_remove requires 'target' path", None);
+                let Some(path) = args
+                    .get("target")
+                    .or_else(|| args.get("worktree_path"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return ToolExecutionResult::err_structured(
+                        "missing_param",
+                        "worktree_remove requires 'target' (or 'worktree_path') path",
+                        None,
+                    );
                 };
                 if let Err(e) = reject_flag_injection(path, "target") {
                     return e;
@@ -285,7 +347,7 @@ impl ToolHandler for GitTool {
                     for p in arr.iter().filter_map(|v| v.as_str()) {
                         let trimmed = p.trim();
                         if !trimmed.is_empty() {
-                            if let Err(e) = reject_flag_injection(trimmed, "paths") {
+                            if let Err(e) = validate_workspace_path(ctx, trimmed, "paths") {
                                 return e;
                             }
                             paths.push(trimmed.to_string());
@@ -298,7 +360,7 @@ impl ToolHandler for GitTool {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    if let Err(e) = reject_flag_injection(p, "path") {
+                    if let Err(e) = validate_workspace_path(ctx, p, "path") {
                         return e;
                     }
                     paths.push(p.to_string());
@@ -312,7 +374,7 @@ impl ToolHandler for GitTool {
                 }
                 let mut cmd_args: Vec<&str> = vec!["add"];
                 if stage_all && paths.is_empty() {
-                    cmd_args.push("-A");
+                    cmd_args.extend(["-A", "--", "."]);
                 } else {
                     cmd_args.push("--");
                     for p in &paths {
@@ -352,8 +414,7 @@ impl ToolHandler for GitTool {
                 if let Some(a) = author {
                     cmd.arg(format!("--author={a}"));
                 }
-                let out = cmd.output();
-                match out {
+                match run_git_bounded(&mut cmd, ctx.cancel.as_ref(), Duration::from_secs(GIT_TIMEOUT_SECS)) {
                     Ok(o) if o.status.success() => {
                         let after_head = git_head(ctx).unwrap_or_else(|| "HEAD".into());
                         let transition = match before_head {
@@ -388,7 +449,7 @@ impl ToolHandler for GitTool {
                         };
                         ToolExecutionResult::err_structured("git_commit_failed", msg, None)
                     }
-                    Err(e) => ToolExecutionResult::err_structured("git_error", e.to_string(), None),
+                    Err(e) => e.into_tool_result("git commit"),
                 }
             }
             other => ToolExecutionResult::err_structured(
@@ -814,14 +875,200 @@ fn git_head(ctx: &ToolContext) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+struct GitOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+enum GitRunError {
+    Cancelled,
+    TimedOut(u64),
+    Io(String),
+}
+
+impl GitRunError {
+    fn into_tool_result(self, label: &str) -> ToolExecutionResult {
+        match self {
+            GitRunError::Cancelled => ToolExecutionResult::err_structured(
+                "cancelled",
+                format!("{label} cancelled"),
+                Some(json!({"cancelled": true, "local_stop": true})),
+            ),
+            GitRunError::TimedOut(secs) => ToolExecutionResult::err_structured(
+                "timeout",
+                format!("{label} timed out after {secs}s"),
+                Some(json!({"timed_out": true, "local_stop": true})),
+            ),
+            GitRunError::Io(e) => ToolExecutionResult::err_structured("git_error", e, None),
+        }
+    }
+}
+
+fn kill_git_process_group(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pgid = child.id() as libc::pid_t;
+        if pgid > 0 {
+            unsafe {
+                libc::kill(-pgid, libc::SIGTERM);
+            }
+            let grace = Instant::now() + Duration::from_millis(100);
+            while Instant::now() < grace {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn drain_bounded_pipe(reader: &mut dyn Read, buf: &Mutex<Vec<u8>>, cap: usize) {
+    let mut chunk = [0u8; 4096];
+    while let Ok(n) = reader.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        if let Ok(mut guard) = buf.lock() {
+            let rem = cap.saturating_sub(guard.len());
+            if rem > 0 {
+                guard.extend_from_slice(&chunk[..n.min(rem)]);
+            }
+        }
+    }
+}
+
+fn run_git_bounded(
+    cmd: &mut Command,
+    cancel: Option<&Arc<AtomicBool>>,
+    timeout: Duration,
+) -> Result<GitOutput, GitRunError> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(GitRunError::Cancelled);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| GitRunError::Io(e.to_string()))?;
+
+    let out_buf = Arc::new(Mutex::new(Vec::new()));
+    let err_buf = Arc::new(Mutex::new(Vec::new()));
+    let t_out = child.stdout.take().map(|mut s| {
+        let b = Arc::clone(&out_buf);
+        thread::spawn(move || drain_bounded_pipe(&mut s, &b, MAX_GIT_CAPTURE_BYTES))
+    });
+    let t_err = child.stderr.take().map(|mut s| {
+        let b = Arc::clone(&err_buf);
+        thread::spawn(move || drain_bounded_pipe(&mut s, &b, MAX_GIT_STDOUT_BYTES))
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    kill_git_process_group(&mut child);
+                    return Err(GitRunError::Cancelled);
+                }
+                if Instant::now() >= deadline {
+                    kill_git_process_group(&mut child);
+                    return Err(GitRunError::TimedOut(timeout.as_secs()));
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(e) => {
+                kill_git_process_group(&mut child);
+                return Err(GitRunError::Io(e.to_string()));
+            }
+        }
+    };
+
+    let pipes_done = |a: &Option<thread::JoinHandle<()>>, b: &Option<thread::JoinHandle<()>>| {
+        a.as_ref().is_none_or(thread::JoinHandle::is_finished)
+            && b.as_ref().is_none_or(thread::JoinHandle::is_finished)
+    };
+    let grace = Instant::now() + Duration::from_millis(250);
+    while !pipes_done(&t_out, &t_err) && Instant::now() < grace {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if !pipes_done(&t_out, &t_err) {
+        kill_git_process_group(&mut child);
+        let kill_wait = Instant::now() + Duration::from_millis(150);
+        while !pipes_done(&t_out, &t_err) && Instant::now() < kill_wait {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    if let Some(h) = t_out {
+        if h.is_finished() {
+            let _ = h.join();
+        }
+    }
+    if let Some(h) = t_err {
+        if h.is_finished() {
+            let _ = h.join();
+        }
+    }
+
+    let stdout = std::mem::take(&mut *out_buf.lock().unwrap());
+    let stderr = std::mem::take(&mut *err_buf.lock().unwrap());
+    Ok(GitOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 fn run_git(ctx: &ToolContext, args: &[&str], label: &str) -> ToolExecutionResult {
-    match git_command(ctx).args(args).output() {
+    let mut cmd = git_command(ctx);
+    cmd.args(args);
+    match run_git_bounded(
+        &mut cmd,
+        ctx.cancel.as_ref(),
+        Duration::from_secs(GIT_TIMEOUT_SECS),
+    ) {
         Ok(o) if o.status.success() => {
             let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
-            ToolExecutionResult::ok_structured(
-                json!({"command": label, "output": stdout}),
-                format!("Ran {label}"),
-            )
+            if stdout.len() > MAX_GIT_STDOUT_BYTES {
+                let (preview, _, _) =
+                    crate::output_store::utf8_byte_slice(&stdout, 0, MAX_GIT_STDOUT_BYTES);
+                let mut data = json!({
+                    "command": label,
+                    "output": preview,
+                    "truncated": true,
+                    "total_bytes": stdout.len()
+                });
+                match ctx.output_store.save_scoped(&ctx.session_id, "git", &stdout) {
+                    Ok(meta) => {
+                        data["full_output_id"] = json!(meta.output_id);
+                        data["full_output_available"] = json!(true);
+                    }
+                    Err(e) => {
+                        data["full_output_available"] = json!(false);
+                        data["spill_error"] = json!(e);
+                    }
+                }
+                ToolExecutionResult::ok_structured(
+                    data,
+                    format!("Ran {label} (output {} bytes truncated/spilled)", stdout.len()),
+                )
+            } else {
+                ToolExecutionResult::ok_structured(
+                    json!({"command": label, "output": stdout}),
+                    format!("Ran {label}"),
+                )
+            }
         }
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
@@ -832,7 +1079,7 @@ fn run_git(ctx: &ToolContext, args: &[&str], label: &str) -> ToolExecutionResult
             };
             ToolExecutionResult::err_structured("git_failed", msg, None)
         }
-        Err(e) => ToolExecutionResult::err_structured("git_error", e.to_string(), None),
+        Err(e) => e.into_tool_result(label),
     }
 }
 

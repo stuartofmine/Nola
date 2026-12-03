@@ -415,7 +415,7 @@ struct ChatConversationsList: View {
                             } label: {
                                 Label(String(localized: "chat.conversations.rename", defaultValue: "Rename"), systemImage: "pencil")
                             }
-                            .tint(DesignTokens.actionColor)
+                            .tint(DesignTokens.choiceSelectedFillColor)
                         }
                     }
     }
@@ -443,10 +443,14 @@ struct ChatConversationsList: View {
             } label: {
                 Label(String(localized: "chat.history.empty.action"), systemImage: "square.and.pencil")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DesignTokens.onActionColor)
+                    .foregroundStyle(DesignTokens.choiceSelectedForegroundColor)
                     .padding(.horizontal, 20)
                     .frame(minHeight: 44)
-                    .background(DesignTokens.actionColor, in: Capsule(style: .continuous))
+                    .background(DesignTokens.choiceSelectedFillColor, in: Capsule(style: .continuous))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(DesignTokens.choiceSelectedBorderColor, lineWidth: 1)
+                    )
             }
             .buttonStyle(.nolaTactileControl)
             .padding(.top, 6)

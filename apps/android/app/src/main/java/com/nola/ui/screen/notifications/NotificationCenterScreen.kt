@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -212,6 +213,8 @@ fun NotificationCenterScreen(
                     FilterChip(
                         selected = !unreadOnly,
                         onClick = { unreadOnly = false },
+                        colors = com.nola.ui.components.nolaChoiceChipColors(),
+                        border = com.nola.ui.components.nolaChoiceChipBorder(selected = !unreadOnly),
                         label = {
                             Text("${stringResource(R.string.notifications_filter_all_v2)} (${state.notifications.size})")
                         }
@@ -219,6 +222,8 @@ fun NotificationCenterScreen(
                     FilterChip(
                         selected = unreadOnly,
                         onClick = { unreadOnly = true },
+                        colors = com.nola.ui.components.nolaChoiceChipColors(),
+                        border = com.nola.ui.components.nolaChoiceChipBorder(selected = unreadOnly),
                         label = {
                             Text("${stringResource(R.string.notifications_filter_unread_v2)} (${state.unreadCount})")
                         }
@@ -251,7 +256,15 @@ fun NotificationCenterScreen(
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.weight(1f)
                         )
-                        Button(onClick = viewModel::loadNotifications, enabled = !state.isLoading) {
+                        Button(
+                            onClick = viewModel::loadNotifications,
+                            enabled = !state.isLoading,
+                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = !state.isLoading),
+                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) {
                             Text(stringResource(R.string.notifications_retry))
                         }
                     }
@@ -267,7 +280,14 @@ fun NotificationCenterScreen(
                     title = stringResource(R.string.notifications_load_failed),
                     message = if (state.hasLoadError) stringResource(R.string.notifications_load_failed_message) else null,
                     action = {
-                        Button(onClick = viewModel::loadNotifications) { Text(stringResource(R.string.notifications_retry)) }
+                        Button(
+                            onClick = viewModel::loadNotifications,
+                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                            border = com.nola.ui.components.nolaPrimaryButtonBorder(),
+                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) { Text(stringResource(R.string.notifications_retry)) }
                     }
                 )
                 visibleNotifications.isEmpty() -> NolaEmptyState(
@@ -284,10 +304,17 @@ fun NotificationCenterScreen(
                     }),
                     action = if (normalizedQuery.isNotEmpty() || unreadOnly) {
                         {
-                            Button(onClick = {
-                                if (normalizedQuery.isNotEmpty()) query = "" else unreadOnly = false
-                                focus.clearFocus()
-                            }) {
+                            Button(
+                                onClick = {
+                                    if (normalizedQuery.isNotEmpty()) query = "" else unreadOnly = false
+                                    focus.clearFocus()
+                                },
+                                shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                                colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                                border = com.nola.ui.components.nolaPrimaryButtonBorder(),
+                                elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) {
                                 Text(stringResource(if (normalizedQuery.isNotEmpty()) R.string.notifications_clear_search else R.string.notifications_filter_all_v2))
                             }
                         }

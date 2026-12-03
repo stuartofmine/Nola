@@ -7,7 +7,7 @@
 //! 5. Execute trusted `PostToolUse` hooks
 //! 6. Return normalized `MiddlewareOutcome` with full `ToolModelPayload` + `VersionTransition`s.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use nola_store::Store;
 use nola_tools::{ToolContext, ToolRegistry};
@@ -31,7 +31,7 @@ pub struct MiddlewareOutcome {
 }
 
 pub struct ToolExecutionMiddleware {
-    pub policy: EffectivePolicy,
+    pub policy: Arc<RwLock<EffectivePolicy>>,
     pub hooks: HookRunner,
     pub approval: Option<ApprovalCallback>,
     store: Option<Store>,
@@ -45,11 +45,18 @@ impl ToolExecutionMiddleware {
         approval: Option<ApprovalCallback>,
     ) -> Self {
         Self {
-            policy,
+            policy: Arc::new(RwLock::new(policy)),
             hooks,
             approval,
             store: None,
             session_id: None,
+        }
+    }
+
+    /// Replace the live `EffectivePolicy` (e.g. after `set_workspace` reloads workspace-scoped grants).
+    pub fn update_policy(&self, policy: EffectivePolicy) {
+        if let Ok(mut guard) = self.policy.write() {
+            *guard = policy;
         }
     }
 
@@ -194,9 +201,14 @@ impl ToolExecutionMiddleware {
         MiddlewareOutcome { result, reminders }
     }
 
-    fn effective_policy_snapshot(&self) -> EffectivePolicy {
-        let mut effective = self.policy.clone();
+    fn effective_policy_snapshot(&self, workspace_root: &std::path::Path) -> EffectivePolicy {
+        let mut effective = self
+            .policy
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone());
         if let (Some(store), Some(sid)) = (&self.store, &self.session_id) {
+            effective.apply_durable_grants(store, sid, workspace_root);
             let key = format!("plan_mode:{sid}");
             if store.get_kv(&key).ok().flatten().is_some() {
                 effective.plan_mode = is_plan_mode(store, sid);
@@ -222,7 +234,7 @@ impl ToolExecutionMiddleware {
             Err(error) => return Some(error),
             _ => {}
         }
-        let effective = self.effective_policy_snapshot();
+        let effective = self.effective_policy_snapshot(workspace_root);
         let decision = effective.evaluate(spec, args, workspace_root);
         match decision.action {
             PermissionAction::Allow => None,

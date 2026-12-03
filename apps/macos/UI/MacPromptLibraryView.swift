@@ -668,7 +668,7 @@ private struct MacPromptTemplateEditor: View {
         ForEach(PromptVariable.allCases, id: \.rawValue) { variable in
             Button(variable.rawValue) { content += variable.rawValue }
                 .font(.system(size: 10.5, design: .monospaced))
-                .buttonStyle(.bordered)
+                .buttonStyle(MacActionButtonStyle())
                 .controlSize(.small)
         }
     }

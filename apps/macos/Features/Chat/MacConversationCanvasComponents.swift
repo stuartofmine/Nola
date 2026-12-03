@@ -14,6 +14,7 @@ struct MacUserInputCard: View {
     var errorMessage: String? = nil
     @State private var selectedOptions: [String: String] = [:]
     @State private var writtenAnswers: [String: String] = [:]
+    @Environment(\.colorScheme) private var colorScheme
 
     private var answers: [MacUserInputAnswer] {
         request.questions.compactMap { question in
@@ -45,16 +46,21 @@ struct MacUserInputCard: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "questionmark.bubble.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.primary)
                     .frame(width: 28, height: 28)
+                    .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(MacDesignColor.hairline, lineWidth: 0.75)
+                    }
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(request.header)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 14.5, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Text(String(localized: "Your answers help Nola continue. You can answer later."))
-                        .font(.body)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -104,51 +110,35 @@ struct MacUserInputCard: View {
     @ViewBuilder
     private func questionForm(_ question: MacRemoteUserInputQuestion) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(question.prompt)
-                .font(.system(size: 13, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-            Text(question.required ? String(localized: "Required") : String(localized: "Optional"))
-                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(question.prompt)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                Spacer(minLength: 8)
+                Text(question.required ? String(localized: "Required") : String(localized: "Optional"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.045),
+                        in: Capsule()
+                    )
+            }
 
-            ForEach(question.options, id: \.id) { option in
-                Button {
-                    selectedOptions[question.id] = option.id
-                } label: {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: selectedOptions[question.id] == option.id ? "largecircle.fill.circle" : "circle")
-                            .foregroundStyle(selectedOptions[question.id] == option.id ? Color.accentColor : Color.secondary)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(option.label).fontWeight(.medium)
-                            if !option.detail.isEmpty {
-                                Text(option.detail).foregroundStyle(.secondary)
-                                    .lineLimit(nil)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .frame(minHeight: 36)
-                    .background(selectedOptions[question.id] == option.id
-                        ? MacDesignColor.surfaceRaised : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .strokeBorder(selectedOptions[question.id] == option.id
-                                ? MacDesignColor.glassRim : MacDesignColor.hairline, lineWidth: 1)
-                    }
-                    .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            VStack(spacing: 8) {
+                ForEach(question.options, id: \.id) { option in
+                    MacUserInputOptionRow(
+                        label: option.label,
+                        detail: option.detail,
+                        isSelected: selectedOptions[question.id] == option.id,
+                        isEnabled: request.isOpen,
+                        action: { selectedOptions[question.id] = option.id }
+                    )
+                    .accessibilityAddTraits(selectedOptions[question.id] == option.id ? .isSelected : [])
+                    .accessibilityIdentifier("user-input-option-\(question.id)-\(option.id)")
                 }
-                // Native bordered buttons constrain their title to a single
-                // line even when AX reports the full multiline description.
-                .buttonStyle(.plain)
-                .disabled(!request.isOpen)
-                .accessibilityAddTraits(selectedOptions[question.id] == option.id ? .isSelected : [])
-                .accessibilityIdentifier("user-input-option-\(question.id)-\(option.id)")
             }
 
             if question.allowsFreeform {
@@ -176,23 +166,31 @@ struct MacUserInputCard: View {
                     selectedOptions[question.id] = nil
                     writtenAnswers[question.id] = nil
                 }
+                .buttonStyle(MacActionButtonStyle())
+                .controlSize(.small)
                 .disabled(!request.isOpen)
             }
         }
-        .padding(12)
-        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(14)
+        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(MacDesignColor.hairline, lineWidth: 0.75)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("user-input-question-\(question.id)")
     }
 
     private var laterButton: some View {
         Button(String(localized: "Answer later"), action: later)
+            .buttonStyle(MacActionButtonStyle())
             .help(String(localized: "Hide these questions without sending an answer."))
             .accessibilityIdentifier("user-input-later")
     }
 
     private var declineButton: some View {
         Button(String(localized: "Decline to answer"), action: cancel)
+            .buttonStyle(MacActionButtonStyle())
             .disabled(!request.isOpen)
             .help(String(localized: "Tell Nola you do not want to answer these questions."))
             .accessibilityIdentifier("user-input-decline")
@@ -206,6 +204,79 @@ struct MacUserInputCard: View {
         .buttonStyle(.nolaProminent)
         .disabled(!canSubmit)
         .accessibilityIdentifier("user-input-submit")
+    }
+}
+
+private struct MacUserInputOptionRow: View {
+    let label: String
+    let detail: String
+    let isSelected: Bool
+    let isEnabled: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var fillColor: Color {
+        if colorScheme == .dark {
+            if isSelected { return Color(red: 44 / 255, green: 44 / 255, blue: 46 / 255) }
+            if isHovered && isEnabled { return Color.white.opacity(0.085) }
+            return Color.white.opacity(0.045)
+        }
+        if isSelected { return Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255) }
+        if isHovered && isEnabled { return MacDesignColor.hover }
+        return MacDesignColor.panel
+    }
+
+    private var borderColor: Color {
+        if isSelected {
+            return colorScheme == .dark ? Color.white.opacity(0.24) : MacDesignColor.controlOutline
+        }
+        return isHovered && isEnabled
+            ? (colorScheme == .dark ? Color.white.opacity(0.14) : MacDesignColor.controlOutline)
+            : MacDesignColor.hairline
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(label)
+                        .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                    if !detail.isEmpty {
+                        Text(detail)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .frame(minHeight: 40)
+            .background(fillColor, in: shape)
+            .overlay {
+                shape.strokeBorder(borderColor, lineWidth: 1)
+            }
+            .contentShape(shape)
+        }
+        // Native bordered buttons constrain their title to a single
+        // line even when AX reports the full multiline description.
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .onHover { isHovered = isEnabled && $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isSelected)
     }
 }
 

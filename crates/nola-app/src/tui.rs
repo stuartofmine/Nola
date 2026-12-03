@@ -61,7 +61,7 @@ use nola_types::{
 use serde_json::{json, Value};
 
 use crate::config::{
-    build_frozen_system_blocks, connection_has_api_key, default_vault_path, load_active_config,
+    connection_has_api_key, default_vault_path, load_active_config,
     resolve_fallback_routes, resolve_model_route, AppliedConfig, DefaultModelSelection,
 };
 
@@ -1878,9 +1878,13 @@ fn read_clipboard_payload() -> Result<ClipboardPayload, String> {
 enum ApprovalChoice {
     AllowOnce,
     AllowForTargetInSession,
+    AllowAllInSession,
     ReturnToInput,
     Deny,
 }
+
+const SESSION_ALLOW_ALL_TOOL: &str = "*";
+const SESSION_ALLOW_ALL_TARGET: &str = "__session_allow_all__";
 
 #[derive(Debug, Clone)]
 struct PendingQuestionRecord {
@@ -2193,18 +2197,29 @@ impl TuiApp {
         Arc::new(
             move |spec: &nola_types::ToolSpec, args: &Value, reason: &str| {
                 if matches!(spec.schema.name.as_str(), "bash" | "pty_exec")
-                    && args
-                        .get("command")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(is_readonly_safe_shell_command)
+                    && args.get("command").and_then(|v| v.as_str()).is_some_and(|cmd| {
+                        nola_engine::policy::is_readonly_safe_shell_command(cmd, &ws_for_grant)
+                            || is_readonly_safe_shell_command(cmd)
+                    })
                 {
                     return true;
                 }
+                {
+                    let guard = grants.lock().unwrap();
+                    if guard.contains(&(
+                        SESSION_ALLOW_ALL_TOOL.to_string(),
+                        SESSION_ALLOW_ALL_TARGET.to_string(),
+                    )) {
+                        return true;
+                    }
+                }
+                let approval_meta =
+                    nola_engine::classify_approval_metadata(&spec.schema.name, args, reason);
                 let target_key = extract_target_key(&spec.schema.name, args);
                 let grant_prefix = extract_session_grant_key(&spec.schema.name, args);
                 let exact_key = (spec.schema.name.clone(), target_key.clone());
                 let prefix_key = (spec.schema.name.clone(), grant_prefix.clone());
-                {
+                if approval_meta.allow_session_grant {
                     let guard = grants.lock().unwrap();
                     if guard.contains(&exact_key) || guard.contains(&prefix_key) {
                         return true;
@@ -2236,17 +2251,31 @@ impl TuiApp {
                 match choice {
                     ApprovalChoice::AllowOnce => true,
                     ApprovalChoice::AllowForTargetInSession => {
-                        {
-                            let mut guard = grants.lock().unwrap();
-                            guard.insert(exact_key);
-                            guard.insert(prefix_key);
+                        if approval_meta.allow_session_grant {
+                            {
+                                let mut guard = grants.lock().unwrap();
+                                guard.insert(exact_key);
+                                guard.insert(prefix_key);
+                            }
+                            let _ = nola_engine::policy::persist_session_target_approval(
+                                &store_for_grant,
+                                &sid_for_grant,
+                                &ws_for_grant,
+                                &spec.schema.name,
+                                args,
+                            );
                         }
-                        let _ = nola_engine::policy::persist_session_target_approval(
+                        true
+                    }
+                    ApprovalChoice::AllowAllInSession => {
+                        grants.lock().unwrap().insert((
+                            SESSION_ALLOW_ALL_TOOL.to_string(),
+                            SESSION_ALLOW_ALL_TARGET.to_string(),
+                        ));
+                        persist_session_profile(
                             &store_for_grant,
                             &sid_for_grant,
-                            &ws_for_grant,
-                            &spec.schema.name,
-                            args,
+                            PermissionProfile::AllowAll,
                         );
                         true
                     }
@@ -2437,6 +2466,7 @@ impl TuiApp {
     }
 
     fn refresh_cached_runtime_state(&mut self) {
+        self.sync_workspace_from_store();
         self.cached_plan_mode = is_plan_mode(&self.store, &self.session_id);
         self.cached_subagents = self.subagents.list_for_parent(&self.session_id);
         self.cached_todos =
@@ -3051,7 +3081,30 @@ impl TuiApp {
         None
     }
 
+    fn sync_workspace_from_store(&mut self) {
+        if let Ok(Some(sess)) = self.store.get_session(&self.session_id) {
+            let persisted = PathBuf::from(&sess.workspace_root);
+            if persisted.is_dir() && persisted != self.workspace {
+                self.workspace = persisted.clone();
+                self.ctx.workspace_root = persisted;
+                self.base_policy = EffectivePolicy::load(
+                    &self.workspace,
+                    self.suite.user_home.as_deref(),
+                    self.workspace_trusted,
+                    Some(self.permission_profile),
+                    self.network_allowed,
+                );
+                self.base_policy.plan_mode = self.cached_plan_mode;
+                self.subagents
+                    .configure_parent(self.route_snapshot(), self.base_policy.clone());
+                self.subagents
+                    .set_approval_callback(Some(self.build_approval_callback()));
+            }
+        }
+    }
+
     fn start_turn(&mut self, raw_prompt: String) {
+        self.sync_workspace_from_store();
         if let Some(message) = self.turn_blocker() {
             self.push_error(message);
             return;
@@ -3127,7 +3180,8 @@ impl TuiApp {
         self.subagents
             .configure_runtime(hooks.clone(), Some(Arc::clone(&self.cancel)));
 
-        let mut frozen_blocks = build_frozen_system_blocks(&self.workspace, &self.cfg);
+        let mut frozen_blocks =
+            crate::config::frozen_system_blocks_with_options(&self.workspace, &self.cfg, true, false);
         if let Ok(peers) = self.callable_experts() {
             if !peers.is_empty() {
                 let mut dir_lines = vec![
@@ -3699,6 +3753,7 @@ impl TuiApp {
                 self.first_turn = true;
                 self.permission_profile = self.default_permission;
                 self.ctx.permission_profile = self.default_permission;
+                self.session_grants.lock().unwrap().clear();
                 self.base_policy = EffectivePolicy::load(
                     &self.workspace, self.suite.user_home.as_deref(), self.workspace_trusted,
                     Some(self.default_permission), self.network_allowed,
@@ -4672,27 +4727,45 @@ impl TuiApp {
         }
         match PermissionProfile::parse_strict(rest) {
             Ok(next) => {
-                self.permission_profile = next;
-                self.base_policy = EffectivePolicy::load(
-                    &self.workspace,
-                    self.suite.user_home.as_deref(),
-                    self.workspace_trusted,
-                    Some(self.permission_profile),
-                    self.network_allowed,
-                );
-                // Switching the permission profile must not silently drop Plan Mode.
-                self.base_policy.plan_mode = self.cached_plan_mode;
-                self.ctx.permission_profile = self.permission_profile;
-                // Persist so /resume keeps the profile.
-                persist_session_profile(&self.store, &self.session_id, self.permission_profile);
-                self.subagents
-                    .configure_parent(self.route_snapshot(), self.base_policy.clone());
-                self.push_system(
-                    self.locale
-                        .format_switched_permission(self.permission_profile),
-                );
+                self.apply_permission_profile(next, true);
             }
             Err(e) => self.push_error(e),
+        }
+    }
+
+    fn apply_permission_profile(&mut self, next: PermissionProfile, announce: bool) {
+        self.permission_profile = next;
+        self.base_policy = EffectivePolicy::load(
+            &self.workspace,
+            self.suite.user_home.as_deref(),
+            self.workspace_trusted,
+            Some(self.permission_profile),
+            self.network_allowed,
+        );
+        // Switching the permission profile must not silently drop Plan Mode.
+        self.base_policy.plan_mode = self.cached_plan_mode;
+        self.ctx.permission_profile = self.permission_profile;
+        {
+            let mut guard = self.session_grants.lock().unwrap();
+            let key = (
+                SESSION_ALLOW_ALL_TOOL.to_string(),
+                SESSION_ALLOW_ALL_TARGET.to_string(),
+            );
+            if self.permission_profile == PermissionProfile::AllowAll {
+                guard.insert(key);
+            } else {
+                guard.remove(&key);
+            }
+        }
+        // Persist so /resume keeps the profile.
+        persist_session_profile(&self.store, &self.session_id, self.permission_profile);
+        self.subagents
+            .configure_parent(self.route_snapshot(), self.base_policy.clone());
+        if announce {
+            self.push_system(
+                self.locale
+                    .format_switched_permission(self.permission_profile),
+            );
         }
     }
 
@@ -7258,8 +7331,8 @@ impl TuiApp {
                     self.locale.t("Permission Approval", "权限审批").to_string()
                 };
                 let prompt = self.locale.t(
-                    "↑↓ Select · Enter Confirm · PgUp/PgDn Scroll · 1/y 2/a 3/r/Esc 4/n",
-                    "↑↓ 选择 · Enter 确认 · PgUp/PgDn 滚动 · 快捷键 1/y 2/a 3/r/Esc 4/n",
+                    "↑↓ Select · Enter Confirm · PgUp/PgDn Scroll · 1/y 2/a 3/r/Esc 4/n 5/s",
+                    "↑↓ 选择 · Enter 确认 · PgUp/PgDn 滚动 · 快捷键 1/y 2/a 3/r/Esc 4/n 5/s",
                 );
                 let mut body = Vec::new();
                 body.extend(wrap_modal_labeled_field(
@@ -7314,6 +7387,14 @@ impl TuiApp {
                         "4",
                         self.locale.t("Deny", "拒绝"),
                         self.locale.t("Reject this tool call", "拒绝本次工具执行"),
+                    ),
+                    (
+                        "5",
+                        self.locale.t("Allow all in session", "本会话全部自动放行"),
+                        self.locale.t(
+                            "Switch this session to allow_all (no more prompts)",
+                            "将本会话切至全部允许模式（不再重复弹窗）",
+                        ),
                     ),
                 ];
                 let sel_idx = (*selected).min(options.len() - 1);
@@ -7511,12 +7592,12 @@ impl TuiApp {
                     } else if key.modifiers.contains(KeyModifiers::CONTROL)
                         && matches!(key.code, KeyCode::Char('p') | KeyCode::Char('P'))
                     {
-                        selected = if selected == 0 { 3 } else { selected - 1 };
+                        selected = if selected == 0 { 4 } else { selected - 1 };
                         None
                     } else if key.modifiers.contains(KeyModifiers::CONTROL)
                         && matches!(key.code, KeyCode::Char('n') | KeyCode::Char('N'))
                     {
-                        selected = (selected + 1) % 4;
+                        selected = (selected + 1) % 5;
                         None
                     } else if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT {
                         match key.code {
@@ -7536,14 +7617,14 @@ impl TuiApp {
                             | KeyCode::BackTab
                             | KeyCode::Char('k')
                             | KeyCode::Char('K') => {
-                                selected = if selected == 0 { 3 } else { selected - 1 };
+                                selected = if selected == 0 { 4 } else { selected - 1 };
                                 None
                             }
                             KeyCode::Down
                             | KeyCode::Tab
                             | KeyCode::Char('j')
                             | KeyCode::Char('J') => {
-                                selected = (selected + 1) % 4;
+                                selected = (selected + 1) % 5;
                                 None
                             }
                             KeyCode::Home => {
@@ -7551,7 +7632,7 @@ impl TuiApp {
                                 None
                             }
                             KeyCode::End => {
-                                selected = 3;
+                                selected = 4;
                                 None
                             }
                             KeyCode::Enter => Some(approval_choice_at(selected)),
@@ -7568,12 +7649,30 @@ impl TuiApp {
                             KeyCode::Char('4') | KeyCode::Char('n') | KeyCode::Char('N') => {
                                 Some(ApprovalChoice::Deny)
                             }
+                            KeyCode::Char('5') | KeyCode::Char('s') | KeyCode::Char('S') => {
+                                Some(ApprovalChoice::AllowAllInSession)
+                            }
                             _ => None,
                         }
                     } else {
                         None
                     };
                     if let Some(c) = choice {
+                        if c == ApprovalChoice::AllowAllInSession {
+                            self.apply_permission_profile(PermissionProfile::AllowAll, true);
+                            // Immediately approve all currently queued approval modals so a parallel
+                            // subagent approval burst clears in one keypress.
+                            let mut remaining = VecDeque::new();
+                            while let Some(queued) = self.pending_modals.pop_front() {
+                                match queued {
+                                    ActiveModal::Approval { reply: qreply, .. } => {
+                                        let _ = qreply.send(ApprovalChoice::AllowAllInSession);
+                                    }
+                                    other => remaining.push_back(other),
+                                }
+                            }
+                            self.pending_modals = remaining;
+                        }
                         let _ = reply.send(c);
                         self.advance_modal_queue();
                     } else {
@@ -8057,6 +8156,9 @@ fn workspace_registry(
 ) -> Arc<ToolRegistry> {
     let mut registry = ToolRegistry::with_builtin_tools();
     suite.register_tools(&mut registry);
+    // Terminal TUI cannot render graphical A2UI cards; use `request_user_input` instead.
+    registry.unregister("render_ui_surface");
+    registry.unregister("delete_ui_surface");
 
     // Wire enabled MCP servers into TUI tool registry using the active db's isolated vault.
     let mut discovered_mcp_tools: Vec<Arc<dyn ToolHandler>> = Vec::new();
@@ -8741,7 +8843,7 @@ fn prompt_approval_line_mode(
     eprintln!("│ Summary: {summary}");
     eprintln!("│ Reason:  {reason}");
     eprint!(
-        "└─ [1] Allow once / [2] Allow in session (durable) / [3] Return to input / [n] Deny > "
+        "└─ [1] Allow once / [2] Allow in session / [3] Return / [n] Deny / [5/s] Allow all in session > "
     );
     let _ = io::stderr().flush();
 
@@ -8777,6 +8879,9 @@ fn prompt_approval_line_mode(
                             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Enter => {
                                 break ApprovalChoice::Deny;
                             }
+                            KeyCode::Char('5') | KeyCode::Char('s') | KeyCode::Char('S') => {
+                                break ApprovalChoice::AllowAllInSession;
+                            }
                             _ => {}
                         }
                     }
@@ -8798,6 +8903,7 @@ fn prompt_approval_line_mode(
         "1" | "y" | "yes" => ApprovalChoice::AllowOnce,
         "2" | "a" | "always" => ApprovalChoice::AllowForTargetInSession,
         "3" | "r" | "return" => ApprovalChoice::ReturnToInput,
+        "5" | "s" | "all" => ApprovalChoice::AllowAllInSession,
         _ => ApprovalChoice::Deny,
     }
 }
@@ -8817,18 +8923,29 @@ pub(crate) fn build_line_mode_approval_callback(
                 return false;
             }
             if matches!(spec.schema.name.as_str(), "bash" | "pty_exec")
-                && args
-                    .get("command")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(is_readonly_safe_shell_command)
+                && args.get("command").and_then(|v| v.as_str()).is_some_and(|cmd| {
+                    nola_engine::policy::is_readonly_safe_shell_command(cmd, &workspace)
+                        || is_readonly_safe_shell_command(cmd)
+                })
             {
                 return true;
             }
+            {
+                let guard = grants.lock().unwrap();
+                if guard.contains(&(
+                    SESSION_ALLOW_ALL_TOOL.to_string(),
+                    SESSION_ALLOW_ALL_TARGET.to_string(),
+                )) {
+                    return true;
+                }
+            }
+            let approval_meta =
+                nola_engine::classify_approval_metadata(&spec.schema.name, args, reason);
             let target_key = extract_target_key(&spec.schema.name, args);
             let grant_prefix = extract_session_grant_key(&spec.schema.name, args);
             let exact_key = (spec.schema.name.clone(), target_key.clone());
             let prefix_key = (spec.schema.name.clone(), grant_prefix.clone());
-            {
+            if approval_meta.allow_session_grant {
                 let guard = grants.lock().unwrap();
                 if guard.contains(&exact_key) || guard.contains(&prefix_key) {
                     return true;
@@ -8839,18 +8956,28 @@ pub(crate) fn build_line_mode_approval_callback(
             match prompt_approval_line_mode(&spec.schema.name, &display_target, &summary, reason) {
                 ApprovalChoice::AllowOnce => true,
                 ApprovalChoice::AllowForTargetInSession => {
-                    {
-                        let mut guard = grants.lock().unwrap();
-                        guard.insert(exact_key);
-                        guard.insert(prefix_key);
+                    if approval_meta.allow_session_grant {
+                        {
+                            let mut guard = grants.lock().unwrap();
+                            guard.insert(exact_key);
+                            guard.insert(prefix_key);
+                        }
+                        let _ = nola_engine::policy::persist_session_target_approval(
+                            &store,
+                            &session_id,
+                            &workspace,
+                            &spec.schema.name,
+                            args,
+                        );
                     }
-                    let _ = nola_engine::policy::persist_session_target_approval(
-                        &store,
-                        &session_id,
-                        &workspace,
-                        &spec.schema.name,
-                        args,
-                    );
+                    true
+                }
+                ApprovalChoice::AllowAllInSession => {
+                    grants.lock().unwrap().insert((
+                        SESSION_ALLOW_ALL_TOOL.to_string(),
+                        SESSION_ALLOW_ALL_TARGET.to_string(),
+                    ));
+                    persist_session_profile(&store, &session_id, PermissionProfile::AllowAll);
                     true
                 }
                 ApprovalChoice::ReturnToInput => {
@@ -8922,7 +9049,8 @@ fn approval_choice_at(index: usize) -> ApprovalChoice {
         0 => ApprovalChoice::AllowOnce,
         1 => ApprovalChoice::AllowForTargetInSession,
         2 => ApprovalChoice::ReturnToInput,
-        _ => ApprovalChoice::Deny,
+        3 => ApprovalChoice::Deny,
+        _ => ApprovalChoice::AllowAllInSession,
     }
 }
 
@@ -9794,7 +9922,15 @@ fn strip_leading_cd_prefix(cmd: &str) -> &str {
     if let Some(after_cd) = trimmed.strip_prefix("cd ") {
         if let Some(idx) = after_cd.find("&&") {
             let dir_part = after_cd[..idx].trim();
-            if !dir_part.is_empty() && !dir_part.contains(';') && !dir_part.contains('|') {
+            if !dir_part.is_empty()
+                && !dir_part.starts_with('-')
+                && !dir_part.contains(|c: char| {
+                    matches!(
+                        c,
+                        ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`' | '$' | '\n' | '\r' | '\0'
+                    )
+                })
+            {
                 return after_cd[idx + 2..].trim();
             }
         }
@@ -9813,9 +9949,10 @@ fn is_readonly_safe_shell_command(cmd: &str) -> bool {
     if nola_engine::policy::bash_command_sensitive_reason(trimmed).is_some() {
         return false;
     }
-    // Reject command substitution, newlines, semicolons, backgrounding, input redirection.
+    // Reject command substitution, newlines, NUL, semicolons, backgrounding, input redirection.
     if trimmed.contains('\n')
         || trimmed.contains('\r')
+        || trimmed.contains('\0')
         || trimmed.contains('`')
         || trimmed.contains("$(")
         || trimmed.contains("${")
@@ -9865,6 +10002,9 @@ fn is_readonly_safe_shell_command(cmd: &str) -> bool {
             current.push(ch);
             continue;
         }
+        if !in_single && !in_double && matches!(ch, '(' | ')') {
+            return false;
+        }
         if ch == '|' && !in_single && !in_double {
             let seg = current.trim().to_string();
             if seg.is_empty() {
@@ -9895,15 +10035,29 @@ fn is_readonly_safe_pipe_segment(seg: &str) -> bool {
     let Some(&first) = tokens.first() else {
         return false;
     };
+    if first.contains('=') {
+        return false;
+    }
     match first {
-        "pwd" | "ls" | "ll" | "which" | "uname" | "whoami" | "date" | "wc" | "stat" | "file"
+        "pwd" | "ls" | "ll" | "which" | "uname" | "whoami" | "wc" | "stat" | "file"
         | "head" | "tail" | "cat" | "uniq" | "cut" | "tr" | "du" | "df" | "grep" | "egrep"
-        | "fgrep" | "rg" | "tree" | "dirname" | "basename" | "realpath" => true,
+        | "fgrep" | "tree" | "dirname" | "basename" | "realpath" => true,
+        "date" => !tokens[1..]
+            .iter()
+            .any(|t| *t == "-s" || *t == "--set" || t.starts_with("--set=")),
+        "rg" => !tokens[1..].iter().any(|t| {
+            *t == "--pre"
+                || *t == "--pre-glob"
+                || t.starts_with("--pre=")
+                || t.starts_with("--pre-glob=")
+        }),
         "sort" => !tokens[1..].iter().any(|t| {
             *t == "-o"
                 || t.starts_with("-o")
                 || *t == "--output"
                 || t.starts_with("--output=")
+                || *t == "--compress-program"
+                || t.starts_with("--compress-program=")
                 || (t.starts_with('-') && !t.starts_with("--") && t[1..].contains('o'))
         }),
         "find" => !tokens.iter().any(|t| {
@@ -9922,9 +10076,23 @@ fn is_readonly_safe_pipe_segment(seg: &str) -> bool {
         }),
         "sed" => is_readonly_safe_sed(seg),
         "awk" => {
+            let has_dangerous_flag = tokens[1..].iter().any(|t| {
+                matches!(*t, "-f" | "--file" | "-i" | "--include" | "-l" | "--load")
+                    || t.starts_with("-f")
+                    || t.starts_with("--file=")
+                    || t.starts_with("-i")
+                    || t.starts_with("--include=")
+                    || t.starts_with("-l")
+                    || t.starts_with("--load=")
+            });
             let lower = seg.to_ascii_lowercase();
-            !lower.contains("system(")
+            !has_dangerous_flag
+                && !lower.contains("system")
                 && !lower.contains("getline")
+                && !lower.contains("close(")
+                && !lower.contains("/dev/tcp")
+                && !lower.contains("/dev/udp")
+                && !lower.contains("/inet/")
                 && !seg.contains('|')
                 && !seg.contains('>')
         }
@@ -9941,7 +10109,7 @@ fn is_readonly_safe_pipe_segment(seg: &str) -> bool {
                     idx += 1;
                     continue;
                 }
-                return matches!(
+                if !matches!(
                     t,
                     "wc" | "ls"
                         | "stat"
@@ -9956,11 +10124,34 @@ fn is_readonly_safe_pipe_segment(seg: &str) -> bool {
                         | "cat"
                         | "basename"
                         | "dirname"
-                );
+                ) {
+                    return false;
+                }
+                let sub_seg = tokens[idx..].join(" ");
+                return is_readonly_safe_pipe_segment(&sub_seg);
             }
             false
         }
         "git" => {
+            if tokens[1..].iter().any(|t| {
+                *t == "-c"
+                    || t.starts_with("-c")
+                    || *t == "--config-env"
+                    || t.starts_with("--config-env=")
+                    || *t == "--git-dir"
+                    || t.starts_with("--git-dir=")
+                    || *t == "--work-tree"
+                    || t.starts_with("--work-tree=")
+                    || *t == "--exec-path"
+                    || t.starts_with("--exec-path=")
+                    || *t == "--output"
+                    || t.starts_with("--output=")
+                    || *t == "--ext-diff"
+                    || *t == "--upload-pack"
+                    || t.starts_with("--upload-pack=")
+            }) {
+                return false;
+            }
             let sub = tokens.get(1).copied().unwrap_or("");
             match sub {
                 "status" | "rev-parse" | "log" | "diff" | "show" | "ls-files" | "blame"
@@ -10257,17 +10448,27 @@ fn extract_session_grant_key(tool_name: &str, args: &Value) -> String {
             .map(strip_leading_cd_prefix)
             .filter(|s| !s.is_empty())
         {
-            let tokens: Vec<&str> = cmd.split_whitespace().collect();
-            if tokens.len() >= 2
-                && matches!(
-                    tokens[0],
-                    "git" | "cargo" | "npm" | "npx" | "python3" | "pytest"
-                )
-            {
-                return format!("prefix:{} {}", tokens[0], tokens[1]);
-            }
-            if let Some(&first) = tokens.first() {
-                return format!("prefix:{first}");
+            // Never widen commands containing chaining, redirections, substitutions, or newlines
+            // into a prefix grant (e.g. `cargo test && rm -rf /` or `git status | sh`).
+            let has_shell_metachars = cmd.contains("&&")
+                || cmd.contains("||")
+                || cmd.contains("$(")
+                || cmd.contains("${")
+                || cmd.contains(|c: char| {
+                    matches!(
+                        c,
+                        ';' | '|' | '>' | '<' | '`' | '&' | '\n' | '\r' | '\0'
+                    )
+                });
+            if !has_shell_metachars {
+                let tokens: Vec<&str> = cmd.split_whitespace().collect();
+                // Only widen structured, non-interpreter dev subcommands (never rm/sh/bash/python/node/etc.).
+                if tokens.len() >= 2
+                    && matches!(tokens[0], "git" | "cargo" | "npm" | "npx" | "pytest")
+                    && !tokens[1].starts_with('-')
+                {
+                    return format!("prefix:{} {}", tokens[0], tokens[1]);
+                }
             }
         }
     }

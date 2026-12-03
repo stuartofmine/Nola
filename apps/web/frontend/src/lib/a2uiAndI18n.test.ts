@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { get } from 'svelte/store';
 import { applyUiSurfaceUpdate, uiIdentityKey, uiSurfaceReference } from './generativeUi.ts';
+import { localizedKindLabel, localizedRoleLabel } from './inspectorLabels.ts';
 import {
     initializeLocale,
     locale,
@@ -223,4 +224,29 @@ test('i18n resolves 9 locales, validates cookies, persists preference, and cover
         }
     }
     assert.ok(checked > 100);
+});
+
+test('inspectorLabels localizes known roles and kinds across all 9 locales and falls back safely', () => {
+    const roles = ['user', 'assistant', 'system', 'tool'];
+    const kinds = ['document', 'memory', 'file', 'image', 'attachment', 'output', 'code', 'text'];
+
+    for (const loc of supportedLocales) {
+        for (const role of roles) {
+            const label = localizedRoleLabel(loc, role);
+            assert.ok(label.length > 0 && !label.startsWith('chatInspector.'), `role ${role} in ${loc}`);
+        }
+        for (const kind of kinds) {
+            const label = localizedKindLabel(loc, kind);
+            assert.ok(label.length > 0 && !label.startsWith('chatInspector.'), `kind ${kind} in ${loc}`);
+        }
+        assert.equal(localizedRoleLabel(loc, 'custom_role'), 'custom_role');
+        assert.equal(localizedKindLabel(loc, 'custom_kind'), 'custom_kind');
+        assert.equal(localizedRoleLabel(loc, 'constructor'), 'constructor');
+        assert.equal(localizedKindLabel(loc, 'toString'), 'toString');
+
+        const mainBadge = t(loc, 'chatInspector.worktreeMain');
+        const dirtyBadge = t(loc, 'chatInspector.worktreeDirty');
+        assert.ok(mainBadge.length > 0 && mainBadge !== 'chatInspector.worktreeMain', `worktreeMain in ${loc}`);
+        assert.ok(dirtyBadge.length > 0 && dirtyBadge !== 'chatInspector.worktreeDirty', `worktreeDirty in ${loc}`);
+    }
 });

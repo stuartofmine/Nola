@@ -196,14 +196,14 @@ struct IOSConversationInspector: View {
                                     .font(.caption.weight(.medium))
                                     .frame(minHeight: 44)
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(NolaSecondaryButtonStyle())
                                 .controlSize(.small)
                                 ShareLink(item: item.content) {
                                     Label(NSLocalizedString("chat.message.share", value: "Share", comment: "Share resource"), systemImage: "square.and.arrow.up")
                                         .font(.caption.weight(.medium))
                                         .frame(minHeight: 44)
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(NolaSecondaryButtonStyle())
                                 .controlSize(.small)
                                 Spacer()
                             }

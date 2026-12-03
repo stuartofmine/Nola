@@ -3,6 +3,7 @@
 package com.nola.ui.screen.chat
 
 import com.nola.ui.components.dismissImeOnBlankTap
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -123,6 +124,8 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -235,7 +238,12 @@ import com.nola.domain.model.ProcessingState
 import com.nola.domain.model.decodeAnswerSourcesFromMeta
 import com.nola.domain.model.decodeAgentThinkingFromMeta
 import com.nola.ui.components.HostToolCard
+import com.nola.ui.components.NolaAlertDialog
 import com.nola.ui.components.NolaColors
+import com.nola.ui.components.NolaDialogTokens
+import com.nola.ui.components.nolaFlatButtonElevation
+import com.nola.ui.components.nolaPrimaryButtonBorder
+import com.nola.ui.components.nolaPrimaryButtonColors
 import com.nola.ui.theme.nolaGlassSurface
 import com.nola.ui.theme.nolaSurface
 import com.nola.ui.components.NolaMotion
@@ -401,7 +409,7 @@ internal fun ChatScreen(
             onClose = { expertHistoryTarget = null }) }
     }
     renameTargetId?.let { targetId ->
-        androidx.compose.material3.AlertDialog(
+        NolaAlertDialog(
             modifier = Modifier.dismissImeOnBlankTap(),
             onDismissRequest = { renameTargetId = null },
             title = { Text(stringResource(R.string.chat_rename_conversation)) },
@@ -468,7 +476,7 @@ internal fun ChatScreen(
                 description = result?.second.orEmpty()
             }
         }
-        androidx.compose.material3.AlertDialog(onDismissRequest = { mentionDetails = null }, title = { Text(ref.label) },
+        NolaAlertDialog(onDismissRequest = { mentionDetails = null }, title = { Text(ref.label) },
             text = if (description.isBlank()) null else ({ Text(description) }),
             confirmButton = { target?.let { item -> TextButton(onClick = {
                 expertHistoryTarget = item
@@ -589,7 +597,7 @@ internal fun ChatScreen(
     val expertRejoining by viewModel.expertRejoining.collectAsStateWithLifecycle()
     val expertRejoinError by viewModel.expertRejoinError.collectAsStateWithLifecycle()
     expertRejoin?.takeIf { it.conversationId == state.conversationId }?.let { request ->
-        androidx.compose.material3.AlertDialog(
+        NolaAlertDialog(
             onDismissRequest = { viewModel.cancelExpertRejoin() },
             title = { Text(stringResource(R.string.expert_rejoin_action)) },
             text = { Column {
@@ -612,7 +620,7 @@ internal fun ChatScreen(
     }
     var showRuntimePermissionSettings by rememberSaveable { mutableStateOf(false) }
     if (showRuntimePermissionSettings) {
-        androidx.compose.material3.AlertDialog(
+        NolaAlertDialog(
             onDismissRequest = { showRuntimePermissionSettings = false },
             title = { Text(stringResource(R.string.permission_settings_title)) },
             text = { Text(stringResource(R.string.permission_settings_guidance)) },
@@ -807,6 +815,9 @@ internal fun ChatScreen(
         ModalBottomSheet(
             modifier = Modifier.dismissImeOnBlankTap(),
             onDismissRequest = { showExpertPicker = false; showExpertManagement = false },
+            containerColor = NolaDialogTokens.containerColor,
+            tonalElevation = 0.dp,
+            shape = NolaDialogTokens.sheetShape,
             sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             if (showExpertManagement) {
                 ExpertManagementPanel(viewModel, onBack = {
@@ -825,9 +836,12 @@ internal fun ChatScreen(
                     LazyColumn(Modifier.weight(1f, fill = false).testTag("chat.experts.list")) {
                         items(agents, key = { it.id }) { agent ->
                             Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                val expertSelected = agent.id in selectedExpertIds
                                 FilterChip(
-                                    selected = agent.id in selectedExpertIds,
+                                    selected = expertSelected,
                                     onClick = { selectMention(agent.id, editorValue.selection); showExpertPicker = false },
+                                    colors = com.nola.ui.components.nolaChoiceChipColors(),
+                                    border = com.nola.ui.components.nolaChoiceChipBorder(selected = expertSelected),
                                     label = { Column {
                                         Text(agent.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         if (!mentionDetailsById[agent.id].isNullOrBlank()) Text(mentionDetailsById[agent.id].orEmpty(), style = MaterialTheme.typography.bodySmall,
@@ -886,6 +900,9 @@ internal fun ChatScreen(
         ModalBottomSheet(
             modifier = Modifier.dismissImeOnBlankTap(),
             onDismissRequest = requestSheetDismiss,
+            containerColor = NolaDialogTokens.containerColor,
+            tonalElevation = 0.dp,
+            shape = NolaDialogTokens.sheetShape,
             sheetState = inspectorSheetState,
         ) {
         Box(Modifier.fillMaxWidth().fillMaxHeight(0.92f).imePadding().navigationBarsPadding()) {
@@ -1071,6 +1088,9 @@ internal fun ChatScreen(
         ModalBottomSheet(
             modifier = Modifier.dismissImeOnBlankTap(),
             onDismissRequest = { showIMSearch = false },
+            containerColor = NolaDialogTokens.containerColor,
+            tonalElevation = 0.dp,
+            shape = NolaDialogTokens.sheetShape,
             sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.92f).imePadding().navigationBarsPadding().padding(16.dp)) {
                 val query = imSearch.trim()
@@ -1570,7 +1590,7 @@ internal fun ChatScreen(
                 .imePadding()
         ) {
             Spacer(Modifier.height(4.dp))
-            commandError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp)) }
+            commandError?.let { ChatErrorInlineRow(message = it, onDismiss = { commandError = null }) }
             val permissionStatus = state.permissionApplicationStatus
             if (permissionStatus in setOf("saving", "pending", "failed")) {
                 TextButton(
@@ -2034,7 +2054,7 @@ internal fun ChatScreen(
 
     v2EditTarget?.let { target ->
         var submitting by remember(target.id) { mutableStateOf(false) }
-        AlertDialog(
+        NolaAlertDialog(
             modifier = Modifier.dismissImeOnBlankTap(),
             onDismissRequest = { if (!submitting) v2EditTargetId = null },
             title = { Text(stringResource(R.string.chat_edit_resend)) },
@@ -2513,10 +2533,17 @@ internal fun ChatTranscript(
                 itemsIndexed(
                     items = state.v2UiSurfaces,
                     key = { index, snapshot ->
+                        val identity = snapshot["identity"] as? kotlinx.serialization.json.JsonObject
                         val surfaceId = (snapshot["surface_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-                            ?: ((snapshot["identity"] as? kotlinx.serialization.json.JsonObject)
-                                ?.get("surface_id") as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-                        if (surfaceId != null) "v2_ui_surface_$surfaceId" else "v2_ui_surface_${index}_${snapshot.hashCode()}"
+                            ?: (identity?.get("surface_id") as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                        val generation = (identity?.get("generation") as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                            ?: (snapshot["generation"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                        if (surfaceId != null) {
+                            val suffix = if (generation != null) "${generation}_$index" else "$index"
+                            "v2_ui_surface_${surfaceId}_$suffix"
+                        } else {
+                            "v2_ui_surface_${index}_${snapshot.hashCode()}"
+                        }
                     },
                 ) { _, snapshot ->
                     V2UiSurfaceItem(
@@ -2566,17 +2593,10 @@ internal fun ChatTranscript(
             }
             state.error?.let { error ->
                 item(key = "error") {
-                    if (state.currentModel?.source != ModelInfo.ModelSource.WebHost && state.unknownEffectRecovery == null) {
-                        TextButton(onClick = onInspectUnknownEffects, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Text(stringResource(R.string.chat_unknown_check))
-                        }
-                    }
-                    ChatErrorRecoveryCard(
+                    ChatErrorInlineRow(
                         message = error,
-                        editingCurrentDraft = editingCurrentDraft,
-                        onEditAndRetry = onEditAndRetry,
-                        onSwitchModel = onSwitchModel,
-                        onDismiss = onDismissError, onRefreshHost = onRefreshHost, onStopHost = onStopHost,
+                        onRetry = onEditAndRetry ?: onRefreshHost,
+                        onDismiss = onDismissError,
                     )
                 }
             }
@@ -2685,99 +2705,54 @@ internal fun PendingPermissionNavigation(count: Int, toolName: String, onReview:
     }
 }
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-internal fun ChatErrorRecoveryCard(
+internal fun ChatErrorInlineRow(
     message: String,
-    editingCurrentDraft: Boolean,
-    onEditAndRetry: (() -> Unit)?,
-    onSwitchModel: () -> Unit,
+    onRetry: (() -> Unit)? = null,
     onDismiss: () -> Unit,
-    onRefreshHost: (() -> Unit)? = null,
-    onStopHost: (() -> Unit)? = null,
 ) {
-    var expanded by remember(message) { mutableStateOf(false) }
-    var truncated by remember(message) { mutableStateOf(false) }
-    var copied by remember(message) { mutableStateOf(false) }
-    val context = LocalContext.current
-    Card(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.22f)),
-        shape = RoundedCornerShape(NolaRadius.lg)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(
-                    Icons.Filled.Error,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (expanded) Int.MAX_VALUE else 3,
-                    overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { if (!expanded) truncated = it.hasVisualOverflow },
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.chat_error_dismiss),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-            }
-            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (onEditAndRetry != null) {
-                    TextButton(onClick = onEditAndRetry, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(stringResource(if (editingCurrentDraft) R.string.chat_continue_draft else R.string.chat_error_edit_retry), color = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-                if (onRefreshHost != null) {
-                    TextButton(onClick = onRefreshHost, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.common_refresh), color = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-                TextButton(onClick = onSwitchModel, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(stringResource(R.string.chat_error_switch_model), color = MaterialTheme.colorScheme.onSurface)
-                }
-                if (onStopHost != null) TextButton(onClick = onStopHost, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(stringResource(R.string.chat_stop))
-                }
-                if (expanded || truncated) {
-                    TextButton(onClick = { expanded = !expanded }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(stringResource(if (expanded) R.string.canonical_hide_details else R.string.canonical_details), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (expanded || !truncated) {
-                    TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
-                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("Nola", message))
-                        copied = true
-                    }) {
-                        if (copied) {
-                            Icon(
-                                Icons.Filled.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        Text(
-                            stringResource(if (copied) R.string.chat_message_copied else R.string.chat_message_action_copy),
-                            color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+        Icon(
+            imageVector = Icons.Rounded.ErrorOutline,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (onRetry != null) {
+            Text(
+                text = stringResource(R.string.common_retry),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                modifier = Modifier
+                    .clickable(onClick = onRetry)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.size(20.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.chat_error_dismiss),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }
@@ -3481,7 +3456,8 @@ fun ChatEmptyState(
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.onSurface)
+                        .background(NolaDialogTokens.primaryCtaContainerColor)
+                        .border(1.dp, NolaDialogTokens.primaryCtaBorderColor, CircleShape)
                         .clickable(role = Role.Button, onClick = onPrimaryAction)
                         .heightIn(min = 48.dp)
                         .padding(horizontal = 24.dp, vertical = 12.dp),
@@ -3490,7 +3466,7 @@ fun ChatEmptyState(
                     Text(
                         stringResource(R.string.chat_add_model_cta),
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.surface
+                        color = NolaDialogTokens.primaryCtaContentColor
                     )
                 }
             }
@@ -3652,9 +3628,9 @@ private fun V2UserQuestionCard(
             .fillMaxWidth()
             .padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm)
             .testTag("chat.v2.userQuestionCard"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, NolaColors.glassBorder),
-        shape = RoundedCornerShape(NolaRadius.card),
+        colors = CardDefaults.cardColors(containerColor = NolaDialogTokens.containerColor),
+        border = androidx.compose.foundation.BorderStroke(1.dp, NolaDialogTokens.borderColor),
+        shape = NolaDialogTokens.shape,
     ) {
         Column(
             modifier = Modifier
@@ -3695,10 +3671,10 @@ private fun V2UserQuestionCard(
                 }
             }
             if (prompt.options.isNotEmpty()) {
-                val optionRowShape = RoundedCornerShape(13.dp)
+                val optionRowShape = NolaDialogTokens.optionShape
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     prompt.options.forEach { option ->
                         val isSelected = selectedOption == option || answerText == option
@@ -3712,13 +3688,13 @@ private fun V2UserQuestionCard(
                                 )
                                 .clip(optionRowShape)
                                 .background(
-                                    if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh
-                                    else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.6f),
+                                    if (isSelected) NolaDialogTokens.optionSelectedContainerColor
+                                    else NolaDialogTokens.optionContainerColor,
                                     optionRowShape,
                                 )
                                 .border(
                                     1.dp,
-                                    if (isSelected) NolaColors.composerBorderFocused else NolaColors.glassBorder,
+                                    if (isSelected) NolaColors.composerBorderFocused else NolaDialogTokens.optionBorderColor,
                                     optionRowShape,
                                 )
                                 .clickable(
@@ -3733,7 +3709,7 @@ private fun V2UserQuestionCard(
                                     }
                                 }
                                 .heightIn(min = 48.dp)
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -3764,14 +3740,16 @@ private fun V2UserQuestionCard(
                 singleLine = false,
                 maxLines = 4,
             )
+            val submitInteraction = remember { MutableInteractionSource() }
+            val submitEnabled = !isSubmitting && answerText.isNotBlank()
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 androidx.compose.material3.TextButton(
                     enabled = !isSubmitting,
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = Modifier.heightIn(min = 44.dp),
                     onClick = {
                         if (!isSubmitting) {
                             onRespond(prompt.requestId, null)
@@ -3781,8 +3759,18 @@ private fun V2UserQuestionCard(
                     Text(stringResource(R.string.chat_v2_question_skip))
                 }
                 androidx.compose.material3.Button(
-                    enabled = !isSubmitting && answerText.isNotBlank(),
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    enabled = submitEnabled,
+                    interactionSource = submitInteraction,
+                    shape = NolaDialogTokens.buttonShape,
+                    colors = nolaPrimaryButtonColors(),
+                    border = nolaPrimaryButtonBorder(enabled = submitEnabled),
+                    elevation = nolaFlatButtonElevation(),
+                    modifier = Modifier
+                        .nolaTactilePress(
+                            interactionSource = submitInteraction,
+                            pressedScale = NolaMotion.tactileControlScale,
+                        )
+                        .heightIn(min = 46.dp),
                     onClick = {
                         if (!isSubmitting) {
                             onRespond(prompt.requestId, answerText.trim())
@@ -3793,7 +3781,7 @@ private fun V2UserQuestionCard(
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = NolaDialogTokens.primaryCtaContentColor,
                         )
                         Spacer(Modifier.width(8.dp))
                     }
@@ -3860,7 +3848,15 @@ private fun V2UiSurfaceItem(
                                 )
                             }
                             val result = handler(convId, payload)
-                            val updatedObj = (result["snapshot"] as? kotlinx.serialization.json.JsonObject) ?: snapshotJson
+                            val payloadObj = (result["result"] as? kotlinx.serialization.json.JsonObject) ?: result
+                            val status = (payloadObj["status"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                            if (status == null || !status.equals("committed", ignoreCase = true)) {
+                                val reason = (payloadObj["message"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                                    ?: (payloadObj["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                                    ?: context.getString(R.string.chat_v2_ui_interaction_failed)
+                                return@GenerativeUiSurface com.nola.ui.generative.UiSubmissionOutcome.Rejected(reason)
+                            }
+                            val updatedObj = (payloadObj["snapshot"] as? kotlinx.serialization.json.JsonObject) ?: snapshotJson
                             val updatedSnapshot = runCatching {
                                 v2UiSnapshotJson.decodeFromString(
                                     com.nola.data.local.UiSnapshot.serializer(),
@@ -3936,8 +3932,14 @@ private fun V2UiSurfaceItem(
                     ?: id
                 when (kind.lowercase()) {
                     "button", "action" -> {
+                        val actionEnabled = !submitting && onSubmitInteraction != null && conversationId != null
                         androidx.compose.material3.Button(
-                            enabled = !submitting && onSubmitInteraction != null && conversationId != null,
+                            enabled = actionEnabled,
+                            shape = NolaDialogTokens.buttonShape,
+                            colors = nolaPrimaryButtonColors(),
+                            border = nolaPrimaryButtonBorder(enabled = actionEnabled),
+                            elevation = nolaFlatButtonElevation(),
+                            modifier = Modifier.heightIn(min = 46.dp),
                             onClick = {
                                 val handler = onSubmitInteraction ?: return@Button
                                 val convId = conversationId ?: return@Button
@@ -3995,7 +3997,7 @@ private fun V2UiSurfaceItem(
                                             put("edits", editsArr)
                                             put("action", actionObj)
                                         }
-                                        handler(
+                                        val result = handler(
                                             convId,
                                             kotlinx.serialization.json.buildJsonObject {
                                                 put("surface_id", kotlinx.serialization.json.JsonPrimitive(resolvedSurfaceId))
@@ -4006,6 +4008,13 @@ private fun V2UiSurfaceItem(
                                                 put("data_model", dataModel)
                                             },
                                         )
+                                        val resultObj = (result["result"] as? kotlinx.serialization.json.JsonObject) ?: result
+                                        val status = (resultObj["status"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                                        if (status == null || !status.equals("committed", ignoreCase = true)) {
+                                            interactionError = (resultObj["message"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                                                ?: (resultObj["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                                                ?: context.getString(R.string.chat_v2_ui_interaction_failed)
+                                        }
                                     } catch (e: Exception) {
                                         interactionError = e.message ?: context.getString(R.string.chat_v2_ui_interaction_failed)
                                     } finally {
@@ -4608,7 +4617,7 @@ private fun AgentCoreSkillRunCard(run: AgentCoreSkillRun, live: Boolean) {
             Icon(Icons.Filled.Info, stringResource(R.string.canonical_details), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    if (details) androidx.compose.material3.AlertDialog(onDismissRequest = { details = false }, title = { Text(name) },
+    if (details) NolaAlertDialog(onDismissRequest = { details = false }, title = { Text(name) },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.chat_skill_run_usage, run.usage.modelTurns, run.usage.toolCalls, run.usage.elapsedMillis / 1000))
             run.failure?.takeIf(String::isNotBlank)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -4935,6 +4944,9 @@ private fun ChatMessageActionSheet(
     ModalBottomSheet(
         modifier = Modifier.dismissImeOnBlankTap(),
         onDismissRequest = requestDismiss,
+        containerColor = NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = NolaDialogTokens.sheetShape,
         sheetState = com.nola.ui.components.rememberGuardedEditorSheetState(false, dirty) {
             discardToActions = false
             discard = true
@@ -5059,9 +5071,12 @@ private fun ChatMessageActionSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             ChatLearningFocus.entries.forEach { item ->
+                                val itemSelected = focus == item
                                 FilterChip(
-                                    selected = focus == item,
+                                    selected = itemSelected,
                                     onClick = { focus = item },
+                                    colors = com.nola.ui.components.nolaChoiceChipColors(),
+                                    border = com.nola.ui.components.nolaChoiceChipBorder(selected = itemSelected),
                                     label = { Text(stringResource(item.titleRes)) }
                                 )
                             }
@@ -5571,6 +5586,9 @@ private fun V2WorkspaceReviewSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = NolaDialogTokens.sheetShape,
     ) {
         Column(
             modifier = Modifier

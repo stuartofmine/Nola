@@ -229,6 +229,7 @@ internal fun decodeSsePayload(
     }
     val isEncrypted = rawObject["type"]?.jsonPrimitive?.contentOrNull == "encrypted"
     if (!isEncrypted) {
+        if (rawObject["type"]?.jsonPrimitive?.contentOrNull == "status_notice") return null
         decodeV2AgentEvent(rawObject)?.let { return it }
         try {
             validateControlTrace(rawObject)
@@ -253,6 +254,7 @@ internal fun decodeSsePayload(
         throw IllegalStateException("Failed to decrypt Web host SSE event", e)
     }
     if (eventObject.isEmpty()) return null
+    if (eventObject["type"]?.jsonPrimitive?.contentOrNull == "status_notice") return null
     decodeV2AgentEvent(eventObject)?.let { return it }
     try {
         validateControlTrace(eventObject)

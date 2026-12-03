@@ -99,6 +99,58 @@ pub struct NolaCoreChildPump {
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
+fn ffi_canonical_error(code: &str, msg: impl Into<String>) -> Value {
+    serde_json::to_value(nola_types::CanonicalError::from_code(code, msg))
+        .unwrap_or_else(|_| json!({}))
+}
+
+fn enrich_ffi_error_value(mut val: Value) -> Value {
+    let Some(obj) = val.as_object_mut() else {
+        return val;
+    };
+    if obj.contains_key("error_detail") {
+        return val;
+    }
+    let is_error = obj.get("ok") == Some(&Value::Bool(false))
+        || obj.get("status").and_then(Value::as_str) == Some("rejected");
+    if !is_error {
+        return val;
+    }
+    let (code, msg) = match obj.get("error") {
+        Some(Value::Object(err_obj)) => {
+            let code = err_obj
+                .get("code")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("internal_error")
+                .to_string();
+            let msg = err_obj
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&code)
+                .to_string();
+            (code, msg)
+        }
+        Some(Value::String(err_str)) if !err_str.is_empty() => {
+            let code = obj
+                .get("code")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("internal_error")
+                .to_string();
+            (code, err_str.clone())
+        }
+        _ => ("internal_error".to_string(), "operation failed".to_string()),
+    };
+    obj.insert("error_detail".to_string(), ffi_canonical_error(&code, msg));
+    val
+}
+
+fn to_owned_c_json(val: Value) -> *mut c_char {
+    to_owned_c_string(enrich_ffi_error_value(val).to_string())
+}
+
 fn to_owned_c_string(s: String) -> *mut c_char {
     CString::new(s)
         .unwrap_or_else(|_| CString::new("{}").unwrap())
@@ -301,18 +353,22 @@ pub unsafe extern "C" fn nola_core_application_execute(
     json_len: usize,
 ) -> *mut c_char {
     if app.is_null() || json_ptr.is_null() {
-        return to_owned_c_string(
-            r#"{"status":"rejected","error":{"message":"null pointer"}}"#.into(),
-        );
+        return to_owned_c_json(json!({
+            "status": "rejected",
+            "error": {"code": "invalid_argument", "message": "null pointer"},
+            "error_detail": ffi_canonical_error("invalid_argument", "null pointer")
+        }));
     }
     let app_ref = unsafe { &*app };
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
-        return to_owned_c_string(
-            r#"{"status":"rejected","error":{"message":"invalid json"}}"#.into(),
-        );
+        return to_owned_c_json(json!({
+            "status": "rejected",
+            "error": {"code": "invalid_argument", "message": "invalid json"},
+            "error_detail": ffi_canonical_error("invalid_argument", "invalid json")
+        }));
     };
     let resp = handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &req);
-    to_owned_c_string(resp.to_string())
+    to_owned_c_json(resp)
 }
 
 /// Submit an idempotent command envelope wrapped in the mobile outer envelope `{"ok": true, "result": <Receipt>}`.
@@ -326,34 +382,29 @@ pub unsafe extern "C" fn nola_core_application_submit(
     json_len: usize,
 ) -> *mut c_char {
     if app.is_null() {
-        return to_owned_c_string(
-            json!({"ok": false, "error": {"code": "null_application", "message": "null application handle"}})
-                .to_string(),
+        return to_owned_c_json(
+            json!({"ok": false, "error": {"code": "null_application", "message": "null application handle"}}),
         );
     }
     let app_ref = unsafe { &*app };
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
-        return to_owned_c_string(
-            json!({"ok": false, "error": {"code": "invalid_json", "message": "invalid json request"}})
-                .to_string(),
+        return to_owned_c_json(
+            json!({"ok": false, "error": {"code": "invalid_json", "message": "invalid json request"}}),
         );
     };
     let receipt = handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &req);
     if receipt.get("status").and_then(|v| v.as_str()) == Some("rejected") {
         if let Some(err) = receipt.get("error") {
             if err.get("code").and_then(|v| v.as_str()) == Some("invalid_command") {
-                return to_owned_c_string(
-                    json!({
-                        "ok": false,
-                        "error": err,
-                        "result": receipt
-                    })
-                    .to_string(),
-                );
+                return to_owned_c_json(json!({
+                    "ok": false,
+                    "error": err,
+                    "result": receipt
+                }));
             }
         }
     }
-    to_owned_c_string(json!({"ok": true, "result": receipt}).to_string())
+    to_owned_c_json(json!({"ok": true, "result": receipt}))
 }
 
 /// Dispatch trusted expert-host operations against the application store.
@@ -369,33 +420,27 @@ pub unsafe extern "C" fn nola_core_application_expert_host_operation(
     json_len: usize,
 ) -> *mut c_char {
     if app.is_null() || json_ptr.is_null() {
-        return to_owned_c_string(
-            json!({
-                "ok": false,
-                "request_id": "",
-                "error": {
-                    "code": "null_pointer",
-                    "message": "null application or request pointer",
-                    "outcome_pending": false
-                }
-            })
-            .to_string(),
-        );
+        return to_owned_c_json(json!({
+            "ok": false,
+            "request_id": "",
+            "error": {
+                "code": "null_pointer",
+                "message": "null application or request pointer",
+                "outcome_pending": false
+            }
+        }));
     }
     let app_ref = unsafe { &*app };
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
-        return to_owned_c_string(
-            json!({
-                "ok": false,
-                "request_id": "",
-                "error": {
-                    "code": "invalid_json",
-                    "message": "invalid json request",
-                    "outcome_pending": false
-                }
-            })
-            .to_string(),
-        );
+        return to_owned_c_json(json!({
+            "ok": false,
+            "request_id": "",
+            "error": {
+                "code": "invalid_json",
+                "message": "invalid json request",
+                "outcome_pending": false
+            }
+        }));
     };
     let req_id = req
         .get("request_id")
@@ -492,14 +537,11 @@ pub unsafe extern "C" fn nola_core_application_expert_host_operation(
                 "request_id": req_id
             });
         }
-        to_owned_c_string(
-            json!({
-                "ok": false,
-                "request_id": req_id,
-                "error": err
-            })
-            .to_string(),
-        )
+        to_owned_c_json(json!({
+            "ok": false,
+            "request_id": req_id,
+            "error": err
+        }))
     }
 }
 
@@ -518,9 +560,7 @@ pub unsafe extern "C" fn nola_core_application_attest_resend_host_policy(
     config_len: usize,
 ) -> *mut c_char {
     let fail = |code: &str, message: &str| {
-        to_owned_c_string(
-            json!({"ok": false, "error": {"code": code, "message": message}}).to_string(),
-        )
+        to_owned_c_json(json!({"ok": false, "error": {"code": code, "message": message}}))
     };
     if app.is_null() {
         return fail("null_application", "null application handle");
@@ -3855,28 +3895,23 @@ pub unsafe extern "C" fn nola_core_child_pump_respond(
     json_len: usize,
 ) -> *mut c_char {
     if pump.is_null() {
-        return to_owned_c_string(
-            json!({"ok": false, "error": {"code": "closed", "message": "child pump is unavailable"}})
-                .to_string(),
+        return to_owned_c_json(
+            json!({"ok": false, "error": {"code": "closed", "message": "child pump is unavailable"}}),
         );
     }
     let pump = unsafe { &*pump };
     if pump.closed.load(Ordering::Acquire) {
-        return to_owned_c_string(
-            json!({"ok": false, "error": {"code": "closed", "message": "child pump is closed"}})
-                .to_string(),
+        return to_owned_c_json(
+            json!({"ok": false, "error": {"code": "closed", "message": "child pump is closed"}}),
         );
     }
     let payload = unsafe { parse_json_slice(json_ptr, json_len) }.unwrap_or_else(|| json!({}));
     if let Some(pid) = payload.get("pump_id").and_then(|v| v.as_str()) {
         if !pid.is_empty() && pid != pump.pump_id {
-            return to_owned_c_string(
-                json!({
-                    "ok": false,
-                    "error": {"code": "foreign_pump_id", "message": "foreign child pump ticket"}
-                })
-                .to_string(),
-            );
+            return to_owned_c_json(json!({
+                "ok": false,
+                "error": {"code": "foreign_pump_id", "message": "foreign child pump ticket"}
+            }));
         }
     }
 
@@ -3901,14 +3936,12 @@ pub unsafe extern "C" fn nola_core_child_pump_respond(
                     map.remove(&ticket);
                 }
             }
-            return to_owned_c_string(
-                json!({"ok": false, "error": {"code": "ticket_closed", "message": "child ticket waiter closed"}})
-                    .to_string(),
+            return to_owned_c_json(
+                json!({"ok": false, "error": {"code": "ticket_closed", "message": "child ticket waiter closed"}}),
             );
         }
-        return to_owned_c_string(
-            json!({"ok": false, "error": {"code": "unknown_ticket", "message": format!("unknown child pump ticket {ticket}")}})
-                .to_string(),
+        return to_owned_c_json(
+            json!({"ok": false, "error": {"code": "unknown_ticket", "message": format!("unknown child pump ticket {ticket}")}}),
         );
     }
 
@@ -4040,9 +4073,8 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
     }
 
     if app.is_null() {
-        return to_owned_c_string(
-            json!({"ok": false, "error": {"code": "null_application", "message": "null application handle"}})
-                .to_string(),
+        return to_owned_c_json(
+            json!({"ok": false, "error": {"code": "null_application", "message": "null application handle"}}),
         );
     }
     let app_ref = unsafe { &*app };
@@ -4068,9 +4100,8 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
             };
             if let Some(sid) = target_id {
                 if candidates.is_empty() {
-                    return to_owned_c_string(
-                        json!({"ok": false, "error": {"code": "not_found", "message": format!("MCP server '{sid}' not found")}})
-                            .to_string(),
+                    return to_owned_c_json(
+                        json!({"ok": false, "error": {"code": "not_found", "message": format!("MCP server '{sid}' not found")}}),
                     );
                 }
             }
@@ -4085,9 +4116,8 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
                         }
                     }
                     Err(e) if target_id.is_some() => {
-                        return to_owned_c_string(
-                            json!({"ok": false, "error": {"code": "mcp_error", "message": e.to_string()}})
-                                .to_string(),
+                        return to_owned_c_json(
+                            json!({"ok": false, "error": {"code": "mcp_error", "message": e.to_string()}}),
                         );
                     }
                     Err(_) => {}
@@ -4392,30 +4422,25 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
 
             let make_nested_err = |code: &str, msg: &str, exec_state: &str| {
                 if nested_req.is_some() {
-                    to_owned_c_string(
-                        json!({
-                            "ok": false,
-                            "error": {"code": code, "message": msg},
-                            "result": {
-                                "type": "tool_completed",
-                                "call_id": call_id,
-                                "outcome": "failed",
-                                "output": {
-                                    "execution": {"state": exec_state},
-                                    "error": msg
-                                },
-                                "full_output_ref": Value::Null,
-                                "artifacts": [],
-                                "server_id": server_id,
-                                "tool_name": tool_name
-                            }
-                        })
-                        .to_string(),
-                    )
+                    to_owned_c_json(json!({
+                        "ok": false,
+                        "error": {"code": code, "message": msg},
+                        "result": {
+                            "type": "tool_completed",
+                            "call_id": call_id,
+                            "outcome": "failed",
+                            "output": {
+                                "execution": {"state": exec_state},
+                                "error": msg
+                            },
+                            "full_output_ref": Value::Null,
+                            "artifacts": [],
+                            "server_id": server_id,
+                            "tool_name": tool_name
+                        }
+                    }))
                 } else {
-                    to_owned_c_string(
-                        json!({"ok": false, "error": {"code": code, "message": msg}}).to_string(),
-                    )
+                    to_owned_c_json(json!({"ok": false, "error": {"code": code, "message": msg}}))
                 }
             };
 
@@ -4516,21 +4541,19 @@ pub unsafe extern "C" fn nola_mobile_github_skill_package_json(
     request_json: *const c_char,
 ) -> *mut c_char {
     if root_path.is_null() || request_json.is_null() {
-        return to_owned_c_string(json!({"ok": false, "error": "null argument"}).to_string());
+        return to_owned_c_json(json!({"ok": false, "error": "null argument"}));
     }
     let Ok(root_str) = unsafe { CStr::from_ptr(root_path) }.to_str() else {
-        return to_owned_c_string(json!({"ok": false, "error": "invalid root path"}).to_string());
+        return to_owned_c_json(json!({"ok": false, "error": "invalid root path"}));
     };
     let Ok(req_str) = unsafe { CStr::from_ptr(request_json) }.to_str() else {
-        return to_owned_c_string(
-            json!({"ok": false, "error": "invalid request UTF-8"}).to_string(),
-        );
+        return to_owned_c_json(json!({"ok": false, "error": "invalid request UTF-8"}));
     };
     let req: Value = match serde_json::from_str(req_str) {
         Ok(v) => v,
         Err(e) => {
-            return to_owned_c_string(
-                json!({"ok": false, "error": format!("invalid request JSON: {e}")}).to_string(),
+            return to_owned_c_json(
+                json!({"ok": false, "error": format!("invalid request JSON: {e}")}),
             );
         }
     };
@@ -4903,14 +4926,11 @@ pub unsafe extern "C" fn nola_core_software_update_json(
     size: usize,
 ) -> *mut c_char {
     let err_json = |code: &str, msg: String| {
-        to_owned_c_string(
-            json!({
-                "ok": false,
-                "value": Value::Null,
-                "error": {"code": code, "message": msg}
-            })
-            .to_string(),
-        )
+        to_owned_c_json(json!({
+            "ok": false,
+            "value": Value::Null,
+            "error": {"code": code, "message": msg}
+        }))
     };
     if input.is_null() || size == 0 {
         return err_json("invalid_request", "empty request".into());

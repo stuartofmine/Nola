@@ -42,9 +42,9 @@ pub use planning::{
     register_planning_tools, set_plan_mode, PlanningState, TodoItem, UserInputCallback,
 };
 pub use policy::{
-    classify_approval_metadata, is_external_send, is_sensitive_path,
-    load_active_permission_grants, persist_permission_grant, ApprovalMetadata,
-    DurablePermissionGrant, EffectivePolicy,
+    approval_target_key_for_workspace, classify_approval_metadata, is_external_send,
+    is_readonly_safe_shell_command, is_sensitive_path, load_active_permission_grants,
+    persist_permission_grant, ApprovalMetadata, DurablePermissionGrant, EffectivePolicy,
 };
 pub use runtime::{
     ApprovalResolution, BackgroundTaskSummary, CompletedTurnArtifact, ConversationControlState,

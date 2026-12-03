@@ -1053,7 +1053,7 @@ fun PermissionDialog(
     val haptics = rememberNolaHaptics()
     val displayName = hostToolDisplayName(toolName)
     if (showingDetails) {
-        androidx.compose.material3.AlertDialog(
+        NolaAlertDialog(
             onDismissRequest = { showingDetails = false },
             title = { Text(stringResource(R.string.permission_required_title, displayName)) },
             text = {
@@ -1184,14 +1184,13 @@ fun PermissionDialog(
             Spacer(modifier = Modifier.height(12.dp))
             val configuration = androidx.compose.ui.platform.LocalConfiguration.current
             val stackPrimaryButtons = configuration.screenWidthDp < 360 || configuration.fontScale > 1.2f
-            val optionShape = RoundedCornerShape(13.dp)
-            val optionBorder = BorderStroke(1.dp, NolaColors.glassBorder)
+            val optionShape = NolaDialogTokens.optionShape
             val allowOnceInteraction = remember { MutableInteractionSource() }
             val allowConversationInteraction = remember { MutableInteractionSource() }
             val denyInteraction = remember { MutableInteractionSource() }
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
                     onClick = {
@@ -1200,7 +1199,10 @@ fun PermissionDialog(
                     },
                     enabled = allowEnabled,
                     interactionSource = allowOnceInteraction,
-                    shape = optionShape,
+                    shape = NolaDialogTokens.buttonShape,
+                    colors = nolaPrimaryButtonColors(),
+                    border = nolaPrimaryButtonBorder(enabled = allowEnabled),
+                    elevation = nolaFlatButtonElevation(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .nolaTactilePress(
@@ -1210,11 +1212,11 @@ fun PermissionDialog(
                         .heightIn(min = 48.dp)
                         .testTag("permission.allow-once.$permissionIdentity")
                 ) {
-                    Text(allowLabel)
+                    Text(allowLabel, style = MaterialTheme.typography.labelLarge)
                 }
                 if (conversationAllowLabel != null && onAllowConversation != null && !stackPrimaryButtons) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
                             onClick = {
                                 haptics.success()
                                 onAllowConversation()
@@ -1222,39 +1224,43 @@ fun PermissionDialog(
                             enabled = allowEnabled,
                             interactionSource = allowConversationInteraction,
                             shape = optionShape,
-                            border = optionBorder,
+                            colors = nolaOptionButtonColors(),
+                            border = nolaOptionButtonBorder(),
+                            elevation = nolaFlatButtonElevation(),
                             modifier = Modifier
                                 .weight(1f)
                                 .nolaTactilePress(
                                     interactionSource = allowConversationInteraction,
                                     pressedScale = NolaMotion.tactileRowScale,
                                 )
-                                .heightIn(min = 44.dp)
+                                .heightIn(min = 46.dp)
                         ) {
                             Text(conversationAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        OutlinedButton(
+                        Button(
                             onClick = {
                                 haptics.warning()
                                 onDeny()
                             },
                             interactionSource = denyInteraction,
                             shape = optionShape,
-                            border = optionBorder,
+                            colors = nolaDestructiveButtonColors(),
+                            border = nolaDestructiveButtonBorder(),
+                            elevation = nolaFlatButtonElevation(),
                             modifier = Modifier
                                 .weight(1f)
                                 .nolaTactilePress(
                                     interactionSource = denyInteraction,
                                     pressedScale = NolaMotion.tactileRowScale,
                                 )
-                                .heightIn(min = 44.dp)
+                                .heightIn(min = 46.dp)
                         ) {
                             Text(stringResource(R.string.common_deny), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 } else {
                     if (conversationAllowLabel != null && onAllowConversation != null) {
-                        OutlinedButton(
+                        Button(
                             onClick = {
                                 haptics.success()
                                 onAllowConversation()
@@ -1262,33 +1268,37 @@ fun PermissionDialog(
                             enabled = allowEnabled,
                             interactionSource = allowConversationInteraction,
                             shape = optionShape,
-                            border = optionBorder,
+                            colors = nolaOptionButtonColors(),
+                            border = nolaOptionButtonBorder(),
+                            elevation = nolaFlatButtonElevation(),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .nolaTactilePress(
                                     interactionSource = allowConversationInteraction,
                                     pressedScale = NolaMotion.tactileRowScale,
                                 )
-                                .heightIn(min = 44.dp)
+                                .heightIn(min = 46.dp)
                         ) {
                             Text(conversationAllowLabel)
                         }
                     }
-                    OutlinedButton(
+                    Button(
                         onClick = {
                             haptics.warning()
                             onDeny()
                         },
                         interactionSource = denyInteraction,
                         shape = optionShape,
-                        border = optionBorder,
+                        colors = nolaDestructiveButtonColors(),
+                        border = nolaDestructiveButtonBorder(),
+                        elevation = nolaFlatButtonElevation(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .nolaTactilePress(
                                 interactionSource = denyInteraction,
                                 pressedScale = NolaMotion.tactileRowScale,
                             )
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 46.dp)
                     ) {
                         Text(stringResource(R.string.common_deny))
                     }

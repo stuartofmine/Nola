@@ -140,9 +140,10 @@ struct MLXTestView: View {
                 Task { await runLocalInference() }
             } label: {
                 Label(L10n.modelRunLocal, systemImage: "play.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16)
             }
-            .buttonStyle(.borderedProminent)
-            .foregroundStyle(DesignTokens.onActionColor)
+            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
             .disabled(!isModelDownloaded || isRunning)
 
             if isRunning { ProgressView().padding(.leading, 8) }

@@ -239,6 +239,7 @@ struct MacHostPermissionCard: View {
                         Button(String(localized: "Send guidance", table: "Chat")) {
                             Task { await instructionComposer.submit(request: request, send: provideInstruction) }
                         }
+                        .buttonStyle(MacActionButtonStyle())
                         .accessibilityIdentifier("chat.permission.guidance.send")
                         .disabled(isResolving || !instructionComposer.canSubmit(request: request))
                     }
@@ -318,44 +319,105 @@ struct MacHostPermissionCard: View {
         isDestructive: Bool,
         action: @escaping () -> Void
     ) -> some View {
+        MacPermissionOptionRow(
+            title: title,
+            symbol: symbol,
+            isPrimary: isPrimary,
+            isDestructive: isDestructive,
+            action: action
+        )
+    }
+}
+
+private struct MacPermissionOptionRow: View {
+    let title: String
+    let symbol: String
+    let isPrimary: Bool
+    let isDestructive: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var fillColor: Color {
+        if isDestructive {
+            return MacDesignColor.danger.opacity(
+                colorScheme == .dark ? (isHovered ? 0.17 : 0.11) : (isHovered ? 0.12 : 0.07)
+            )
+        }
+        if isPrimary {
+            if colorScheme == .dark {
+                return isHovered
+                    ? Color(red: 54 / 255, green: 54 / 255, blue: 58 / 255)
+                    : Color(red: 44 / 255, green: 44 / 255, blue: 46 / 255)
+            }
+            return isHovered
+                ? Color(red: 39 / 255, green: 39 / 255, blue: 43 / 255)
+                : Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255)
+        }
+        if colorScheme == .dark {
+            return isHovered ? Color.white.opacity(0.09) : Color.white.opacity(0.05)
+        }
+        return isHovered ? MacDesignColor.hover : MacDesignColor.subtleFill
+    }
+
+    private var borderColor: Color {
+        if isDestructive {
+            return MacDesignColor.danger.opacity(isHovered ? 0.42 : 0.28)
+        }
+        if isPrimary {
+            return colorScheme == .dark ? Color.white.opacity(isHovered ? 0.24 : 0.18) : Color.clear
+        }
+        return isHovered
+            ? (colorScheme == .dark ? Color.white.opacity(0.16) : MacDesignColor.controlOutline)
+            : MacDesignColor.hairline
+    }
+
+    private var labelColor: Color {
+        if isDestructive { return MacDesignColor.danger }
+        if isPrimary { return Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255) }
+        return Color("NolaTextPrimary")
+    }
+
+    private var iconColor: Color {
+        if isDestructive { return MacDesignColor.danger }
+        if isPrimary { return Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255) }
+        return Color.secondary
+    }
+
+    var body: some View {
         let rowShape = RoundedRectangle(cornerRadius: 13, style: .continuous)
-        return Button(role: isDestructive ? .destructive : nil, action: action) {
+        Button(role: isDestructive ? .destructive : nil, action: action) {
             HStack(spacing: 10) {
                 Image(systemName: symbol)
                     .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(
-                        isDestructive
-                            ? MacDesignColor.danger
-                            : (isPrimary ? MacDesignColor.brand : Color.secondary)
-                    )
+                    .foregroundStyle(iconColor)
                     .accessibilityHidden(true)
                 Text(title)
                     .font(.system(size: 13.5, weight: isPrimary ? .semibold : .medium))
-                    .foregroundStyle(isDestructive ? MacDesignColor.danger : Color("NolaTextPrimary"))
+                    .foregroundStyle(labelColor)
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(isPrimary ? Color.white.opacity(0.45) : Color.secondary.opacity(0.6))
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.vertical, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 rowShape
-                    .fill(isPrimary ? MacDesignColor.surfaceRaised : Color.clear)
+                    .fill(fillColor)
                     .overlay {
-                        rowShape.strokeBorder(
-                            isDestructive
-                                ? MacDesignColor.danger.opacity(0.32)
-                                : (isPrimary ? MacDesignColor.glassRim : MacDesignColor.hairline),
-                            lineWidth: 1
-                        )
+                        rowShape.strokeBorder(borderColor, lineWidth: 1)
                     }
             }
             .contentShape(rowShape)
         }
         .buttonStyle(.plain)
+        .onHover { isHovered = isEnabled && $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
     }
 }
 

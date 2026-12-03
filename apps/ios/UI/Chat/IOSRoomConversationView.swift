@@ -110,9 +110,13 @@ struct IOSRoomConversationView: View {
             Button { submission.send() } label: {
                 Image(systemName: "arrow.up")
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(submission.canSend ? DesignTokens.onAccentColor : Color.secondary)
+                    .foregroundStyle(submission.canSend ? DesignTokens.choiceSelectedForegroundColor : Color.secondary)
                     .frame(width: 38, height: 38)
-                    .background(submission.canSend ? DesignTokens.primaryColor : DesignTokens.rowFillColor, in: Circle())
+                    .background(submission.canSend ? DesignTokens.choiceSelectedFillColor : DesignTokens.rowFillColor, in: Circle())
+                    .overlay(
+                        Circle()
+                            .strokeBorder(submission.canSend ? DesignTokens.choiceSelectedBorderColor : Color.clear, lineWidth: 1)
+                    )
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.nolaTactileControl)

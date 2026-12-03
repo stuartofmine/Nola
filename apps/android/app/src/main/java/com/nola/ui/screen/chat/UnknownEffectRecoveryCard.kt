@@ -59,7 +59,7 @@ internal fun UnknownEffectRecoveryCard(snapshot: UnknownEffectRecoveryPresentati
         }
     }
     confirmation?.let { frozen ->
-        AlertDialog(onDismissRequest = { confirmation = null },
+        com.nola.ui.components.NolaAlertDialog(onDismissRequest = { confirmation = null },
             title = { Text(stringResource(if (frozen.choice.kind == com.nola.data.local.UnknownEffectRecoveryChoice.Kind.KeepUnknownBlocked)
                 R.string.chat_unknown_block else R.string.chat_unknown_confirm_title)) },
             text = { Text(stringResource(if (frozen.choice.kind == com.nola.data.local.UnknownEffectRecoveryChoice.Kind.KeepUnknownBlocked)

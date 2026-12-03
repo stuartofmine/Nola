@@ -820,7 +820,7 @@ struct MacLocalModelManagerView: View {
                     Button(action: stopLocalModel) {
                         Label(String(localized: "停止", table: "ModelCenter"), systemImage: "stop.fill")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(MacActionButtonStyle())
                 } else {
                     Button { switchAndStart(profile) } label: {
                         if starting {
@@ -857,7 +857,7 @@ struct MacLocalModelManagerView: View {
                 Button(action: stopLocalModel) {
                     Label(String(localized: "停止", table: "ModelCenter"), systemImage: "stop.fill")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(MacActionButtonStyle())
             } else {
                 Button {
                     switchAndStart(model)

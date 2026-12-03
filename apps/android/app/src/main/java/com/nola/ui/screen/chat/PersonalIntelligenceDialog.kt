@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -186,9 +189,12 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         IntelligenceFilter.entries.forEach { filter ->
+                            val isSelected = selectedFilter == filter
                             FilterChip(
-                                selected = selectedFilter == filter,
+                                selected = isSelected,
                                 onClick = { selectedFilter = filter },
+                                colors = com.nola.ui.components.nolaChoiceChipColors(),
+                                border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
                                 label = { Text(filter.label()) }
                             )
                         }
@@ -245,7 +251,7 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
     }
 
     if (showClearConfirmation) {
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { if (!isClearing) showClearConfirmation = false },
             title = { Text(stringResource(R.string.personal_intelligence_clear_title)) },
             text = {
@@ -256,8 +262,13 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
                 }
             },
             confirmButton = {
-                TextButton(
+                Button(
                     enabled = !isClearing,
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
                     onClick = {
                         if (!isClearing) {
                             scope.launch {
@@ -340,10 +351,11 @@ private fun IntelligenceHero(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
+                        .background(com.nola.ui.components.NolaDialogTokens.primaryCtaContainerColor)
+                        .border(1.dp, com.nola.ui.components.NolaDialogTokens.primaryCtaBorderColor, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor)
                 }
                 Spacer(Modifier.width(13.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

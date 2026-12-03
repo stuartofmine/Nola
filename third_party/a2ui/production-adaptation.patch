@@ -539,6 +539,90 @@
  	}
  	.panel {
  		display: flex;
+--- third_party/a2ui/svelte/src/lib/catalog/basic/Text.svelte
++++ apps/web/frontend/src/vendor/a2ui-svelte/catalog/basic/Text.svelte
+@@ -1,21 +1,46 @@
+ <script lang="ts">
+ 	import { isPlainText, renderMarkdown } from './markdown.js';
+ 
++	type TextVariant = 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6' | 'caption' | 'body';
++
+ 	interface Props {
+ 		text?: unknown;
+-		variant?: 'caption' | 'body';
++		variant?: TextVariant;
+ 		weight?: number;
+ 		ariaLabel?: string;
+ 	}
+ 
+ 	let { text = '', variant = 'body', weight, ariaLabel }: Props = $props();
+ 
++	const HEADING_VARIANTS = new Set<TextVariant>(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
++
+ 	const value = $derived(text === null || text === undefined ? '' : String(text));
+ 	// Escaping happens inside renderMarkdown; plain strings skip it entirely.
+ 	const plain = $derived(isPlainText(value));
++	const headingTag = $derived(HEADING_VARIANTS.has(variant) ? variant : null);
+ </script>
+ 
+-{#if plain}
++{#if headingTag}
++	<svelte:element
++		this={headingTag}
++		class="a2ui-text a2ui-heading"
++		class:a2ui-markdown={!plain}
++		class:h1={variant === 'h1'}
++		class:h2={variant === 'h2'}
++		class:h3={variant === 'h3'}
++		class:h4={variant === 'h4'}
++		class:h5={variant === 'h5'}
++		class:h6={variant === 'h6'}
++		style:flex-grow={weight}
++		aria-label={ariaLabel}
++	>
++		{#if plain}
++			{value}
++		{:else}
++			{@html renderMarkdown(value)}
++		{/if}
++	</svelte:element>
++{:else if plain}
+ 	<span
+ 		class="a2ui-text"
+ 		class:caption={variant === 'caption'}
+@@ -40,6 +65,32 @@
+ 		line-height: 1.5;
+ 		min-width: 0;
+ 		overflow-wrap: anywhere;
++	}
++	.a2ui-heading {
++		margin: 0 0 0.25em;
++		line-height: 1.25;
++		font-weight: 600;
++	}
++	.a2ui-heading.h1 {
++		font-size: 1.5rem;
++		font-weight: 650;
++	}
++	.a2ui-heading.h2 {
++		font-size: 1.25rem;
++		font-weight: 650;
++	}
++	.a2ui-heading.h3 {
++		font-size: 1.0625rem;
++	}
++	.a2ui-heading.h4 {
++		font-size: 0.9375rem;
++	}
++	.a2ui-heading.h5 {
++		font-size: 0.875rem;
++	}
++	.a2ui-heading.h6 {
++		font-size: 0.8125rem;
++		color: var(--a2ui-color-text-muted);
+ 	}
+ 	.caption {
+ 		font-size: 0.8125rem;
 --- third_party/a2ui/svelte/src/lib/catalog/basic/TextField.svelte
 +++ apps/web/frontend/src/vendor/a2ui-svelte/catalog/basic/TextField.svelte
 @@ -1,10 +1,11 @@
@@ -627,6 +711,15 @@
  
  	interface Props {
  		validation: ValidationResult;
+@@ -13,7 +13,7 @@
+ 
+ {#if show && !validation.valid}
+ 	<div class="a2ui-errors" {id} role="alert">
+-		{#each validation.errors as message (message)}
++		{#each validation.errors as message, i (`${i}:${message}`)}
+ 			<span>{message}</span>
+ 		{/each}
+ 	</div>
 --- third_party/a2ui/svelte/src/lib/catalog/basic/Video.svelte
 +++ apps/web/frontend/src/vendor/a2ui-svelte/catalog/basic/Video.svelte
 @@ -25,6 +25,6 @@
@@ -1019,7 +1112,7 @@
 +{#each nodes as node (node.key)}<Node id={node.id} />{/each}
 --- third_party/a2ui/svelte/src/lib/render/Surface.svelte
 +++ apps/web/frontend/src/vendor/a2ui-svelte/render/Surface.svelte
-@@ -1,78 +1,247 @@
+@@ -1,78 +1,248 @@
 -<!--
 -	Mounts one A2UI surface.
 +<script lang="ts">
@@ -1059,6 +1152,7 @@
 +    const previewReady = () => !readOnly && snapshot.phase === 'ready' && (!hasDrafts || validatedGeneration === draftGeneration
 +        && previewSnapshot?.revision === snapshot.revision && draftRevision === snapshot.revision);
 +    const renderedSnapshot = () => hasDrafts && previewReady() && previewSnapshot ? previewSnapshot : snapshot;
++    const renderedRootId = $derived(renderedSnapshot().root_instance_id);
 +    // Drafts remain local. Only Core evaluates checks; no action or edit is
 +    // committed by this cancellable projection request.
 +    $effect(() => {
@@ -1299,8 +1393,8 @@
 +        <p role="status">{t($locale, 'a2ui.pending')}</p>
 +    {:else if snapshot.phase === 'deleted'}
 +        <p role="status">{t($locale, 'a2ui.deleted')}</p>
-+    {:else if snapshot.root_instance_id}
-+        <Node id={snapshot.root_instance_id} />
++    {:else if renderedRootId}
++        <Node id={renderedRootId} />
 +    {:else if snapshot.summary}<p>{snapshot.summary}</p>{/if}
 +    {#if failure}<p role="alert">{failure}</p>{/if}
 +    {#if !readOnly && restoreFailed}<button type="button" onclick={() => restoreRetry++}>{t($locale, 'a2ui.restoreRetry')}</button>{/if}
@@ -1335,7 +1429,7 @@
 +        --a2ui-color-text: var(--content);
 +        --a2ui-color-text-muted: var(--muted);
 +        --a2ui-color-primary: var(--primary);
-+        --a2ui-color-on-primary: var(--on-primary);
++        --a2ui-color-on-primary: var(--on-accent);
 +        --a2ui-color-accent: var(--accent);
 +        --a2ui-color-border: var(--border);
 +        --a2ui-color-danger: var(--danger);

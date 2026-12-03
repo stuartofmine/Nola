@@ -732,6 +732,10 @@ enum MacRemoteHostError: LocalizedError {
         case .invalidResponse:
             return String(localized: "The connected host returned an invalid response.")
         case .http(let status, let message):
+            if let canonical = AppleCanonicalError.decodeFromErrorPayload(Data(message.utf8)),
+               !canonical.userMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return canonical.userMessage
+            }
             return message.isEmpty
                 ? String(
                     format: String(localized: "Connected host returned HTTP %d."),
@@ -1170,6 +1174,7 @@ protocol MacRemoteAgentRunning: MacRemoteHostManaging {
     func providePermissionInstruction(request: MacRemotePermissionRequest, instruction: String) async throws
     func v2RespondUserInput(conversationID: String, requestID: String, answer: String?) async throws
     func v2SubmitUiInteraction(conversationId: String, interactionData: Data) async throws -> Data
+    func v2ListUiSurfaces(conversationId: String) async throws -> [String]
     func sendTaskGuidance(
         conversationID: String,
         parentRunID: String,
@@ -2244,33 +2249,40 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
               intent.identity.source_host_id == configuration.expectedHostID,
               intent.identity.client_id == target.clientID else { throw MacRemoteHostError.invalidResponse }
         if intent.request_digest != nil { return intent }
-        let frontier = try await submissionFrontier(conversationID: snapshot.conversationID, target: target)
-        let settings = try await fetchSettingsObject(configuration: configuration)
-        let plan: MacRemoteHostToolPlan = try await authenticatedRead(
-            ["expected_host_id": configuration.expectedHostID ?? "", "client_id": target.clientID,
-             "session_id": snapshot.conversationID], path: "agent/tool-plan/prepare", configuration: configuration)
-        try plan.validate(hostID: configuration.expectedHostID ?? "", clientID: target.clientID,
-            sessionID: snapshot.conversationID)
-        var payload: [String: Any] = [
-            "messages": [["role": "user", "content": snapshot.prompt]],
-            "context_components": try MacRemoteContextPayload.encode(snapshot.contextComponents),
-            "memory_enabled": memoryEnabled, "execution_backend": "nola",
-            "conversationId": intent.identity.conversation_id, "submission_id": intent.identity.submission_id,
-            "user_message_id": intent.identity.user_message_id, "assistant_message_id": intent.identity.assistant_message_id,
-            "stream": true, "client_id": target.clientID, "expected_host_id": intent.identity.source_host_id,
-            "tool_plan_ref": plan.referenceObject,
-            "expected_configuration_revision": frontier.configuration_revision as Any? ?? NSNull(),
-            "expected_parent_message_id": frontier.parent_message_id as Any? ?? NSNull(),
-        ]
-        payload["expert_mentions"] = try MacRemoteContextPayload.mentions(snapshot.contextComponents)
-        payload["selected_experts"] = try MacRemoteContextPayload.selectedExperts(snapshot.contextComponents)
-        if let epoch = try MacRemoteContextPayload.selectionEpoch(snapshot.contextComponents) { payload["expected_source_store_epoch"] = epoch }
-        try MacRemoteModelPayload.apply(to: &payload, intent: modelIntent, settings: settings,
-            expectedHostID: configuration.expectedHostID, executionBackend: "nola", modelID: modelID,
-            modelProviderID: modelProviderID)
-        let request = try JSONDecoder().decode(MacCanonicalJSONValue.self,
-            from: JSONSerialization.data(withJSONObject: payload))
-        return try application.bindRemoteSubmissionRequest(identity: intent.identity, request: request)
+        do {
+            let frontier = try await submissionFrontier(conversationID: snapshot.conversationID, target: target)
+            let settings = try await fetchSettingsObject(configuration: configuration)
+            let plan: MacRemoteHostToolPlan = try await authenticatedRead(
+                ["expected_host_id": configuration.expectedHostID ?? "", "client_id": target.clientID,
+                 "session_id": snapshot.conversationID], path: "agent/tool-plan/prepare", configuration: configuration)
+            try plan.validate(hostID: configuration.expectedHostID ?? "", clientID: target.clientID,
+                sessionID: snapshot.conversationID)
+            var payload: [String: Any] = [
+                "messages": [["role": "user", "content": snapshot.prompt]],
+                "context_components": try MacRemoteContextPayload.encode(snapshot.contextComponents),
+                "memory_enabled": memoryEnabled, "execution_backend": "nola",
+                "conversationId": intent.identity.conversation_id, "submission_id": intent.identity.submission_id,
+                "user_message_id": intent.identity.user_message_id, "assistant_message_id": intent.identity.assistant_message_id,
+                "stream": true, "client_id": target.clientID, "expected_host_id": intent.identity.source_host_id,
+                "tool_plan_ref": plan.referenceObject,
+                "expected_configuration_revision": frontier.configuration_revision as Any? ?? NSNull(),
+                "expected_parent_message_id": frontier.parent_message_id as Any? ?? NSNull(),
+            ]
+            payload["expert_mentions"] = try MacRemoteContextPayload.mentions(snapshot.contextComponents)
+            payload["selected_experts"] = try MacRemoteContextPayload.selectedExperts(snapshot.contextComponents)
+            if let epoch = try MacRemoteContextPayload.selectionEpoch(snapshot.contextComponents) { payload["expected_source_store_epoch"] = epoch }
+            try MacRemoteModelPayload.apply(to: &payload, intent: modelIntent, settings: settings,
+                expectedHostID: configuration.expectedHostID, executionBackend: "nola", modelID: modelID,
+                modelProviderID: modelProviderID)
+            let request = try JSONDecoder().decode(MacCanonicalJSONValue.self,
+                from: JSONSerialization.data(withJSONObject: payload))
+            return try application.bindRemoteSubmissionRequest(identity: intent.identity, request: request)
+        } catch {
+            // Nothing was dispatched to the Host yet; abandon the local prepared intent
+            // so pre-flight failures never trap the conversation in pending confirmation.
+            _ = try? application.abandonPreparedRemoteSubmission(intent.identity)
+            throw error
+        }
     }
 
     func runBoundRoomRequest(identity: MacRemoteSubmissionIdentity, digest: String,
@@ -2455,17 +2467,29 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 submission.ticket.rejectBeforeTransport()
                 throw error
             }
-            guard let intent = try configurationStore.applicationPort.remoteSubmissionIntent(conversationID: conversationID),
-                  intent.identity.submission_id == submission.ticket.identity.submissionID,
-                  intent.identity.source_host_id == configuration.expectedHostID,
-                  intent.identity.client_id == submission.target.clientID else { throw MacRemoteHostError.invalidResponse }
-            let semanticRequest = try JSONDecoder().decode(MacCanonicalJSONValue.self,
-                from: JSONSerialization.data(withJSONObject: payload))
-            let bound = try configurationStore.applicationPort.bindRemoteSubmissionRequest(
-                identity: intent.identity, request: semanticRequest)
-            submissionIdentity = intent.identity
-            guard bound.phase == .bound, let digest = bound.request_digest else { throw MacRemoteHostError.invalidResponse }
-            wirePayload["request_digest"] = digest
+            do {
+                guard let intent = try configurationStore.applicationPort.remoteSubmissionIntent(conversationID: conversationID),
+                      intent.identity.submission_id == submission.ticket.identity.submissionID,
+                      intent.identity.source_host_id == configuration.expectedHostID,
+                      intent.identity.client_id == submission.target.clientID else { throw MacRemoteHostError.invalidResponse }
+                let semanticRequest = try JSONDecoder().decode(MacCanonicalJSONValue.self,
+                    from: JSONSerialization.data(withJSONObject: payload))
+                let bound = try configurationStore.applicationPort.bindRemoteSubmissionRequest(
+                    identity: intent.identity, request: semanticRequest)
+                submissionIdentity = intent.identity
+                guard bound.phase == .bound, let digest = bound.request_digest else { throw MacRemoteHostError.invalidResponse }
+                wirePayload["request_digest"] = digest
+            } catch {
+                // Nothing was dispatched to the Host yet; abandon any unbound prepared intent
+                // and mark the ticket rejected before transport so recovery does not trap the turn.
+                if let intent = try? configurationStore.applicationPort.remoteSubmissionIntent(conversationID: conversationID),
+                   intent.identity.submission_id == submission.ticket.identity.submissionID,
+                   intent.request_digest == nil {
+                    _ = try? configurationStore.applicationPort.abandonPreparedRemoteSubmission(intent.identity)
+                }
+                submission.ticket.rejectBeforeTransport()
+                throw error
+            }
             let owner = ToolPlanOwner(runID: submission.ticket.identity.submissionID)
             activeToolPlans[conversationID] = preparedToolPlan
             activeToolPlanOwners[conversationID] = owner
@@ -3141,6 +3165,10 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             return MacLocalAgentEvent(kind: .status, text: "", title: nil, detail: nil, isError: false,
                 assistantJournalCursor: notification.through).bindingCanonicalRun(notification.through.identity.run_id)
         }
+        if object["type"] as? String == "status_notice" {
+            // Transient Host retry / backoff notice (e.g. HTTP 429/5xx retry); not a protocol error.
+            return nil
+        }
         object["source_host_id"] = sourceHostID
         if let v2Event = decodeV2Event(
             from: object,
@@ -3635,6 +3663,47 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         return data
     }
 
+    func v2ListUiSurfaces(conversationId: String) async throws -> [String] {
+        guard let configuration = configuration(for: conversationId) ?? (try? configurationStore.load()) else {
+            throw MacRemoteHostError.notConfigured
+        }
+        return try await v2ListUiSurfaces(conversationId: conversationId, configuration: configuration)
+    }
+
+    func v2ListUiSurfaces(conversationId: String, configuration: MacRemoteHostConfiguration) async throws -> [String] {
+        var req = URLRequest(url: mobileURL(baseURL: configuration.baseURL, path: "chat/conversations/\(conversationId)/ui-surfaces"))
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyAuthentication(to: &req, token: configuration.token)
+        let (data, resp) = try await NolaTailcatTransport.session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        let root: [String: Any]
+        if !configuration.token.isEmpty,
+           let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           raw["type"] as? String == "encrypted" {
+            root = try decrypt(raw, token: configuration.token)
+        } else if let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            root = raw
+        } else {
+            return []
+        }
+        let rawSurfaces = (root["surfaces"] as? [Any]) ?? (root["result"] as? [Any]) ?? []
+        var result: [String] = []
+        for item in rawSurfaces {
+            guard let dict = item as? [String: Any] else { continue }
+            if let phase = (dict["phase"] as? String)?.lowercased(), phase == "deleted" {
+                continue
+            }
+            guard JSONSerialization.isValidJSONObject(dict),
+                  let encoded = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+                  let jsonStr = String(data: encoded, encoding: .utf8) else { continue }
+            result.append(jsonStr)
+        }
+        return result
+    }
+
     func v2TruncateConversation(conversationID: String, fromSeq: Int64, configuration: MacRemoteHostConfiguration) async throws {
         var req = URLRequest(url: mobileURL(baseURL: configuration.baseURL, path: "chat/conversations/\(conversationID)/truncate"))
         req.httpMethod = "POST"
@@ -3689,5 +3758,8 @@ extension MacRemoteAgentRunning {
     }
     func v2SubmitUiInteraction(conversationId: String, interactionData: Data) async throws -> Data {
         throw MacRemoteHostError.invalidResponse
+    }
+    func v2ListUiSurfaces(conversationId: String) async throws -> [String] {
+        []
     }
 }

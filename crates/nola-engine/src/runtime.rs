@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
-use nola_types::{now_ms, TokenUsage};
+use nola_types::{now_ms, CanonicalError, TokenUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -804,6 +804,8 @@ pub struct ConversationSnapshot {
     pub background_tasks: Vec<BackgroundTaskSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_detail: Option<CanonicalError>,
     pub updated_at_ms: i64,
 }
 
@@ -864,6 +866,7 @@ struct ConversationEntry {
     committed_reasoning_len: usize,
     control: ConversationControlState,
     last_error: Option<String>,
+    last_error_detail: Option<CanonicalError>,
     updated_at_ms: i64,
 }
 
@@ -879,6 +882,7 @@ impl ConversationEntry {
             committed_reasoning_len: 0,
             control: ConversationControlState::default(),
             last_error: None,
+            last_error_detail: None,
             updated_at_ms: now_ms(),
         }
     }
@@ -931,6 +935,7 @@ impl ConversationRuntime {
         entry.active_run_id = Some(run_id.clone());
         entry.cancel_flag = Some(cancel_flag);
         entry.last_error = None;
+        entry.last_error_detail = None;
         entry.committed_text_len = 0;
         entry.committed_reasoning_len = 0;
         entry.live_turn = Some(LiveTurnSnapshot {
@@ -1186,6 +1191,7 @@ impl ConversationRuntime {
             entry.active_run_id = None;
             entry.cancel_flag = None;
             entry.last_error = None;
+            entry.last_error_detail = None;
             entry.touch();
             CompletedTurnArtifact {
                 run_id: turn.run_id,
@@ -1213,7 +1219,21 @@ impl ConversationRuntime {
         conversation_id: &str,
         error_message: String,
     ) -> Option<CompletedTurnArtifact> {
+        self.finish_turn_error_canonical(
+            conversation_id,
+            CanonicalError::from_code("turn_failed", error_message),
+        )
+    }
+
+    /// Finalize a failed turn with a structured `CanonicalError`, preserving `last_error`
+    /// for backward compatibility alongside `last_error_detail`.
+    pub fn finish_turn_error_canonical(
+        &self,
+        conversation_id: &str,
+        error: CanonicalError,
+    ) -> Option<CompletedTurnArtifact> {
         let now = now_ms();
+        let error_message = error.user_message.clone();
         let artifact = {
             let mut map = self.conversations.lock().unwrap();
             let entry = map.get_mut(conversation_id)?;
@@ -1232,6 +1252,7 @@ impl ConversationRuntime {
             entry.active_run_id = None;
             entry.cancel_flag = None;
             entry.last_error = Some(error_message.clone());
+            entry.last_error_detail = Some(error);
             entry.touch();
             CompletedTurnArtifact {
                 run_id: turn.run_id,
@@ -1337,6 +1358,7 @@ impl ConversationRuntime {
                 control: entry.control.clone(),
                 background_tasks: Vec::new(),
                 last_error: entry.last_error.clone(),
+                last_error_detail: entry.last_error_detail.clone(),
                 updated_at_ms: entry.updated_at_ms,
             }
         } else {
@@ -1355,6 +1377,7 @@ impl ConversationRuntime {
                 control: ConversationControlState::default(),
                 background_tasks: Vec::new(),
                 last_error: None,
+                last_error_detail: None,
                 updated_at_ms: now_ms(),
             }
         }
@@ -1732,5 +1755,92 @@ mod tests {
         assert_eq!(rx_sub_none.try_recv().unwrap(), false);
         assert_eq!(rx_sub_id.try_recv().unwrap(), false);
         assert!(rt.interactions().pending_for_conversation("conv-bg-ap").is_empty());
+    }
+
+    #[test]
+    fn conversation_snapshot_serializes_last_error_detail_additively_and_clears_on_next_turn() {
+        use nola_types::{ErrorCategory, RecoveryAction};
+
+        let rt = ConversationRuntime::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        rt.begin_turn("conv-err", "run-1".into(), "gpt-5".into(), cancel);
+
+        let canonical = CanonicalError::from_code("rate_limited", "Rate limit exceeded.")
+            .with_retry_after_ms(5_000)
+            .with_debug_detail("provider 429 raw stack");
+
+        let artifact = rt
+            .finish_turn_error_canonical("conv-err", canonical.clone())
+            .expect("artifact");
+        assert_eq!(artifact.error.as_deref(), Some("Rate limit exceeded."));
+
+        let snap = rt.snapshot("conv-err");
+        assert_eq!(snap.phase, ConversationPhase::Failed);
+        assert_eq!(snap.last_error.as_deref(), Some("Rate limit exceeded."));
+        assert_eq!(snap.last_error_detail.as_ref(), Some(&canonical));
+
+        let json_val = serde_json::to_value(&snap).unwrap();
+        assert_eq!(json_val["schema_version"], json!(1));
+        assert_eq!(json_val["last_error"], json!("Rate limit exceeded."));
+        assert_eq!(json_val["last_error_detail"]["code"], json!("rate_limited"));
+        assert_eq!(json_val["last_error_detail"]["category"], json!("rate_limit"));
+        assert_eq!(
+            json_val["last_error_detail"]["recovery_action"],
+            json!("wait_and_retry")
+        );
+
+        let roundtrip: ConversationSnapshot = serde_json::from_value(json_val.clone()).unwrap();
+        assert_eq!(roundtrip.last_error_detail.as_ref(), Some(&canonical));
+
+        // Legacy snapshots without `last_error_detail` deserialize cleanly with `None`.
+        let mut legacy = json_val;
+        legacy.as_object_mut().unwrap().remove("last_error_detail");
+        let parsed_legacy: ConversationSnapshot = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed_legacy.last_error.as_deref(), Some("Rate limit exceeded."));
+        assert!(parsed_legacy.last_error_detail.is_none());
+
+        // Starting a new turn clears both `last_error` and `last_error_detail`.
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        rt.begin_turn("conv-err", "run-2".into(), "gpt-5".into(), cancel2);
+        let next_snap = rt.snapshot("conv-err");
+        assert!(next_snap.last_error.is_none());
+        assert!(next_snap.last_error_detail.is_none());
+
+        // Also verify `AgentError` -> `CanonicalError` conversions.
+        let llm_err = crate::loop_runner::AgentError::Llm(nola_llm::LlmError::Status {
+            status: 401,
+            body: r#"{"error":{"message":"Bad key","trace":"internal_stack_frame"}}"#.into(),
+        });
+        let c_llm = CanonicalError::from(&llm_err);
+        assert_eq!(c_llm.category, ErrorCategory::Auth);
+        assert_eq!(c_llm.recovery_action, RecoveryAction::Reauthenticate);
+        assert!(!c_llm.user_message.contains("internal_stack_frame"));
+        assert!(c_llm
+            .debug_detail
+            .as_deref()
+            .unwrap()
+            .contains("internal_stack_frame"));
+
+        let store_err = crate::loop_runner::AgentError::Store(
+            nola_store::StoreError::IncompatibleSchema("legacy v1 db".into()),
+        );
+        let c_store = CanonicalError::from(&store_err);
+        assert_eq!(c_store.category, ErrorCategory::Validation);
+        assert_eq!(c_store.default_http_status(), 400);
+        assert!(!c_store.user_message.contains("legacy v1 db"));
+        assert!(c_store.debug_detail.as_deref().unwrap().contains("legacy v1 db"));
+
+        let conflict_err = crate::loop_runner::AgentError::ConcurrentSessionConflict {
+            session_id: "sess_1".into(),
+            reason: "seq mismatch".into(),
+        };
+        let c_conflict = CanonicalError::from(&conflict_err);
+        assert_eq!(c_conflict.category, ErrorCategory::Conflict);
+        assert_eq!(c_conflict.recovery_action, RecoveryAction::RefreshState);
+
+        let cancel_err = crate::loop_runner::AgentError::Cancelled;
+        let c_cancel = CanonicalError::from(&cancel_err);
+        assert_eq!(c_cancel.category, ErrorCategory::Cancelled);
+        assert_eq!(c_cancel.recovery_action, RecoveryAction::None);
     }
 }

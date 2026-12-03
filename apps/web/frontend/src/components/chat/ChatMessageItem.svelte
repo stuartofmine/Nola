@@ -1,0 +1,567 @@
+<script lang="ts">
+    import { locale, t } from '../../lib/i18n';
+    import { shouldShowMessageBody, stickReasoningToBottom } from '../../lib/chatHelpers';
+    import { attachmentItemKey } from '../../lib/interactionQueue';
+    import type { UiInteraction, UiSubmissionOutcome } from '../../lib/generativeUi';
+    import type { V2Attachment, V2Message } from '../../lib/v2Chat';
+    import Markdown from '../Markdown.svelte';
+    import Surface from '../../vendor/a2ui-svelte/render/Surface.svelte';
+    import ChatMessageToolCalls from './ChatMessageToolCalls.svelte';
+    import ChatExpertReplies from './ChatExpertReplies.svelte';
+
+    let {
+        msg,
+        isLast,
+        streaming,
+        sending,
+        truncating,
+        copied,
+        confirmingEdit,
+        reasoningOpen,
+        resolveAccent,
+        oncopy,
+        onrequestEdit,
+        onconfirmEdit,
+        oncancelEdit,
+        onregenerate,
+        onopenAttachment,
+        ontoggleReasoning,
+        onsurfaceInteraction,
+        onsurfaceRefresh,
+    }: {
+        msg: V2Message;
+        isLast: boolean;
+        streaming: boolean;
+        sending: boolean;
+        truncating: boolean;
+        copied: boolean;
+        confirmingEdit: boolean;
+        reasoningOpen: boolean;
+        resolveAccent: (expertId?: string, expertName?: string, explicitColor?: string) => {
+            accent: string;
+            light: string;
+            dark: string;
+        };
+        oncopy: () => void;
+        onrequestEdit: () => void;
+        onconfirmEdit: () => void;
+        oncancelEdit: () => void;
+        onregenerate: () => void;
+        onopenAttachment: (att: V2Attachment) => void;
+        ontoggleReasoning: (open: boolean) => void;
+        onsurfaceInteraction: (
+            input: UiInteraction,
+            requestId: string,
+            submittedAtMs: number,
+        ) => Promise<UiSubmissionOutcome>;
+        onsurfaceRefresh: () => Promise<void>;
+    } = $props();
+
+    const msgExpertPalette = $derived(
+        msg.expertName ? resolveAccent(msg.expertId, msg.expertName, msg.expertColor) : null,
+    );
+    const isStreamingMessage = $derived(streaming && isLast && msg.role === 'assistant');
+</script>
+
+<article
+    class="message"
+    class:user={msg.role === 'user'}
+    class:assistant={msg.role === 'assistant'}
+    class:expert-styled={Boolean(msgExpertPalette)}
+    style:--expert-accent={msgExpertPalette?.accent}
+    style:--expert-light={msgExpertPalette?.light}
+    style:--expert-dark={msgExpertPalette?.dark}
+    data-role={msg.role}
+    data-message-id={msg.id}
+    aria-label={msg.role === 'user' ? t($locale, 'chatInspector.you') : msg.expertName ? `@${msg.expertName}` : 'Nola'}
+>
+    {#if msg.role === 'user'}
+        <span class="sr-only">{t($locale, 'chatInspector.you')}</span>
+        <div class="message-actions user-floating-actions">
+            <button type="button" class="msg-action" onclick={oncopy}>
+                {copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
+            </button>
+            {#if !streaming}
+                <button
+                    type="button"
+                    class="msg-action"
+                    disabled={sending || truncating}
+                    onclick={onrequestEdit}
+                >
+                    {t($locale, 'chatInspector.edit')}
+                </button>
+            {/if}
+        </div>
+    {:else}
+        <div class="message-head">
+            <div class="message-role">
+                {#if msg.expertName}
+                    <span class="expert-role-badge">
+                        <span class="expert-dot" aria-hidden="true"></span>
+                        @{msg.expertName}
+                    </span>
+                {:else}
+                    <span class="nola-role-mark">
+                        <span class="nola-role-glyph" aria-hidden="true">n</span>
+                        <span>Nola</span>
+                    </span>
+                {/if}
+            </div>
+            <div class="message-actions assistant-hover-actions">
+                <button type="button" class="msg-action" onclick={oncopy}>
+                    {copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
+                </button>
+                {#if !streaming}
+                    <button
+                        type="button"
+                        class="msg-action"
+                        disabled={sending || truncating}
+                        onclick={onregenerate}
+                    >
+                        {t($locale, 'chatInspector.regenerate')}
+                    </button>
+                {/if}
+            </div>
+        </div>
+    {/if}
+
+    {#if confirmingEdit && msg.role === 'user'}
+        <div class="inline-confirm" role="alertdialog" aria-label={t($locale, 'chatInspector.editTruncateConfirm')}>
+            <span>{t($locale, 'chatInspector.editTruncateConfirm')}</span>
+            <div class="inline-confirm-actions">
+                <button
+                    type="button"
+                    class="primary compact-action"
+                    disabled={sending || truncating}
+                    onclick={onconfirmEdit}
+                >
+                    {t($locale, 'shell.confirm')}
+                </button>
+                <button
+                    type="button"
+                    class="compact-action"
+                    onclick={oncancelEdit}
+                >
+                    {t($locale, 'shell.cancel')}
+                </button>
+            </div>
+        </div>
+    {/if}
+
+    {#if msg.expertMentions?.length}
+        <div class="attachment-chips" aria-label={t($locale, 'rooms.experts')}>
+            {#each msg.expertMentions as exp (exp.id)}
+                <span class="attachment-chip expert-chip">@{exp.name}</span>
+            {/each}
+        </div>
+    {/if}
+    {#if msg.attachments?.length}
+        <div class="attachment-chips">
+            {#each msg.attachments as att, attIdx (attachmentItemKey(msg.id, attIdx, att.name))}
+                <button
+                    type="button"
+                    class="attachment-chip attachment-chip-btn"
+                    class:has-thumb={Boolean(att.dataUrl)}
+                    title={att.name}
+                    onclick={() => onopenAttachment(att)}
+                >
+                    {#if att.dataUrl}
+                        <img class="attachment-thumb message-thumb" src={att.dataUrl} alt={att.name} />
+                    {/if}
+                    <span>{att.name}</span>
+                </button>
+            {/each}
+        </div>
+    {/if}
+
+    {#if msg.reasoning}
+        <details
+            class="reasoning-box"
+            open={reasoningOpen}
+            ontoggle={event => {
+                const next = event.currentTarget.open;
+                if (next !== reasoningOpen) {
+                    ontoggleReasoning(next);
+                }
+            }}
+        >
+            <summary>
+                <span class="disclosure-label">{t($locale, 'chatPage.thinking')}</span>
+                <svg class="disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M4 6l4 4 4-4" />
+                </svg>
+            </summary>
+            <pre class="reasoning-scroll" use:stickReasoningToBottom={isStreamingMessage ? msg.reasoning : ''}>{msg.reasoning}</pre>
+        </details>
+    {/if}
+    {#if msg.toolCalls?.length}
+        <ChatMessageToolCalls toolCalls={msg.toolCalls} />
+    {/if}
+
+    {#if msg.uiSurfaces?.length}
+        <div class="ui-surfaces">
+            {#each msg.uiSurfaces as snap (snap.identity.surface_id + ':' + snap.identity.generation)}
+                <Surface
+                    snapshot={snap}
+                    oninteraction={onsurfaceInteraction}
+                    onrefresh={onsurfaceRefresh}
+                />
+            {/each}
+        </div>
+    {/if}
+
+    {#if msg.expertReplies?.length}
+        <ChatExpertReplies replies={msg.expertReplies} {resolveAccent} />
+    {/if}
+
+    {#if shouldShowMessageBody(msg)}
+        <div class="message-body">
+            {#if msg.role === 'assistant'}
+                {#if msg.content}
+                    <Markdown source={msg.content} streaming={streaming && isLast} />
+                {:else if streaming && isLast}
+                    <p class="muted">{t($locale, 'chatPage.working')}</p>
+                {/if}
+            {:else}
+                <p class="user-text">{msg.content}</p>
+            {/if}
+        </div>
+    {/if}
+    {#if msg.outcome}
+        <p class="turn-outcome" data-status={msg.outcome.status}>
+            {#if msg.outcome.status === 'incomplete' && msg.outcome.stopReason === 'max_steps'}
+                {t($locale, 'chatPage.stepLimit')}
+            {:else if msg.outcome.status === 'incomplete' && msg.outcome.stopReason === 'no_progress'}
+                {t($locale, 'chatPage.noProgress')}
+            {:else}
+                {t($locale, `activity.status.${msg.outcome.status}`)}
+            {/if}
+            {#if msg.outcome.error}<span>{msg.outcome.error}</span>{/if}
+        </p>
+    {/if}
+</article>
+
+<style>
+    .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+    .muted {
+        color: var(--muted);
+    }
+    .message {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        min-width: 0;
+    }
+    .message:not(:last-child) {
+        content-visibility: auto;
+        contain-intrinsic-size: auto 120px;
+    }
+    .message.user {
+        align-self: flex-end;
+        max-width: min(84%, 640px);
+        width: fit-content;
+        padding: 11px 16px;
+        border-radius: 20px 20px 6px 20px;
+        border: 1px solid var(--user-bubble-border);
+        background: var(--user-bubble);
+        color: var(--user-bubble-ink, var(--content));
+    }
+    .message.user .attachment-chip {
+        color: var(--content);
+    }
+    .message.assistant {
+        width: 100%;
+        padding: 16px 18px;
+        border: 1px solid var(--hairline);
+        border-radius: var(--radius-message, 22px);
+        background: var(--surface);
+    }
+    .message.expert-styled {
+        padding: 16px 18px;
+        border-radius: var(--radius-message, 22px);
+        border: 1px solid var(--hairline);
+        border-left: 3px solid var(--expert-accent, var(--info));
+        background: var(--expert-light, var(--surface));
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .message.expert-styled {
+            background: var(--expert-dark, var(--panel));
+        }
+    }
+    :global(:root[data-appearance='dark']) .message.expert-styled {
+        background: var(--expert-dark, var(--panel));
+    }
+    .message-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        min-height: 24px;
+    }
+    .message-role {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+    }
+    .nola-role-mark {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        color: var(--muted);
+        font-size: 12.5px;
+        font-weight: 600;
+    }
+    .nola-role-glyph {
+        display: inline-grid;
+        place-items: center;
+        width: 20px;
+        height: 20px;
+        border-radius: 6px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        color: var(--content);
+        font-family: var(--font-display);
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1;
+    }
+    .expert-role-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--content);
+    }
+    .expert-dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        background: var(--expert-accent, var(--info));
+        flex: none;
+    }
+    .message-actions {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+    }
+    .user-floating-actions {
+        position: absolute;
+        top: -14px;
+        right: 10px;
+        padding: 2px;
+        border-radius: 999px;
+        border: 1px solid var(--glass-rim);
+        background: var(--glass-bg);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        color: var(--content);
+        box-shadow: var(--shadow-float);
+        opacity: 0;
+        transition: opacity 130ms ease;
+        z-index: 4;
+    }
+    .assistant-hover-actions {
+        opacity: 0;
+        transition: opacity 130ms ease;
+    }
+    .message.user:hover .user-floating-actions,
+    .message.user:focus-within .user-floating-actions,
+    .message.assistant:hover .assistant-hover-actions,
+    .message.assistant:focus-within .assistant-hover-actions {
+        opacity: 1;
+    }
+    @media (hover: none), (pointer: coarse) {
+        .user-floating-actions {
+            position: static;
+            align-self: flex-end;
+            margin-top: -4px;
+            margin-bottom: -2px;
+            opacity: 1;
+            box-shadow: none;
+            background: transparent;
+            border: 0;
+            padding: 0;
+        }
+        .assistant-hover-actions {
+            opacity: 1;
+        }
+        .message.user .user-floating-actions .msg-action {
+            color: color-mix(in srgb, var(--user-bubble-ink) 80%, transparent);
+        }
+        .message.user .user-floating-actions .msg-action:hover,
+        .message.user .user-floating-actions .msg-action:active {
+            color: var(--user-bubble-ink);
+        }
+    }
+    .msg-action {
+        padding: 2px 8px;
+        min-height: 24px;
+        min-width: 0;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 11px;
+        cursor: pointer;
+    }
+    .msg-action:hover {
+        color: var(--content);
+        background: var(--composer-pill-hover-bg);
+        border-color: transparent;
+    }
+    .inline-confirm {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 14px;
+        border-radius: 14px;
+        border: 1px solid color-mix(in srgb, var(--warning) 36%, var(--dialog-border));
+        background: var(--dialog-bg, var(--surface));
+        color: var(--content);
+        font-size: 12.5px;
+        box-shadow: var(--shadow-float);
+    }
+    .inline-confirm-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .compact-action {
+        min-height: 28px;
+        min-width: 0;
+        padding: 3px 10px;
+        font-size: 12px;
+        border-radius: 6px;
+    }
+    .attachment-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    .attachment-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 8px;
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        background: var(--panel);
+        font-size: 12px;
+    }
+    .attachment-chip.has-thumb {
+        border-radius: 10px;
+        padding: 4px 8px 4px 4px;
+    }
+    .attachment-chip-btn {
+        color: var(--content);
+        cursor: pointer;
+        min-width: 0;
+        min-height: 0;
+    }
+    .attachment-chip-btn:hover {
+        border-color: var(--info);
+    }
+    .attachment-thumb {
+        width: 28px;
+        height: 28px;
+        object-fit: cover;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        flex-shrink: 0;
+    }
+    .attachment-thumb.message-thumb {
+        width: 48px;
+        height: 48px;
+    }
+    .expert-chip {
+        border-color: var(--info);
+        color: var(--content);
+    }
+    .reasoning-box {
+        border: 1px solid var(--hairline);
+        border-radius: 13px;
+        padding: 6px 12px;
+        background: var(--surface-subtle);
+        font-size: 13px;
+    }
+    .reasoning-box summary {
+        list-style: none;
+        cursor: pointer;
+        color: var(--muted);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 28px;
+        padding-block: 2px;
+        font-size: 12px;
+    }
+    .reasoning-box summary::-webkit-details-marker {
+        display: none;
+    }
+    .disclosure-label {
+        flex: 1;
+        min-width: 0;
+        font-weight: 500;
+    }
+    .disclosure-chevron {
+        width: 14px;
+        height: 14px;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.9;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        opacity: 0.65;
+        transform-origin: 50% 50%;
+        transition: transform 140ms ease, opacity 140ms ease;
+    }
+    .reasoning-box[open] > summary .disclosure-chevron {
+        transform: rotate(180deg);
+        opacity: 0.9;
+    }
+    .reasoning-box pre {
+        margin: 8px 0 2px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-size: 12px;
+        color: var(--muted);
+    }
+    .reasoning-box pre.reasoning-scroll {
+        max-height: 180px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        line-height: 1.5;
+        padding-right: 4px;
+    }
+    .ui-surfaces {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+    .user-text {
+        margin: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        line-height: 1.55;
+    }
+    .turn-outcome {
+        margin: 0.5rem 0 0;
+        font-size: 0.875rem;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+    }
+    .turn-outcome span {
+        display: block;
+    }
+</style>

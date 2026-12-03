@@ -247,6 +247,174 @@ impl LlmError {
     }
 }
 
+fn is_context_overflow_body(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("context_length_exceeded")
+        || lower.contains("context length")
+        || lower.contains("maximum context")
+        || lower.contains("too many tokens")
+        || lower.contains("token limit")
+        || lower.contains("prompt is too long")
+        || lower.contains("input is too long")
+        || lower.contains("payload too large")
+}
+
+impl From<&LlmError> for nola_types::CanonicalError {
+    fn from(err: &LlmError) -> Self {
+        use nola_types::{CanonicalError, ErrorCategory, RecoveryAction};
+
+        let user_message = err.user_friendly_message();
+        let debug_detail = err.to_string();
+
+        match err {
+            LlmError::Status { status, body } => {
+                if matches!(*status, 400 | 413 | 422) && is_context_overflow_body(body) {
+                    return CanonicalError::new(
+                        "context_overflow",
+                        ErrorCategory::Validation,
+                        user_message,
+                    )
+                    .with_http_status(*status)
+                    .with_retryable(false)
+                    .with_recovery_action(RecoveryAction::SwitchModel)
+                    .with_debug_detail(debug_detail);
+                }
+                match *status {
+                    401 => CanonicalError::new("unauthorized", ErrorCategory::Auth, user_message)
+                        .with_http_status(401)
+                        .with_retryable(false)
+                        .with_recovery_action(RecoveryAction::Reauthenticate)
+                        .with_debug_detail(debug_detail),
+                    403 => CanonicalError::new("forbidden", ErrorCategory::Auth, user_message)
+                        .with_http_status(403)
+                        .with_retryable(false)
+                        .with_recovery_action(RecoveryAction::Reauthenticate)
+                        .with_debug_detail(debug_detail),
+                    404 => CanonicalError::new(
+                        "model_not_found",
+                        ErrorCategory::NotFound,
+                        user_message,
+                    )
+                    .with_http_status(404)
+                    .with_retryable(false)
+                    .with_recovery_action(RecoveryAction::ConfigureModel)
+                    .with_debug_detail(debug_detail),
+                    408 => CanonicalError::new(
+                        "network_timeout",
+                        ErrorCategory::Network,
+                        user_message,
+                    )
+                    .with_http_status(408)
+                    .with_retryable(true)
+                    .with_recovery_action(RecoveryAction::Retry)
+                    .with_debug_detail(debug_detail),
+                    429 => CanonicalError::new(
+                        "rate_limited",
+                        ErrorCategory::RateLimit,
+                        user_message,
+                    )
+                    .with_http_status(429)
+                    .with_retryable(true)
+                    .with_recovery_action(RecoveryAction::WaitAndRetry)
+                    .with_debug_detail(debug_detail),
+                    500..=599 => CanonicalError::new(
+                        "upstream_error",
+                        ErrorCategory::Upstream,
+                        user_message,
+                    )
+                    .with_http_status(*status)
+                    .with_retryable(true)
+                    .with_recovery_action(RecoveryAction::Retry)
+                    .with_debug_detail(debug_detail),
+                    400..=499 => CanonicalError::new(
+                        "invalid_request",
+                        ErrorCategory::Validation,
+                        user_message,
+                    )
+                    .with_http_status(*status)
+                    .with_retryable(false)
+                    .with_recovery_action(RecoveryAction::EditAndRetry)
+                    .with_debug_detail(debug_detail),
+                    _ => CanonicalError::new(
+                        "upstream_error",
+                        ErrorCategory::Upstream,
+                        user_message,
+                    )
+                    .with_http_status(*status)
+                    .with_retryable(false)
+                    .with_recovery_action(RecoveryAction::Retry)
+                    .with_debug_detail(debug_detail),
+                }
+            }
+            LlmError::Http(msg) => {
+                let lower = msg.to_ascii_lowercase();
+                let is_timeout = lower.contains("timed out") || lower.contains("timeout");
+                let (code, status) = if is_timeout {
+                    ("network_timeout", 504)
+                } else {
+                    ("network_error", 503)
+                };
+                CanonicalError::new(code, ErrorCategory::Network, user_message)
+                    .with_http_status(status)
+                    .with_retryable(true)
+                    .with_recovery_action(RecoveryAction::CheckNetwork)
+                    .with_debug_detail(debug_detail)
+            }
+            LlmError::Cancelled => {
+                CanonicalError::new("cancelled", ErrorCategory::Cancelled, user_message)
+                    .with_retryable(false)
+                    .with_recovery_action(RecoveryAction::None)
+            }
+            LlmError::RepetitiveReasoning => CanonicalError::new(
+                "repetitive_reasoning",
+                ErrorCategory::Upstream,
+                user_message,
+            )
+            .with_retryable(false)
+            .with_recovery_action(RecoveryAction::EditAndRetry)
+            .with_debug_detail(debug_detail),
+            LlmError::Wire(_) => CanonicalError::new(
+                "upstream_wire_error",
+                ErrorCategory::Upstream,
+                user_message,
+            )
+            .with_retryable(true)
+            .with_recovery_action(RecoveryAction::Retry)
+            .with_debug_detail(debug_detail),
+            LlmError::Media(_) => CanonicalError::new(
+                "invalid_media",
+                ErrorCategory::Validation,
+                user_message,
+            )
+            .with_retryable(false)
+            .with_recovery_action(RecoveryAction::EditAndRetry)
+            .with_debug_detail(debug_detail),
+            LlmError::Io(_) => CanonicalError::new(
+                "network_io_error",
+                ErrorCategory::Network,
+                user_message,
+            )
+            .with_retryable(true)
+            .with_recovery_action(RecoveryAction::CheckNetwork)
+            .with_debug_detail(debug_detail),
+            LlmError::Json(_) => CanonicalError::new(
+                "upstream_invalid_json",
+                ErrorCategory::Upstream,
+                user_message,
+            )
+            .with_retryable(true)
+            .with_recovery_action(RecoveryAction::Retry)
+            .with_debug_detail(debug_detail),
+        }
+    }
+}
+
+impl From<LlmError> for nola_types::CanonicalError {
+    fn from(err: LlmError) -> Self {
+        Self::from(&err)
+    }
+}
+
 /// Normalize a route's `reasoning_effort` for wire transmission.
 ///
 /// Returns `None` for `None`, blank strings, `"auto"`, `"automatic"`, and `"default"`
@@ -518,5 +686,65 @@ pub fn finalize_response(
         stop_reason,
         usage,
         continuation,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nola_types::{CanonicalError, ErrorCategory, RecoveryAction};
+
+    #[test]
+    fn llm_error_conversions_preserve_friendly_message_and_classify_accurately() {
+        let e401 = LlmError::Status {
+            status: 401,
+            body: r#"{"error":{"message":"Invalid API key","type":"invalid_request_error","stack":"secret_trace"}}"#.into(),
+        };
+        let c401 = CanonicalError::from(&e401);
+        assert_eq!(c401.category, ErrorCategory::Auth);
+        assert_eq!(c401.recovery_action, RecoveryAction::Reauthenticate);
+        assert!(!c401.retryable);
+        assert_eq!(c401.default_http_status(), 401);
+        assert!(c401.user_message.contains("Invalid API key"));
+        assert!(!c401.user_message.contains("secret_trace"));
+        assert!(c401.debug_detail.as_deref().unwrap().contains("secret_trace"));
+
+        let e429 = LlmError::Status {
+            status: 429,
+            body: r#"{"error":{"message":"Too many requests"}}"#.into(),
+        };
+        let c429 = CanonicalError::from(&e429);
+        assert_eq!(c429.category, ErrorCategory::RateLimit);
+        assert_eq!(c429.recovery_action, RecoveryAction::WaitAndRetry);
+        assert!(c429.retryable);
+        assert_eq!(c429.default_http_status(), 429);
+
+        let e500 = LlmError::Status {
+            status: 500,
+            body: "<html><head><title>500 Internal Server Error</title></head><body>raw trace</body></html>".into(),
+        };
+        let c500 = CanonicalError::from(&e500);
+        assert_eq!(c500.category, ErrorCategory::Upstream);
+        assert_eq!(c500.recovery_action, RecoveryAction::Retry);
+        assert!(c500.retryable);
+        assert_eq!(c500.default_http_status(), 500);
+        assert!(!c500.user_message.contains("<html>"));
+        assert!(c500.debug_detail.as_deref().unwrap().contains("raw trace"));
+
+        let e_ctx = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"code":"context_length_exceeded","message":"Maximum context length exceeded"}}"#.into(),
+        };
+        let c_ctx = CanonicalError::from(&e_ctx);
+        assert_eq!(c_ctx.code, "context_overflow");
+        assert_eq!(c_ctx.category, ErrorCategory::Validation);
+        assert_eq!(c_ctx.recovery_action, RecoveryAction::SwitchModel);
+        assert!(!c_ctx.retryable);
+
+        let c_cancel = CanonicalError::from(&LlmError::Cancelled);
+        assert_eq!(c_cancel.category, ErrorCategory::Cancelled);
+        assert_eq!(c_cancel.recovery_action, RecoveryAction::None);
+        assert!(!c_cancel.retryable);
+        assert_eq!(c_cancel.default_http_status(), 499);
     }
 }

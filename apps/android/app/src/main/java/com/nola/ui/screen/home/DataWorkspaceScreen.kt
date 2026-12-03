@@ -424,7 +424,9 @@ internal fun DataSourcesContent(
                         modifier = Modifier.testTag("data.sources.add").heightIn(min = 48.dp),
                         shape = CircleShape,
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp, vertical = 12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.onSurface, contentColor = MaterialTheme.colorScheme.surface)
+                        colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                        border = com.nola.ui.components.nolaPrimaryButtonBorder(),
+                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                     ) {
                         Icon(
                             Icons.Filled.Add,
@@ -676,6 +678,9 @@ private fun EmptyCustomSourcesCard(onAdd: () -> Unit) {
             Button(
                 onClick = onAdd,
                 shape = CircleShape,
+                colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                border = com.nola.ui.components.nolaPrimaryButtonBorder(),
+                elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp, vertical = 12.dp),
                 modifier = Modifier.testTag("data.sources.empty.add").heightIn(min = 48.dp),
             ) {
@@ -1028,19 +1033,24 @@ private fun DataSourceEditorDialog(
     }
 
     if (showDeleteConfirmation) {
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { if (!validating) showDeleteConfirmation = false },
             title = { Text(stringResource(R.string.data_sources_delete_confirm_title)) },
             text = { Text(stringResource(R.string.data_sources_delete_confirm_message)) },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         showDeleteConfirmation = false
                         onDelete?.invoke()
                     },
-                    enabled = !validating
+                    enabled = !validating,
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
                 ) {
-                    Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
+                    Text(stringResource(R.string.common_delete))
                 }
             },
             dismissButton = {
@@ -1052,21 +1062,23 @@ private fun DataSourceEditorDialog(
     }
 
     if (showDiscardConfirmation) {
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { showDiscardConfirmation = false },
             title = { Text(stringResource(R.string.data_sources_discard_confirm_title)) },
             text = { Text(stringResource(R.string.data_sources_discard_confirm_message)) },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         showDiscardConfirmation = false
                         onDismiss()
-                    }
+                    },
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
                 ) {
-                    Text(
-                        stringResource(R.string.data_sources_discard_confirm_action),
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    Text(stringResource(R.string.data_sources_discard_confirm_action))
                 }
             },
             dismissButton = {
@@ -1081,6 +1093,9 @@ private fun DataSourceEditorDialog(
     ModalBottomSheet(
         modifier = Modifier.dismissImeOnBlankTap().testTag("data.sources.editor"),
         onDismissRequest = requestDismiss,
+        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
         sheetState = sheetState,
     ) {
         Column(
@@ -1156,7 +1171,11 @@ private fun DataSourceEditorDialog(
                                 .testTag("data.sources.editor.policy.${candidate.name}"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            RadioButton(selected = policy == candidate, onClick = null)
+                            RadioButton(
+                                selected = policy == candidate,
+                                onClick = null,
+                                colors = com.nola.ui.components.nolaRadioButtonColors(),
+                            )
                             Column(Modifier.weight(1f)) {
                                 Text(policyLabel(candidate), style = MaterialTheme.typography.bodyMedium)
                                 Text(policyDetail(candidate), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1263,6 +1282,7 @@ private fun DataSourceEditorDialog(
                 TextButton(onClick = requestDismiss, enabled = !validating) {
                     Text(stringResource(R.string.common_cancel))
                 }
+                val testSaveEnabled = valid && !validating
                 Button(
                     onClick = {
                         onTestAndSave(
@@ -1279,8 +1299,12 @@ private fun DataSourceEditorDialog(
                             )
                         )
                     },
-                    enabled = valid && !validating,
-                    modifier = Modifier.testTag("data.sources.editor.test_save")
+                    enabled = testSaveEnabled,
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = testSaveEnabled),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp).testTag("data.sources.editor.test_save")
                 ) {
                     if (validating) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)

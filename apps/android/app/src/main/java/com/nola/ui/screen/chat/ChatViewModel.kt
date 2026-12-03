@@ -4684,6 +4684,7 @@ class ChatViewModel @Inject constructor(
         canonicalUserMessageId: String? = null,
         capturedExpertModel: com.nola.core.AndroidTurnModelSnapshot? = null,
         inlineMentions: List<InlineExpertMention> = emptyList(),
+        uiAction: JsonObject? = null,
     ): Boolean {
         if (text.isBlank() && attachments.isEmpty()) return false
         val state = capturedExpertModel?.let { _uiState.value.copy(currentModel = it.model, currentParameters = it.parameters) } ?: _uiState.value
@@ -4812,6 +4813,7 @@ class ChatViewModel @Inject constructor(
                         remoteQueuedCommandId, remoteQueuedConfiguration, expertParticipantAgentIds,
                         editedResend, canonicalUserMessageId, capturedExpertModel, inlineMentions,
                         expectedConversationId = targetGoalConversationId,
+                        uiAction = uiAction,
                     )
                 }
                 return true
@@ -4822,6 +4824,7 @@ class ChatViewModel @Inject constructor(
             text, messageMeta, attachments, submissionIdentity, queuedAdmission,
             remoteQueuedCommandId, remoteQueuedConfiguration, expertParticipantAgentIds,
             editedResend, canonicalUserMessageId, capturedExpertModel, inlineMentions,
+            uiAction = uiAction,
         )
     }
 
@@ -4839,6 +4842,7 @@ class ChatViewModel @Inject constructor(
         capturedExpertModel: com.nola.core.AndroidTurnModelSnapshot? = null,
         inlineMentions: List<InlineExpertMention> = emptyList(),
         expectedConversationId: String? = null,
+        uiAction: JsonObject? = null,
     ): Boolean {
         val state = capturedExpertModel?.let { _uiState.value.copy(currentModel = it.model, currentParameters = it.parameters) } ?: _uiState.value
         if (expectedConversationId != null && state.conversationId != expectedConversationId) {
@@ -5021,6 +5025,7 @@ class ChatViewModel @Inject constructor(
                         selectedExperts = selectedExpertContext?.get("selected_experts")?.jsonArray,
                         expertSourceEpoch = selectedExpertContext?.get("expected_source_store_epoch")?.jsonPrimitive?.content,
                         expertMentions = selectedExpertContext?.get("expert_mentions")?.jsonObject,
+                        uiAction = uiAction,
                     )
                 }
             } catch (e: Exception) {
@@ -5326,7 +5331,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private suspend fun streamAgentResponse(input: ModelInput, convId: String, submissionId: String, originalText: String,
-        expectedConfigurationRevision: Long?, expectedParentMessageId: String?, queuedUserCommandId: String? = null, selectedExperts: JsonArray? = null, expertSourceEpoch: String? = null, expertMentions: JsonObject? = null) {
+        expectedConfigurationRevision: Long?, expectedParentMessageId: String?, queuedUserCommandId: String? = null, selectedExperts: JsonArray? = null, expertSourceEpoch: String? = null, expertMentions: JsonObject? = null, uiAction: JsonObject? = null) {
         remoteConversationObserver.reset()
         val configuration = checkNotNull(remoteObservationConfiguration)
         val hostId = configuration.expectedHostId
@@ -5357,13 +5362,14 @@ class ChatViewModel @Inject constructor(
             expectedParentMessageId = expectedParentMessageId.takeIf { convId == remoteConvId },
             selectedExperts = selectedExperts, expertSourceEpoch = expertSourceEpoch, expertMentions = expertMentions,
             mainAgentDispatch = state.expertContextOwner == null,
+            uiAction = uiAction,
         )
         val frozen = preparePairedSubmission(request, webAgentProvider.submissionTransport(configuration))
+        if (!currentRemoteJournal(owner)) return
         val bound = RemoteSubmissionIntent(frozen.identity, frozen.requestDigest, RemoteSubmissionPhase.Bound)
         rememberHostSession(hostId, convId, remoteConvId, bound = bound)
         executionSession.directPrepared = bound
         executionSession.dispatchStarted = true
-        if (!currentRemoteJournal(owner)) return
         try {
             webAgentProvider.streamFrozenSubmission(frozen, configuration).collect { event ->
                 if (!currentRemoteJournal(owner)) return@collect
@@ -5479,11 +5485,18 @@ class ChatViewModel @Inject constructor(
     }
 
     private fun upsertV2UiSurface(surfaces: List<JsonObject>, snapshot: JsonObject): List<JsonObject> {
-        val surfaceId = ((snapshot["identity"] as? JsonObject)?.get("surface_id") as? JsonPrimitive)?.contentOrNull
-            ?.takeIf { it.isNotBlank() }
+        val surfaceId = (snapshot["surface_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: ((snapshot["identity"] as? JsonObject)?.get("surface_id") as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
             ?: return surfaces + snapshot
         val index = surfaces.indexOfFirst { existing ->
-            ((existing["identity"] as? JsonObject)?.get("surface_id") as? JsonPrimitive)?.contentOrNull == surfaceId
+            val existingId = (existing["surface_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: ((existing["identity"] as? JsonObject)?.get("surface_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            existingId == surfaceId
+        }
+        val isDeleted = (snapshot["phase"] as? JsonPrimitive)?.contentOrNull?.equals("deleted", ignoreCase = true) == true
+        if (isDeleted) {
+            return if (index < 0) surfaces else surfaces.toMutableList().also { it.removeAt(index) }
         }
         return if (index < 0) surfaces + snapshot else surfaces.toMutableList().also { it[index] = snapshot }
     }
@@ -6067,21 +6080,74 @@ class ChatViewModel @Inject constructor(
                 configuration = configuration,
             )
         }
-        val updatedSnapshot = result["snapshot"] as? JsonObject
-        if (updatedSnapshot != null) {
+        val payloadObj = (result["result"] as? JsonObject) ?: result
+        val updatedSnapshot = payloadObj["snapshot"] as? JsonObject
+        val status = (payloadObj["status"] as? JsonPrimitive)?.contentOrNull
+        val committed = status?.equals("committed", ignoreCase = true) == true
+        val actionId = (payloadObj["actionId"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: (payloadObj["action_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: ((payloadObj["receipt"] as? JsonObject)?.get("action_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: (interaction["action_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: (((interaction["interaction"] as? JsonObject)?.get("action") as? JsonObject)?.get("action_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val followUp = if (committed && actionId != null) {
+            val summary = (payloadObj["summary"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: actionId
+            val surfaceId = (interaction["surface_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: ((updatedSnapshot?.get("identity") as? JsonObject)?.get("surface_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: (((interaction["interaction"] as? JsonObject)?.get("identity") as? JsonObject)?.get("surface_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            val dataModel = (payloadObj["dataModel"] as? JsonObject) ?: (payloadObj["data_model"] as? JsonObject)
+            val uiActionPayload = buildJsonObject {
+                put("actionId", JsonPrimitive(actionId))
+                if (!surfaceId.isNullOrBlank()) put("surfaceId", JsonPrimitive(surfaceId))
+                if (dataModel != null) put("dataModel", dataModel)
+                put("summary", JsonPrimitive(summary))
+            }
+            val followUpMeta = buildMap {
+                put("nola.uiAction", uiActionPayload.toString())
+                put("nola.uiActionId", actionId)
+                if (!surfaceId.isNullOrBlank()) put("nola.uiSurfaceId", surfaceId)
+            }
+            val followUpSubmissionId = ((payloadObj["receipt"] as? JsonObject)?.get("queued_submission_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: (interaction["submission_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString().lowercase()
+            Triple(summary, followUpMeta, uiActionPayload to followUpSubmissionId)
+        } else null
+        if (updatedSnapshot != null || followUp != null) {
             withContext(Dispatchers.Main.immediate) {
                 val session = runRegistry.current ?: runRegistry.find(composerDrafts.ownerKey(conversationId))
                 if (session != null) {
                     runRegistry.enter(session) {
-                        if (_uiState.value.conversationId == conversationId || _uiState.value.v2SessionId == targetConversationId) {
-                            _uiState.update { state ->
-                                state.copy(v2UiSurfaces = upsertV2UiSurface(state.v2UiSurfaces, updatedSnapshot))
+                        val matchesConversation = _uiState.value.conversationId == conversationId || _uiState.value.v2SessionId == targetConversationId
+                        if (matchesConversation) {
+                            if (updatedSnapshot != null) {
+                                _uiState.update { state ->
+                                    state.copy(v2UiSurfaces = upsertV2UiSurface(state.v2UiSurfaces, updatedSnapshot))
+                                }
+                            }
+                            if (followUp != null) {
+                                val (summary, followUpMeta, actionAndSubmission) = followUp
+                                sendMessage(
+                                    text = summary,
+                                    messageMeta = followUpMeta,
+                                    submissionIdentity = actionAndSubmission.second,
+                                    uiAction = actionAndSubmission.first,
+                                )
                             }
                         }
                     }
                 } else if (displayedState.value.conversationId == conversationId || displayedState.value.v2SessionId == targetConversationId) {
-                    displayedState.update { state ->
-                        state.copy(v2UiSurfaces = upsertV2UiSurface(state.v2UiSurfaces, updatedSnapshot))
+                    if (updatedSnapshot != null) {
+                        displayedState.update { state ->
+                            state.copy(v2UiSurfaces = upsertV2UiSurface(state.v2UiSurfaces, updatedSnapshot))
+                        }
+                    }
+                    if (followUp != null) {
+                        val (summary, followUpMeta, actionAndSubmission) = followUp
+                        sendMessage(
+                            text = summary,
+                            messageMeta = followUpMeta,
+                            submissionIdentity = actionAndSubmission.second,
+                            uiAction = actionAndSubmission.first,
+                        )
                     }
                 }
             }

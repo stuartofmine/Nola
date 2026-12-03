@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use nola_engine::SubagentManager;
+use nola_engine::{AgentEvent, SubagentManager};
 use nola_modules::ModulesSuite;
 use nola_store::{EventPage, Store};
 use nola_tools::ToolRegistry;
 use nola_types::{new_id, now_ms, sha256_hex};
 use serde_json::{json, Value};
 
+use crate::daemon::live_journal::LiveJournalPublisher;
 use crate::web_api::ensure_source_store_epoch;
 
 use super::interactions::PendingInteractions;
@@ -719,11 +720,18 @@ pub(super) fn paired_run_observation(
 }
 
 pub(super) struct PairedTurnJournal {
-    run: Value,
+    publisher: LiveJournalPublisher,
     pub(super) receipt: Value,
 }
 
 impl PairedTurnJournal {
+    fn new_internal(run: Value, receipt: Value, source_host_id: String) -> Self {
+        Self {
+            publisher: LiveJournalPublisher::new(run, source_host_id, 1, None),
+            receipt,
+        }
+    }
+
     pub(super) fn admit(
         store: &Store,
         host: &str,
@@ -793,58 +801,147 @@ impl PairedTurnJournal {
             tx.set_kv(&key,&saved)?;
             Ok((snapshot,saved))
         }).map_err(|e|e.to_string())?;
-        Ok(Some(Self {
-            run: snapshot,
-            receipt,
-        }))
+        Ok(Some(Self::new_internal(snapshot, receipt, host.to_owned())))
     }
 
-    pub(super) fn finish(turn: Option<Self>, store: &Store, status: &str, text: &str) {
-        let Some(mut turn) = turn else { return };
-        let part = format!(
-            "{}:text",
-            turn.run["assistant_message_id"]
-                .as_str()
-                .unwrap_or_default()
-        );
-        // The terminal manifest refers to a journal cursor even when no text arrived.
-        // Publish a real final record for that cursor so a reconnect can replay it.
-        if !text.is_empty() || status != "failed" {
-            let bodies = if text.is_empty() {
-                vec![]
-            } else {
-                vec![("markdown", text.to_owned())]
-            };
-            crate::daemon::publish_journal_part(
-                store,
-                &mut turn.run,
-                &part,
-                2,
-                "text",
-                json!({"visibility":"public","is_final":true}),
-                &bodies,
-            );
-        }
-        if status == "failed" {
-            let error_part = format!(
-                "{}:error",
-                turn.run["assistant_message_id"]
-                    .as_str()
-                    .unwrap_or_default()
-            );
-            crate::daemon::publish_journal_part(
-                store,
-                &mut turn.run,
-                &error_part,
-                3,
-                "error",
-                json!({"state":"failed", "code":"run_failed", "display_key":"Response failed", "recoverable":false}),
-                &[],
-            );
-        }
-        turn.run["status"] = json!(status);
-        crate::daemon::build_and_store_terminal_seal(store, &turn.run, &part);
+    /// Incrementally publish live canonical journal parts (`reasoning`, `tool`, `text`)
+    /// via the unified `LiveJournalPublisher`.
+    pub(super) fn on_agent_event(&mut self, store: &Store, ev: &AgentEvent) -> Vec<Value> {
+        self.publisher.on_agent_event(store, ev)
     }
+
+    pub(super) fn finish(
+        turn: Option<Self>,
+        store: &Store,
+        status: &str,
+        text: &str,
+        reasoning: &str,
+    ) {
+        let _ = Self::finish_and_frames(turn, store, status, text, reasoning);
+    }
+
+    pub(super) fn finish_and_frames(
+        turn: Option<Self>,
+        store: &Store,
+        status: &str,
+        text: &str,
+        reasoning: &str,
+    ) -> Vec<Value> {
+        let Some(mut turn) = turn else {
+            return Vec::new();
+        };
+        turn.publisher
+            .finish_and_seal(store, status, text, reasoning, true)
+    }
+}
+
+/// Reconcile any orphaned `paired_worker:<conversation_id>` markers left behind by
+/// a previous crashed (`SIGKILL` / power loss) Host process. Because no in-memory
+/// worker can survive a process restart, any unsealed run owned by an orphaned
+/// worker is deterministically finalized as `failed` with a durable terminal seal
+/// and `turn_failed` session event so clients can recover via `observeRun` and
+/// continue multi-turn conversations cleanly without `inconsistent` or `parentChanged`.
+pub(super) fn reconcile_orphaned_paired_workers(store: &Store) -> usize {
+    let entries = match store.list_kv_prefix("paired_worker:") {
+        Ok(items) => items,
+        Err(_) => return 0,
+    };
+    let mut reconciled = 0usize;
+    for (key, val) in entries {
+        let Some(conv_id) = key.strip_prefix("paired_worker:") else {
+            continue;
+        };
+        let _ = store.delete_kv(&key);
+        let Some(run_id) = val.as_str().filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let existing_seal = store
+            .get_kv(&format!("run_terminal_seal:{conv_id}:{run_id}"))
+            .ok()
+            .flatten()
+            .filter(|v| !v.is_null());
+        if existing_seal.is_some() {
+            continue;
+        }
+        let receipt = store
+            .get_kv(&format!("remote_sub_server_receipt:{conv_id}:{run_id}"))
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
+        let admission_head = store
+            .get_kv(&format!("run_admission_head:{conv_id}:{run_id}"))
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
+        let assistant_id = receipt
+            .pointer("/identity/assistant_message_id")
+            .or_else(|| admission_head.pointer("/identity/assistant_message_id"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("{run_id}:assistant"));
+        let journal = admission_head
+            .get("identity")
+            .cloned()
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| {
+                json!({
+                    "conversation_id": conv_id,
+                    "run_id": run_id,
+                    "assistant_message_id": assistant_id
+                })
+            });
+        let created_at = store
+            .get_kv(&format!("run_admissions:{conv_id}:{run_id}"))
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_array().and_then(|a| a.first()).cloned())
+            .and_then(|a| a.get("created_at_ms").and_then(Value::as_i64))
+            .unwrap_or_else(now_ms);
+        let turn = PairedTurnJournal::new_internal(
+            json!({
+                "created_at_ms": created_at,
+                "conversation_id": conv_id,
+                "session_id": conv_id,
+                "run_id": run_id,
+                "assistant_message_id": assistant_id,
+                "journal_identity": journal
+            }),
+            receipt,
+            String::new(),
+        );
+        PairedTurnJournal::finish(Some(turn), store, "failed", "", "");
+        let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
+        let last_is_assistant = msgs
+            .last()
+            .and_then(|m| m.get("role").and_then(Value::as_str))
+            == Some("assistant");
+        if !last_is_assistant {
+            let ce = nola_types::CanonicalError::from_code(
+                "host_restarted",
+                "Host restarted during generation",
+            );
+            let _ = store.append_event(
+                conv_id,
+                "turn_failed",
+                json!({
+                    "type": "turn_failed",
+                    "session_id": conv_id,
+                    "code": ce.code,
+                    "message": "Host restarted during generation",
+                    "error": "Host restarted during generation",
+                    "raw_error": "host_restarted",
+                    "error_detail": ce,
+                    "partial_text_len": 0
+                }),
+                50_000,
+            );
+        }
+        eprintln!(
+            "[nola-web] WARN reconciled orphaned paired worker run after host restart: conv={conv_id} run={run_id}"
+        );
+        reconciled += 1;
+    }
+    reconciled
 }
 
 pub(super) fn percent_encode_path_segment(input: &str) -> String {

@@ -133,7 +133,7 @@
     }
     .resize-handle:hover::after,
     .resize-handle:focus-visible::after {
-        background: var(--primary, var(--accent));
+        background: var(--outline);
     }
     .resize-handle:focus-visible {
         outline: 1px solid var(--primary, var(--accent));

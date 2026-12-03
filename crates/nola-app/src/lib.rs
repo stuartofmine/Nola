@@ -5,6 +5,7 @@ pub mod cli;
 pub mod config;
 pub mod daemon;
 pub mod ffi;
+pub mod lan_discovery;
 pub mod runtime_state;
 pub mod tui;
 pub mod web_api;
@@ -56,6 +57,9 @@ pub(crate) fn build_subagent_tool_factory(
             user_home.clone(),
         ));
         child_suite.register_tools(&mut reg);
+        // Background subagents do not own the user's interactive UI surface.
+        reg.unregister("render_ui_surface");
+        reg.unregister("delete_ui_surface");
         for tool in shared_mcp_tools.iter() {
             reg.register(std::sync::Arc::clone(tool));
         }

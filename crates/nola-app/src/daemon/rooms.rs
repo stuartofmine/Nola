@@ -10,10 +10,86 @@ use serde_json::{json, Value};
 use super::context::build_conversation_projection_response;
 use super::{extract_sub_command, get_session_case_insensitive};
 
+/// One-time idempotent seeding of curated starter experts into `expert_peer`
+/// so mobile and desktop users have an out-of-the-box Expert Library (and `@`
+/// mentions) on first launch. Guarded by `default_experts_seeded_v1` so any
+/// user deletion/archival is permanently respected and never resurrected.
+pub(crate) fn ensure_default_experts_seeded(store: &Store, suite: &ModulesSuite) {
+    if store
+        .get_kv("default_experts_seeded_v1")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        == Some(true)
+    {
+        return;
+    }
+    let existing = suite.list_records::<Value>("expert_peer").unwrap_or_default();
+    if !existing.is_empty() {
+        let _ = store.set_kv("default_experts_seeded_v1", &json!(true));
+        return;
+    }
+    let ts = now_ms();
+    let starters = [
+        (
+            "33333333-3333-4333-8333-333333333301",
+            "11111111-1111-4111-8111-111111111101",
+            "Code Writer",
+            "Implements focused, well-tested code changes.",
+            "You are a senior software engineer. Inspect existing code before editing, make minimal well-tested changes, and verify builds and tests.",
+            json!(["read_file", "edit_file", "write_file", "grep", "bash"]),
+        ),
+        (
+            "33333333-3333-4333-8333-333333333302",
+            "11111111-1111-4111-8111-111111111102",
+            "System Architect",
+            "Designs clean module boundaries, data flows, and resilient interfaces.",
+            "You are a principal software architect. Focus on clean boundaries, minimal coupling, clear invariants, and concrete trade-off analysis.",
+            json!(["read_file", "grep", "codebase_search"]),
+        ),
+        (
+            "33333333-3333-4333-8333-333333333303",
+            "11111111-1111-4111-8111-111111111105",
+            "Researcher",
+            "Synthesizes docs, codebase facts, and external references.",
+            "You are a thorough technical researcher. Verify claims against primary sources and present structured, cited findings.",
+            json!(["read_file", "grep", "web_search", "web_fetch"]),
+        ),
+        (
+            "33333333-3333-4333-8333-333333333304",
+            "11111111-1111-4111-8111-111111111106",
+            "Technical Writer",
+            "Drafts clear documentation, specs, and release notes.",
+            "You are a technical writer. Produce concise, accurate, well-structured documentation tailored to the audience.",
+            json!(["read_file", "write_file", "edit_file"]),
+        ),
+    ];
+    for (id, template_id, name, desc, prompt, tools) in starters {
+        let record = json!({
+            "id": id,
+            "name": name,
+            "description": desc,
+            "availability": "active",
+            "revision": 1,
+            "created_at_ms": ts,
+            "updated_at_ms": ts,
+            "defaults": {
+                "roleTemplateId": template_id,
+                "systemPrompt": prompt,
+                "allowedTools": tools
+            }
+        });
+        let _ = suite.upsert_record("expert_peer", id, &record);
+    }
+    let _ = store.set_kv("agent_directory_revision", &json!(1));
+    let _ = store.set_kv("default_experts_seeded_v1", &json!(true));
+}
+
 pub(crate) fn canonical_agent_directory_payload(
     store: &Store,
     suite: &ModulesSuite,
 ) -> Result<Value, (&'static str, String)> {
+    ensure_default_experts_seeded(store, suite);
     let rooms: Vec<AgentRoom> = suite
         .list_records("agent_room")
         .map_err(|e| ("storage_error", e.to_string()))?;
@@ -80,91 +156,189 @@ fn canonical_role_template_catalog() -> Value {
         json!({
             "id": "11111111-1111-4111-8111-111111111101",
             "role_id": "code_writer",
-            "name": {"en": "Code writer", "zh-Hans": "代码编写", "zh": "代码编写"},
-            "description": {"en": "Implements focused, well-tested code changes.", "zh-Hans": "负责精准的代码实现与单元测试。", "zh": "负责精准的代码实现与单元测试。"},
+            "name": {
+                "en": "Code Writer", "zh-Hans": "代码编写", "zh": "代码编写", "zh-Hant": "程式碼撰寫",
+                "ja": "コード作成", "ko": "코드 작성", "de": "Code-Entwickler",
+                "es": "Desarrollador", "fr": "Développeur", "ru": "Разработчик"
+            },
+            "description": {
+                "en": "Implements focused, well-tested code changes.",
+                "zh-Hans": "负责精准的代码实现与单元测试。", "zh": "负责精准的代码实现与单元测试。",
+                "zh-Hant": "負責精準的程式碼實作與單元測試。",
+                "ja": "的確なコード実装と単体テストを担当します。",
+                "ko": "정확한 코드 구현과 단위 테스트를 담당합니다.",
+                "de": "Implementiert präzise, gut getestete Codeänderungen.",
+                "es": "Implementa cambios de código precisos y bien probados.",
+                "fr": "Implémente des changements de code précis et bien testés.",
+                "ru": "Реализует точные и хорошо протестированные изменения кода."
+            },
             "prompt": "You are a senior software engineer. Inspect existing code before editing, make minimal well-tested changes, and verify builds and tests.",
             "tool_pack": {"id": "code-implementation", "tools": ["read_file", "edit_file", "write_file", "grep", "bash"]},
             "skills": [{
                 "id": "code-implementation",
-                "name": {"en": "Code implementation", "zh-Hans": "代码实现", "zh": "代码实现"},
+                "name": {"en": "Code implementation", "zh-Hans": "代码实现", "zh": "代码实现", "zh-Hant": "程式碼實作", "ja": "コード実装", "ko": "코드 구현", "de": "Code-Implementierung", "es": "Implementación", "fr": "Implémentation", "ru": "Реализация кода"},
                 "instructions": "Inspect relevant files, keep edits minimal and idiomatic, and verify with focused tests."
             }]
         }),
         json!({
             "id": "11111111-1111-4111-8111-111111111102",
             "role_id": "architect",
-            "name": {"en": "System Architect", "zh-Hans": "系统架构师", "zh": "系统架构师"},
-            "description": {"en": "Designs clean module boundaries, data flows, and resilient interfaces.", "zh-Hans": "设计清晰的模块边界、数据流与可靠接口。", "zh": "设计清晰的模块边界、数据流与可靠接口。"},
+            "name": {
+                "en": "System Architect", "zh-Hans": "系统架构师", "zh": "系统架构师", "zh-Hant": "系統架構師",
+                "ja": "システム設計者", "ko": "시스템 아키텍트", "de": "Systemarchitekt",
+                "es": "Arquitecto", "fr": "Architecte", "ru": "Архитектор"
+            },
+            "description": {
+                "en": "Designs clean module boundaries, data flows, and resilient interfaces.",
+                "zh-Hans": "设计清晰的模块边界、数据流与可靠接口。", "zh": "设计清晰的模块边界、数据流与可靠接口。",
+                "zh-Hant": "設計清晰的模組邊界、資料流與可靠介面。",
+                "ja": "明確なモジュール境界、データフロー、堅牢なインターフェースを設計します。",
+                "ko": "명확한 모듈 경계, 데이터 흐름 및 안정적인 인터페이스를 설계합니다.",
+                "de": "Entwirft klare Modulgrenzen, Datenflüsse und robuste Schnittstellen.",
+                "es": "Diseña límites de módulos claros, flujos de datos e interfaces resilientes.",
+                "fr": "Conçoit des frontières de modules claires, des flux de données et des interfaces fiables.",
+                "ru": "Проектирует чёткие границы модулей, потоки данных и надёжные интерфейсы."
+            },
             "prompt": "You are a principal software architect. Focus on clean boundaries, minimal coupling, clear invariants, and concrete trade-off analysis.",
             "tool_pack": {"id": "architecture-review", "tools": ["read_file", "grep", "codebase_search"]},
             "skills": [{
                 "id": "architecture-design",
-                "name": {"en": "Architecture design", "zh-Hans": "架构设计", "zh": "架构设计"},
+                "name": {"en": "Architecture design", "zh-Hans": "架构设计", "zh": "架构设计", "zh-Hant": "架構設計", "ja": "アーキテクチャ設計", "ko": "아키텍처 설계", "de": "Architekturdesign", "es": "Diseño de arquitectura", "fr": "Conception d'architecture", "ru": "Проектирование архитектуры"},
                 "instructions": "Evaluate boundaries, invariants, failure modes, and interface contracts before proposing changes."
             }]
         }),
         json!({
             "id": "11111111-1111-4111-8111-111111111103",
             "role_id": "reviewer",
-            "name": {"en": "Code Reviewer", "zh-Hans": "代码审查员", "zh": "代码审查员"},
-            "description": {"en": "Reviews diffs for correctness, security, and maintainability.", "zh-Hans": "审查变更的正确性、安全性与可维护性。", "zh": "审查变更的正确性、安全性与可维护性。"},
+            "name": {
+                "en": "Code Reviewer", "zh-Hans": "代码审查员", "zh": "代码审查员", "zh-Hant": "程式碼審查員",
+                "ja": "コードレビュアー", "ko": "코드 리뷰어", "de": "Code-Reviewer",
+                "es": "Revisor de código", "fr": "Réviseur de code", "ru": "Код-ревьюер"
+            },
+            "description": {
+                "en": "Reviews diffs for correctness, security, and maintainability.",
+                "zh-Hans": "审查变更的正确性、安全性与可维护性。", "zh": "审查变更的正确性、安全性与可维护性。",
+                "zh-Hant": "審查變更的正確性、安全性與可維護性。",
+                "ja": "変更の正確性、安全性、保守性をレビューします。",
+                "ko": "변경 사항의 정확성, 보안성 및 유지보수성을 검토합니다.",
+                "de": "Prüft Änderungen auf Korrektheit, Sicherheit und Wartbarkeit.",
+                "es": "Revisa cambios en busca de corrección, seguridad y mantenibilidad.",
+                "fr": "Examine les diffs pour vérifier la justesse, la sécurité et la maintenabilité.",
+                "ru": "Проверяет изменения на корректность, безопасность и поддерживаемость."
+            },
             "prompt": "You are a meticulous code reviewer. Identify bugs, edge cases, race conditions, and security issues with concrete evidence.",
             "tool_pack": {"id": "code-review", "tools": ["read_file", "grep", "git"]},
             "skills": [{
                 "id": "code-review",
-                "name": {"en": "Code review", "zh-Hans": "代码审查", "zh": "代码审查"},
+                "name": {"en": "Code review", "zh-Hans": "代码审查", "zh": "代码审查", "zh-Hant": "程式碼審查", "ja": "コードレビュー", "ko": "코드 리뷰", "de": "Code-Review", "es": "Revisión de código", "fr": "Revue de code", "ru": "Ревью кода"},
                 "instructions": "Prioritize correctness, security boundaries, and regression risks with exact file and line citations."
             }]
         }),
         json!({
             "id": "11111111-1111-4111-8111-111111111104",
             "role_id": "debugger",
-            "name": {"en": "Debugger", "zh-Hans": "故障排查", "zh": "故障排查"},
-            "description": {"en": "Isolates root causes and verifies minimal fixes.", "zh-Hans": "定位根因并验证最小化修复。", "zh": "定位根因并验证最小化修复。"},
+            "name": {
+                "en": "Debugger", "zh-Hans": "故障排查", "zh": "故障排查", "zh-Hant": "故障排除",
+                "ja": "デバッガー", "ko": "디버거", "de": "Fehleranalyse",
+                "es": "Depurador", "fr": "Débogueur", "ru": "Отладчик"
+            },
+            "description": {
+                "en": "Isolates root causes and verifies minimal fixes.",
+                "zh-Hans": "定位根因并验证最小化修复。", "zh": "定位根因并验证最小化修复。",
+                "zh-Hant": "定位根因並驗證最小化修復。",
+                "ja": "根本原因を特定し、最小限の修正を検証します。",
+                "ko": "근본 원인을 격리하고 최소한의 수정 사항을 검증합니다.",
+                "de": "Isoliert Ursachen und verifiziert minimale Korrekturen.",
+                "es": "Aísla causas raíz y verifica soluciones mínimas.",
+                "fr": "Isole les causes profondes et vérifie des correctifs minimaux.",
+                "ru": "Выявляет первопричины и проверяет минимальные исправления."
+            },
             "prompt": "You are an expert debugger. Reproduce failures, inspect logs and state, isolate root causes, and verify fixes with regression tests.",
             "tool_pack": {"id": "debugging", "tools": ["read_file", "grep", "bash"]},
             "skills": [{
                 "id": "root-cause-analysis",
-                "name": {"en": "Root cause analysis", "zh-Hans": "根因分析", "zh": "根因分析"},
+                "name": {"en": "Root cause analysis", "zh-Hans": "根因分析", "zh": "根因分析", "zh-Hant": "根因分析", "ja": "根本原因分析", "ko": "근본 원인 분석", "de": "Ursachenanalyse", "es": "Análisis de causa raíz", "fr": "Analyse des causes", "ru": "Анализ первопричин"},
                 "instructions": "Reproduce reliably, gather direct evidence, and verify the fix eliminates the root cause."
             }]
         }),
         json!({
             "id": "11111111-1111-4111-8111-111111111105",
             "role_id": "researcher",
-            "name": {"en": "Researcher", "zh-Hans": "调研分析", "zh": "调研分析"},
-            "description": {"en": "Synthesizes docs, codebase facts, and external references.", "zh-Hans": "综合文档、代码库事实与外部资料。", "zh": "综合文档、代码库事实与外部资料。"},
+            "name": {
+                "en": "Researcher", "zh-Hans": "调研分析", "zh": "调研分析", "zh-Hant": "調研分析",
+                "ja": "リサーチャー", "ko": "리서처", "de": "Recherche",
+                "es": "Investigador", "fr": "Chercheur", "ru": "Исследователь"
+            },
+            "description": {
+                "en": "Synthesizes docs, codebase facts, and external references.",
+                "zh-Hans": "综合文档、代码库事实与外部资料。", "zh": "综合文档、代码库事实与外部资料。",
+                "zh-Hant": "綜合文件、程式碼庫事實與外部資料。",
+                "ja": "ドキュメント、コードベースの事実、外部資料を統合します。",
+                "ko": "문서, 코드베이스 사실 및 외부 자료를 종합합니다.",
+                "de": "Fasst Dokumentation, Codebasis-Fakten und externe Quellen zusammen.",
+                "es": "Sintetiza documentación, hechos del código y referencias externas.",
+                "fr": "Synthétise la documentation, les faits du code et les références externes.",
+                "ru": "Обобщает документацию, факты кодовой базы и внешние источники."
+            },
             "prompt": "You are a thorough technical researcher. Verify claims against primary sources and present structured, cited findings.",
             "tool_pack": {"id": "research", "tools": ["read_file", "grep", "web_search", "web_fetch"]},
             "skills": [{
                 "id": "technical-research",
-                "name": {"en": "Technical research", "zh-Hans": "技术调研", "zh": "技术调研"},
+                "name": {"en": "Technical research", "zh-Hans": "技术调研", "zh": "技术调研", "zh-Hant": "技術調研", "ja": "技術調査", "ko": "기술 조사", "de": "Technische Recherche", "es": "Investigación técnica", "fr": "Recherche technique", "ru": "Техническое исследование"},
                 "instructions": "Cross-check primary sources and distinguish verified facts from assumptions."
             }]
         }),
         json!({
             "id": "11111111-1111-4111-8111-111111111106",
             "role_id": "writer",
-            "name": {"en": "Technical Writer", "zh-Hans": "技术写作", "zh": "技术写作"},
-            "description": {"en": "Drafts clear documentation, specs, and release notes.", "zh-Hans": "撰写清晰的文档、规格说明与发布日志。", "zh": "撰写清晰的文档、规格说明与发布日志。"},
+            "name": {
+                "en": "Technical Writer", "zh-Hans": "技术写作", "zh": "技术写作", "zh-Hant": "技術寫作",
+                "ja": "テクニカルライター", "ko": "테크니컬 라이터", "de": "Technischer Autor",
+                "es": "Redactor técnico", "fr": "Rédacteur technique", "ru": "Технический писатель"
+            },
+            "description": {
+                "en": "Drafts clear documentation, specs, and release notes.",
+                "zh-Hans": "撰写清晰的文档、规格说明与发布日志。", "zh": "撰写清晰的文档、规格说明与发布日志。",
+                "zh-Hant": "撰寫清晰的文件、規格說明與發布日誌。",
+                "ja": "明確なドキュメント、仕様書、リリースノートを作成します。",
+                "ko": "명확한 문서, 사양서 및 릴리스 노트를 작성합니다.",
+                "de": "Verfasst klare Dokumentation, Spezifikationen und Release Notes.",
+                "es": "Redacta documentación clara, especificaciones y notas de versión.",
+                "fr": "Rédige une documentation claire, des spécifications et des notes de version.",
+                "ru": "Пишет ясную документацию, спецификации и заметки о релизах."
+            },
             "prompt": "You are a technical writer. Produce concise, accurate, well-structured documentation tailored to the audience.",
             "tool_pack": {"id": "writing", "tools": ["read_file", "write_file", "edit_file"]},
             "skills": [{
                 "id": "documentation",
-                "name": {"en": "Documentation", "zh-Hans": "文档撰写", "zh": "文档撰写"},
+                "name": {"en": "Documentation", "zh-Hans": "文档撰写", "zh": "文档撰写", "zh-Hant": "文件撰寫", "ja": "ドキュメント作成", "ko": "문서 작성", "de": "Dokumentation", "es": "Documentación", "fr": "Documentation", "ru": "Документация"},
                 "instructions": "Keep documentation accurate, concise, and verified against actual behavior."
             }]
         }),
         json!({
             "id": "11111111-1111-4111-8111-111111111107",
             "role_id": "security",
-            "name": {"en": "Security Auditor", "zh-Hans": "安全审计", "zh": "安全审计"},
-            "description": {"en": "Audits auth, SSRF, secret redaction, and least privilege.", "zh-Hans": "审计鉴权、SSRF、密钥脱敏与最小权限。", "zh": "审计鉴权、SSRF、密钥脱敏与最小权限。"},
+            "name": {
+                "en": "Security Auditor", "zh-Hans": "安全审计", "zh": "安全审计", "zh-Hant": "安全稽核",
+                "ja": "セキュリティ監査", "ko": "보안 감사", "de": "Sicherheitsprüfer",
+                "es": "Auditor de seguridad", "fr": "Auditeur sécurité", "ru": "Аудитор безопасности"
+            },
+            "description": {
+                "en": "Audits auth, SSRF, secret redaction, and least privilege.",
+                "zh-Hans": "审计鉴权、SSRF、密钥脱敏与最小权限。", "zh": "审计鉴权、SSRF、密钥脱敏与最小权限。",
+                "zh-Hant": "稽核驗證、SSRF、金鑰脫敏與最小權限。",
+                "ja": "認証、SSRF、機密情報のマスク、最小権限を監査します。",
+                "ko": "인증, SSRF, 비밀 정보 마스킹 및 최소 권한을 감사합니다.",
+                "de": "Prüft Authentifizierung, SSRF, Geheimnisschutz und minimale Rechte.",
+                "es": "Audita autenticación, SSRF, ocultación de secretos y mínimo privilegio.",
+                "fr": "Audite l'authentification, les SSRF, la protection des secrets et le moindre privilège.",
+                "ru": "Проверяет аутентификацию, SSRF, защиту секретов и принцип минимальных привилегий."
+            },
             "prompt": "You are an application security auditor. Inspect trust boundaries, input validation, credential handling, and sandboxing.",
             "tool_pack": {"id": "security-audit", "tools": ["read_file", "grep"]},
             "skills": [{
                 "id": "security-review",
-                "name": {"en": "Security review", "zh-Hans": "安全审查", "zh": "安全审查"},
+                "name": {"en": "Security review", "zh-Hans": "安全审查", "zh": "安全审查", "zh-Hant": "安全審查", "ja": "セキュリティレビュー", "ko": "보안 검토", "de": "Sicherheitsprüfung", "es": "Revisión de seguridad", "fr": "Revue de sécurité", "ru": "Проверка безопасности"},
                 "instructions": "Audit trust boundaries, SSRF, command injection, path traversal, and secret handling."
             }]
         }),
@@ -822,6 +996,7 @@ pub(crate) fn dispatch_agent_room_command(
         }
         "list_role_templates" | "role_templates" => Ok(canonical_role_template_catalog()),
         "list_experts" => {
+            ensure_default_experts_seeded(store, suite);
             let experts: Vec<Value> = suite
                 .list_records("expert_peer")
                 .map_err(|e| ("storage_error", e.to_string()))?;

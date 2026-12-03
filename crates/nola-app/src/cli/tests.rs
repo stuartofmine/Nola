@@ -230,6 +230,18 @@ fn host_stdin_parsers_handle_v2_and_macos_legacy_shapes() {
         Some(true)
     );
     assert_eq!(
+        parse_permission_allow(&json!({ "decision": "allow_always" })),
+        Some(true)
+    );
+    assert_eq!(
+        parse_permission_allow(&json!({ "decision": "always" })),
+        Some(true)
+    );
+    assert_eq!(
+        parse_permission_allow(&json!({ "resolution": { "decision": "allow_always" } })),
+        Some(true)
+    );
+    assert_eq!(
         parse_permission_allow(&json!({ "decision": "deny" })),
         Some(false)
     );

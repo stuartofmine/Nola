@@ -65,6 +65,24 @@ pub fn builtin_skills() -> Vec<SkillDescriptor> {
             path: "builtin://tdd".into(),
             body: "1. Write a failing test defining the expected contract.\n2. Implement the cleanest code to make it pass.\n3. Refactor while keeping tests green.".into(),
         },
+        SkillDescriptor {
+            name: "deep-research".into(),
+            description: "Structured multi-source research, synthesis, and citation verification".into(),
+            path: "builtin://deep-research".into(),
+            body: "1. Break the question into verifiable sub-questions.\n2. Gather primary sources and cross-check conflicting claims.\n3. Synthesize findings with clear structure, caveats, and source citations.".into(),
+        },
+        SkillDescriptor {
+            name: "writing-polish".into(),
+            description: "Clear, concise editing and tone refinement for documents and messages".into(),
+            path: "builtin://writing-polish".into(),
+            body: "1. Preserve the author's core intent and factual claims.\n2. Tighten structure, eliminate redundancy, and improve clarity.\n3. Match the requested tone, audience, and language.".into(),
+        },
+        SkillDescriptor {
+            name: "meeting-summary".into(),
+            description: "Distill notes and discussions into decisions, owners, and action items".into(),
+            path: "builtin://meeting-summary".into(),
+            body: "1. Summarize key context and outcomes in 3-5 bullet points.\n2. List explicit decisions made and open questions remaining.\n3. Extract concrete action items with owner and due date where stated.".into(),
+        },
     ]
 }
 

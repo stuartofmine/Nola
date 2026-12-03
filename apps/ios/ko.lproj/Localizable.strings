@@ -3251,3 +3251,16 @@
 "chat.more_settings.select_conversation_first" = "매개변수를 편집하기 전에 대화를 선택하세요";
 "chat.context.reload_memory_before_saving" = "저장하기 전에 메모리 프로필을 다시 불러오세요";
 "chat.more_settings.conversation_model_limits.invalid" = "허용된 범위 내의 유효한 토큰 제한을 입력하세요(컨텍스트: 512–4,000,000, 출력: 64–1,000,000).";
+"chat.host.waiting_submission_confirmation" = "호스트가 원래 제출을 확인하기를 기다리는 중입니다. 다시 보내지 않고 취소할 수 있습니다.";
+"error.networking.server_error" = "서버 오류 (%d)";
+"error.networking.unknown" = "네트워크 오류: %@";
+"error.llm.network" = "모델 네트워크 오류: %@";
+"error.llm.model_load_failed" = "로컬 모델을 불러오지 못했습니다: %@";
+"error.llm.inference_error" = "추론 오류: %@";
+"error.llm.invalid_input" = "잘못된 입력: %@";
+"error.llm.invalid_response" = "잘못된 응답: %@";
+"error.storage.save_failed" = "저장 실패: %@";
+"error.storage.load_failed" = "불러오기 실패: %@";
+"error.storage.delete_failed" = "삭제 실패: %@";
+"error.data_source.permission_denied" = "%@ 권한이 거부되었습니다";
+"error.data_source.unknown" = "데이터 소스 오류: %@";

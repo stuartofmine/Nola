@@ -94,7 +94,7 @@ struct ScheduledActionRunsView: View {
                             searchText = ""
                             selectedFilter = .all
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(NolaSecondaryButtonStyle())
                         .frame(maxWidth: .infinity)
                     }
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))

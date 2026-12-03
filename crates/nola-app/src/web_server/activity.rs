@@ -1,0 +1,782 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Activity timeline projection, goal projection, and conversation task SSE streaming.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use nola_engine::{is_plan_mode, load_session_todos};
+use nola_modules::ModulesSuite;
+use nola_store::{EventPage, Store};
+use nola_types::now_ms;
+use serde_json::{json, Value};
+use tiny_http::{Header, Request, Response, StatusCode};
+
+use crate::web_api::{ms_to_rfc3339, reconstruct_v2_messages};
+
+use super::auth::encode_sse_frame;
+use super::interactions::{ChannelReader, PendingInteractions};
+
+pub(super) fn build_goal_projection(store: &Store, conv_id: &str, goal: &Value) -> Value {
+    let applied_operations = store
+        .get_kv(&format!("conv_goal_ops:{conv_id}"))
+        .ok()
+        .flatten()
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+    if let Some(obj) = goal.as_object() {
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !id.is_empty() {
+            let objective = obj
+                .get("objective")
+                .or_else(|| obj.get("description"))
+                .or_else(|| obj.get("title"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let status = obj
+                .get("controlState")
+                .or_else(|| obj.get("status"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("pending")
+                .to_ascii_lowercase();
+            let control_token = obj
+                .get("control_token")
+                .and_then(|v| v.as_str())
+                .map(|s| json!(s))
+                .unwrap_or(Value::Null);
+            let constraints = obj
+                .get("constraints")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let next_wake = obj
+                .get("next_wake_at_epoch_ms")
+                .and_then(|v| v.as_i64())
+                .map(|w| json!(w))
+                .unwrap_or(Value::Null);
+            let is_terminal = matches!(status.as_str(), "completed" | "cancelled" | "failed");
+            let can_pause = !is_terminal && status != "paused";
+            let can_resume = status == "paused";
+            let can_cancel = !is_terminal;
+            return json!({
+                "active": {
+                    "id": id,
+                    "objective": objective,
+                    "constraints": constraints,
+                    "status": status,
+                    "next_wake_at_epoch_ms": next_wake,
+                    "requirements": {},
+                    "work": { "entries": [] }
+                },
+                "control_token": control_token,
+                "can_pause": can_pause,
+                "can_resume": can_resume,
+                "can_cancel": can_cancel,
+                "applied_operations": applied_operations
+            });
+        }
+    }
+    json!({
+        "active": Value::Null,
+        "control_token": Value::Null,
+        "can_pause": false,
+        "can_resume": false,
+        "can_cancel": false,
+        "applied_operations": applied_operations
+    })
+}
+
+pub(super) fn parse_message_boundary(
+    body: &Value,
+) -> Result<Option<nola_store::HistoryBoundary<'_>>, &'static str> {
+    if let Some(value) = ["fromSeq", "from_seq", "upToSeq", "up_to_seq"]
+        .iter()
+        .find_map(|key| body.get(*key))
+    {
+        return value
+            .as_i64()
+            .filter(|seq| *seq > 0)
+            .map(nola_store::HistoryBoundary::Sequence)
+            .map(Some)
+            .ok_or("invalid_message_sequence");
+    }
+    let Some(value) = ["fromMessageId", "messageId", "message_id"]
+        .iter()
+        .find_map(|key| body.get(*key))
+    else {
+        return Ok(None);
+    };
+    let id = value.as_str().ok_or("invalid_message_id")?;
+    if id.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(nola_store::HistoryBoundary::Message(id)))
+}
+
+pub(super) fn build_activity_page(
+    store: &Store,
+    suite: &ModulesSuite,
+    active_cancels: &Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
+    pending: &Arc<PendingInteractions>,
+    body: &Value,
+) -> Value {
+    let source_filter = body
+        .get("source")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let needs_response_only = body
+        .get("needs_response")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let query_filter = body
+        .get("query")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let limit = body
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(40)
+        .clamp(1, 200) as usize;
+    let cursor_ts = body
+        .pointer("/cursor/created_at_ms")
+        .and_then(|v| v.as_i64());
+    let cursor_run_id = body
+        .pointer("/cursor/run_id")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+
+    let active_ids: HashSet<String> = active_cancels.lock().unwrap().keys().cloned().collect();
+    let mut all_entries: Vec<(i64, String, Value)> = Vec::new();
+
+    if source_filter.is_none()
+        || source_filter == Some("conversation")
+        || source_filter == Some("agent")
+    {
+        for sess in store.list_sessions(200).unwrap_or_default() {
+            let is_auto = sess.id.starts_with("auto-") || sess.id.starts_with("auto_");
+            let src = if is_auto {
+                "automation"
+            } else {
+                "conversation"
+            };
+            if let Some(f) = source_filter {
+                if f != src && !(f == "agent" && src == "conversation") {
+                    continue;
+                }
+            }
+            let needs_resp = pending.conversation_needs_response(&sess.id);
+            if needs_response_only && !needs_resp {
+                continue;
+            }
+            let is_running = active_ids.contains(&sess.id);
+            let (messages, events) = reconstruct_v2_messages(store, &sess.id);
+            let last_assistant = messages
+                .iter()
+                .rev()
+                .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant"));
+            let last_ev = events.last();
+            let last_seq = last_ev
+                .and_then(|e| e.get("seq").and_then(|v| v.as_i64()))
+                .unwrap_or(0);
+            let created_ms = last_ev
+                .and_then(|e| e.get("created_at_ms").and_then(|v| v.as_i64()))
+                .unwrap_or(sess.updated_at_ms);
+            let run_id = format!("run-{}-{last_seq}", sess.id);
+            let assistant_msg_id = last_assistant
+                .and_then(|m| m.get("id").and_then(|v| v.as_str()))
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("msg-{last_seq}"));
+            let summary: String = last_assistant
+                .and_then(|m| m.get("content").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .chars()
+                .take(240)
+                .collect();
+            let status = if needs_resp {
+                "waiting_for_input"
+            } else if is_running {
+                "running"
+            } else if last_assistant.is_some() {
+                "completed"
+            } else {
+                "idle"
+            };
+            if !query_filter.is_empty() {
+                let hay = format!("{} {}", sess.title, summary).to_ascii_lowercase();
+                if !hay.contains(&query_filter) {
+                    continue;
+                }
+            }
+            let entry = json!({
+                "id": run_id,
+                "conversation_id": sess.id,
+                "conversationId": sess.id,
+                "run_id": run_id,
+                "assistant_message_id": assistant_msg_id,
+                "source": src,
+                "kind": src,
+                "title": sess.title,
+                "summary": summary,
+                "created_at_ms": created_ms,
+                "timestamp": ms_to_rfc3339(created_ms),
+                "completed_at_ms": if is_running { Value::Null } else { json!(created_ms) },
+                "status": status,
+                "needs_response": needs_resp,
+                "is_current": is_running
+            });
+            all_entries.push((created_ms, run_id, entry));
+        }
+    }
+
+    if source_filter.is_none() || source_filter == Some("automation") {
+        for rec in suite
+            .list_records::<Value>("automation_result")
+            .unwrap_or_default()
+        {
+            if needs_response_only {
+                continue;
+            }
+            let rid = rec
+                .get("runId")
+                .or_else(|| rec.get("resultId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if rid.is_empty() {
+                continue;
+            }
+            let conv_id = rec
+                .get("conversationId")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&rid)
+                .to_string();
+            let title = rec
+                .get("sourceName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Automation")
+                .to_string();
+            let summary = rec
+                .get("previewText")
+                .or_else(|| rec.get("llmSummaryText"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if !query_filter.is_empty() {
+                let hay = format!("{title} {summary}").to_ascii_lowercase();
+                if !hay.contains(&query_filter) {
+                    continue;
+                }
+            }
+            let created_ms = rec
+                .get("createdAt")
+                .and_then(|v| v.as_str())
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.timestamp_millis())
+                .unwrap_or_else(now_ms);
+            let status = rec
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("answered");
+            let entry = json!({
+                "id": rid,
+                "conversation_id": conv_id,
+                "conversationId": conv_id,
+                "run_id": rid,
+                "assistant_message_id": format!("auto-{rid}"),
+                "source": "automation",
+                "kind": "automation",
+                "title": title,
+                "summary": summary,
+                "created_at_ms": created_ms,
+                "timestamp": ms_to_rfc3339(created_ms),
+                "completed_at_ms": created_ms,
+                "status": status,
+                "needs_response": false,
+                "is_current": false
+            });
+            all_entries.push((created_ms, rid, entry));
+        }
+    }
+
+    all_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    if let (Some(c_ts), Some(c_rid)) = (cursor_ts, cursor_run_id) {
+        all_entries.retain(|(ts, rid, _)| (*ts, rid.as_str()) < (c_ts, c_rid.as_str()));
+    }
+
+    let has_more = all_entries.len() > limit;
+    let page_slice: Vec<Value> = all_entries
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, v)| v)
+        .collect();
+    let next_cursor = if has_more {
+        page_slice.last().map(|last| {
+            json!({
+                "created_at_ms": last["created_at_ms"],
+                "run_id": last["run_id"]
+            })
+        })
+    } else {
+        None
+    };
+
+    json!({
+        "entries": page_slice,
+        "next_cursor": next_cursor,
+        "items": page_slice,
+        "hasMore": has_more
+    })
+}
+
+pub(super) fn build_activity_detail(
+    store: &Store,
+    suite: &ModulesSuite,
+    active_cancels: &Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
+    pending: &Arc<PendingInteractions>,
+    host_id: &str,
+    body: &Value,
+) -> Value {
+    let conv_id = body
+        .get("conversation_id")
+        .or_else(|| body.get("conversationId"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let run_id = body
+        .get("run_id")
+        .or_else(|| body.get("runId"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let assistant_msg_id = body
+        .get("assistant_message_id")
+        .or_else(|| body.get("assistantMessageId"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    if let Ok(Some(sess)) = store.get_session(conv_id) {
+        let (messages, _) = reconstruct_v2_messages(store, conv_id);
+        let msg = messages
+            .iter()
+            .rev()
+            .find(|m| m.get("id").and_then(|v| v.as_str()) == Some(assistant_msg_id))
+            .or_else(|| {
+                messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant"))
+            });
+        let result_text = msg
+            .and_then(|m| m.get("content").and_then(|v| v.as_str()))
+            .map(ToString::to_string);
+        let explanation = msg
+            .and_then(|m| m.get("reasoning").and_then(|v| v.as_str()))
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let is_running = active_cancels.lock().unwrap().contains_key(conv_id);
+        let needs_resp = pending.conversation_needs_response(conv_id);
+        let entry = json!({
+            "conversation_id": conv_id,
+            "run_id": if run_id.is_empty() { format!("run-{conv_id}") } else { run_id.to_string() },
+            "assistant_message_id": if assistant_msg_id.is_empty() { "msg-0" } else { assistant_msg_id },
+            "source": "conversation",
+            "title": sess.title,
+            "created_at_ms": sess.updated_at_ms,
+            "completed_at_ms": if is_running { Value::Null } else { json!(sess.updated_at_ms) },
+            "status": if needs_resp { "waiting_for_input" } else if is_running { "running" } else { "completed" },
+            "needs_response": needs_resp,
+            "is_current": is_running
+        });
+        return json!({
+            "entry": entry,
+            "explanation": explanation,
+            "result_text": result_text,
+            "result_has_more": false,
+            "source_conversation_id": conv_id,
+            "review_in_source": needs_resp,
+            "execution_host_id": host_id,
+            "context_scope": "conversation"
+        });
+    }
+
+    if let Some(rec) = suite
+        .list_records::<Value>("automation_result")
+        .unwrap_or_default()
+        .into_iter()
+        .find(|r| {
+            r.get("runId").and_then(|v| v.as_str()) == Some(run_id)
+                || r.get("conversationId").and_then(|v| v.as_str()) == Some(conv_id)
+        })
+    {
+        let created_ms = rec
+            .get("createdAt")
+            .and_then(|v| v.as_str())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or_else(now_ms);
+        let entry = json!({
+            "conversation_id": conv_id,
+            "run_id": run_id,
+            "assistant_message_id": assistant_msg_id,
+            "source": "automation",
+            "title": rec.get("sourceName").and_then(|v| v.as_str()).unwrap_or("Automation"),
+            "created_at_ms": created_ms,
+            "completed_at_ms": created_ms,
+            "status": rec.get("status").and_then(|v| v.as_str()).unwrap_or("answered"),
+            "needs_response": false,
+            "is_current": false
+        });
+        return json!({
+            "entry": entry,
+            "explanation": Value::Null,
+            "result_text": rec.get("llmSummaryText").cloned().unwrap_or(Value::Null),
+            "result_has_more": false,
+            "source_conversation_id": conv_id,
+            "review_in_source": false,
+            "execution_host_id": host_id,
+            "context_scope": "task"
+        });
+    }
+
+    Value::Null
+}
+
+/// Build the unified task projection item list for `conv_id`, combining:
+/// 1. `durable_task` background subagent records matching `parent_session_id == conv_id`
+///    (sorted running-first, then most-recent `updated_at_ms` descending) with full metadata.
+/// 2. Session todos (`load_session_todos`) tagged with `kind: "todo"`.
+pub(crate) fn build_conversation_task_projection_items(store: &Store, conv_id: &str) -> Vec<Value> {
+    let mut subagent_items: Vec<(bool, i64, String, Value)> = Vec::new();
+    if let Ok(durable_tasks) = store.list_module_records::<Value>("durable_task") {
+        for rec in durable_tasks {
+            let parent = rec
+                .get("parent_session_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if parent != conv_id {
+                continue;
+            }
+            let tid = rec
+                .get("task_id")
+                .or_else(|| rec.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if tid.is_empty() {
+                continue;
+            }
+            let role = rec
+                .get("role")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("subagent");
+            let title = rec
+                .get("title")
+                .or_else(|| rec.get("role"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(tid);
+            let status = rec
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("running")
+                .trim()
+                .to_ascii_lowercase();
+            let summary = rec
+                .get("last_event_summary")
+                .or_else(|| rec.get("output_summary"))
+                .or_else(|| rec.get("error"))
+                .or_else(|| rec.get("output"))
+                .or_else(|| rec.get("prompt_summary"))
+                .or_else(|| rec.get("prompt"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.chars().take(240).collect::<String>())
+                .unwrap_or_default();
+            let active_tool = rec.get("active_tool").cloned().unwrap_or(Value::Null);
+            let steps = rec.get("steps").and_then(|v| v.as_u64()).unwrap_or(0);
+            let parent_task_id = rec.get("parent_task_id").cloned().unwrap_or(Value::Null);
+            let child_session_id = rec
+                .get("session_id")
+                .or_else(|| rec.get("child_session_id"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let worktree_path = rec.get("worktree_path").cloned().unwrap_or(Value::Null);
+            let branch = rec.get("branch").cloned().unwrap_or(Value::Null);
+            let updated_at_ms = rec
+                .get("updated_at_ms")
+                .or_else(|| rec.get("ended_at_ms"))
+                .or_else(|| rec.get("started_at_ms"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let is_running = status == "running";
+            let item = json!({
+                "id": tid,
+                "title": title,
+                "role": role,
+                "agent": role,
+                "status": status,
+                "summary": summary,
+                "kind": "subagent",
+                "active_tool": active_tool,
+                "steps": steps,
+                "parent_task_id": parent_task_id,
+                "child_session_id": child_session_id,
+                "worktree_path": worktree_path,
+                "branch": branch,
+                "updated_at_ms": updated_at_ms
+            });
+            subagent_items.push((is_running, updated_at_ms, tid.to_string(), item));
+        }
+    }
+    subagent_items.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    let mut tasks: Vec<Value> = subagent_items.into_iter().map(|(_, _, _, v)| v).collect();
+    let todos = load_session_todos(store, conv_id);
+    for (idx, t) in todos.as_array().into_iter().flatten().enumerate() {
+        tasks.push(json!({
+            "id": t.get("id").and_then(|v| v.as_str()).map(ToString::to_string).unwrap_or_else(|| format!("task-{idx}")),
+            "title": t.get("content").or_else(|| t.get("title")).and_then(|v| v.as_str()).unwrap_or("Task"),
+            "status": t.get("status").and_then(|v| v.as_str()).unwrap_or("pending"),
+            "kind": "todo"
+        }));
+    }
+    tasks
+}
+
+fn task_projection_fingerprint(tasks: &[Value]) -> String {
+    let mut fp = String::new();
+    for t in tasks {
+        let id = t.get("id").and_then(Value::as_str).unwrap_or("");
+        let kind = t.get("kind").and_then(Value::as_str).unwrap_or("");
+        let status = t.get("status").and_then(Value::as_str).unwrap_or("");
+        let active_tool = t.get("active_tool").and_then(Value::as_str).unwrap_or("");
+        let steps = t.get("steps").and_then(Value::as_u64).unwrap_or(0);
+        let summary = t.get("summary").and_then(Value::as_str).unwrap_or("");
+        let updated = t.get("updated_at_ms").and_then(Value::as_i64).unwrap_or(0);
+        fp.push_str(id);
+        fp.push('|');
+        fp.push_str(kind);
+        fp.push('|');
+        fp.push_str(status);
+        fp.push('|');
+        fp.push_str(active_tool);
+        fp.push('|');
+        fp.push_str(&steps.to_string());
+        fp.push('|');
+        fp.push_str(summary);
+        fp.push('|');
+        fp.push_str(&updated.to_string());
+        fp.push('\n');
+    }
+    fp
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stream_conversation_task_events(
+    req: Request,
+    store: Store,
+    conv_id: String,
+    after_cursor: i64,
+    oneshot: bool,
+    timeout_ms: Option<u64>,
+    emit_task_projection: bool,
+    crypto_tok: Option<String>,
+) {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_for_reader = Arc::clone(&cancel);
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new()
+        .name(format!("nola-task-sse-{}", &conv_id[..conv_id.len().min(8)]))
+        .spawn(move || {
+            let mut cursor = after_cursor.max(0);
+            let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
+            // Emit initial snapshot of current goal + todos/tasks so newly attached clients hydrate immediately.
+            let goal = store
+                .get_kv(&format!("conv_goal:{conv_id}"))
+                .ok()
+                .flatten()
+                .unwrap_or(Value::Null);
+            let todos = load_session_todos(&store, &conv_id);
+            let tasks = build_conversation_task_projection_items(&store, &conv_id);
+            let mut last_projection_fp = task_projection_fingerprint(&tasks);
+            let mut projection_rev = cursor.max(1);
+            let initial_frame = if emit_task_projection {
+                json!({
+                    "type": "task_projection",
+                    "conversationId": conv_id,
+                    "conversation_id": conv_id,
+                    "cursor": cursor,
+                    "tasks": tasks,
+                    "todos": todos,
+                    "taskProjection": {
+                        "session_id": conv_id,
+                        "revision": projection_rev,
+                        "tasks": tasks
+                    }
+                })
+            } else {
+                json!({
+                    "type": "task_snapshot",
+                    "conversationId": conv_id,
+                    "conversation_id": conv_id,
+                    "cursor": cursor,
+                    "goal": goal,
+                    "tasks": tasks,
+                    "todos": todos,
+                    "plan_mode": is_plan_mode(&store, &conv_id)
+                })
+            };
+            if tx
+                .send(encode_sse_frame(&initial_frame, crypto_tok.as_deref()))
+                .is_err()
+            {
+                return;
+            }
+
+            let mut ticks_since_ping = 0u32;
+            let mut ticks_since_poll = 0u32;
+            let mut ticks_since_session_check = 0u32;
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                if ticks_since_session_check >= 5 {
+                    ticks_since_session_check = 0;
+                    if store.get_session(&conv_id).ok().flatten().is_none() {
+                        let _ = tx.send(b"data: [DONE]\n\n".to_vec());
+                        break;
+                    }
+                }
+                ticks_since_session_check += 1;
+                if let Ok(EventPage::Events(events)) = store.events_after(&conv_id, cursor, 100) {
+                    for ev in events {
+                        cursor = ev.seq;
+                        let is_task_event = ev.kind.starts_with("goal_")
+                            || ev.kind.starts_with("subagent_")
+                            || ev.kind.starts_with("task_")
+                            || ev.kind.starts_with("tool_")
+                            || ev.kind.starts_with("plan_")
+                            || ev.kind.starts_with("device_tool_");
+                        if is_task_event {
+                            let frame = if emit_task_projection {
+                                let fresh_todos = load_session_todos(&store, &conv_id);
+                                let fresh_tasks =
+                                    build_conversation_task_projection_items(&store, &conv_id);
+                                last_projection_fp = task_projection_fingerprint(&fresh_tasks);
+                                projection_rev = projection_rev.max(ev.seq.max(1));
+                                json!({
+                                    "type": "task_projection",
+                                    "conversationId": conv_id,
+                                    "conversation_id": conv_id,
+                                    "cursor": ev.seq,
+                                    "tasks": fresh_tasks,
+                                    "todos": fresh_todos,
+                                    "taskProjection": {
+                                        "session_id": conv_id,
+                                        "revision": projection_rev,
+                                        "tasks": fresh_tasks
+                                    }
+                                })
+                            } else {
+                                json!({
+                                    "type": "task_event",
+                                    "id": ev.seq,
+                                    "seq": ev.seq,
+                                    "cursor": ev.seq,
+                                    "kind": ev.kind,
+                                    "conversationId": conv_id,
+                                    "conversation_id": conv_id,
+                                    "created_at_ms": ev.created_at_ms,
+                                    "payload": ev.payload
+                                })
+                            };
+                            if tx
+                                .send(encode_sse_frame(&frame, crypto_tok.as_deref()))
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                }
+                if oneshot || deadline.is_some_and(|d| Instant::now() >= d) {
+                    let _ = tx.send(b"data: [DONE]\n\n".to_vec());
+                    break;
+                }
+                ticks_since_poll += 1;
+                // Poll durable subagent task state every ~1s (20 * 50ms) so background
+                // subagent progress/status updates push even when the parent turn is idle.
+                if ticks_since_poll >= 20 {
+                    ticks_since_poll = 0;
+                    let fresh_tasks = build_conversation_task_projection_items(&store, &conv_id);
+                    let fresh_fp = task_projection_fingerprint(&fresh_tasks);
+                    if fresh_fp != last_projection_fp {
+                        last_projection_fp = fresh_fp;
+                        projection_rev += 1;
+                        let fresh_todos = load_session_todos(&store, &conv_id);
+                        let frame = json!({
+                            "type": "task_projection",
+                            "conversationId": conv_id,
+                            "conversation_id": conv_id,
+                            "cursor": cursor,
+                            "tasks": fresh_tasks,
+                            "todos": fresh_todos,
+                            "taskProjection": {
+                                "session_id": conv_id,
+                                "revision": projection_rev,
+                                "tasks": fresh_tasks
+                            }
+                        });
+                        if tx
+                            .send(encode_sse_frame(&frame, crypto_tok.as_deref()))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+                ticks_since_ping += 1;
+                if ticks_since_ping >= 40 {
+                    ticks_since_ping = 0;
+                    if tx.send(b": keepalive\n\n".to_vec()).is_err() {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+        .ok();
+
+    let headers = vec![
+        Header::from_bytes(
+            &b"Content-Type"[..],
+            &b"text/event-stream; charset=utf-8"[..],
+        )
+        .unwrap(),
+        Header::from_bytes(&b"Cache-Control"[..], &b"no-cache"[..]).unwrap(),
+        Header::from_bytes(&b"X-Accel-Buffering"[..], &b"no"[..]).unwrap(),
+    ];
+    let resp = Response::new(
+        StatusCode(200),
+        headers,
+        ChannelReader::with_cancel(rx, cancel_for_reader),
+        None,
+        None,
+    );
+    let _ = req.respond(resp);
+}

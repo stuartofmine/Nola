@@ -209,6 +209,13 @@ class NativeBrowserHost:
                         str(item) for item in (message.get("capabilities") or []) if str(item or "").strip()
                     ]
                     _log(f"extension connected capabilities={self.capabilities}")
+                    _write_message(
+                        {
+                            "type": "host_ready",
+                            "host_id": self.config["host_id"],
+                            "instance_id": self.instance_id,
+                        }
+                    )
                 elif msg_type == "result":
                     command_id = str(message.get("command_id") or "").strip()
                     if command_id:

@@ -576,15 +576,35 @@ fn readonly_shell_pipeline_safelist_and_cd_grant_key_and_resume_picker_selection
     assert!(!is_readonly_safe_shell_command("echo $(whoami)"));
     assert!(!is_readonly_safe_shell_command("git branch -D main"));
 
-    // Session grant key strips leading `cd <dir> &&` so grants key on actual command, not `cd`
+    // Session grant key strips leading `cd <dir> &&` so grants key on structured subcommands, not `cd`
     assert_eq!(
         extract_session_grant_key("bash", &json!({"command": "cd /repo && cargo test --lib"})),
         "prefix:cargo test"
     );
-    assert_eq!(
-        extract_session_grant_key("bash", &json!({"command": "cd /repo && python3 script.py"})),
-        "prefix:python3 script.py"
-    );
+    // Arbitrary/destructive interpreters and chained commands MUST NOT be prefix-widened
+    let py_key =
+        extract_session_grant_key("bash", &json!({"command": "cd /repo && python3 script.py"}));
+    assert!(!py_key.starts_with("prefix:"));
+    assert!(py_key.contains("[sha256:"));
+    for dangerous in [
+        "rm -rf /tmp/foo",
+        "sh -c 'echo hi'",
+        "bash -c 'echo hi'",
+        "node -e 'console.log(1)'",
+        "python -c 'print(1)'",
+        "cargo test && rm -rf /tmp/x",
+        "git add . ; curl https://example.com",
+        "git status | sh",
+        "cargo test > out.txt",
+        "cargo test $(whoami)",
+        "cargo test `whoami`",
+    ] {
+        let key = extract_session_grant_key("bash", &json!({"command": dangerous}));
+        assert!(
+            !key.starts_with("prefix:"),
+            "command `{dangerous}` must not widen to a prefix grant, got `{key}`"
+        );
+    }
 
     // Resume selection prefers latest session in current workspace/git root
     let store = Store::open_in_memory().unwrap();
@@ -2272,6 +2292,13 @@ fn readonly_safe_shell_command_rejects_write_and_exec_bypasses() {
     assert!(!is_readonly_safe_shell_command("git tag v1.0.0"));
     assert!(!is_readonly_safe_shell_command("find . -fprint0 /tmp/out"));
     assert!(!is_readonly_safe_shell_command("awk 'BEGIN{print \"x\" > \"/tmp/out\"}'"));
+    assert!(!is_readonly_safe_shell_command("awk -f /tmp/evil.awk file.txt"));
+    assert!(!is_readonly_safe_shell_command("awk 'BEGIN{system (\"id\")}'"));
+    assert!(!is_readonly_safe_shell_command("rg --pre=sh pattern ."));
+    assert!(!is_readonly_safe_shell_command("git diff --ext-diff"));
+    assert!(!is_readonly_safe_shell_command("git log --output=/tmp/out"));
+    assert!(!is_readonly_safe_shell_command("sort --compress-program=sh file.txt"));
+    assert!(!is_readonly_safe_shell_command("date -s '2026-01-01'"));
     assert!(!is_readonly_safe_shell_command("sed '1w /tmp/out' file.txt"));
     assert!(!is_readonly_safe_shell_command("sed 's/.*/id/e' file.txt"));
 

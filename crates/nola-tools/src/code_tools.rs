@@ -8,8 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ignore::WalkBuilder;
 use nola_types::{
@@ -21,8 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::file_pipeline::{
-    byte_offset_to_line, clip_read_line, find_unique_edit_span, looks_binary,
-    path_within_workspace, resolve_path, FileCoverageError, FileMutationPipeline,
+    byte_offset_to_line, canonicalize_nearest_ancestor, clip_read_line, ensure_regular_file,
+    find_unique_edit_span, looks_binary, path_within_workspace, resolve_path, FileCoverageError,
+    FileMutationPipeline,
 };
 use crate::{ToolContext, ToolHandler};
 
@@ -31,6 +32,26 @@ use crate::{ToolContext, ToolHandler};
 const CHECKPOINTS_REL_DIR: &str = ".nola/checkpoints";
 const MAX_CHECKPOINT_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CHECKPOINT_FILES: usize = 1_000;
+const MAX_CODE_TOOL_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_READ_MANY_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+fn validate_manifest_rel_path(rel: &str) -> Result<(), String> {
+    let p = Path::new(rel);
+    if rel.is_empty() || p.is_absolute() {
+        return Err(format!("invalid checkpoint manifest path '{rel}'"));
+    }
+    for comp in p.components() {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
+            return Err(format!(
+                "checkpoint manifest path '{rel}' escapes checkpoint root"
+            ));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CheckpointFileEntry {
@@ -274,8 +295,14 @@ impl CheckpointManager {
         // Only delete files explicitly recorded as absent in this checkpoint's scope;
         // NEVER blindly delete unrelated pre-existing workspace files!
         for rel in &manifest.absent_files {
+            validate_manifest_rel_path(rel)?;
             let target = ctx.workspace_root.join(rel);
-            if target.is_file() && path_within_workspace(&ctx.workspace_root, &target) {
+            if !path_within_workspace(&ctx.workspace_root, &target) {
+                return Err(format!(
+                    "checkpoint absent_files entry '{rel}' escapes workspace root"
+                ));
+            }
+            if target.is_file() {
                 let eff = FileMutationPipeline::delete_file(ctx, &target)?;
                 effects.push(eff);
             }
@@ -283,8 +310,28 @@ impl CheckpointManager {
 
         // Restore every file recorded in the manifest
         for (rel, entry) in &manifest.files {
+            validate_manifest_rel_path(rel)?;
+            validate_manifest_rel_path(&entry.blob_rel)?;
             let target = ctx.workspace_root.join(rel);
+            if !path_within_workspace(&ctx.workspace_root, &target) {
+                return Err(format!(
+                    "checkpoint manifest file '{rel}' escapes workspace root"
+                ));
+            }
             let blob_path = base.join(&entry.blob_rel);
+            if !path_within_workspace(&base, &blob_path) {
+                return Err(format!(
+                    "checkpoint blob path '{}' escapes checkpoint store",
+                    entry.blob_rel
+                ));
+            }
+            let meta = ensure_regular_file(&blob_path)?;
+            if meta.len() > MAX_CODE_TOOL_FILE_BYTES {
+                return Err(format!(
+                    "checkpoint blob '{}' exceeds maximum size ({} bytes)",
+                    entry.blob_rel, MAX_CODE_TOOL_FILE_BYTES
+                ));
+            }
             let bytes = fs::read(&blob_path).map_err(|e| {
                 format!(
                     "missing checkpoint blob '{}' for '{}': {e}",
@@ -411,7 +458,35 @@ impl CheckpointManager {
         let mut unchanged_count = 0usize;
 
         for (rel, entry) in &manifest.files {
+            if validate_manifest_rel_path(rel).is_err() {
+                continue;
+            }
             let full = root.join(rel);
+            if !path_within_workspace(root, &full) {
+                continue;
+            }
+            if !full.exists() {
+                deleted.push(rel.clone());
+                continue;
+            }
+            let meta = match ensure_regular_file(&full) {
+                Ok(m) => m,
+                Err(_) => {
+                    deleted.push(rel.clone());
+                    continue;
+                }
+            };
+            if meta.len() > MAX_CODE_TOOL_FILE_BYTES {
+                modified.push(json!({
+                    "path": rel,
+                    "checkpoint_sha256": entry.sha256,
+                    "current_sha256": null,
+                    "checkpoint_bytes": entry.bytes,
+                    "current_bytes": meta.len(),
+                    "error": format!("file exceeds {} byte diff cap", MAX_CODE_TOOL_FILE_BYTES)
+                }));
+                continue;
+            }
             match fs::read(&full) {
                 Ok(cur_bytes) => {
                     let cur_sha = sha256_hex(&cur_bytes);
@@ -772,7 +847,43 @@ impl ToolHandler for MoveFileTool {
                 None,
             );
         }
-        if src == dst {
+        let src_canon = canonicalize_nearest_ancestor(&src);
+        let dst_canon = canonicalize_nearest_ancestor(&dst);
+        let mut lock_paths: BTreeSet<PathBuf> = BTreeSet::new();
+        lock_paths.insert(src_canon.clone());
+        lock_paths.insert(dst_canon.clone());
+        let lock_arcs: Vec<Arc<Mutex<()>>> = lock_paths
+            .iter()
+            .map(|p| ctx.file_locks.lock_for(p))
+            .collect();
+        let mut _guards = Vec::with_capacity(lock_arcs.len());
+        for arc in &lock_arcs {
+            _guards.push(arc.lock().unwrap());
+        }
+
+        match fs::symlink_metadata(&src) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return ToolExecutionResult::err_structured(
+                    "symlink_not_supported",
+                    format!("move_file refuses to move symlink '{}'", src.display()),
+                    None,
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return ToolExecutionResult::err_structured("not_found", e.to_string(), None);
+            }
+        }
+        if let Ok(meta) = fs::symlink_metadata(&dst) {
+            if meta.file_type().is_symlink() {
+                return ToolExecutionResult::err_structured(
+                    "symlink_not_supported",
+                    format!("move_file refuses to overwrite symlink '{}'", dst.display()),
+                    None,
+                );
+            }
+        }
+        if src == dst || src_canon == dst_canon {
             return ToolExecutionResult::ok_structured(
                 json!({"source": src.display().to_string(), "destination": dst.display().to_string(), "unchanged": true}),
                 "Source and destination are identical",
@@ -791,7 +902,7 @@ impl ToolHandler for MoveFileTool {
                 })),
             );
         }
-        if let Err(e) = crate::file_pipeline::ensure_regular_file(&src) {
+        if let Err(e) = ensure_regular_file(&src) {
             return ToolExecutionResult::err_structured("not_regular_file", e, None);
         }
         let bytes = match fs::read(&src) {
@@ -799,7 +910,7 @@ impl ToolHandler for MoveFileTool {
             Err(e) => return ToolExecutionResult::err_structured("read_error", e.to_string(), None),
         };
         let dst_before = if dst.symlink_metadata().is_ok() {
-            if let Err(e) = crate::file_pipeline::ensure_regular_file(&dst) {
+            if let Err(e) = ensure_regular_file(&dst) {
                 return ToolExecutionResult::err_structured("not_regular_file", e, None);
             }
             fs::read(&dst)
@@ -915,8 +1026,21 @@ impl ToolHandler for AppendFileTool {
         let _guard = path_lock.lock().unwrap();
 
         let mut combined = if path.exists() {
-            if let Err(e) = crate::file_pipeline::ensure_regular_file(&path) {
-                return ToolExecutionResult::err_structured("not_regular_file", e, None);
+            let meta = match ensure_regular_file(&path) {
+                Ok(m) => m,
+                Err(e) => return ToolExecutionResult::err_structured("not_regular_file", e, None),
+            };
+            if meta.len() > MAX_CODE_TOOL_FILE_BYTES {
+                return ToolExecutionResult::err_structured(
+                    "file_too_large",
+                    format!(
+                        "file '{}' ({} bytes) exceeds {} byte append_file limit",
+                        path.display(),
+                        meta.len(),
+                        MAX_CODE_TOOL_FILE_BYTES
+                    ),
+                    None,
+                );
             }
             match fs::read(&path) {
                 Ok(b) => b,
@@ -1001,10 +1125,26 @@ impl ToolHandler for FileOutlineTool {
             .unwrap_or(200)
             .clamp(1, 1_000) as usize;
         let path = resolve_path(&ctx.workspace_root, raw_path);
-        if !path.is_file() {
+        if !path.exists() {
             return ToolExecutionResult::err_structured(
                 "not_found",
                 format!("file does not exist: {}", path.display()),
+                None,
+            );
+        }
+        let meta = match ensure_regular_file(&path) {
+            Ok(m) => m,
+            Err(e) => return ToolExecutionResult::err_structured("not_regular_file", e, None),
+        };
+        if meta.len() > MAX_CODE_TOOL_FILE_BYTES {
+            return ToolExecutionResult::err_structured(
+                "file_too_large",
+                format!(
+                    "file '{}' ({} bytes) exceeds {} byte file_outline limit",
+                    path.display(),
+                    meta.len(),
+                    MAX_CODE_TOOL_FILE_BYTES
+                ),
                 None,
             );
         }
@@ -1159,11 +1299,16 @@ impl ToolHandler for ReadManyFilesTool {
         let mut total_budget_bytes = 48 * 1024usize;
         for p in paths.iter().filter_map(|v| v.as_str()).take(20) {
             let full = resolve_path(&ctx.workspace_root, p);
-            if let Ok(meta) = fs::metadata(&full) {
-                if meta.len() > 4 * 1024 * 1024 {
-                    results.push(json!({"path": p, "error": "file exceeds 4 MiB read_many_files limit"}));
+            let meta = match ensure_regular_file(&full) {
+                Ok(m) => m,
+                Err(e) => {
+                    results.push(json!({"path": p, "error": e}));
                     continue;
                 }
+            };
+            if meta.len() > MAX_READ_MANY_FILE_BYTES {
+                results.push(json!({"path": p, "error": "file exceeds 4 MiB read_many_files limit"}));
+                continue;
             }
             match fs::read(&full) {
                 Ok(bytes) => {
@@ -1249,6 +1394,31 @@ impl ToolHandler for NotebookTool {
         };
         let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
         let path = resolve_path(&ctx.workspace_root, raw_path);
+        let path_lock = ctx.file_locks.lock_for(&path);
+        let _guard = path_lock.lock().unwrap();
+        if !path.exists() {
+            return ToolExecutionResult::err_structured(
+                "not_found",
+                format!("notebook does not exist: {}", path.display()),
+                None,
+            );
+        }
+        let meta = match ensure_regular_file(&path) {
+            Ok(m) => m,
+            Err(e) => return ToolExecutionResult::err_structured("not_regular_file", e, None),
+        };
+        if meta.len() > MAX_CODE_TOOL_FILE_BYTES {
+            return ToolExecutionResult::err_structured(
+                "file_too_large",
+                format!(
+                    "notebook '{}' ({} bytes) exceeds {} byte limit",
+                    path.display(),
+                    meta.len(),
+                    MAX_CODE_TOOL_FILE_BYTES
+                ),
+                None,
+            );
+        }
         let raw = match fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) => return ToolExecutionResult::err_structured("read_error", e.to_string(), None),
@@ -1388,8 +1558,17 @@ impl ToolHandler for RepoMapTool {
         let base = args
             .get("path")
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(|p| resolve_path(&ctx.workspace_root, p))
             .unwrap_or_else(|| ctx.workspace_root.clone());
+        if !base.exists() {
+            return ToolExecutionResult::err_structured(
+                "not_found",
+                format!("path does not exist: {}", base.display()),
+                None,
+            );
+        }
         let query = args
             .get("query")
             .and_then(|v| v.as_str())

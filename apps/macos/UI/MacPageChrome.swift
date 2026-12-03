@@ -1329,7 +1329,7 @@ struct MacEmptyState<Actions: View>: View {
                     actions()
                 }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(MacActionButtonStyle())
             .controlSize(.regular)
         }
         .padding(MacDesignTokens.Spacing.xxxl)
@@ -1366,7 +1366,13 @@ struct MacActionButtonStyle: ButtonStyle {
     var contentInsets = MacDesignTokens.Control.textInsets
 
     func makeBody(configuration: Configuration) -> some View {
-        MacActionButtonBody(label: configuration.label, isPressed: configuration.isPressed, isSelected: isSelected, contentInsets: contentInsets)
+        MacActionButtonBody(
+            label: configuration.label,
+            isPressed: configuration.isPressed,
+            isSelected: isSelected,
+            isDestructive: configuration.role == .destructive,
+            contentInsets: contentInsets
+        )
     }
 }
 
@@ -1374,6 +1380,7 @@ private struct MacActionButtonBody<Label: View>: View {
     let label: Label
     let isPressed: Bool
     let isSelected: Bool
+    var isDestructive = false
     let contentInsets: EdgeInsets
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
@@ -1391,6 +1398,9 @@ private struct MacActionButtonBody<Label: View>: View {
     }
 
     private var borderColor: Color {
+        if isDestructive {
+            return MacDesignColor.danger.opacity(colorScheme == .dark ? 0.36 : 0.32)
+        }
         if colorScheme == .dark {
             if isSelected { return Color.white.opacity(0.22) }
             if isEnabled && isHovered { return Color.white.opacity(0.20) }
@@ -1412,7 +1422,7 @@ private struct MacActionButtonBody<Label: View>: View {
                             .strokeBorder(borderColor, lineWidth: colorScheme == .dark ? 0.75 : 1)
                     )
             )
-            .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
+            .foregroundStyle(isEnabled ? (isDestructive ? MacDesignColor.danger : Color.primary) : Color.secondary)
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
             .opacity(isEnabled ? 1 : 0.45)
@@ -1485,10 +1495,10 @@ private struct NolaProminentButtonBody<Label: View>: View {
                 if isHovered { return Color(red: 0.90, green: 0.32, blue: 0.34) }
                 return base
             }
-            if !isEnabled { return Color.white.opacity(0.18) }
-            if isPressed { return Color(red: 0.86, green: 0.86, blue: 0.88) }
-            if isHovered { return Color.white }
-            return Color(red: 0.96, green: 0.96, blue: 0.97)
+            if !isEnabled { return Color.white.opacity(0.08) }
+            if isPressed { return Color(red: 0.16, green: 0.16, blue: 0.18) }
+            if isHovered { return Color(red: 0.24, green: 0.24, blue: 0.27) }
+            return Color(red: 0.19, green: 0.19, blue: 0.21)
         }
         let base = isDestructive ? MacDesignColor.danger : MacDesignColor.primaryAction
         if !isEnabled { return base }
@@ -1499,7 +1509,10 @@ private struct NolaProminentButtonBody<Label: View>: View {
 
     private var foregroundColor: Color {
         if colorScheme == .dark {
-            return isDestructive ? Color.white : Color(red: 0.04, green: 0.04, blue: 0.05)
+            if !isEnabled && !isDestructive {
+                return Color.white.opacity(0.42)
+            }
+            return Color(red: 0.96, green: 0.96, blue: 0.97)
         }
         return MacDesignColor.onPrimaryAction
     }

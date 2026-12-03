@@ -50,6 +50,12 @@ struct DesignTokens {
     static let cardBackgroundColor = surfaceColor
     static let elevatedColor = mobileColor(0xFFFFFF, 0x242426)
     static let rowFillColor = mobileColor(0xEFEFF2, 0x161618)
+    static let choiceFillColor = mobileColor(0xF2F2F7, 0x242426)
+    static let choiceSelectedFillColor = mobileColor(0x18181B, 0x2C2C2E)
+    static let choiceSelectedForegroundColor = mobileColor(0xFFFFFF, 0xF5F5F7)
+    static let choiceSelectedBorderColor = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.18) : .clear
+    })
     static let userBubbleColor = mobileColor(0x18181B, 0x2C2C2E)
     static let userBubbleForegroundColor = mobileColor(0xFFFFFF, 0xF5F5F7)
     static let userBubbleBorderColor = mobileColor(0x18181B, 0x3A3A3D)
@@ -85,6 +91,10 @@ struct DesignTokens {
 
     static func focusBorderColor(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.white.opacity(0.26) : Color.black.opacity(0.22)
+    }
+
+    static func choiceSelectedBorderColor(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.24) : Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255)
     }
 
     static let overlayStrongOpacity = 0.18
@@ -236,22 +246,84 @@ struct NolaPrimaryButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var colorScheme
     var cornerRadius: CGFloat = DesignTokens.radius_md
 
+    private var fillColor: Color {
+        if !isEnabled {
+            return colorScheme == .dark ? Color.white.opacity(0.08) : DesignTokens.rowFillColor
+        }
+        if colorScheme == .dark {
+            return Color(red: 44 / 255, green: 44 / 255, blue: 46 / 255)
+        }
+        return DesignTokens.actionColor
+    }
+
+    private var foregroundColor: Color {
+        if !isEnabled {
+            return colorScheme == .dark ? Color.white.opacity(0.36) : DesignTokens.secondaryContentColor
+        }
+        return colorScheme == .dark
+            ? Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255)
+            : DesignTokens.onActionColor
+    }
+
+    private var borderColor: Color {
+        if colorScheme == .dark {
+            return isEnabled ? Color.white.opacity(0.18) : Color.white.opacity(0.06)
+        }
+        return Color.clear
+    }
+
     func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        configuration.label
+            .foregroundStyle(foregroundColor)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(fillColor, in: shape)
+            .overlay(
+                shape.strokeBorder(borderColor, lineWidth: 1)
+            )
+            .contentShape(shape)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .opacity(configuration.isPressed ? 0.84 : 1)
+            .animation(
+                reduceMotion ? nil : .easeOut(duration: DesignTokens.motionFast),
+                value: configuration.isPressed
+            )
+    }
+}
+
+struct NolaSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
+    var cornerRadius: CGFloat = DesignTokens.radius_md
+    var horizontalPadding: CGFloat = 14
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isDestructive = configuration.role == .destructive
         configuration.label
             .foregroundStyle(
                 isEnabled
-                    ? DesignTokens.onActionColor
-                    : (colorScheme == .dark ? Color.white.opacity(0.38) : DesignTokens.secondaryContentColor)
+                    ? (isDestructive ? DesignTokens.dangerColor : DesignTokens.contentColor)
+                    : DesignTokens.secondaryContentColor.opacity(0.6)
             )
+            .padding(.horizontal, horizontalPadding)
             .frame(minWidth: 44, minHeight: 44)
             .background(
-                (isEnabled
-                    ? DesignTokens.actionColor
-                    : (colorScheme == .dark ? Color.white.opacity(0.10) : DesignTokens.rowFillColor)),
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                configuration.isPressed
+                    ? (colorScheme == .dark ? Color.white.opacity(0.10) : DesignTokens.rowFillColor)
+                    : DesignTokens.choiceFillColor,
+                in: shape
             )
-            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .opacity(configuration.isPressed ? 0.84 : 1)
+            .overlay(
+                shape.strokeBorder(
+                    isDestructive ? DesignTokens.dangerColor.opacity(0.32) : DesignTokens.borderColor,
+                    lineWidth: 1
+                )
+            )
+            .contentShape(shape)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.88 : 1) : 0.5)
             .animation(
                 reduceMotion ? nil : .easeOut(duration: DesignTokens.motionFast),
                 value: configuration.isPressed
@@ -591,8 +663,8 @@ struct NolaInlineEmptyState: View {
                             .frame(minHeight: DesignTokens.rowHeightCompact)
                             .contentShape(Rectangle())
                     }
-                        .buttonStyle(.bordered)
-                        .padding(.top, 2)
+                    .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: DesignTokens.radius_sm))
+                    .padding(.top, 2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

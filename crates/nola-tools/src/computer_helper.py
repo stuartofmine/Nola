@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -170,20 +171,32 @@ ALPHANUMERIC_KEY_CODES = {
     "4": 21,
     "6": 22,
     "5": 23,
+    "=": 24,
     "9": 25,
     "7": 26,
+    "-": 27,
     "8": 28,
     "0": 29,
+    "]": 30,
     "o": 31,
     "u": 32,
+    "[": 33,
     "i": 34,
     "p": 35,
     "l": 37,
     "j": 38,
+    "'": 39,
     "k": 40,
+    ";": 41,
+    "\\": 42,
+    ",": 43,
+    "/": 44,
     "n": 45,
     "m": 46,
+    ".": 47,
+    "`": 50,
 }
+PUNCTUATION_KEYS = {"/", ".", ",", "-", "=", "[", "]", ";", "'", "`", "\\"}
 MODIFIER_KEY_CODES = {
     "Command": 55,
     "Shift": 56,
@@ -194,6 +207,51 @@ KEY_STATE_ALIASES = {
     "Meta": "Command",
     "Alt": "Option",
 }
+_KEY_NAME_CI_MAP = {k.lower(): k for k in KEY_CODES}
+_KEY_NAME_CI_MAP.update({
+    "return": "Enter",
+    "esc": "Escape",
+    "left": "ArrowLeft",
+    "left_arrow": "ArrowLeft",
+    "right": "ArrowRight",
+    "right_arrow": "ArrowRight",
+    "up": "ArrowUp",
+    "up_arrow": "ArrowUp",
+    "down": "ArrowDown",
+    "down_arrow": "ArrowDown",
+    "page_up": "PageUp",
+    "page_down": "PageDown",
+})
+_MODIFIER_CI_MAP = {
+    "command": "Command",
+    "cmd": "Command",
+    "meta": "Command",
+    "control": "Control",
+    "ctrl": "Control",
+    "shift": "Shift",
+    "option": "Option",
+    "opt": "Option",
+    "alt": "Option",
+}
+
+
+def normalize_modifier_name(raw_modifier):
+    cleaned = str(raw_modifier or "").strip()
+    if not cleaned:
+        return None
+    return _MODIFIER_CI_MAP.get(cleaned.lower())
+
+
+def normalize_key_name(raw_key):
+    cleaned = str(raw_key or "").strip()
+    if not cleaned:
+        return ""
+    lowered = cleaned.lower()
+    if lowered in _KEY_NAME_CI_MAP:
+        return _KEY_NAME_CI_MAP[lowered]
+    if lowered in _MODIFIER_CI_MAP:
+        return _MODIFIER_CI_MAP[lowered]
+    return cleaned
 
 
 def ok(text, display):
@@ -396,6 +454,8 @@ def permission_hint_from_osascript_error(detail):
         "assistive access" in lower
         or "not authorized to send keystrokes" in lower
         or "system events got an error: osascript is not allowed" in lower
+        or "(-25211)" in lower
+        or "(-10004)" in lower
     ):
         return (
             "Accessibility permission is required. Grant it to the terminal or Python process "
@@ -429,17 +489,31 @@ def run_osascript(script, timeout=12):
     return (completed.stdout or "").strip()
 
 
+def _utf8_clipboard_env():
+    env = dict(os.environ)
+    env["LANG"] = "en_US.UTF-8"
+    env["LC_ALL"] = "en_US.UTF-8"
+    return env
+
+
 def paste_text_with_clipboard(text, settle_ms=DEFAULT_PASTE_SETTLE_MS, timeout=8):
-    old = subprocess.run(["pbpaste"], capture_output=True, text=True, check=False, timeout=5).stdout
+    env = _utf8_clipboard_env()
+    old = subprocess.run(
+        ["pbpaste"], capture_output=True, text=True, encoding="utf-8", env=env, check=False, timeout=5
+    ).stdout
     try:
-        subprocess.run(["pbcopy"], input=text, text=True, check=True, timeout=5)
+        subprocess.run(
+            ["pbcopy"], input=text, text=True, encoding="utf-8", env=env, check=True, timeout=5
+        )
         output = run_osascript('tell application "System Events" to keystroke "v" using command down', timeout=timeout)
         if settle_ms:
             time.sleep(settle_ms / 1000)
         return output
     finally:
         try:
-            subprocess.run(["pbcopy"], input=old, text=True, check=False, timeout=5)
+            subprocess.run(
+                ["pbcopy"], input=old, text=True, encoding="utf-8", env=env, check=False, timeout=5
+            )
         except Exception:
             pass
 
@@ -488,6 +562,21 @@ def screen_details():
         cg.CGDisplayBounds.argtypes = [ctypes.c_uint32]
         cg.CGDisplayBounds.restype = LocalCGRect
 
+        copy_mode = getattr(cg, "CGDisplayCopyDisplayMode", None)
+        mode_pixel_w = getattr(cg, "CGDisplayModeGetPixelWidth", None)
+        mode_pixel_h = getattr(cg, "CGDisplayModeGetPixelHeight", None)
+        mode_release = getattr(cg, "CGDisplayModeRelease", None)
+        if copy_mode is not None and mode_pixel_w is not None and mode_pixel_h is not None:
+            copy_mode.argtypes = [ctypes.c_uint32]
+            copy_mode.restype = ctypes.c_void_p
+            mode_pixel_w.argtypes = [ctypes.c_void_p]
+            mode_pixel_w.restype = ctypes.c_size_t
+            mode_pixel_h.argtypes = [ctypes.c_void_p]
+            mode_pixel_h.restype = ctypes.c_size_t
+            if mode_release is not None:
+                mode_release.argtypes = [ctypes.c_void_p]
+                mode_release.restype = None
+
         display_ids = [int(main_display_id)]
         get_active = getattr(cg, "CGGetActiveDisplayList", None)
         if get_active is not None:
@@ -501,22 +590,43 @@ def screen_details():
 
         displays = []
         for display_id in display_ids:
-            pixel_width = int(cg.CGDisplayPixelsWide(display_id))
-            pixel_height = int(cg.CGDisplayPixelsHigh(display_id))
             bounds = cg.CGDisplayBounds(display_id)
             coordinate_width = float(bounds.size.width)
             coordinate_height = float(bounds.size.height)
+            pixel_width = int(cg.CGDisplayPixelsWide(display_id))
+            pixel_height = int(cg.CGDisplayPixelsHigh(display_id))
+            if copy_mode is not None and mode_pixel_w is not None and mode_pixel_h is not None:
+                mode = copy_mode(display_id)
+                if mode:
+                    try:
+                        pw = int(mode_pixel_w(mode))
+                        ph = int(mode_pixel_h(mode))
+                        if pw > 0 and ph > 0:
+                            pixel_width = pw
+                            pixel_height = ph
+                    finally:
+                        if mode_release is not None:
+                            mode_release(mode)
+                        else:
+                            cf_release(mode)
+            backing_scale = (pixel_width / coordinate_width) if coordinate_width else 1.0
+            scale_y = (pixel_height / coordinate_height) if coordinate_height else backing_scale
             displays.append({
                 "display_id": display_id,
                 "is_main": display_id == int(main_display_id),
+                "width": coordinate_width,
+                "height": coordinate_height,
+                "origin_x": float(bounds.origin.x),
+                "origin_y": float(bounds.origin.y),
+                "backing_scale": backing_scale,
                 "pixel_width": pixel_width,
                 "pixel_height": pixel_height,
                 "coordinate_x": float(bounds.origin.x),
                 "coordinate_y": float(bounds.origin.y),
                 "coordinate_width": coordinate_width,
                 "coordinate_height": coordinate_height,
-                "scale_x": pixel_width / coordinate_width if coordinate_width else 1,
-                "scale_y": pixel_height / coordinate_height if coordinate_height else 1,
+                "scale_x": backing_scale,
+                "scale_y": scale_y,
             })
         main = next((item for item in displays if item.get("is_main")), displays[0] if displays else {})
         if not main:
@@ -526,6 +636,11 @@ def screen_details():
         max_x = max(float(item["coordinate_x"]) + float(item["coordinate_width"]) for item in displays)
         max_y = max(float(item["coordinate_y"]) + float(item["coordinate_height"]) for item in displays)
         return {
+            "width": float(main["width"]),
+            "height": float(main["height"]),
+            "origin_x": float(main["origin_x"]),
+            "origin_y": float(main["origin_y"]),
+            "backing_scale": float(main["backing_scale"]),
             "pixel_width": int(main["pixel_width"]),
             "pixel_height": int(main["pixel_height"]),
             "coordinate_x": float(main["coordinate_x"]),
@@ -926,6 +1041,12 @@ def screenshot_display_selection(args):
 
 def take_screenshot(args, state_dir):
     ensure_macos("screenshot")
+    sc_ok, sc_detail = screen_capture_permission(False)
+    if not sc_ok:
+        raise RuntimeError(
+            f"Screen Recording permission required for screenshots ({sc_detail or 'not granted'}). "
+            "Grant it to the terminal or Python process in System Settings > Privacy & Security > Screen Recording."
+        )
     path = screenshot_path(args.get("path"), state_dir)
     region = screenshot_region(args)
     command = ["screencapture", "-x"]
@@ -952,20 +1073,42 @@ def take_screenshot(args, state_dir):
 def screenshot_result(args, state_dir, action="screenshot"):
     path = take_screenshot(args, state_dir)
     selected_display = screenshot_display_selection(args)
+    details = screen_details()
     lines = [
         f"Computer action: {action}",
         f"Platform: {sys.platform}",
         f"Screen size: {screen_size() or '(unknown)'}",
         f"Screenshot: {path}",
         f"Screenshot pixels: {json.dumps(png_dimensions(path), ensure_ascii=False)}",
-        f"Screen details: {json.dumps(screen_details(), ensure_ascii=False)}",
+        f"Screen details: {json.dumps(details, ensure_ascii=False)}",
     ]
     region = screenshot_region(args)
     if region:
         lines.append(f"Crop: {region['x']},{region['y']},{region['width']},{region['height']}")
     if selected_display:
         lines.append(f"Display: {json.dumps(selected_display, ensure_ascii=False)}")
-    return ok("\n".join(lines), f"{action}, screenshot saved")
+    res = ok("\n".join(lines), f"{action}, screenshot saved")
+    res["screenshot_path"] = str(path)
+    if region:
+        res["logical_width"] = float(region["width"])
+        res["logical_height"] = float(region["height"])
+        res["origin_x"] = float(region["x"])
+        res["origin_y"] = float(region["y"])
+        if details.get("backing_scale"):
+            res["backing_scale"] = float(details["backing_scale"])
+    elif selected_display:
+        res["logical_width"] = float(selected_display.get("width") or selected_display.get("coordinate_width") or 0)
+        res["logical_height"] = float(selected_display.get("height") or selected_display.get("coordinate_height") or 0)
+        res["origin_x"] = float(selected_display.get("origin_x") or selected_display.get("coordinate_x") or 0)
+        res["origin_y"] = float(selected_display.get("origin_y") or selected_display.get("coordinate_y") or 0)
+        res["backing_scale"] = float(selected_display.get("backing_scale") or selected_display.get("scale_x") or 1.0)
+    elif details:
+        res["logical_width"] = float(details.get("width") or details.get("coordinate_width") or 0)
+        res["logical_height"] = float(details.get("height") or details.get("coordinate_height") or 0)
+        res["origin_x"] = float(details.get("origin_x") or details.get("coordinate_x") or 0)
+        res["origin_y"] = float(details.get("origin_y") or details.get("coordinate_y") or 0)
+        res["backing_scale"] = float(details.get("backing_scale") or details.get("scale_x") or 1.0)
+    return res
 
 
 def text_search_query(args):
@@ -1090,7 +1233,10 @@ def find_text(args, state_dir):
 
     if include_accessibility:
         try:
-            snapshot = accessibility_snapshot({"max_elements": max_elements, "include_values": True, "include_state": True})
+            snapshot = accessibility_snapshot(
+                {"max_elements": max_elements, "include_values": True, "include_state": True},
+                state_dir,
+            )
             for element in snapshot.get("details", {}).get("elements", []):
                 text_parts = [
                     str(element.get(field) or "").strip()
@@ -1292,7 +1438,10 @@ def read_text(args, state_dir):
     if include_accessibility:
         sources.append("accessibility")
         try:
-            snapshot = accessibility_snapshot({"max_elements": max_elements, "include_values": True, "include_state": True})
+            snapshot = accessibility_snapshot(
+                {"max_elements": max_elements, "include_values": True, "include_state": True},
+                state_dir,
+            )
             details = snapshot.get("details", {})
             frontmost_app = str(details.get("frontmost_app") or "")
             front_window = str(details.get("front_window") or "")
@@ -1861,7 +2010,13 @@ def accessibility_snapshot(args, state_dir):
         f"Elements: {json.dumps(elements, ensure_ascii=False)}\n"
         f"Screen size: {screen_size() or '(unknown)'}"
     )
-    return ok(text, f"captured {len(elements)} accessibility elements")
+    res = ok(text, f"captured {len(elements)} accessibility elements")
+    res["details"] = {
+        "frontmost_app": meta.get("frontmost_app") or "",
+        "front_window": meta.get("front_window") or "",
+        "elements": elements,
+    }
+    return res
 
 
 def accessibility_snapshot_elements(args):
@@ -1903,7 +2058,7 @@ set includeActions to {include_actions_script}
 set includeState to {include_state_script}
 set previousDelimiters to AppleScript's text item delimiters
 set AppleScript's text item delimiters to linefeed
-set rows to {{}}
+set outputRows to {{}}
 set appName to ""
 set windowName to ""
 tell application "System Events"
@@ -1915,7 +2070,7 @@ tell application "System Events"
     set elementsList to entire contents of frontProc
     set elementIndex to 0
     repeat with uiElement in elementsList
-        if (count of rows) is greater than or equal to maxItems then exit repeat
+        if (count of outputRows) is greater than or equal to maxItems then exit repeat
         set roleText to ""
         set titleText to ""
         set descriptionText to ""
@@ -1968,12 +2123,12 @@ tell application "System Events"
         end if
         if roleText is not "" or titleText is not "" or descriptionText is not "" or valueText is not "" or boundsText is not "" then
             set elementIndex to elementIndex + 1
-            set end of rows to (elementIndex as text) & tab & roleText & tab & titleText & tab & descriptionText & tab & valueText & tab & enabledText & tab & boundsText & tab & actionsText & tab & focusedText & tab & selectedText
+            set end of outputRows to (elementIndex as text) & tab & roleText & tab & titleText & tab & descriptionText & tab & valueText & tab & enabledText & tab & boundsText & tab & actionsText & tab & focusedText & tab & selectedText
         end if
     end repeat
 end tell
 set outputText to appName & tab & windowName
-if (count of rows) > 0 then set outputText to outputText & linefeed & (rows as text)
+if (count of outputRows) > 0 then set outputText to outputText & linefeed & (outputRows as text)
 set AppleScript's text item delimiters to previousDelimiters
 return outputText
 '''
@@ -2040,15 +2195,14 @@ def mouse_modifier_flags(raw_modifiers):
     labels = []
     seen = set()
     for raw_modifier in raw_modifiers:
-        modifier = str(raw_modifier or "").strip()
-        if modifier not in MOUSE_MODIFIER_FLAGS:
+        canonical = normalize_modifier_name(raw_modifier)
+        if not canonical or canonical not in MOUSE_MODIFIER_FLAGS:
             raise RuntimeError("modifier is not supported")
-        canonical = MOUSE_MODIFIER_ALIASES.get(modifier, modifier)
         if canonical in seen:
             continue
         seen.add(canonical)
         labels.append(canonical)
-        flags |= MOUSE_MODIFIER_FLAGS[modifier]
+        flags |= MOUSE_MODIFIER_FLAGS[canonical]
     return flags, labels
 
 
@@ -2081,6 +2235,12 @@ def element_offset_default(args, key, default):
 
 
 def post_mouse(cg, event_type, point, button, flags=0, click_count=0):
+    ax_ok, ax_detail = accessibility_permission(False)
+    if not ax_ok:
+        raise RuntimeError(
+            f"Accessibility permission required for mouse input ({ax_detail or 'not granted'}). "
+            "Grant access in System Settings > Privacy & Security > Accessibility."
+        )
     cg.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, CGPoint, ctypes.c_uint32]
     cg.CGEventCreateMouseEvent.restype = ctypes.c_void_p
     cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
@@ -2102,6 +2262,12 @@ def post_mouse(cg, event_type, point, button, flags=0, click_count=0):
 
 
 def post_keyboard(cg, key_code, pressed):
+    ax_ok, ax_detail = accessibility_permission(False)
+    if not ax_ok:
+        raise RuntimeError(
+            f"Accessibility permission required for keyboard input ({ax_detail or 'not granted'}). "
+            "Grant access in System Settings > Privacy & Security > Accessibility."
+        )
     cg.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
     cg.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
     cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
@@ -2252,6 +2418,8 @@ def element_matches(element, query, role, match_mode):
 
 def optional_element_index(args, key="index"):
     raw = args.get(key)
+    if (raw is None or raw == "") and key == "index":
+        raw = args.get("element_id")
     if raw is None or raw == "":
         return None
     try:
@@ -3148,7 +3316,7 @@ def perform_element_action(args, state_dir):
     if not query and index is None:
         raise RuntimeError("query or index is required")
     target_label = element_target_label(query, index)
-    action = str(args.get("action") or "").strip()
+    action = str(args.get("element_action") or args.get("action") or "").strip()
     if action not in ALLOWED_ELEMENT_ACTIONS:
         raise RuntimeError("action is invalid")
     role = str(args.get("role") or "").strip()
@@ -3610,8 +3778,10 @@ def perform_mouse_drag(cg, start_x, start_y, end_x, end_y, button, down, up, dur
 
 def drag(args, state_dir):
     ensure_macos("drag")
-    start_x = coord(args, "start_x")
-    start_y = coord(args, "start_y")
+    start_x_key = "start_x" if args.get("start_x") is not None else "x"
+    start_y_key = "start_y" if args.get("start_y") is not None else "y"
+    start_x = coord(args, start_x_key)
+    start_y = coord(args, start_y_key)
     end_x = coord(args, "end_x")
     end_y = coord(args, "end_y")
     duration_ms = int_arg(args, "duration_ms", 500, 0, 10000)
@@ -3753,17 +3923,18 @@ def drag_element(args, state_dir):
 
 def key_script(key):
     parts = str(key or "").split("+")
-    final_key = parts[-1]
+    final_key = normalize_key_name(parts[-1])
     modifiers = []
     for part in parts[:-1]:
-        mapped = MODIFIERS.get(part)
+        canonical = normalize_modifier_name(part)
+        mapped = MODIFIERS.get(canonical) if canonical else None
         if not mapped:
             raise RuntimeError("key modifier is not supported")
         modifiers.append(mapped)
     using = f" using {{{', '.join(modifiers)}}}" if modifiers else ""
     if final_key in KEY_CODES:
         return f'tell application "System Events" to key code {KEY_CODES[final_key]}{using}'
-    if len(final_key) == 1 and final_key.isalnum():
+    if len(final_key) == 1 and (final_key.isalnum() or final_key in PUNCTUATION_KEYS):
         return f'tell application "System Events" to keystroke "{quote_applescript(final_key)}"{using}'
     raise RuntimeError("key is not supported")
 
@@ -3786,7 +3957,7 @@ def press_key(args, state_dir):
 
 
 def hotkey_script(key, raw_modifiers):
-    final_key = str(key or "").strip()
+    final_key = normalize_key_name(key)
     if not final_key:
         raise RuntimeError("key is required")
     if final_key in MODIFIERS:
@@ -3798,13 +3969,11 @@ def hotkey_script(key, raw_modifiers):
     modifier_labels = []
     modifier_values = []
     seen = set()
-    aliases = {"Meta": "Command", "Alt": "Option"}
     for raw_modifier in raw_modifiers:
-        modifier = str(raw_modifier or "").strip()
-        mapped = MODIFIERS.get(modifier)
+        canonical = normalize_modifier_name(raw_modifier)
+        mapped = MODIFIERS.get(canonical) if canonical else None
         if mapped is None:
             raise RuntimeError("modifier is not supported")
-        canonical = aliases.get(modifier, modifier)
         if canonical in seen:
             continue
         seen.add(canonical)
@@ -3813,14 +3982,24 @@ def hotkey_script(key, raw_modifiers):
     using = f" using {{{', '.join(modifier_values)}}}"
     if final_key in KEY_CODES:
         return f'tell application "System Events" to key code {KEY_CODES[final_key]}{using}', final_key, modifier_labels
-    if len(final_key) == 1 and final_key.isalnum():
+    if len(final_key) == 1 and (final_key.isalnum() or final_key in PUNCTUATION_KEYS):
         return f'tell application "System Events" to keystroke "{quote_applescript(final_key)}"{using}', final_key, modifier_labels
     raise RuntimeError("key is not supported")
 
 
 def hotkey(args, state_dir):
     ensure_macos("hotkey")
-    script, key, modifiers = hotkey_script(args.get("key"), args.get("modifiers"))
+    raw_key = args.get("key")
+    raw_modifiers = args.get("modifiers")
+    if (raw_key is None or str(raw_key).strip() == "") and isinstance(args.get("keys"), list):
+        keys_list = [str(item or "").strip() for item in args.get("keys") if str(item or "").strip()]
+        if len(keys_list) >= 2:
+            raw_modifiers = keys_list[:-1]
+            raw_key = keys_list[-1]
+        elif len(keys_list) == 1:
+            raw_key = keys_list[0]
+            raw_modifiers = raw_modifiers if raw_modifiers is not None else []
+    script, key, modifiers = hotkey_script(raw_key, raw_modifiers)
     wait_after_ms = int_arg(args, "wait_after_ms", 250, 0, 5000)
     output = run_osascript(script, timeout=8)
     if wait_after_ms:
@@ -3840,13 +4019,13 @@ def hotkey(args, state_dir):
 
 
 def key_state_code(key):
-    key = str(key or "").strip()
-    canonical = KEY_STATE_ALIASES.get(key, key)
+    canonical = normalize_key_name(key)
+    canonical = KEY_STATE_ALIASES.get(canonical, canonical)
     if canonical in MODIFIER_KEY_CODES:
         return MODIFIER_KEY_CODES[canonical], canonical
     if canonical in KEY_CODES:
         return KEY_CODES[canonical], canonical
-    if len(canonical) == 1 and canonical.isalnum():
+    if len(canonical) == 1 and (canonical.isalnum() or canonical in PUNCTUATION_KEYS):
         code = ALPHANUMERIC_KEY_CODES.get(canonical.lower())
         if code is not None:
             return code, canonical
@@ -3920,7 +4099,15 @@ def type_text(args, state_dir):
 
 def read_clipboard_text():
     ensure_macos("clipboard")
-    completed = subprocess.run(["pbpaste"], capture_output=True, text=True, check=False, timeout=5)
+    completed = subprocess.run(
+        ["pbpaste"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=_utf8_clipboard_env(),
+        check=False,
+        timeout=5,
+    )
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "").strip()
         raise RuntimeError(detail or f"pbpaste exited with code {completed.returncode}")
@@ -3930,7 +4117,16 @@ def read_clipboard_text():
 def write_clipboard_text(text):
     ensure_macos("clipboard")
     try:
-        subprocess.run(["pbcopy"], input=text, text=True, capture_output=True, check=True, timeout=5)
+        subprocess.run(
+            ["pbcopy"],
+            input=text,
+            text=True,
+            encoding="utf-8",
+            env=_utf8_clipboard_env(),
+            capture_output=True,
+            check=True,
+            timeout=5,
+        )
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or exc.stdout or "").strip()
         raise RuntimeError(detail or f"pbcopy exited with code {exc.returncode}") from exc
@@ -4104,8 +4300,41 @@ def wait_for_clipboard(args, state_dir):
 
 def scroll(args, state_dir):
     ensure_macos("scroll")
-    direction = str(args.get("direction") or "down").lower()
-    amount = int_arg(args, "amount", 600, 1, 5000)
+    ax_ok, ax_detail = accessibility_permission(False)
+    if not ax_ok:
+        raise RuntimeError(
+            f"Accessibility permission required for scroll input ({ax_detail or 'not granted'}). "
+            "Grant access in System Settings > Privacy & Security > Accessibility."
+        )
+    has_delta = args.get("delta_x") is not None or args.get("delta_y") is not None
+    dx = dy = 0
+    if has_delta:
+        dx = int_arg(args, "delta_x", 0, -5000, 5000)
+        dy = int_arg(args, "delta_y", 0, -5000, 5000)
+        if dy < 0:
+            direction = "down"
+        elif dy > 0:
+            direction = "up"
+        elif dx > 0:
+            direction = "left"
+        elif dx < 0:
+            direction = "right"
+        else:
+            direction = "none"
+        amount = max(abs(dx), abs(dy))
+    else:
+        direction = str(args.get("direction") or "down").lower()
+        amount = int_arg(args, "amount", 600, 1, 5000)
+        if direction == "down":
+            dy = -amount
+        elif direction == "up":
+            dy = amount
+        elif direction == "left":
+            dx = amount
+        elif direction == "right":
+            dx = -amount
+        else:
+            raise RuntimeError("direction must be down/up/left/right")
     target_x = target_y = None
     if args.get("x") is not None or args.get("y") is not None:
         if args.get("x") is None or args.get("y") is None:
@@ -4114,17 +4343,6 @@ def scroll(args, state_dir):
         target_y = coord(args, "y")
     wait_after_ms = int_arg(args, "wait_after_ms", 250, 0, 5000)
     modifier_flags, modifiers = mouse_modifier_flags(args.get("modifiers"))
-    dx = dy = 0
-    if direction == "down":
-        dy = -amount
-    elif direction == "up":
-        dy = amount
-    elif direction == "left":
-        dx = amount
-    elif direction == "right":
-        dx = -amount
-    else:
-        raise RuntimeError("direction must be down/up/left/right")
     cg = app_services()
     if target_x is not None and target_y is not None:
         post_mouse(cg, 5, CGPoint(target_x, target_y), 0)
@@ -4140,7 +4358,7 @@ def scroll(args, state_dir):
         cg.CGEventPost(0, event)
     finally:
         cf_release(event)
-    text = f"Computer action: scroll\nDirection: {direction}\nAmount: {amount}"
+    text = f"Computer action: scroll\nDirection: {direction}\nAmount: {amount}\nDelta: {dx},{dy}"
     if target_x is not None and target_y is not None:
         text += f"\nTarget: {target_x:g},{target_y:g}"
     if modifiers:
@@ -4224,7 +4442,7 @@ def list_apps(args, state_dir):
     script = f"""
 set previousDelimiters to AppleScript's text item delimiters
 set AppleScript's text item delimiters to linefeed
-set rows to {{}}
+set outputRows to {{}}
 set includeBackground to {include_background_script}
 set maxRows to {limit}
 tell application "System Events"
@@ -4233,7 +4451,7 @@ tell application "System Events"
         set frontName to name of first application process whose frontmost is true
     end try
     repeat with p in application processes
-        if (count of rows) >= maxRows then exit repeat
+        if (count of outputRows) >= maxRows then exit repeat
         set procVisible to false
         set procFrontmost to false
         set appName to ""
@@ -4252,12 +4470,12 @@ tell application "System Events"
                 set procFrontmost to frontmost of p
             end try
             if appName is not "" then
-                set end of rows to appName & tab & bundleId & tab & (procVisible as text) & tab & (procFrontmost as text) & tab & frontName
+                set end of outputRows to appName & tab & bundleId & tab & (procVisible as text) & tab & (procFrontmost as text) & tab & frontName
             end if
         end if
     end repeat
 end tell
-set outputText to rows as text
+set outputText to outputRows as text
 set AppleScript's text item delimiters to previousDelimiters
 return outputText
 """
@@ -4419,7 +4637,7 @@ def list_windows(args, state_dir):
     script = """
 set previousDelimiters to AppleScript's text item delimiters
 set AppleScript's text item delimiters to linefeed
-set rows to {}
+set outputRows to {}
 tell application "System Events"
     set frontName to ""
     try
@@ -4442,12 +4660,12 @@ tell application "System Events"
                 try
                     set fullScreenText to value of attribute "AXFullScreen" of w as text
                 end try
-                set end of rows to appName & tab & windowName & tab & (appWindowIndex as text) & tab & ((item 1 of windowPosition) as text) & "," & ((item 2 of windowPosition) as text) & "," & ((item 1 of windowSize) as text) & "," & ((item 2 of windowSize) as text) & tab & frontName & tab & minimizedText & tab & fullScreenText
+                set end of outputRows to appName & tab & windowName & tab & (appWindowIndex as text) & tab & ((item 1 of windowPosition) as text) & "," & ((item 2 of windowPosition) as text) & "," & ((item 1 of windowSize) as text) & "," & ((item 2 of windowSize) as text) & tab & frontName & tab & minimizedText & tab & fullScreenText
             end try
         end repeat
     end repeat
 end tell
-set outputText to rows as text
+set outputText to outputRows as text
 set AppleScript's text item delimiters to previousDelimiters
 return outputText
 """
@@ -4526,7 +4744,7 @@ def window_text_matches(value, expected, match_mode):
 def find_window_match(args, state_dir):
     index = optional_int_arg(args, "index", 1, 500)
     app = str(args.get("app") or "").strip()
-    title = str(args.get("title") or "").strip()
+    title = str(args.get("title") or args.get("window") or "").strip()
     if index is None and not app and not title:
         raise RuntimeError("app, title, or index is required")
     if len(app) > 120 or "\n" in app or "\r" in app:
@@ -4612,7 +4830,7 @@ def window_condition_state(args, state_dir):
     expected_exists = bool_arg(args, "exists", True)
     index = optional_int_arg(args, "index", 1, 500)
     app = str(args.get("app") or "").strip()
-    title = str(args.get("title") or "").strip()
+    title = str(args.get("title") or args.get("window") or "").strip()
     if index is None and not app and not title:
         raise RuntimeError("app, title, or index is required")
     match_mode = str(args.get("match_mode") or "contains")
@@ -4785,7 +5003,7 @@ end tell
 
 def perform_window_action(args, state_dir):
     ensure_macos("perform window action")
-    action = str(args.get("action") or "").strip()
+    action = str(args.get("window_action") or args.get("action") or "").strip()
     if action not in ALLOWED_WINDOW_ACTIONS:
         raise RuntimeError("action is invalid")
     matches, matched = find_window_match(args, state_dir)
@@ -5391,6 +5609,12 @@ def zoom_region(args, state_dir):
         return err(f"invalid zoom region size: {w}x{h}")
     if platform.system() != "Darwin":
         return err("zoom is currently supported on macOS")
+    sc_ok, sc_detail = screen_capture_permission(False)
+    if not sc_ok:
+        return err(
+            f"Screen Recording permission required for zoom ({sc_detail or 'not granted'}). "
+            "Grant it to the terminal or Python process in System Settings > Privacy & Security > Screen Recording."
+        )
     out_dir = Path(state_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"computer-zoom-{int(time.time() * 1000)}.png"
@@ -5405,19 +5629,51 @@ def zoom_region(args, state_dir):
         "display": f"Zoom ({x},{y} {w}x{h})",
         "screenshot_path": str(out_path),
         "region": {"x": x, "y": y, "width": w, "height": h},
+        "logical_width": float(w),
+        "logical_height": float(h),
+        "origin_x": float(x),
+        "origin_y": float(y),
     }
+
+
+def _extract_screenshot_path_from_result(result):
+    if not isinstance(result, dict):
+        return None
+    direct = result.get("screenshot_path") or result.get("path")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    text = str(result.get("text") or "")
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Screenshot:"):
+            candidate = stripped[len("Screenshot:"):].strip()
+            if candidate:
+                return candidate
+    return None
 
 
 def dispatch_with_post_observe(payload):
     result = handle(payload)
     args = payload.get("args") or {}
     action = str(payload.get("action") or "")
+    existing_shot = _extract_screenshot_path_from_result(result)
+    if existing_shot and isinstance(result, dict):
+        result.setdefault("screenshot_path", existing_shot)
+        if "logical_width" not in result:
+            details = screen_details()
+            if details:
+                result["logical_width"] = float(details.get("width") or details.get("coordinate_width") or 0)
+                result["logical_height"] = float(details.get("height") or details.get("coordinate_height") or 0)
+                result["origin_x"] = float(details.get("origin_x") or details.get("coordinate_x") or 0)
+                result["origin_y"] = float(details.get("origin_y") or details.get("coordinate_y") or 0)
+                if details.get("backing_scale"):
+                    result["backing_scale"] = float(details["backing_scale"])
     include_shot = bool(args.get("include_screenshot"))
     if (
         include_shot
         and isinstance(result, dict)
         and result.get("ok") is True
-        and not result.get("screenshot_path")
+        and not existing_shot
         and action not in ("computer_screenshot", "computer_observe", "computer_zoom", "computer_status")
     ):
         settle_ms = max(50, min(3000, int(args.get("settle_ms", 250))))
@@ -5426,16 +5682,13 @@ def dispatch_with_post_observe(payload):
         try:
             shot = screenshot_result({}, state_dir)
             if isinstance(shot, dict) and shot.get("ok") is True:
-                shot_text = str(shot.get("text") or "")
-                shot_path = shot.get("screenshot_path")
-                if not shot_path:
-                    for line in shot_text.splitlines():
-                        if line.strip().startswith("Screenshot:"):
-                            shot_path = line.strip()[len("Screenshot:"):].strip()
-                            break
+                shot_path = _extract_screenshot_path_from_result(shot)
                 if shot_path:
                     result["screenshot_path"] = shot_path
                     result["post_action_screenshot"] = True
+                    for key in ("logical_width", "logical_height", "origin_x", "origin_y", "backing_scale"):
+                        if key in shot:
+                            result[key] = shot[key]
         except Exception:
             pass
     return result
@@ -5446,16 +5699,26 @@ if "--serve" in sys.argv[1:]:
         line = raw_line.strip()
         if not line:
             continue
+        req_id = None
         try:
             payload = json.loads(line)
+            if isinstance(payload, dict):
+                req_id = payload.get("req_id")
             result = dispatch_with_post_observe(payload)
         except Exception as exc:
             result = err(f"Computer tool failed: {exc}")
+        if req_id is not None and isinstance(result, dict):
+            result["req_id"] = req_id
         print(json.dumps(result, ensure_ascii=False), flush=True)
 else:
+    req_id = None
     try:
         payload = json.loads(sys.stdin.read() or "{}")
+        if isinstance(payload, dict):
+            req_id = payload.get("req_id")
         result = dispatch_with_post_observe(payload)
     except Exception as exc:
         result = err(f"Computer tool failed: {exc}")
+    if req_id is not None and isinstance(result, dict):
+        result["req_id"] = req_id
     print(json.dumps(result, ensure_ascii=False), flush=True)

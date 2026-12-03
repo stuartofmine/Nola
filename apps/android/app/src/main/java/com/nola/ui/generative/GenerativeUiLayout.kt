@@ -39,6 +39,23 @@ internal fun normalizedLayoutWeights(nodes: List<UiNodeSnapshot?>, stretch: Bool
     return values.map { value -> value?.let { (it / maximum).toFloat().coerceAtLeast(Float.MIN_VALUE) } }
 }
 
+internal fun containsTabsDescendant(rootIds: List<String>, snapshot: UiSnapshot): Boolean {
+    val visited = HashSet<String>()
+    val stack = ArrayDeque(rootIds)
+    while (stack.isNotEmpty()) {
+        val id = stack.removeLast()
+        if (!visited.add(id)) continue
+        val node = snapshot.nodes[id] ?: continue
+        if (node.component == "Tabs") return true
+        node.slots.values.forEach { slotChildren ->
+            slotChildren.forEach { childId ->
+                if (childId !in visited) stack.addLast(childId)
+            }
+        }
+    }
+    return false
+}
+
 /** Native layout of an already resolved Core child slot. No binding or protocol evaluation. */
 @Composable
 internal fun GenerativeUiLayout(node: UiNodeSnapshot, snapshot: UiSnapshot, child: @Composable (String) -> Unit) {
@@ -48,14 +65,16 @@ internal fun GenerativeUiLayout(node: UiNodeSnapshot, snapshot: UiSnapshot, chil
     val ids = node.slots["children"].orEmpty()
     val weights = normalizedLayoutWeights(ids.map(snapshot.nodes::get), justify == "stretch")
     if (horizontal) {
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+        val useIntrinsicHeight = align == "stretch" && !containsTabsDescendant(ids, snapshot)
+        val rowModifier = if (useIntrinsicHeight) Modifier.fillMaxWidth().height(IntrinsicSize.Min) else Modifier.fillMaxWidth()
+        Row(rowModifier,
             horizontalArrangement = horizontalArrangement(justify),
             verticalAlignment = when (align) { "center" -> Alignment.CenterVertically; "end" -> Alignment.Bottom; else -> Alignment.Top }) {
             ids.forEachIndexed { index, id -> key(id) {
                 val weight = weights[index]
                 var modifier: Modifier = Modifier
                 if (weight != null) modifier = modifier.weight(weight)
-                if (align == "stretch") modifier = modifier.fillMaxHeight()
+                if (useIntrinsicHeight) modifier = modifier.fillMaxHeight()
                 Box(modifier, propagateMinConstraints = true) { child(id) }
             } }
         }

@@ -70,7 +70,7 @@ struct UnknownEffectRecoveryCard: View {
                             Text(String(format: text("chat.recovery.retry_operation", "Review Retry for Operation %ld"), index + 1))
                                 .frame(minHeight: 44, alignment: .leading)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(NolaSecondaryButtonStyle())
                     }
                     Button {
                         confirmation = .init(owner: owner, attemptID: nil)
@@ -79,7 +79,7 @@ struct UnknownEffectRecoveryCard: View {
                         Text(text("chat.recovery.keep_blocked", "End Waiting and Keep Unknown"))
                             .frame(minHeight: 44, alignment: .leading)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(NolaSecondaryButtonStyle())
                     .disabled(!owner.canKeepBlocked)
                     .accessibilityIdentifier("chat.recovery.keep_unknown_blocked")
                     if !owner.canKeepBlocked {

@@ -98,10 +98,11 @@
         height: min(85dvh, 900px);
         max-height: none;
         padding: 20px;
-        background: var(--panel);
+        background: var(--dialog-bg, var(--surface));
         color: var(--content);
-        border: 1px solid var(--border);
-        border-radius: var(--radius, 12px);
+        border: 1px solid var(--dialog-border);
+        border-radius: 20px;
+        box-shadow: var(--dialog-shadow);
         overflow: hidden;
     }
     .text-reader[open] {
@@ -110,7 +111,9 @@
         gap: 12px;
     }
     .text-reader::backdrop {
-        background: rgb(0 0 0 / 0.45);
+        background: rgb(0 0 0 / 0.48);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
     }
     header {
         display: flex;

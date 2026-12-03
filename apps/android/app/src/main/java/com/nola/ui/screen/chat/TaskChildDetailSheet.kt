@@ -67,8 +67,14 @@ internal fun TaskChildDetailSheet(load: suspend (Long?) -> ConversationProjectio
             error = failure.message ?: unavailableMessage
         } finally { loading = false }
     }
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        modifier = Modifier.dismissImeOnBlankTap().testTag("chat.task.detail")) {
+    ModalBottomSheet(
+        onDismissRequest = close,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
+        modifier = Modifier.dismissImeOnBlankTap().testTag("chat.task.detail"),
+    ) {
         Column(Modifier.fillMaxWidth().weight(1f, false).imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(onClick = close, modifier = Modifier.testTag("chat.task.detail.back")) { Text(stringResource(R.string.chat_task_details_back)) }
             Text(stringResource(R.string.chat_task_details), style = MaterialTheme.typography.titleMedium)

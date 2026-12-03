@@ -367,7 +367,7 @@ struct AppleActivityView: View {
         #else
         Toggle("workspace.today.needsResponse", isOn: $attention)
             .toggleStyle(.switch)
-            .tint(DesignTokens.actionColor)
+            .tint(DesignTokens.switchTintColor)
         #endif
     }
 

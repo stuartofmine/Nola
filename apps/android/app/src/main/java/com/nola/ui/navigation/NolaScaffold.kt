@@ -368,12 +368,13 @@ private fun NolaWideNavigation(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(RoundedCornerShape(11.dp))
-                            .background(MaterialTheme.colorScheme.primary),
+                            .background(com.nola.ui.components.NolaDialogTokens.primaryCtaContainerColor)
+                            .border(0.75.dp, com.nola.ui.components.NolaDialogTokens.primaryCtaBorderColor, RoundedCornerShape(11.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "n",
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor,
                             fontWeight = FontWeight.Bold
                         )
                     }

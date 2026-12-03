@@ -100,7 +100,7 @@ struct MacDataManagementView: View {
                         Button(macDataText("mac.data.clear.action", "Clear Application Data…"), role: .destructive) {
                             confirmsClear = true
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(MacActionButtonStyle())
                         .tint(.red)
                         .disabled(operationInProgress)
                     }
@@ -206,7 +206,7 @@ struct MacDataManagementView: View {
         } label: {
             Label(macDataText("mac.data.restore", "Restore Backup"), systemImage: "square.and.arrow.down")
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(MacActionButtonStyle())
         .tint(.orange)
         .disabled(operationInProgress)
         .accessibilityIdentifier("mac.data.restoreBackup")
