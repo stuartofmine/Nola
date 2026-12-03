@@ -71,11 +71,6 @@ struct MacMessageSurfaceContent<Content: View>: View {
 }
 
 
-extension Notification.Name {
-    static let macInlineUISurfaceMounted = Notification.Name("Nola.MacInlineUISurfaceMounted")
-    static let macInlineUISurfaceUnmounted = Notification.Name("Nola.MacInlineUISurfaceUnmounted")
-}
-
 /// Both journal and canonical readers mount the same source-bound Surface.
 struct MacMessageReferencedSurface: View {
     let reference: AppleUISurfaceReference
@@ -83,36 +78,14 @@ struct MacMessageReferencedSurface: View {
     @Environment(\.uiSurfaceContext) private var context
     var body: some View {
         if let context {
-            Group {
-                if context.permitsFollowupActions {
-                    AppleUIReferencedSurfaceView<MacCanonicalJSONValue>(reference: reference, summary: summary,
-                        readChanges: context.readChanges, preview: context.preview, readRevision: context.readRevision,
-                        pendingSubmission: context.pendingSubmission, submit: context.submit).id(reference.identity)
-                } else {
-                    AppleUIReadOnlyReferencedSurfaceView<MacCanonicalJSONValue>(reference: reference, summary: summary,
-                        notice: String(localized: "Expert form follow-up is not available yet."), readRevision: context.readRevision)
-                        .id(reference.identity)
-                }
-            }
-            .onAppear {
-                NotificationCenter.default.post(
-                    name: .macInlineUISurfaceMounted,
-                    object: nil,
-                    userInfo: [
-                        "conversationID": reference.identity.owner.conversation_id,
-                        "surfaceID": reference.identity.surface_id,
-                    ]
-                )
-            }
-            .onDisappear {
-                NotificationCenter.default.post(
-                    name: .macInlineUISurfaceUnmounted,
-                    object: nil,
-                    userInfo: [
-                        "conversationID": reference.identity.owner.conversation_id,
-                        "surfaceID": reference.identity.surface_id,
-                    ]
-                )
+            if context.permitsFollowupActions {
+                AppleUIReferencedSurfaceView<MacCanonicalJSONValue>(reference: reference, summary: summary,
+                    readChanges: context.readChanges, preview: context.preview, readRevision: context.readRevision,
+                    pendingSubmission: context.pendingSubmission, submit: context.submit).id(reference.identity)
+            } else {
+                AppleUIReadOnlyReferencedSurfaceView<MacCanonicalJSONValue>(reference: reference, summary: summary,
+                    notice: String(localized: "Expert form follow-up is not available yet."), readRevision: context.readRevision)
+                    .id(reference.identity)
             }
         }
     }

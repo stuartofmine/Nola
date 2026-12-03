@@ -691,7 +691,6 @@ final class MacWorkspaceModel {
     private var deferredUserInputWaitIDs: Set<String> = []
     @ObservationIgnored private var v2UserInputRequestIDs: Set<String> = []
     @ObservationIgnored private var v2LocalUserInputRequestIDs: Set<String> = []
-    private(set) var v2UISurfacesByConversation: [String: [String]] = [:]
     private(set) var v2SessionIDByConversation: [String: String] = [:]
     private(set) var v2CompactionSummary: String?
 
@@ -3616,7 +3615,6 @@ final class MacWorkspaceModel {
         remoteTaskObservationCoordinator.cancel(conversationID: conversation.id)
         conversations.removeAll { $0.id == conversation.id }
         messagesByConversation[conversation.id] = nil
-        v2UISurfacesByConversation.removeValue(forKey: conversation.id)
         v2SessionIDByConversation.removeValue(forKey: conversation.id)
         if selectedConversationID == conversation.id {
             v2CompactionSummary = nil
@@ -3706,9 +3704,6 @@ final class MacWorkspaceModel {
         let requestedLoadRevision = conversationLoadRevision
         await refreshUserInputWaits(conversationID: selectedConversationID)
         await adoptColdLocalRun(conversationID: selectedConversationID)
-        Task { @MainActor [weak self] in
-            await self?.hydrateRemoteV2UISurfacesIfNeeded(conversationID: selectedConversationID)
-        }
         #if DEBUG
         recordLoadPhase("recovery_checked")
         #endif
@@ -4115,7 +4110,6 @@ final class MacWorkspaceModel {
             throw MacEditedResendError.admissionUnconfirmed
         }
         guard generation == activeGenerationID else { return }
-        v2UISurfacesByConversation.removeValue(forKey: owner)
         publishCanonicalMessages(archive.messages, conversationID: owner)
         if var overlay = presentationOverlays[owner] {
             overlay.reconcileAfterRewind(archive.messages)
@@ -8726,150 +8720,6 @@ final class MacWorkspaceModel {
         return MacThinkingActivityFormatter.currentStep(from: combined)
     }
 
-    @discardableResult
-    func submitV2UIInteraction(conversationId: String, interactionData: Data) async throws -> Data {
-        if executionHost == .remote {
-            let data = try await remoteHost.v2SubmitUiInteraction(
-                conversationId: conversationId,
-                interactionData: interactionData
-            )
-            if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               (root["status"] as? String)?.lowercased() == "committed" {
-                let storageConvID = selectedConversationID ?? conversationId
-                if let snapshot = root["snapshot"],
-                   JSONSerialization.isValidJSONObject(snapshot),
-                   let snapshotData = try? JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys]),
-                   let snapshotJSON = String(data: snapshotData, encoding: .utf8) {
-                    upsertV2UISurface(conversationID: storageConvID, snapshotJSON: snapshotJSON)
-                    if storageConvID != conversationId {
-                        upsertV2UISurface(conversationID: conversationId, snapshotJSON: snapshotJSON)
-                    }
-                }
-                let inputActionID: String = {
-                    guard let reqObj = try? JSONSerialization.jsonObject(with: interactionData) as? [String: Any] else { return "" }
-                    return (reqObj["action_id"] as? String) ?? ""
-                }()
-                let actionID = ((root["actionId"] as? String)
-                    ?? (root["action_id"] as? String)
-                    ?? ((root["receipt"] as? [String: Any])?["action_id"] as? String)
-                    ?? inputActionID).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !actionID.isEmpty {
-                    let summary = ((root["summary"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let followUpText = summary.isEmpty ? actionID : summary
-                    Task { @MainActor [weak self] in
-                        guard let self, !self.isRunning else { return }
-                        self.send(preassignedSubmissionID: nil, preassignedText: followUpText)
-                    }
-                }
-            }
-            return data
-        }
-
-        let submission: AppleUISubmission<MacCanonicalJSONValue>
-        if let decoded = try? JSONDecoder().decode(AppleUISubmission<MacCanonicalJSONValue>.self, from: interactionData) {
-            submission = decoded
-        } else if let root = try? JSONSerialization.jsonObject(with: interactionData) as? [String: Any],
-                  let rawInteraction = root["interaction"],
-                  JSONSerialization.isValidJSONObject(rawInteraction),
-                  let rawInteractionData = try? JSONSerialization.data(withJSONObject: rawInteraction),
-                  let interaction = try? JSONDecoder().decode(AppleUIInteraction<MacCanonicalJSONValue>.self, from: rawInteractionData) {
-            let submissionID = (root["submission_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
-            let submittedAtMs = (root["submitted_at_ms"] as? Int64)
-                ?? (root["submitted_at_ms"] as? NSNumber)?.int64Value
-                ?? Int64(Date().timeIntervalSince1970 * 1000)
-            submission = AppleUISubmission(
-                interaction: interaction,
-                submission_id: submissionID,
-                submitted_at_ms: submittedAtMs
-            )
-        } else {
-            throw MacApplicationServiceError.rejected(
-                String(localized: "Local UI interaction requires a valid surface submission.")
-            )
-        }
-
-        let outcome = await submitUIInteraction(submission)
-        switch outcome {
-        case .committed(let receipt):
-            var payload: [String: Any] = ["status": "committed"]
-            if let snapshotData = try? JSONEncoder().encode(receipt.snapshot),
-               let snapshotObj = try? JSONSerialization.jsonObject(with: snapshotData) {
-                payload["snapshot"] = snapshotObj
-                if let sortedData = try? JSONSerialization.data(withJSONObject: snapshotObj, options: [.sortedKeys]),
-                   let snapshotJSON = String(data: sortedData, encoding: .utf8) {
-                    upsertV2UISurface(conversationID: conversationId, snapshotJSON: snapshotJSON)
-                }
-            }
-            return try JSONSerialization.data(withJSONObject: payload)
-        case .rejected(let message):
-            return try JSONSerialization.data(withJSONObject: [
-                "status": "rejected",
-                "error": message,
-            ])
-        case .unknown(let message):
-            return try JSONSerialization.data(withJSONObject: [
-                "status": "rejected",
-                "error": message,
-            ])
-        }
-    }
-
-    private func hydrateRemoteV2UISurfacesIfNeeded(conversationID: String) async {
-        guard executionHost == .remote else { return }
-        guard !(isRunning && activeConversationID == conversationID) else { return }
-        do {
-            let surfaces = try await remoteHost.v2ListUiSurfaces(conversationId: conversationID)
-            guard selectedConversationID == conversationID, executionHost == .remote else { return }
-            for snapshotJSON in surfaces {
-                upsertV2UISurface(conversationID: conversationID, snapshotJSON: snapshotJSON)
-            }
-        } catch {
-            logger.log(
-                "Remote v2 UI surface hydration skipped",
-                level: .debug,
-                category: "MacChat",
-                metadata: [
-                    "conversation": String(conversationID.prefix(12)),
-                    "error": error.localizedDescription,
-                ]
-            )
-        }
-    }
-
-    private func upsertV2UISurface(conversationID: String, snapshotJSON: String) {
-        var list = v2UISurfacesByConversation[conversationID, default: []]
-        let parsedRoot: [String: Any]? = {
-            guard let data = snapshotJSON.data(using: .utf8) else { return nil }
-            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        }()
-        let isDeleted = (parsedRoot?["phase"] as? String)?.lowercased() == "deleted"
-        let surfaceID: String? = {
-            guard let root = parsedRoot else { return nil }
-            if let sid = root["surface_id"] as? String, !sid.isEmpty { return sid }
-            if let identity = root["identity"] as? [String: Any],
-               let sid = identity["surface_id"] as? String, !sid.isEmpty { return sid }
-            return nil
-        }()
-        if let surfaceID,
-           let index = list.firstIndex(where: { existing in
-               guard let data = existing.data(using: .utf8),
-                     let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-               if let sid = root["surface_id"] as? String, sid == surfaceID { return true }
-               if let identity = root["identity"] as? [String: Any],
-                  let sid = identity["surface_id"] as? String, sid == surfaceID { return true }
-               return false
-           }) {
-            if isDeleted {
-                list.remove(at: index)
-            } else {
-                list[index] = snapshotJSON
-            }
-        } else if !isDeleted {
-            list.append(snapshotJSON)
-        }
-        v2UISurfacesByConversation[conversationID] = list
-    }
-
     func consumeTracedAgentEvent(
         _ event: MacLocalAgentEvent,
         prompt: String,
@@ -9040,9 +8890,9 @@ final class MacWorkspaceModel {
                     detail: summary,
                     state: .completed
                 )
-            case .uiSurface(let snapshotJSON):
+            case .uiSurface:
+                // A2UI surfaces render exclusively inline via canonical message/journal parts.
                 flushV2Pending()
-                upsertV2UISurface(conversationID: conversationID, snapshotJSON: snapshotJSON)
             case .expertReply(let expertName, let content):
                 flushV2Pending()
                 let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
