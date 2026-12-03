@@ -2195,28 +2195,10 @@ internal fun ChatTranscript(
     var userScrollSession by remember(listState) { mutableStateOf(false) }
     val reduceMotion = rememberReduceMotionEnabled()
     val currentReduceMotion by rememberUpdatedState(reduceMotion)
-    val dockedV2Surfaces = remember(timelineMessages, state.v2UiSurfaces, state.conversationId) {
-        val inlineSurfaceIds = timelineMessages.asSequence()
-            .flatMap { msg ->
-                msg.canonicalParts.asSequence().mapNotNull { part ->
-                    runCatching {
-                        com.nola.data.local.uiReferencePresentation(part, state.conversationId, msg.id)
-                            ?.reference?.identity?.surface_id
-                    }.getOrNull()
-                }
-            }
-            .toSet()
-        state.v2UiSurfaces.filter { snapshot ->
-            val identity = snapshot["identity"] as? kotlinx.serialization.json.JsonObject
-            val surfaceId = (snapshot["surface_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-                ?: (identity?.get("surface_id") as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-            surfaceId == null || surfaceId !in inlineSurfaceIds
-        }
-    }
     val permissionNavigation = state.pendingPermissionNavigation(
         messageCount = timelineMessages.size,
         hasUiSurfaceFailure = uiSurfaceFailure != null,
-        dockedV2SurfaceCount = dockedV2Surfaces.size,
+        dockedV2SurfaceCount = 0,
     )
     val currentPermissionNavigation by rememberUpdatedState(permissionNavigation)
     val permissionScope = rememberCoroutineScope()
@@ -2369,7 +2351,6 @@ internal fun ChatTranscript(
             (state.toolEvents.lastOrNull()?.detailPreview?.length ?: 0)) / 24,
         state.processingState.isGenerating,
         state.v2CompactionSummary,
-        dockedV2Surfaces.size,
         state.userQuestionQueue.firstOrNull()?.requestId,
         state.hostPermissionQueue.firstOrNull()?.id,
         state.agentPermissionRequest?.requestId,
@@ -2558,31 +2539,6 @@ internal fun ChatTranscript(
                     V2CompactionSummaryBanner(
                         summary = summary,
                         onDismiss = onDismissV2CompactionSummary,
-                    )
-                }
-            }
-
-            if (dockedV2Surfaces.isNotEmpty()) {
-                itemsIndexed(
-                    items = dockedV2Surfaces,
-                    key = { index, snapshot ->
-                        val identity = snapshot["identity"] as? kotlinx.serialization.json.JsonObject
-                        val surfaceId = (snapshot["surface_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-                            ?: (identity?.get("surface_id") as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-                        val generation = (identity?.get("generation") as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-                            ?: (snapshot["generation"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-                        if (surfaceId != null) {
-                            val suffix = if (generation != null) "${generation}_$index" else "$index"
-                            "v2_ui_surface_${surfaceId}_$suffix"
-                        } else {
-                            "v2_ui_surface_${index}_${snapshot.hashCode()}"
-                        }
-                    },
-                ) { _, snapshot ->
-                    V2UiSurfaceItem(
-                        snapshotJson = snapshot,
-                        conversationId = state.conversationId,
-                        onSubmitInteraction = onSubmitV2UiInteraction,
                     )
                 }
             }

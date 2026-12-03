@@ -212,27 +212,6 @@ private struct ChatIMSearchSheetView: View {
     }
 }
 
-private struct ChatV2SurfacesBannerView: View {
-    let surfaces: [(key: String, surface: AgentCoreJSONValue)]
-    let activeConversationID: String
-    let onSubmit: (String, [String: Any]) async throws -> [String: Any]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(surfaces, id: \.key) { item in
-                IOSV2UISurfaceCard(
-                    snapshotValue: item.surface,
-                    conversationID: activeConversationID,
-                    onSubmit: onSubmit
-                )
-            }
-        }
-        .padding(.horizontal, DesignTokens.spacing_lg)
-        .padding(.vertical, 4)
-
-    }
-}
-
 private struct ChatRemoteRunRecoveryBannerView: View {
     let remoteSubmissionPending: Bool
     let remoteRunNeedsResume: Bool
@@ -322,8 +301,6 @@ private struct ChatStatusBannersView: View {
     let loadFailure: ChatConversationLoadRecovery.Failure?
     let v2CompactionSummary: String?
     let pendingV2UserQuestion: ChatManager.V2UserQuestionPrompt?
-    let v2Surfaces: [(key: String, surface: AgentCoreJSONValue)]
-    let activeV2ConversationID: String
     let hostPermissionSubmissionError: String?
     let remoteSubmissionPending: Bool
     let remoteRunNeedsResume: Bool
@@ -336,7 +313,7 @@ private struct ChatStatusBannersView: View {
     let onRenderErrorRecovery: (String, UUID) -> AnyView
 
     private var hasInteractiveCard: Bool {
-        pendingV2UserQuestion != nil || !v2Surfaces.isEmpty
+        pendingV2UserQuestion != nil
     }
 
     private var hasVisibleBanner: Bool {
@@ -451,19 +428,6 @@ private struct ChatStatusBannersView: View {
                 .id(questionPrompt.requestID)
                 .padding(.horizontal, DesignTokens.spacing_lg)
                 .padding(.vertical, 4)
-            }
-
-            if !v2Surfaces.isEmpty {
-                ChatV2SurfacesBannerView(
-                    surfaces: v2Surfaces,
-                    activeConversationID: activeV2ConversationID,
-                    onSubmit: { convID, interaction in
-                        try await chatManager.submitV2UIInteraction(
-                            conversationId: convID,
-                            interaction: interaction
-                        )
-                    }
-                )
             }
 
             if let message = hostPermissionSubmissionError,
@@ -816,7 +780,6 @@ struct ChatView: View {
     @State private var pendingHostPermissionRequest: HostAgentPermissionRequest? = nil
     @State private var pendingHostPermissionConversationID: UUID? = nil
     @State private var pendingV2UserQuestion: ChatManager.V2UserQuestionPrompt? = nil
-    @State private var v2UiSurfaces: [AgentCoreJSONValue] = []
     @State private var v2CompactionSummary: String? = nil
     @State private var pendingLocalAgentPermissionRequest: IOSAgentPermissionRequest? = nil
     @State private var pendingLocalScopedResourceRequest: IOSAgentPermissionRequest? = nil
@@ -1332,13 +1295,6 @@ struct ChatView: View {
             .receive(on: DispatchQueue.main)
             .sink { prompts in
                 pendingV2UserQuestion = prompts.first
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$v2UiSurfaces
-            .receive(on: DispatchQueue.main)
-            .sink { surfaces in
-                v2UiSurfaces = surfaces
             }
             .store(in: &stateObservers)
 
@@ -2110,8 +2066,6 @@ struct ChatView: View {
                 loadFailure: conversationLoadRecovery.failure,
                 v2CompactionSummary: v2CompactionSummary,
                 pendingV2UserQuestion: pendingV2UserQuestion,
-                v2Surfaces: unrenderedV2UISurfaces,
-                activeV2ConversationID: container.chatManager.v2SessionID ?? container.chatManager.currentConversationId?.uuidString ?? "",
                 hostPermissionSubmissionError: hostPermissionSubmissionError,
                 remoteSubmissionPending: remoteSubmissionPending,
                 remoteRunNeedsResume: remoteRunNeedsResume,
@@ -4057,70 +4011,6 @@ struct ChatView: View {
             }
         }
     }
-
-    /// Filter out v2 A2UI surfaces already rendered inline inside the visible transcript's
-    /// canonical or journal-backed message parts so iOS never duplicates the same card in the bottom dock.
-    private var unrenderedV2UISurfaces: [(key: String, surface: AgentCoreJSONValue)] {
-        guard !v2UiSurfaces.isEmpty else { return [] }
-        var inlineSurfaceIDs = Set<String>()
-        var inlineOwnerMessageIDs = Set<String>()
-        for message in messages {
-            for part in message.canonicalParts {
-                switch part {
-                case .uiSurface(let value):
-                    inlineSurfaceIDs.insert(value.surface.identity.surface_id)
-                case .historical(_, _, let value):
-                    if let ref = value.uiSurfaceReference {
-                        inlineSurfaceIDs.insert(ref.identity.surface_id)
-                    }
-                default:
-                    break
-                }
-            }
-            if message.role == .assistant {
-                inlineOwnerMessageIDs.insert(message.id.uuidString)
-                inlineOwnerMessageIDs.insert(message.id.uuidString.lowercased())
-            }
-        }
-        return v2UiSurfaces.enumerated().compactMap { index, surface in
-            let key = Self.v2SurfaceKey(for: surface, index: index)
-            if inlineSurfaceIDs.contains(key) {
-                return nil
-            }
-            if let ownerMsgID = Self.v2SurfaceOwnerMessageID(for: surface),
-               inlineOwnerMessageIDs.contains(ownerMsgID) || inlineOwnerMessageIDs.contains(ownerMsgID.lowercased()) {
-                return nil
-            }
-            return (key: key, surface: surface)
-        }
-    }
-
-    private static func v2SurfaceOwnerMessageID(for surface: AgentCoreJSONValue) -> String? {
-        if case .object(let root) = surface {
-            if case .object(let identity)? = root["identity"],
-               case .object(let owner)? = identity["owner"],
-               case .string(let msgID)? = owner["message_id"],
-               !msgID.isEmpty {
-                return msgID
-            }
-            if case .string(let msgID)? = root["message_id"], !msgID.isEmpty {
-                return msgID
-            }
-        }
-        return nil
-    }
-
-    private static func v2SurfaceKey(for surface: AgentCoreJSONValue, index: Int) -> String {
-        if case .object(let root) = surface {
-            if case .string(let sid)? = root["surface_id"], !sid.isEmpty { return sid }
-            if case .object(let identity)? = root["identity"],
-               case .string(let sid)? = identity["surface_id"], !sid.isEmpty {
-                return sid
-            }
-        }
-        return "surface-\(index)"
-    }
-
 }
 
 private struct IOSV2UserQuestionCard: View {
@@ -4251,228 +4141,6 @@ private struct IOSV2UserQuestionCard: View {
                 submissionError = error.localizedDescription
             }
         }
-    }
-}
-
-private struct IOSV2UISurfaceCard: View {
-    let snapshotValue: AgentCoreJSONValue
-    let conversationID: String
-    let onSubmit: (String, [String: Any]) async throws -> [String: Any]
-    @State private var decodedSnapshot: AppleUISnapshot<AgentCoreJSONValue>?
-    @State private var committedSnapshot: AppleUISnapshot<AgentCoreJSONValue>?
-    @State private var fieldValues: [String: String] = [:]
-    @State private var isSubmitting = false
-    @State private var submissionError: String?
-
-    var body: some View {
-        Group {
-            if let snapshot = decodedSnapshot {
-                let activeSnapshot: AppleUISnapshot<AgentCoreJSONValue> = {
-                    if let committed = committedSnapshot,
-                       committed.identity == snapshot.identity,
-                       committed.revision >= snapshot.revision {
-                        return committed
-                    }
-                    return snapshot
-                }()
-                let ownerConvID = activeSnapshot.identity.owner.conversation_id
-                let targetConvID = ownerConvID.isEmpty ? conversationID : ownerConvID
-                AppleUISurfaceView(
-                    snapshot: activeSnapshot,
-                    submit: { submission in
-                        do {
-                            let encoded = try JSONEncoder().encode(submission.interaction)
-                            let interactionObj = (try? JSONSerialization.jsonObject(with: encoded)) ?? ([String: Any]())
-                            let payload: [String: Any] = [
-                                "surface_id": submission.interaction.identity.surface_id,
-                                "action_id": submission.interaction.action?.action_id ?? "",
-                                "submission_id": submission.submission_id,
-                                "interaction": interactionObj,
-                            ]
-                            let result = try await onSubmit(targetConvID, payload)
-                            let status = (result["status"] as? String)?.lowercased()
-                            guard status == "committed" else {
-                                let message = (result["message"] as? String)
-                                    ?? (result["error"] as? String)
-                                    ?? String(localized: "UI interaction was not committed.")
-                                return .rejected(message)
-                            }
-                            if let rawSnap = result["snapshot"],
-                               JSONSerialization.isValidJSONObject(rawSnap),
-                               let snapData = try? JSONSerialization.data(withJSONObject: rawSnap),
-                               let updated = try? JSONDecoder().decode(AppleUISnapshot<AgentCoreJSONValue>.self, from: snapData) {
-                                return .committed(AppleUIInteractionReceipt(snapshot: updated, queued_submission_id: submission.submission_id))
-                            }
-                            return .committed(AppleUIInteractionReceipt(snapshot: activeSnapshot, queued_submission_id: submission.submission_id))
-                        } catch {
-                            return .rejected(error.localizedDescription)
-                        }
-                    },
-                    accepted: { receipt in
-                        if receipt.snapshot.identity == snapshot.identity,
-                           receipt.snapshot.revision >= activeSnapshot.revision {
-                            committedSnapshot = receipt.snapshot
-                        }
-                    }
-                )
-                .id(activeSnapshot.identity)
-            } else if case .object(let root) = snapshotValue {
-                rawSurfaceBody(root: root)
-            }
-        }
-        .task(id: snapshotValue) {
-            let raw = snapshotValue
-            let decoded: AppleUISnapshot<AgentCoreJSONValue>? = await Task.detached(priority: .userInitiated) {
-                guard let data = try? JSONEncoder().encode(raw) else { return nil }
-                return try? JSONDecoder().decode(AppleUISnapshot<AgentCoreJSONValue>.self, from: data)
-            }.value
-            guard !Task.isCancelled else { return }
-            decodedSnapshot = decoded
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .stroke(DesignTokens.borderColor, lineWidth: 1)
-        )
-        .accessibilityIdentifier("chat.v2.uiSurface")
-    }
-
-    @ViewBuilder
-    private func rawSurfaceBody(root: [String: AgentCoreJSONValue]) -> some View {
-        let surfaceID: String = {
-            if case .string(let s)? = root["surface_id"] { return s }
-            return ""
-        }()
-        let summary: String = {
-            if case .string(let s)? = root["summary"] { return s }
-            return ""
-        }()
-        let components: [[String: AgentCoreJSONValue]] = {
-            if case .array(let items)? = root["components"] {
-                return items.compactMap { item in
-                    if case .object(let dict) = item { return dict }
-                    return nil
-                }
-            }
-            return []
-        }()
-        VStack(alignment: .leading, spacing: 8) {
-            if !summary.isEmpty {
-                Text(summary).font(.subheadline).fontWeight(.medium)
-            }
-            ForEach(Array(components.enumerated()), id: \.offset) { _, comp in
-                let kind = Self.stringValue(comp["component"]) ?? Self.stringValue(comp["type"]) ?? ""
-                let id = Self.stringValue(comp["id"]) ?? ""
-                let props: [String: AgentCoreJSONValue] = {
-                    if case .object(let p)? = comp["props"] { return p }
-                    return comp
-                }()
-                let text = Self.stringValue(props["text"]) ?? Self.stringValue(props["label"]) ?? Self.stringValue(props["title"]) ?? ""
-                let actionID = Self.stringValue(props["action_id"]) ?? Self.stringValue(props["action"]) ?? id
-                switch kind.lowercased() {
-                case "button", "action":
-                    Button {
-                        guard !conversationID.isEmpty else { return }
-                        isSubmitting = true
-                        submissionError = nil
-                        Task {
-                            defer { isSubmitting = false }
-                            do {
-                                let existingIdentity: [String: AgentCoreJSONValue] = {
-                                    if case .object(let dict)? = root["identity"] { return dict }
-                                    return [:]
-                                }()
-                                let existingOwner: [String: AgentCoreJSONValue] = {
-                                    if case .object(let dict)? = existingIdentity["owner"] { return dict }
-                                    return [:]
-                                }()
-                                let resolvedSurfaceID = surfaceID.isEmpty
-                                    ? (Self.stringValue(existingIdentity["surface_id"]) ?? "")
-                                    : surfaceID
-                                let generation = Self.intValue(existingIdentity["generation"]) ?? Self.intValue(root["generation"]) ?? 1
-                                let expectedRevision = Self.intValue(root["revision"]) ?? Self.intValue(root["expected_surface_revision"]) ?? 0
-                                let ownerObj: [String: Any] = [
-                                    "authority_id": Self.stringValue(existingOwner["authority_id"]) ?? "",
-                                    "conversation_id": conversationID,
-                                    "participant_id": Self.stringValue(existingOwner["participant_id"]) ?? "",
-                                    "context_id": Self.stringValue(existingOwner["context_id"]) ?? "",
-                                    "originating_run_id": Self.stringValue(existingOwner["originating_run_id"]) ?? "",
-                                    "message_id": Self.stringValue(existingOwner["message_id"]) ?? "",
-                                    "part_id": Self.stringValue(existingOwner["part_id"]) ?? "",
-                                ]
-                                let identityObj: [String: Any] = [
-                                    "owner": ownerObj,
-                                    "surface_id": resolvedSurfaceID,
-                                    "generation": generation,
-                                ]
-                                let edits: [[String: Any]] = fieldValues.map { key, value in
-                                    [
-                                        "type": "set",
-                                        "instance_id": key,
-                                        "binding": key,
-                                        "value": value,
-                                    ]
-                                }
-                                let interactionObj: [String: Any] = [
-                                    "identity": identityObj,
-                                    "expected_surface_revision": expectedRevision,
-                                    "edits": edits,
-                                    "action": [
-                                        "instance_id": id.isEmpty ? actionID : id,
-                                        "action_id": actionID,
-                                    ],
-                                ]
-                                _ = try await onSubmit(conversationID, [
-                                    "surface_id": resolvedSurfaceID,
-                                    "action_id": actionID,
-                                    "identity": identityObj,
-                                    "expected_surface_revision": expectedRevision,
-                                    "interaction": interactionObj,
-                                    "data_model": fieldValues,
-                                ])
-                            } catch {
-                                submissionError = error.localizedDescription
-                            }
-                        }
-                    } label: {
-                        Text(text.isEmpty ? (actionID.isEmpty ? NSLocalizedString("chat.v2.question.submit", value: "Submit", comment: "Submit V2 UI action") : actionID) : text)
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 16)
-                    }
-                    .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
-                    .disabled(isSubmitting || conversationID.isEmpty)
-                case "textfield", "text_field", "input":
-                    let bindingKey = Self.stringValue(props["binding"]) ?? (id.isEmpty ? "input" : id)
-                    TextField(text.isEmpty ? bindingKey : text, text: Binding(
-                        get: { fieldValues[bindingKey] ?? "" },
-                        set: { fieldValues[bindingKey] = $0 }
-                    ))
-                    .nolaInputFieldSurface()
-                default:
-                    if !text.isEmpty {
-                        Text(text).font(.body)
-                    }
-                }
-            }
-            if isSubmitting {
-                ProgressView().controlSize(.small)
-            }
-            if let submissionError {
-                Text(submissionError).font(.caption).foregroundStyle(DesignTokens.dangerColor)
-            }
-        }
-    }
-
-    private static func stringValue(_ value: AgentCoreJSONValue?) -> String? {
-        if case .string(let s)? = value { return s }
-        return nil
-    }
-
-    private static func intValue(_ value: AgentCoreJSONValue?) -> Int? {
-        if case .number(let n)? = value { return Int(n) }
-        return nil
     }
 }
 
