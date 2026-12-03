@@ -5850,6 +5850,29 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    internal suspend fun parseDocumentAttachmentOnHost(
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ): String? = withContext(Dispatchers.IO) {
+        val host = prefs.webHostConfiguration() ?: return@withContext null
+        val configuration = WebAgentProvider.Config(
+            hostBaseUrl = host.address,
+            token = host.token,
+            expectedHostId = host.identity,
+            clientId = prefs.getOrCreateClientUuid(),
+            pinnedCertificateSha256 = host.pin,
+        )
+        runCatching {
+            webAgentProvider.parseDocumentAttachment(
+                filename = filename,
+                mimeType = mimeType,
+                bytes = bytes,
+                configuration = configuration,
+            )
+        }.getOrNull()
+    }
+
     private fun permissionHostConfiguration(): WebAgentProvider.Config? {
         val configuration = remoteObservationConfiguration
         if (configuration == null) {

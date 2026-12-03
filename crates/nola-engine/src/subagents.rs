@@ -1600,17 +1600,20 @@ impl ToolHandler for SpawnAgentTool {
             .filter(|s| !s.is_empty());
         let role_arg = args
             .get("role")
+            .or_else(|| args.get("name"))
+            .or_else(|| args.get("agent"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        if explicit_expert.is_none() && role_arg.is_none() {
-            return ToolExecutionResult::err_structured(
-                "missing_param",
-                "missing 'role' or 'expert'",
-                None,
-            );
-        }
-        let Some(prompt) = args.get("prompt").and_then(|v| v.as_str()) else {
+        let Some(prompt) = args
+            .get("prompt")
+            .or_else(|| args.get("task"))
+            .or_else(|| args.get("instructions"))
+            .or_else(|| args.get("message"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'prompt'", None);
         };
         let explicit_sys = args
@@ -1848,6 +1851,8 @@ impl ToolHandler for DelegateExpertTool {
             .get("expert_name")
             .or_else(|| args.get("expert_id"))
             .or_else(|| args.get("expert"))
+            .or_else(|| args.get("name"))
+            .or_else(|| args.get("role"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1857,6 +1862,8 @@ impl ToolHandler for DelegateExpertTool {
         let Some(prompt) = args
             .get("prompt")
             .or_else(|| args.get("task"))
+            .or_else(|| args.get("instructions"))
+            .or_else(|| args.get("message"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1981,7 +1988,35 @@ impl ToolHandler for TaskControlTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        match args.get("action").and_then(|v| v.as_str()).unwrap_or("list") {
+        let action_norm = args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("list")
+            .to_ascii_lowercase();
+        let action = match action_norm.as_str() {
+            "list" => "list",
+            "read" | "status" | "get" => "read",
+            "wait" => "wait",
+            "stop" | "cancel" | "kill" => "stop",
+            "send_message" | "send" | "message" => "send_message",
+            other => {
+                return ToolExecutionResult::err_structured(
+                    "invalid_action",
+                    format!("unsupported task_control action '{other}'"),
+                    None,
+                );
+            }
+        };
+        let task_id_arg = args
+            .get("task_id")
+            .or_else(|| args.get("id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        match action {
             "list" => {
                 let tasks = self.mgr.list();
                 let count = tasks.len();
@@ -1991,7 +2026,7 @@ impl ToolHandler for TaskControlTool {
                 )
             }
             "read" => {
-                let Some(id) = args.get("task_id").and_then(|v| v.as_str()) else {
+                let Some(id) = task_id_arg else {
                     return ToolExecutionResult::err_structured("missing_param", "missing 'task_id'", None);
                 };
                 match self.mgr.read(id) {
@@ -2004,8 +2039,14 @@ impl ToolHandler for TaskControlTool {
             }
             "wait" => {
                 let wait_ms = args.get("wait_ms").and_then(|v| v.as_u64()).unwrap_or(5_000);
-                let wait_mode = match args.get("wait_mode").and_then(|v| v.as_str()).unwrap_or("all")
-                {
+                let wait_mode_norm = args
+                    .get("wait_mode")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("all")
+                    .to_ascii_lowercase();
+                let wait_mode = match wait_mode_norm.as_str() {
                     "any" => WaitMode::Any,
                     "all" => WaitMode::All,
                     other => {
@@ -2048,7 +2089,7 @@ impl ToolHandler for TaskControlTool {
                         Err(e) => ToolExecutionResult::err_structured("task_error", e, None),
                     }
                 } else {
-                    let Some(id) = args.get("task_id").and_then(|v| v.as_str()) else {
+                    let Some(id) = task_id_arg else {
                         return ToolExecutionResult::err_structured(
                             "missing_param",
                             "missing 'task_id' or 'task_ids'",
@@ -2065,7 +2106,7 @@ impl ToolHandler for TaskControlTool {
                 }
             }
             "stop" => {
-                let Some(id) = args.get("task_id").and_then(|v| v.as_str()) else {
+                let Some(id) = task_id_arg else {
                     return ToolExecutionResult::err_structured("missing_param", "missing 'task_id'", None);
                 };
                 match self.mgr.stop(id) {
@@ -2077,7 +2118,7 @@ impl ToolHandler for TaskControlTool {
                 }
             }
             "send_message" => {
-                let Some(id) = args.get("task_id").and_then(|v| v.as_str()) else {
+                let Some(id) = task_id_arg else {
                     return ToolExecutionResult::err_structured("missing_param", "missing 'task_id'", None);
                 };
                 let msg = args
@@ -3021,5 +3062,108 @@ mod tests {
         release.store(true, Ordering::SeqCst);
         let kept_done = mgr.wait(&keep_snap.task_id, 5_000).unwrap();
         assert_eq!(kept_done.status, TaskStatus::Completed);
+    }
+
+    #[test]
+    fn subagent_tools_forgive_weak_model_parameter_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        store
+            .put_module_record(
+                "expert_peer",
+                "exp_audit",
+                &ExpertPeer {
+                    id: "exp_audit".into(),
+                    name: "Auditor".into(),
+                    role: "Security Auditor".into(),
+                    system_prompt: "Audit carefully.".into(),
+                    model_override: None,
+                    allowed_tools: Vec::new(),
+                    updated_at_ms: now_ms(),
+                },
+            )
+            .unwrap();
+
+        let release = Arc::new(AtomicBool::new(true));
+        let caller = Arc::new(BlockingCaller {
+            release: Arc::clone(&release),
+            reply: "done".into(),
+        });
+        let mgr = Arc::new(SubagentManager::new(store, caller));
+        mgr.configure_parent(test_route(), test_policy());
+        let mut reg = ToolRegistry::default();
+        register_subagent_tools(&mgr, &mut reg);
+        let ctx = ToolContext::new(dir.path()).with_session_id("parent_weak_1");
+
+        // spawn_agent: omitted role defaults to "Subagent", task alias for prompt
+        let sp1 = reg.execute("spawn_agent", &ctx, json!({"task": "Check status"}));
+        assert!(!sp1.is_error, "spawn_agent failed: {:?}", sp1.payload);
+        assert_eq!(sp1.payload.to_model_value()["role"], "Subagent");
+
+        // spawn_agent: name alias for role, instructions alias for prompt
+        let sp2 = reg.execute(
+            "spawn_agent",
+            &ctx,
+            json!({"name": "Helper", "instructions": "Verify logs"}),
+        );
+        assert!(!sp2.is_error, "spawn_agent alias failed: {:?}", sp2.payload);
+        assert_eq!(sp2.payload.to_model_value()["role"], "Helper");
+
+        // delegate_expert: role alias for expert, message alias for prompt
+        let del = reg.execute(
+            "delegate_expert",
+            &ctx,
+            json!({"role": "Auditor", "message": "Review diff"}),
+        );
+        assert!(!del.is_error, "delegate_expert alias failed: {:?}", del.payload);
+        assert_eq!(del.payload.to_model_value()["role"], "Auditor");
+
+        // task_control: action aliases (status -> read, send -> send_message, cancel -> stop), id alias, wait_mode normalization
+        let tid = sp1.payload.to_model_value()["task_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let read_res = reg.execute(
+            "task_control",
+            &ctx,
+            json!({"action": " STATUS ", "id": tid}),
+        );
+        assert!(!read_res.is_error, "status alias failed: {:?}", read_res.payload);
+        assert_eq!(read_res.payload.to_model_value()["task_id"], tid);
+
+        let wait_res = reg.execute(
+            "task_control",
+            &ctx,
+            json!({"action": "wait", "id": tid, "wait_mode": " ANY ", "wait_ms": 100}),
+        );
+        assert!(!wait_res.is_error, "wait_mode norm failed: {:?}", wait_res.payload);
+
+        // Background task to exercise send + cancel aliases
+        release.store(false, Ordering::SeqCst);
+        let bg = reg.execute(
+            "spawn_agent",
+            &ctx,
+            json!({"agent": "Worker", "message": "Long task", "background": true}),
+        );
+        assert!(!bg.is_error);
+        let bg_id = bg.payload.to_model_value()["task_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let send_res = reg.execute(
+            "task_control",
+            &ctx,
+            json!({"action": "send", "id": bg_id, "message": "ping"}),
+        );
+        assert!(!send_res.is_error, "send alias failed: {:?}", send_res.payload);
+
+        release.store(true, Ordering::SeqCst);
+        let cancel_res = reg.execute(
+            "task_control",
+            &ctx,
+            json!({"action": "cancel", "id": bg_id}),
+        );
+        assert!(!cancel_res.is_error, "cancel alias failed: {:?}", cancel_res.payload);
     }
 }

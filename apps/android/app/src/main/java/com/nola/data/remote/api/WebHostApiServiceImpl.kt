@@ -36,8 +36,10 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.decodeFromJsonElement
 import java.net.URI
@@ -309,6 +311,30 @@ class WebHostApiServiceImpl @Inject constructor(
             JsonObject(emptyMap()),
             pinnedCertificateSha256,
         )
+    }
+
+    override suspend fun parseDocumentAttachment(
+        hostBaseUrl: String,
+        token: String,
+        filename: String,
+        mimeType: String,
+        base64Data: String,
+        pinnedCertificateSha256: String,
+    ): String? {
+        val response = postV2Json(
+            hostBaseUrl = hostBaseUrl,
+            token = token,
+            path = "attachments/parse",
+            body = buildJsonObject {
+                put("filename", filename)
+                put("mime_type", mimeType)
+                put("data_base64", base64Data)
+            },
+            pinnedCertificateSha256 = pinnedCertificateSha256,
+        )
+        val extracted = response["extracted"]?.jsonPrimitive?.booleanOrNull
+        if (extracted == false) return null
+        return response["text"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     override suspend fun v2RespondPermission(

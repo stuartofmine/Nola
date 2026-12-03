@@ -35,7 +35,9 @@ const MAX_DOCX_TEXT_CHARS: usize = 200_000;
 pub(crate) enum BinaryFormat {
     Pdf,
     Docx,
+    Pptx,
     Spreadsheet,
+    RichDocument,
     Audio(&'static str),
     Image(&'static str),
 }
@@ -43,13 +45,19 @@ pub(crate) enum BinaryFormat {
 fn sniff_zip_kind(bytes: &[u8]) -> Option<BinaryFormat> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
     let mut has_word = false;
+    let mut has_ppt = false;
     let mut has_xl = false;
     let mut is_ods = false;
+    let mut is_odt = false;
     for i in 0..archive.len().min(256) {
         if let Ok(entry) = archive.by_index(i) {
             let name = entry.name();
             if name == "word/document.xml" {
                 has_word = true;
+                break;
+            }
+            if name == "ppt/presentation.xml" || name.starts_with("ppt/slides/slide") {
+                has_ppt = true;
                 break;
             }
             if name == "xl/workbook.xml" {
@@ -59,18 +67,24 @@ fn sniff_zip_kind(bytes: &[u8]) -> Option<BinaryFormat> {
             if name == "mimetype" {
                 let mut mt = String::new();
                 let mut limited = entry.take(256);
-                if limited.read_to_string(&mut mt).is_ok()
-                    && mt.contains("opendocument.spreadsheet")
-                {
-                    is_ods = true;
+                if limited.read_to_string(&mut mt).is_ok() {
+                    if mt.contains("opendocument.spreadsheet") {
+                        is_ods = true;
+                    } else if mt.contains("opendocument.text") {
+                        is_odt = true;
+                    }
                 }
             }
         }
     }
     if has_word {
         Some(BinaryFormat::Docx)
+    } else if has_ppt {
+        Some(BinaryFormat::Pptx)
     } else if has_xl || is_ods {
         Some(BinaryFormat::Spreadsheet)
+    } else if is_odt {
+        Some(BinaryFormat::RichDocument)
     } else {
         None
     }
@@ -85,6 +99,9 @@ pub(crate) fn sniff_binary_format(
     // 1. Magic bytes
     if bytes.starts_with(b"%PDF-") {
         return Some(BinaryFormat::Pdf);
+    }
+    if bytes.starts_with(b"{\\rtf") {
+        return Some(BinaryFormat::RichDocument);
     }
     if bytes.len() >= 4
         && (bytes.starts_with(b"PK\x03\x04")
@@ -134,7 +151,9 @@ pub(crate) fn sniff_binary_format(
         match ext.as_str() {
             "pdf" => return Some(BinaryFormat::Pdf),
             "docx" => return Some(BinaryFormat::Docx),
+            "pptx" => return Some(BinaryFormat::Pptx),
             "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" => return Some(BinaryFormat::Spreadsheet),
+            "rtf" | "doc" | "odt" => return Some(BinaryFormat::RichDocument),
             "wav" => return Some(BinaryFormat::Audio("wav")),
             "mp3" => return Some(BinaryFormat::Audio("mp3")),
             "flac" => return Some(BinaryFormat::Audio("flac")),
@@ -157,11 +176,21 @@ pub(crate) fn sniff_binary_format(
         if mime.contains("wordprocessingml.document") || mime == "application/docx" {
             return Some(BinaryFormat::Docx);
         }
+        if mime.contains("presentationml.presentation") || mime == "application/pptx" {
+            return Some(BinaryFormat::Pptx);
+        }
         if mime.contains("spreadsheetml.sheet")
             || mime.contains("opendocument.spreadsheet")
             || mime == "application/vnd.ms-excel"
         {
             return Some(BinaryFormat::Spreadsheet);
+        }
+        if mime == "application/rtf"
+            || mime == "text/rtf"
+            || mime == "application/msword"
+            || mime.contains("opendocument.text")
+        {
+            return Some(BinaryFormat::RichDocument);
         }
         if mime == "image/png" {
             return Some(BinaryFormat::Image("image/png"));
@@ -218,6 +247,8 @@ pub fn try_read_binary_document(
     match fmt {
         BinaryFormat::Spreadsheet => Some(read_spreadsheet(path, max_rows)),
         BinaryFormat::Docx => Some(read_docx(path)),
+        BinaryFormat::Pptx => Some(read_pptx(path)),
+        BinaryFormat::RichDocument => Some(read_rich_document(path)),
         BinaryFormat::Pdf => Some(read_pdf(path, page)),
         BinaryFormat::Audio(audio_ext) => Some(read_audio(path, audio_ext)),
         BinaryFormat::Image(mime) => Some(read_image(path, mime)),
@@ -225,7 +256,7 @@ pub fn try_read_binary_document(
 }
 
 /// Extract plain text from in-memory bytes for attachment parsing (`web_server.rs /api/attachments/parse`).
-/// Supports UTF-8 text, PDF (`lopdf`), DOCX (`zip` + `quick-xml`), and XLSX/XLS/ODS (`calamine`).
+/// Supports UTF-8 text, PDF, DOCX, PPTX, XLSX/XLS/ODS, and RTF/ODT/DOC.
 pub fn extract_document_text_from_bytes(name: &str, mime: &str, bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
         return Some(String::new());
@@ -239,7 +270,11 @@ pub fn extract_document_text_from_bytes(name: &str, mime: &str, bytes: &[u8]) ->
     match sniff_binary_format(bytes, ext.as_deref(), mime_opt) {
         Some(BinaryFormat::Pdf) => extract_pdf_text_from_bytes(bytes).ok(),
         Some(BinaryFormat::Docx) => extract_docx_text_from_bytes(bytes).ok(),
+        Some(BinaryFormat::Pptx) => extract_pptx_text_from_bytes(bytes).ok(),
         Some(BinaryFormat::Spreadsheet) => extract_spreadsheet_text_from_bytes(bytes, 500).ok(),
+        Some(BinaryFormat::RichDocument) => {
+            extract_rich_document_text_from_bytes(name, bytes).ok()
+        }
         Some(BinaryFormat::Image(_)) | Some(BinaryFormat::Audio(_)) => None,
         None => {
             if bytes.iter().take(8192).any(|&b| b == 0) {
@@ -413,20 +448,605 @@ pub fn extract_docx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
     Ok(out)
 }
 
-fn extract_pdf_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
-    let doc = lopdf::Document::load_mem(bytes).map_err(|e| format!("failed to parse PDF: {e}"))?;
-    let total_pages = doc.get_pages().len();
-    let max_pages = total_pages.min(50) as u32;
-    let mut parts = Vec::new();
-    for pn in 1..=max_pages {
-        if let Ok(text) = doc.extract_text(&[pn]) {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                parts.push(trimmed.to_string());
+fn slide_index_from_path(name: &str, prefix: &str) -> Option<usize> {
+    let rest = name.strip_prefix(prefix)?.strip_suffix(".xml")?;
+    rest.parse::<usize>().ok()
+}
+
+fn extract_drawingml_text(xml: &str) -> Result<String, String> {
+    let mut reader = XmlReader::from_str(xml);
+    reader.config_mut().trim_text(false);
+    let mut out = String::new();
+    let mut para = String::new();
+    let mut in_text = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => match e.local_name().as_ref() {
+                b"p" => para.clear(),
+                b"t" => in_text = true,
+                _ => {}
+            },
+            Ok(Event::Empty(e)) => {
+                if e.local_name().as_ref() == b"br" {
+                    para.push('\n');
+                }
+            }
+            Ok(Event::Text(e)) => {
+                if in_text {
+                    if let Ok(t) = e.decode() {
+                        para.push_str(&t);
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if in_text {
+                    if let Ok(name) = e.decode() {
+                        match name.as_ref() {
+                            "amp" => para.push('&'),
+                            "lt" => para.push('<'),
+                            "gt" => para.push('>'),
+                            "quot" => para.push('"'),
+                            "apos" => para.push('\''),
+                            other => {
+                                if let Ok(Some(ch)) = e.resolve_char_ref() {
+                                    para.push(ch);
+                                } else {
+                                    para.push('&');
+                                    para.push_str(other);
+                                    para.push(';');
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(e)) => match e.local_name().as_ref() {
+                b"t" => in_text = false,
+                b"p" => {
+                    let trimmed = para.trim();
+                    if !trimmed.is_empty() {
+                        if !out.is_empty() {
+                            out.push('\n');
+                        }
+                        out.push_str(trimmed);
+                    }
+                    para.clear();
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("failed to parse presentation XML: {e}")),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Extract slide and speaker-note text from a `.pptx` archive.
+pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
+    const MAX_SLIDE_XML_BYTES: u64 = 4 * 1024 * 1024;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| format!("failed to open pptx zip archive: {e}"))?;
+
+    let mut slide_entries: Vec<(usize, String)> = Vec::new();
+    let mut note_entries: Vec<(usize, String)> = Vec::new();
+    for i in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(i) {
+            let name = entry.name().to_string();
+            if let Some(idx) = slide_index_from_path(&name, "ppt/slides/slide") {
+                slide_entries.push((idx, name));
+            } else if let Some(idx) = slide_index_from_path(&name, "ppt/notesSlides/notesSlide") {
+                note_entries.push((idx, name));
             }
         }
     }
-    Ok(parts.join("\n\n"))
+    slide_entries.sort_by_key(|(idx, _)| *idx);
+    note_entries.sort_by_key(|(idx, _)| *idx);
+
+    let mut sections: Vec<String> = Vec::new();
+    let mut total_chars = 0usize;
+
+    for (idx, name) in &slide_entries {
+        if total_chars >= MAX_DOCX_TEXT_CHARS {
+            break;
+        }
+        let Ok(entry) = archive.by_name(name) else {
+            continue;
+        };
+        let mut xml_bytes = Vec::new();
+        if entry
+            .take(MAX_SLIDE_XML_BYTES + 1)
+            .read_to_end(&mut xml_bytes)
+            .is_err()
+            || xml_bytes.len() as u64 > MAX_SLIDE_XML_BYTES
+        {
+            continue;
+        }
+        let Ok(xml) = String::from_utf8(xml_bytes) else {
+            continue;
+        };
+        if let Ok(text) = extract_drawingml_text(&xml) {
+            if !text.trim().is_empty() {
+                let block = format!("[Slide {idx}]\n{}", text.trim());
+                total_chars += block.len();
+                sections.push(block);
+            }
+        }
+    }
+
+    for (idx, name) in &note_entries {
+        if total_chars >= MAX_DOCX_TEXT_CHARS {
+            break;
+        }
+        let Ok(entry) = archive.by_name(name) else {
+            continue;
+        };
+        let mut xml_bytes = Vec::new();
+        if entry
+            .take(MAX_SLIDE_XML_BYTES + 1)
+            .read_to_end(&mut xml_bytes)
+            .is_err()
+            || xml_bytes.len() as u64 > MAX_SLIDE_XML_BYTES
+        {
+            continue;
+        }
+        let Ok(xml) = String::from_utf8(xml_bytes) else {
+            continue;
+        };
+        if let Ok(text) = extract_drawingml_text(&xml) {
+            if !text.trim().is_empty() {
+                let block = format!("[Slide {idx} Notes]\n{}", text.trim());
+                total_chars += block.len();
+                sections.push(block);
+            }
+        }
+    }
+
+    let joined: String = sections
+        .join("\n\n")
+        .chars()
+        .take(MAX_DOCX_TEXT_CHARS)
+        .collect();
+    if joined.trim().is_empty() {
+        return Err("pptx does not contain extractable slide text".into());
+    }
+    Ok(joined)
+}
+
+fn extract_odt_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
+    const MAX_ODT_XML_BYTES: u64 = 8 * 1024 * 1024;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| format!("failed to open odt zip archive: {e}"))?;
+    let entry = archive
+        .by_name("content.xml")
+        .map_err(|e| format!("odt missing content.xml: {e}"))?;
+    let mut xml_bytes = Vec::new();
+    entry
+        .take(MAX_ODT_XML_BYTES + 1)
+        .read_to_end(&mut xml_bytes)
+        .map_err(|e| format!("failed to read content.xml: {e}"))?;
+    if xml_bytes.len() as u64 > MAX_ODT_XML_BYTES {
+        return Err("odt content.xml exceeds 8 MiB uncompressed limit".into());
+    }
+    let xml = String::from_utf8(xml_bytes)
+        .map_err(|e| format!("odt content.xml is not valid UTF-8: {e}"))?;
+    let mut reader = XmlReader::from_str(&xml);
+    reader.config_mut().trim_text(false);
+    let mut out = String::new();
+    let mut in_text_block = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => match e.local_name().as_ref() {
+                b"p" | b"h" => in_text_block = true,
+                _ => {}
+            },
+            Ok(Event::Text(e)) => {
+                if in_text_block {
+                    if let Ok(t) = e.decode() {
+                        out.push_str(&t);
+                    }
+                }
+            }
+            Ok(Event::End(e)) => match e.local_name().as_ref() {
+                b"p" | b"h" => {
+                    in_text_block = false;
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("failed to parse odt content.xml: {e}")),
+            _ => {}
+        }
+    }
+    let trimmed: String = out.trim().chars().take(MAX_DOCX_TEXT_CHARS).collect();
+    if trimmed.is_empty() {
+        return Err("odt does not contain extractable text".into());
+    }
+    Ok(trimmed)
+}
+
+fn strip_rtf_plain_text(raw: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0usize;
+    let mut skip_group_depth: Option<usize> = None;
+    let mut depth = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '{' => {
+                depth += 1;
+                i += 1;
+                // Skip header/font/color/stylesheet destination groups.
+                if skip_group_depth.is_none() && i < chars.len() && chars[i] == '\\' {
+                    let rest: String = chars[i..chars.len().min(i + 20)].iter().collect();
+                    if rest.starts_with("\\fonttbl")
+                        || rest.starts_with("\\colortbl")
+                        || rest.starts_with("\\stylesheet")
+                        || rest.starts_with("\\info")
+                        || rest.starts_with("\\*")
+                    {
+                        skip_group_depth = Some(depth);
+                    }
+                }
+            }
+            '}' => {
+                if skip_group_depth == Some(depth) {
+                    skip_group_depth = None;
+                }
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            '\\' => {
+                i += 1;
+                if i >= chars.len() {
+                    break;
+                }
+                let next = chars[i];
+                if matches!(next, '\\' | '{' | '}') {
+                    if skip_group_depth.is_none() {
+                        out.push(next);
+                    }
+                    i += 1;
+                } else if next == '\'' && i + 2 < chars.len() {
+                    let hex: String = chars[i + 1..i + 3].iter().collect();
+                    if let Ok(byte) = u8::from_str_radix(&hex, 16) {
+                        if skip_group_depth.is_none() && (0x20..0x7f).contains(&byte) {
+                            out.push(byte as char);
+                        }
+                    }
+                    i += 3;
+                } else {
+                    let start = i;
+                    while i < chars.len() && chars[i].is_ascii_alphabetic() {
+                        i += 1;
+                    }
+                    let word: String = chars[start..i].iter().collect();
+                    // Optional numeric parameter (e.g. \u20013 or \fs24)
+                    let num_start = i;
+                    if i < chars.len() && chars[i] == '-' {
+                        i += 1;
+                    }
+                    while i < chars.len() && chars[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    let num_str: String = chars[num_start..i].iter().collect();
+                    if i < chars.len() && chars[i] == ' ' {
+                        i += 1;
+                    }
+                    if skip_group_depth.is_none() {
+                        match word.as_str() {
+                            "par" | "line" => out.push('\n'),
+                            "tab" => out.push('\t'),
+                            "u" => {
+                                if let Ok(code) = num_str.parse::<i32>() {
+                                    let u16_val = if code < 0 {
+                                        (code + 65536) as u32
+                                    } else {
+                                        code as u32
+                                    };
+                                    if let Some(ch) = char::from_u32(u16_val) {
+                                        out.push(ch);
+                                    }
+                                }
+                                // Skip replacement fallback character (typically '?')
+                                if i < chars.len() && chars[i] == '?' {
+                                    i += 1;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            '\r' | '\n' => {
+                i += 1;
+            }
+            _ => {
+                if skip_group_depth.is_none() {
+                    out.push(c);
+                }
+                i += 1;
+            }
+        }
+    }
+    out.trim().chars().take(MAX_DOCX_TEXT_CHARS).collect()
+}
+
+#[cfg(target_os = "macos")]
+fn extract_via_macos_textutil(ext: &str, bytes: &[u8]) -> Option<String> {
+    let suffix = match ext {
+        "doc" | "rtf" | "odt" => ext,
+        _ => "rtf",
+    };
+    let digest = sha256_hex(bytes);
+    let tmp_path = std::env::temp_dir().join(format!(
+        "nola-doc-{}-{}.{}",
+        std::process::id(),
+        &digest[..16],
+        suffix
+    ));
+    if fs::write(&tmp_path, bytes).is_err() {
+        return None;
+    }
+    let output = Command::new("/usr/bin/textutil")
+        .args(["-convert", "txt", "-stdout"])
+        .arg(&tmp_path)
+        .output();
+    let _ = fs::remove_file(&tmp_path);
+    let out = output.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.chars().take(MAX_DOCX_TEXT_CHARS).collect())
+    }
+}
+
+fn extract_rich_document_text_from_bytes(name: &str, bytes: &[u8]) -> Result<String, String> {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if bytes.starts_with(b"PK\x03\x04") || ext == "odt" {
+        if let Ok(text) = extract_odt_text_from_bytes(bytes) {
+            return Ok(text);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(text) = extract_via_macos_textutil(&ext, bytes) {
+            return Ok(text);
+        }
+    }
+    if bytes.starts_with(b"{\\rtf") || ext == "rtf" {
+        let raw = String::from_utf8_lossy(bytes);
+        let text = strip_rtf_plain_text(&raw);
+        if !text.is_empty() {
+            return Ok(text);
+        }
+    }
+    Err(format!(
+        "unable to extract readable text from rich document '{name}'"
+    ))
+}
+
+fn read_pptx(path: &Path) -> ToolExecutionResult {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            return ToolExecutionResult::err_structured(
+                "pptx_read_error",
+                format!("cannot read pptx: {e}"),
+                None,
+            )
+        }
+    };
+    match extract_pptx_text_from_bytes(&bytes) {
+        Ok(text) => ToolExecutionResult::ok_structured(
+            json!({
+                "path": path.display().to_string(),
+                "format": "pptx",
+                "chars": text.len(),
+                "text": text,
+            }),
+            format!("Extracted {} chars from {}", text.len(), path.display()),
+        ),
+        Err(e) => ToolExecutionResult::err_structured("pptx_parse_error", e, None),
+    }
+}
+
+fn read_rich_document(path: &Path) -> ToolExecutionResult {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            return ToolExecutionResult::err_structured(
+                "doc_read_error",
+                format!("cannot read document: {e}"),
+                None,
+            )
+        }
+    };
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("document");
+    match extract_rich_document_text_from_bytes(name, &bytes) {
+        Ok(text) => ToolExecutionResult::ok_structured(
+            json!({
+                "path": path.display().to_string(),
+                "format": "document",
+                "chars": text.len(),
+                "text": text,
+            }),
+            format!("Extracted {} chars from {}", text.len(), path.display()),
+        ),
+        Err(e) => ToolExecutionResult::err_structured("doc_parse_error", e, None),
+    }
+}
+
+fn extract_pdf_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
+    let lopdf_text = lopdf::Document::load_mem(bytes)
+        .ok()
+        .map(|doc| {
+            let total_pages = doc.get_pages().len();
+            let max_pages = total_pages.min(50) as u32;
+            let mut parts = Vec::new();
+            for pn in 1..=max_pages {
+                if let Ok(text) = doc.extract_text(&[pn]) {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        parts.push(trimmed.to_string());
+                    }
+                }
+            }
+            parts.join("\n\n")
+        })
+        .unwrap_or_default();
+
+    if !lopdf_text.trim().is_empty() && !is_fragmented_pdf_text(&lopdf_text) {
+        return Ok(lopdf_text);
+    }
+
+    // Fallback for CJK/CIDFont/object-stream PDFs that lopdf cannot decode cleanly:
+    // write to a temporary file and run native PDFKit (macOS) or pdftotext/mutool.
+    let tmp = std::env::temp_dir().join(format!("nola-pdf-extract-{}.pdf", nola_types::new_id()));
+    if fs::write(&tmp, bytes).is_ok() {
+        let fallback = extract_pdf_pages_fallback(&tmp, 50);
+        let _ = fs::remove_file(&tmp);
+        if let Some((_, pages)) = fallback {
+            let joined = pages
+                .into_iter()
+                .map(|(_, t)| t)
+                .filter(|t| !t.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if !joined.trim().is_empty() {
+                return Ok(joined);
+            }
+        }
+    }
+
+    if !lopdf_text.trim().is_empty() {
+        return Ok(lopdf_text);
+    }
+
+    Err("PDF contains no selectable text or could not be decoded".into())
+}
+
+/// Detect broken CJK/CIDFont glyph-run output from `lopdf` (e.g. Kangxi radicals or
+/// excessive 1-2 char lines) so native `PDFKit`/`pdftotext` can produce clean text.
+fn is_fragmented_pdf_text(text: &str) -> bool {
+    if text
+        .chars()
+        .any(|c| ('\u{2F00}'..='\u{2FDF}').contains(&c) || c == '\u{FFFD}')
+    {
+        return true;
+    }
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.len() >= 6 {
+        let tiny = lines.iter().filter(|l| l.chars().count() <= 2).count();
+        if tiny * 100 / lines.len() >= 40 {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_pdf_pages_fallback(path: &Path, max_pages: usize) -> Option<(usize, Vec<(u32, String)>)> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = r#"
+ObjC.import("Foundation");
+ObjC.import("PDFKit");
+const env = $.NSProcessInfo.processInfo.environment;
+const pdfPath = ObjC.unwrap(env.objectForKey("NOLA_PDF_PATH"));
+const maxPages = parseInt(ObjC.unwrap(env.objectForKey("NOLA_PDF_MAX_PAGES")) || "50", 10);
+const url = $.NSURL.fileURLWithPath(pdfPath);
+const doc = $.PDFDocument.alloc.initWithURL(url);
+if (!doc || doc.isNil()) {
+    JSON.stringify({ ok: false });
+} else {
+    const total = Number(doc.pageCount);
+    const limit = Math.min(total, maxPages);
+    const pages = [];
+    for (let i = 0; i < limit; i++) {
+        const page = doc.pageAtIndex(i);
+        const raw = page && !page.isNil() ? ObjC.unwrap(page.string) : "";
+        const text = (raw || "").trim();
+        pages.push({ page: i + 1, text });
+    }
+    JSON.stringify({ ok: true, total_pages: total, pages });
+}
+"#;
+        if let Ok(out) = std::process::Command::new("/usr/bin/osascript")
+            .args(["-l", "JavaScript", "-e", script])
+            .env("NOLA_PDF_PATH", path)
+            .env("NOLA_PDF_MAX_PAGES", max_pages.to_string())
+            .output()
+        {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if let Ok(val) = serde_json::from_str::<Value>(stdout.trim()) {
+                    if val.get("ok").and_then(Value::as_bool) == Some(true) {
+                        let total = val
+                            .get("total_pages")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize;
+                        let pages = val
+                            .get("pages")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|item| {
+                                        let pn = item.get("page")?.as_u64()? as u32;
+                                        let text = item.get("text")?.as_str()?.to_string();
+                                        Some((pn, text))
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        return Some((total, pages));
+                    }
+                }
+            }
+        }
+    }
+
+    // Cross-platform fallback via poppler `pdftotext` when installed
+    if let Ok(out) = std::process::Command::new("pdftotext")
+        .args(["-l", &max_pages.to_string(), "-layout"])
+        .arg(path)
+        .arg("-")
+        .output()
+    {
+        if out.status.success() {
+            let full = String::from_utf8_lossy(&out.stdout);
+            let pages: Vec<(u32, String)> = full
+                .split('\u{000c}')
+                .enumerate()
+                .map(|(idx, p)| ((idx + 1) as u32, p.trim().to_string()))
+                .filter(|(_, t)| !t.is_empty())
+                .collect();
+            if !pages.is_empty() {
+                let total = pages.len();
+                return Some((total, pages));
+            }
+        }
+    }
+
+    None
 }
 
 fn extract_spreadsheet_text_from_bytes(bytes: &[u8], max_rows: usize) -> Result<String, String> {
@@ -526,25 +1146,69 @@ fn read_spreadsheet(path: &Path, max_rows: usize) -> ToolExecutionResult {
 }
 
 fn read_pdf(path: &Path, page: Option<usize>) -> ToolExecutionResult {
-    let doc = match lopdf::Document::load(path) {
-        Ok(d) => d,
+    let (mut total_pages, mut page_numbers, mut pages_text) = match lopdf::Document::load(path) {
+        Ok(doc) => {
+            let total = doc.get_pages().len();
+            let nums: Vec<u32> = match page {
+                Some(p) if p >= 1 && p <= total => vec![p as u32],
+                _ => (1..=(total.min(10) as u32)).collect(),
+            };
+            let mut extracted = Vec::new();
+            for pn in &nums {
+                let text = doc.extract_text(&[*pn]).unwrap_or_default();
+                extracted.push(json!({"page": pn, "text": text.trim()}));
+            }
+            (total, nums, extracted)
+        }
         Err(e) => {
-            return ToolExecutionResult::err_structured(
-                "pdf_read_error",
-                format!("failed to parse PDF: {e}"),
-                None,
-            )
+            let max_p = page.unwrap_or(10).max(10);
+            if let Some((total, fallback_pages)) = extract_pdf_pages_fallback(path, max_p) {
+                let filtered: Vec<(u32, String)> = match page {
+                    Some(p) => fallback_pages
+                        .into_iter()
+                        .filter(|(pn, _)| *pn as usize == p)
+                        .collect(),
+                    None => fallback_pages.into_iter().take(10).collect(),
+                };
+                let nums = filtered.iter().map(|(pn, _)| *pn).collect::<Vec<_>>();
+                let extracted = filtered
+                    .into_iter()
+                    .map(|(pn, text)| json!({"page": pn, "text": text.trim()}))
+                    .collect::<Vec<_>>();
+                (total, nums, extracted)
+            } else {
+                return ToolExecutionResult::err_structured(
+                    "pdf_read_error",
+                    format!("failed to parse PDF: {e}"),
+                    None,
+                );
+            }
         }
     };
-    let total_pages = doc.get_pages().len();
-    let page_numbers: Vec<u32> = match page {
-        Some(p) if p >= 1 && p <= total_pages => vec![p as u32],
-        _ => (1..=(total_pages.min(10) as u32)).collect(),
-    };
-    let mut pages_text = Vec::new();
-    for pn in &page_numbers {
-        let text = doc.extract_text(&[*pn]).unwrap_or_default();
-        pages_text.push(json!({"page": pn, "text": text.trim()}));
+
+    let needs_fallback = pages_text.iter().all(|item| {
+        let t = item.get("text").and_then(Value::as_str).unwrap_or("");
+        t.is_empty() || is_fragmented_pdf_text(t)
+    });
+    if needs_fallback {
+        let max_p = page.unwrap_or(10).max(10);
+        if let Some((total, fallback_pages)) = extract_pdf_pages_fallback(path, max_p) {
+            total_pages = total.max(total_pages);
+            let filtered: Vec<(u32, String)> = match page {
+                Some(p) => fallback_pages
+                    .into_iter()
+                    .filter(|(pn, _)| *pn as usize == p)
+                    .collect(),
+                None => fallback_pages.into_iter().take(10).collect(),
+            };
+            if !filtered.is_empty() {
+                page_numbers = filtered.iter().map(|(pn, _)| *pn).collect();
+                pages_text = filtered
+                    .into_iter()
+                    .map(|(pn, text)| json!({"page": pn, "text": text.trim()}))
+                    .collect();
+            }
+        }
     }
 
     // Best-effort render requested page to PNG attachment when pdftoppm is installed
@@ -797,4 +1461,65 @@ fn read_image(path: &Path, mime: &str) -> ToolExecutionResult {
         format!("Loaded image {} ({} bytes)", filename, bytes.len()),
     )
     .with_media(vec![att])
+}
+
+#[cfg(test)]
+mod binary_docs_office_tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = SimpleFileOptions::default();
+            for (name, data) in entries {
+                writer.start_file(*name, options).expect("start_file");
+                writer.write_all(data).expect("write_all");
+            }
+            writer.finish().expect("finish");
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn extracts_pptx_slides_and_notes_in_numeric_order() {
+        let slide2 = br#"<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Second Slide Summary</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#;
+        let slide1 = r#"<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Q4 汇报</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#.as_bytes();
+        let note1 = br#"<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Speaker note for Q4</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>"#;
+        let bytes = build_zip(&[
+            ("ppt/presentation.xml", b"<p:presentation/>"),
+            ("ppt/slides/slide2.xml", slide2),
+            ("ppt/slides/slide1.xml", slide1),
+            ("ppt/notesSlides/notesSlide1.xml", note1),
+        ]);
+
+        let text = extract_document_text_from_bytes("deck.pptx", "", &bytes).expect("pptx text");
+        let idx1 = text.find("[Slide 1]\nQ4 汇报").expect("slide 1");
+        let idx2 = text.find("[Slide 2]\nSecond Slide Summary").expect("slide 2");
+        assert!(idx1 < idx2, "slides should be ordered numerically");
+        assert!(text.contains("[Slide 1 Notes]\nSpeaker note for Q4"));
+    }
+
+    #[test]
+    fn extracts_odt_and_rtf_documents() {
+        let odt_bytes = build_zip(&[
+            ("mimetype", b"application/vnd.oasis.opendocument.text"),
+            (
+                "content.xml",
+                br#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:h>Project Plan</text:h><text:p>Launch in Q2</text:p></office:text></office:body></office:document-content>"#,
+            ),
+        ]);
+        let odt_text =
+            extract_document_text_from_bytes("plan.odt", "", &odt_bytes).expect("odt text");
+        assert!(odt_text.contains("Project Plan"));
+        assert!(odt_text.contains("Launch in Q2"));
+
+        let rtf = br#"{\rtf1\ansi{\fonttbl{\f0 Helvetica;}}Hello \b World\b0\par Second line}"#;
+        let rtf_text = extract_document_text_from_bytes("memo.rtf", "", rtf).expect("rtf text");
+        assert!(rtf_text.contains("Hello"));
+        assert!(rtf_text.contains("Second line"));
+        assert!(!rtf_text.contains("\\fonttbl"));
+    }
 }

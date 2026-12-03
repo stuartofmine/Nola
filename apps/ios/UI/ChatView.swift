@@ -254,58 +254,65 @@ private struct ChatRemoteRunRecoveryBannerView: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: remoteRunObservationError != nil && !remoteRunNeedsResume ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
-                .font(.system(size: 13))
-                .foregroundStyle(remoteRunObservationError != nil && !remoteRunNeedsResume ? DesignTokens.dangerColor : DesignTokens.warningColor)
-                .accessibilityHidden(true)
-            Text(summaryText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 4)
-            if remoteSubmissionPending {
-                Button(
-                    NSLocalizedString("chat.host.cancel_submission", value: "Cancel pending submission", comment: "Cancel without sending a new request"),
-                    action: onCancelPendingSubmission
-                )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(DesignTokens.primaryColor)
-                .buttonStyle(.plain)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: remoteRunObservationError != nil && !remoteRunNeedsResume ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(remoteRunObservationError != nil && !remoteRunNeedsResume ? DesignTokens.dangerColor : DesignTokens.warningColor)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+                Text(summaryText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if remoteRunNeedsResume {
-                Button(
-                    NSLocalizedString("chat.host.resume_existing_run", value: "Resume existing task", comment: "Resume the exact interrupted Host Run"),
-                    action: onResumeObservedRun
-                )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(DesignTokens.primaryColor)
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("chat.host.resume_existing_run")
-            } else if remoteRunObservationError != nil {
-                if canCancelRejectedUIQueue {
+            HStack(spacing: 12) {
+                if remoteSubmissionPending {
                     Button(
-                        NSLocalizedString("a2ui.queue.cancel_rejected", value: "Remove unexecuted form action", comment: "Cancel rejected UI queue action"),
-                        action: onCancelRejectedUIQueue
+                        NSLocalizedString("chat.host.cancel_submission", value: "Cancel pending submission", comment: "Cancel without sending a new request"),
+                        action: onCancelPendingSubmission
                     )
                     .font(.caption.weight(.medium))
                     .foregroundStyle(DesignTokens.primaryColor)
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.ui.cancelRejectedQueue")
                 }
-                Button(
-                    NSLocalizedString("chat.host.retry_observation", value: "Reconnect to task", comment: "Read the existing Host Run without new input"),
-                    action: onRetryObservation
-                )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(DesignTokens.primaryColor)
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("chat.host.retry_observation")
+                if remoteRunNeedsResume {
+                    Button(
+                        NSLocalizedString("chat.host.resume_existing_run", value: "Resume existing task", comment: "Resume the exact interrupted Host Run"),
+                        action: onResumeObservedRun
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DesignTokens.primaryColor)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.host.resume_existing_run")
+                } else if remoteRunObservationError != nil {
+                    if canCancelRejectedUIQueue {
+                        Button(
+                            NSLocalizedString("a2ui.queue.cancel_rejected", value: "Remove unexecuted form action", comment: "Cancel rejected UI queue action"),
+                            action: onCancelRejectedUIQueue
+                        )
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DesignTokens.primaryColor)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("chat.ui.cancelRejectedQueue")
+                    }
+                    Button(
+                        NSLocalizedString("chat.host.retry_observation", value: "Reconnect to task", comment: "Read the existing Host Run without new input"),
+                        action: onRetryObservation
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DesignTokens.primaryColor)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.host.retry_observation")
+                }
+                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, DesignTokens.spacing_lg)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
     }
 }
 
@@ -332,19 +339,44 @@ private struct ChatStatusBannersView: View {
         pendingV2UserQuestion != nil || !v2Surfaces.isEmpty
     }
 
-    @State private var contentHeight: CGFloat = 0
+    private var hasVisibleBanner: Bool {
+        if let failure = loadFailure, failure.conversationID == currentConversationID { return true }
+        if let summary = v2CompactionSummary, !summary.isEmpty { return true }
+        if hasInteractiveCard { return true }
+        if let message = hostPermissionSubmissionError,
+           !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if remoteSubmissionPending || remoteRunNeedsResume || remoteRunObservationError != nil { return true }
+        if let message = errorBannerMessage,
+           errorBannerOccurrenceID != nil,
+           message != remoteRunObservationError { return true }
+        if chatManager.unknownEffectRecovery != nil
+            || chatManager.unknownEffectRecoveryError != nil
+            || chatManager.unknownEffectRecoveryChecking
+            || chatManager.unknownEffectPendingConversationID != nil { return true }
+        if let notice = modelRecoveryNotice,
+           !notice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        return false
+    }
+
+    @State private var contentHeight: CGFloat? = nil
 
     var body: some View {
-        ScrollView(.vertical) {
-            bannersContent
-                .onGeometryChange(for: CGFloat.self) { geometry in
-                    ceil(geometry.size.height)
-                } action: { height in
-                    contentHeight = height
-                }
+        if hasVisibleBanner {
+            let maxAllowed: CGFloat = hasInteractiveCard ? 420 : 240
+            ScrollView(.vertical) {
+                bannersContent
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { geometry in
+                        ceil(geometry.size.height)
+                    } action: { height in
+                        contentHeight = height
+                    }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: min(contentHeight ?? maxAllowed, maxAllowed))
+        } else {
+            UnknownEffectRecoverySurface(manager: chatManager)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: min(contentHeight, hasInteractiveCard ? 420 : 240))
     }
 
     @ViewBuilder
@@ -1296,10 +1328,10 @@ struct ChatView: View {
             }
             .store(in: &stateObservers)
 
-        container.chatManager.$pendingV2UserQuestion
+        container.chatManager.$pendingV2UserQuestions
             .receive(on: DispatchQueue.main)
-            .sink { prompt in
-                pendingV2UserQuestion = prompt
+            .sink { prompts in
+                pendingV2UserQuestion = prompts.first
             }
             .store(in: &stateObservers)
 
@@ -2078,9 +2110,7 @@ struct ChatView: View {
                 loadFailure: conversationLoadRecovery.failure,
                 v2CompactionSummary: v2CompactionSummary,
                 pendingV2UserQuestion: pendingV2UserQuestion,
-                v2Surfaces: v2UiSurfaces.enumerated().map { index, surface in
-                    (key: Self.v2SurfaceKey(for: surface, index: index), surface: surface)
-                },
+                v2Surfaces: unrenderedV2UISurfaces,
                 activeV2ConversationID: container.chatManager.v2SessionID ?? container.chatManager.currentConversationId?.uuidString ?? "",
                 hostPermissionSubmissionError: hostPermissionSubmissionError,
                 remoteSubmissionPending: remoteSubmissionPending,
@@ -2430,36 +2460,45 @@ struct ChatView: View {
 
     private func errorRecoveryBanner(_ message: String, occurrenceID: UUID) -> some View {
         let canRetry = messages.contains(where: { $0.role == .user && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-        return HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 13))
-                .foregroundStyle(DesignTokens.dangerColor)
-                .accessibilityHidden(true)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 4)
-            if canRetry {
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(DesignTokens.dangerColor)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
-                    restoreLastPromptForEditing(occurrenceID)
+                    dismissChatError(occurrenceID)
                 } label: {
-                    Text(tr("chat.error.edit_retry", "Edit and try again", comment: "Edit failed prompt action"))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(DesignTokens.primaryColor)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(tr("chat.error.dismiss", "Dismiss", comment: "Dismiss chat error"))
             }
-            Button {
-                dismissChatError(occurrenceID)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+            if canRetry {
+                HStack(spacing: 12) {
+                    Button {
+                        restoreLastPromptForEditing(occurrenceID)
+                    } label: {
+                        Text(tr("chat.error.edit_retry", "Edit and try again", comment: "Edit failed prompt action"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DesignTokens.primaryColor)
+                    }
+                    .buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(tr("chat.error.dismiss", "Dismiss", comment: "Dismiss chat error"))
         }
         .padding(.horizontal, DesignTokens.spacing_lg)
         .padding(.vertical, 6)
@@ -4019,6 +4058,34 @@ struct ChatView: View {
         }
     }
 
+    /// Filter out v2 A2UI surfaces already rendered inline inside the visible transcript's
+    /// canonical message parts so iOS never duplicates the same card in the bottom dock.
+    private var unrenderedV2UISurfaces: [(key: String, surface: AgentCoreJSONValue)] {
+        guard !v2UiSurfaces.isEmpty else { return [] }
+        var inlineSurfaceIDs = Set<String>()
+        for message in messages {
+            for part in message.canonicalParts {
+                switch part {
+                case .uiSurface(let value):
+                    inlineSurfaceIDs.insert(value.surface.identity.surface_id)
+                case .historical(_, _, let value):
+                    if let ref = value.uiSurfaceReference {
+                        inlineSurfaceIDs.insert(ref.identity.surface_id)
+                    }
+                default:
+                    break
+                }
+            }
+        }
+        return v2UiSurfaces.enumerated().compactMap { index, surface in
+            let key = Self.v2SurfaceKey(for: surface, index: index)
+            if inlineSurfaceIDs.contains(key) {
+                return nil
+            }
+            return (key: key, surface: surface)
+        }
+    }
+
     private static func v2SurfaceKey(for surface: AgentCoreJSONValue, index: Int) -> String {
         if case .object(let root) = surface {
             if case .string(let sid)? = root["surface_id"], !sid.isEmpty { return sid }
@@ -4238,6 +4305,7 @@ private struct IOSV2UISurfaceCard: View {
             guard !Task.isCancelled else { return }
             decodedSnapshot = decoded
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
         .overlay(

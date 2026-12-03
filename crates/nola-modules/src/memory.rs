@@ -683,11 +683,55 @@ impl ToolHandler for MemorySaveTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(title) = args.get("title").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'title'", None);
-        };
-        let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
+        let Some(content) = ["content", "text", "value", "memory", "fact"]
+            .iter()
+            .find_map(|k| {
+                args.get(*k)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+        else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'content'", None);
+        };
+        let title = ["title", "key", "name"]
+            .iter()
+            .find_map(|k| {
+                args.get(*k)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_else(|| {
+                let first_line = content
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or(content)
+                    .trim();
+                let mut derived: String = first_line.chars().take(60).collect();
+                if first_line.chars().count() > 60 {
+                    derived.push('…');
+                }
+                derived
+            });
+        let tags: Vec<String> = match args.get("tags") {
+            Some(Value::Array(a)) => a
+                .iter()
+                .filter_map(|x| {
+                    x.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .collect(),
+            Some(Value::String(s)) => s
+                .split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(ToString::to_string)
+                .collect(),
+            _ => Vec::new(),
         };
         let ts = now_ms();
         let item = MemoryItem {
@@ -701,17 +745,9 @@ impl ToolHandler for MemorySaveTool {
                 .and_then(|v| v.as_str())
                 .unwrap_or("default")
                 .to_string(),
-            title: title.to_string(),
+            title,
             content: content.to_string(),
-            tags: args
-                .get("tags")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(ToString::to_string))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            tags,
             created_at_ms: ts,
             updated_at_ms: ts,
         };
@@ -815,7 +851,15 @@ impl ToolHandler for MemorySearchTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+        let query = ["query", "q", "keyword", "keywords", "search", "text"]
+            .iter()
+            .find_map(|k| {
+                args.get(*k)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("");
         let limit = args
             .get("limit")
             .and_then(|v| v.as_u64())
@@ -901,7 +945,29 @@ impl ToolHandler for ConversationRecallTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+        let action_raw = args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let action = match action_raw.as_deref() {
+            Some("read") => "read_range".to_string(),
+            Some(other) => other.to_string(),
+            None => {
+                if args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    "search".to_string()
+                } else if args.get("from_seq").is_some() {
+                    "read_range".to_string()
+                } else {
+                    String::new()
+                }
+            }
+        };
         let scope_arg = args
             .get("scope_id")
             .or_else(|| args.get("session_id"))
@@ -914,7 +980,7 @@ impl ToolHandler for ConversationRecallTool {
             .unwrap_or(20)
             .clamp(1, 100) as usize;
 
-        match action {
+        match action.as_str() {
             "search" => {
                 let query = args
                     .get("query")
@@ -1189,5 +1255,76 @@ mod tests {
         );
         assert!(!range.is_error);
         assert_eq!(range.payload.to_model_value()["count"], 2);
+    }
+
+    #[test]
+    fn memory_and_recall_tools_forgive_weak_model_parameter_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let suite = Arc::new(ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None));
+        let mut reg = ToolRegistry::default();
+        register_tools(&suite, &mut reg);
+        let ctx = ToolContext::new(dir.path()).with_session_id("sess-recall-weak");
+
+        // memory_save: fact alias, omitted title auto-derived, comma-separated tags
+        let saved = reg.execute(
+            "memory_save",
+            &ctx,
+            json!({
+                "fact": "Always run cargo check before pushing releases",
+                "tags": "rust, release , ci"
+            }),
+        );
+        assert!(!saved.is_error, "memory_save failed: {:?}", saved.payload);
+        let sv = saved.payload.to_model_value();
+        assert_eq!(sv["title"], "Always run cargo check before pushing releases");
+        assert_eq!(sv["tags"], json!(["rust", "release", "ci"]));
+
+        // memory_save: key alias for title, text alias for content
+        let saved2 = reg.execute(
+            "memory_save",
+            &ctx,
+            json!({"key": "Theme", "text": "Dark mode enabled"}),
+        );
+        assert!(!saved2.is_error);
+        assert_eq!(saved2.payload.to_model_value()["title"], "Theme");
+
+        // memory_search: q / keyword aliases
+        let hit = reg.execute("memory_search", &ctx, json!({"q": "cargo"}));
+        assert!(!hit.is_error);
+        assert_eq!(hit.payload.to_model_value()["count"], 1);
+
+        let hit2 = reg.execute("memory_search", &ctx, json!({"keyword": "Dark"}));
+        assert!(!hit2.is_error);
+        assert_eq!(hit2.payload.to_model_value()["count"], 1);
+
+        // conversation_recall: inferred search, inferred read_range, and "read" alias
+        store
+            .append_event(
+                "sess-recall-weak",
+                "user_message",
+                json!({"text": "Token rotation uses PKCE"}),
+                DEFAULT_MAX_EVENTS_PER_SCOPE,
+            )
+            .unwrap();
+        let inferred_search = reg.execute(
+            "conversation_recall",
+            &ctx,
+            json!({"query": "PKCE", "scope_id": "sess-recall-weak"}),
+        );
+        assert!(!inferred_search.is_error);
+        assert_eq!(inferred_search.payload.to_model_value()["count"], 1);
+
+        let inferred_range = reg.execute("conversation_recall", &ctx, json!({"from_seq": 1}));
+        assert!(!inferred_range.is_error);
+        assert_eq!(inferred_range.payload.to_model_value()["count"], 1);
+
+        let read_alias = reg.execute(
+            "conversation_recall",
+            &ctx,
+            json!({"action": " READ ", "from_seq": 1}),
+        );
+        assert!(!read_alias.is_error);
+        assert_eq!(read_alias.payload.to_model_value()["count"], 1);
     }
 }

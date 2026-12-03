@@ -36,6 +36,67 @@ nonisolated enum OfficeDocumentTextExtractor {
         guard !result.isEmpty else { throw OfficeExtractionError.noReadableText }
         return result
     }
+
+    static func extractPPTX(from data: Data) throws -> String {
+        let archive = try OpenXMLArchive(data: data)
+        let slides = numberedEntries(in: archive.entryNames, prefix: "ppt/slides/slide")
+        let notes = numberedEntries(in: archive.entryNames, prefix: "ppt/notesSlides/notesSlide")
+        var sections: [String] = []
+
+        for (index, part) in slides {
+            let xml = try archive.data(for: part)
+            let text = try WordprocessingMLTextParser(data: xml).parse()
+            if !text.isEmpty {
+                sections.append("[Slide \(index)]\n\(text)")
+            }
+        }
+        for (index, part) in notes {
+            let xml = try archive.data(for: part)
+            let text = try WordprocessingMLTextParser(data: xml).parse()
+            if !text.isEmpty {
+                sections.append("[Slide \(index) Notes]\n\(text)")
+            }
+        }
+
+        let result = sections.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !result.isEmpty else { throw OfficeExtractionError.noReadableText }
+        return result
+    }
+
+    static func extractXLSX(from data: Data) throws -> String {
+        let archive = try OpenXMLArchive(data: data)
+        let sharedStrings: [String]
+        if archive.contains("xl/sharedStrings.xml") {
+            let xml = try archive.data(for: "xl/sharedStrings.xml")
+            sharedStrings = try SpreadsheetMLSharedStringsParser(data: xml).parse()
+        } else {
+            sharedStrings = []
+        }
+
+        let sheets = numberedEntries(in: archive.entryNames, prefix: "xl/worksheets/sheet")
+        var sections: [String] = []
+        for (index, part) in sheets {
+            let xml = try archive.data(for: part)
+            let rows = try SpreadsheetMLSheetParser(data: xml, sharedStrings: sharedStrings).parse()
+            if !rows.isEmpty {
+                sections.append("[Sheet \(index)]\n\(rows.joined(separator: "\n"))")
+            }
+        }
+
+        let result = sections.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !result.isEmpty else { throw OfficeExtractionError.noReadableText }
+        return result
+    }
+
+    private static func numberedEntries(in names: [String], prefix: String) -> [(Int, String)] {
+        names.compactMap { name -> (Int, String)? in
+            guard name.hasPrefix(prefix), name.hasSuffix(".xml") else { return nil }
+            let start = name.index(name.startIndex, offsetBy: prefix.count)
+            let end = name.index(name.endIndex, offsetBy: -4)
+            guard start < end, let number = Int(name[start..<end]) else { return nil }
+            return (number, name)
+        }.sorted { $0.0 < $1.0 }
+    }
 }
 
 nonisolated private struct OpenXMLArchive {
@@ -184,6 +245,157 @@ nonisolated private final class WordprocessingMLTextParser: NSObject, XMLParserD
 
     private func appendNewline() {
         if !output.hasSuffix("\n") { output.append("\n") }
+    }
+}
+
+nonisolated private final class SpreadsheetMLSharedStringsParser: NSObject, XMLParserDelegate {
+    private let data: Data
+    private var strings: [String] = []
+    private var inItem = false
+    private var inText = false
+    private var current = ""
+    private var parseError: Error?
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    func parse() throws -> [String] {
+        let parser = XMLParser(data: data)
+        parser.delegate = self
+        parser.shouldProcessNamespaces = false
+        guard parser.parse() else {
+            throw parseError ?? parser.parserError ?? OfficeExtractionError.invalidXML
+        }
+        return strings
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+        if name == "si" {
+            inItem = true
+            current = ""
+        } else if inItem && name == "t" {
+            inText = true
+        }
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?
+    ) {
+        let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+        if name == "t" {
+            inText = false
+        } else if name == "si" {
+            strings.append(current)
+            inItem = false
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if inText { current.append(string) }
+    }
+
+    func parser(_ parser: XMLParser, parseErrorOccurred parseError: Error) {
+        self.parseError = parseError
+    }
+}
+
+nonisolated private final class SpreadsheetMLSheetParser: NSObject, XMLParserDelegate {
+    private let data: Data
+    private let sharedStrings: [String]
+    private var rows: [String] = []
+    private var currentRow: [String] = []
+    private var cellType = ""
+    private var cellValue = ""
+    private var readingValue = false
+    private var parseError: Error?
+    private let maxRows = 500
+
+    init(data: Data, sharedStrings: [String]) {
+        self.data = data
+        self.sharedStrings = sharedStrings
+    }
+
+    func parse() throws -> [String] {
+        let parser = XMLParser(data: data)
+        parser.delegate = self
+        parser.shouldProcessNamespaces = false
+        guard parser.parse() else {
+            throw parseError ?? parser.parserError ?? OfficeExtractionError.invalidXML
+        }
+        return rows
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        guard rows.count < maxRows else { return }
+        let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+        switch name {
+        case "row":
+            currentRow = []
+        case "c":
+            cellType = attributeDict["t"] ?? ""
+            cellValue = ""
+        case "v", "t":
+            readingValue = true
+        default:
+            break
+        }
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?
+    ) {
+        guard rows.count < maxRows else { return }
+        let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+        switch name {
+        case "v", "t":
+            readingValue = false
+        case "c":
+            let resolved: String
+            if cellType == "s", let idx = Int(cellValue.trimmingCharacters(in: .whitespacesAndNewlines)),
+               idx >= 0, idx < sharedStrings.count {
+                resolved = sharedStrings[idx]
+            } else {
+                resolved = cellValue
+            }
+            currentRow.append(resolved.trimmingCharacters(in: .whitespacesAndNewlines))
+            cellType = ""
+            cellValue = ""
+        case "row":
+            if currentRow.contains(where: { !$0.isEmpty }) {
+                rows.append(currentRow.joined(separator: " | "))
+            }
+            currentRow = []
+        default:
+            break
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if readingValue && rows.count < maxRows { cellValue.append(string) }
+    }
+
+    func parser(_ parser: XMLParser, parseErrorOccurred parseError: Error) {
+        self.parseError = parseError
     }
 }
 

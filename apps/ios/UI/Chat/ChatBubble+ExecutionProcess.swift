@@ -401,69 +401,13 @@ struct ChatCanonicalExecutionProcess: View {
                             let isActiveRound = part.partID == currentReasoningID
                             if isActiveRound {
                                 let isStreamingActive = isLive && reasoning.state == .running
-                                ScrollViewReader { proxy in
-                                    ScrollView(.vertical, showsIndicators: true) {
-                                        VStack(alignment: .leading, spacing: 0) {
-                                            Text(verbatim: isStreamingActive ? Self.liveReasoningTail(summary) : summary)
-                                                .font(.callout)
-                                                .lineSpacing(isStreamingActive ? 3 : 2)
-                                                .foregroundStyle(.secondary)
-                                                .textSelection(.enabled)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .padding(.top, isStreamingActive ? 10 : 4)
-                                                .padding(.bottom, isStreamingActive ? 6 : 2)
-                                                .accessibilityIdentifier("chat.assistant.thinking")
-                                            Color.clear.frame(height: 1).id("ios-live-thinking-bottom")
-                                        }
-                                    }
-                                    .frame(maxHeight: isStreamingActive ? 168 : 220)
-                                    .mask {
-                                        LinearGradient(
-                                            stops: [
-                                                .init(color: isStreamingActive ? .clear : .black, location: 0.0),
-                                                .init(color: .black, location: 0.16),
-                                                .init(color: .black, location: 1.0),
-                                            ],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        )
-                                    }
-                                    .padding(.horizontal, isStreamingActive ? 12 : 0)
-                                    .padding(.vertical, isStreamingActive ? 4 : 0)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                                            .fill(DesignTokens.rowFillColor.opacity(
-                                                isStreamingActive ? (colorScheme == .dark ? 0.55 : 0.72) : 0
-                                            ))
-                                    )
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                                            .strokeBorder(
-                                                DesignTokens.hairlineBorderColor(for: colorScheme).opacity(isStreamingActive ? 1 : 0),
-                                                lineWidth: 0.75
-                                            )
-                                    }
-                                    .onAppear {
-                                        if isStreamingActive {
-                                            proxy.scrollTo("ios-live-thinking-bottom", anchor: .bottom)
-                                        }
-                                    }
-                                    .onChange(of: summary.count) { _, _ in
-                                        if isStreamingActive {
-                                            proxy.scrollTo("ios-live-thinking-bottom", anchor: .bottom)
-                                        }
-                                    }
-                                }
+                                ChatActiveReasoningScrollView(
+                                    summary: summary,
+                                    isStreamingActive: isStreamingActive
+                                )
                             } else {
                                 DisclosureGroup {
-                                    ScrollView {
-                                        Text(verbatim: summary)
-                                            .font(.callout)
-                                            .foregroundStyle(.secondary)
-                                            .textSelection(.enabled)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                    .frame(maxHeight: 200)
+                                    ChatBoundedReasoningScrollView(text: summary, maxHeight: 200)
                                 } label: {
                                     Label(L10n.chatThinkingShort, systemImage: "sparkles")
                                         .font(.footnote)
@@ -594,6 +538,101 @@ enum ChatResponseStatusPolicy {
     }
 }
 
+private struct ChatActiveReasoningScrollView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let summary: String
+    let isStreamingActive: Bool
+    @State private var contentHeight: CGFloat? = nil
+
+    var body: some View {
+        let cap: CGFloat = isStreamingActive ? 168 : 220
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: isStreamingActive ? ChatCanonicalExecutionProcess.liveReasoningTail(summary) : summary)
+                        .font(.callout)
+                        .lineSpacing(isStreamingActive ? 3 : 2)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, isStreamingActive ? 10 : 4)
+                        .padding(.bottom, isStreamingActive ? 6 : 2)
+                        .accessibilityIdentifier("chat.assistant.thinking")
+                    Color.clear.frame(height: 1).id("ios-live-thinking-bottom")
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    ceil(geometry.size.height)
+                } action: { height in
+                    contentHeight = height
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: min(contentHeight ?? cap, cap))
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: isStreamingActive ? .clear : .black, location: 0.0),
+                        .init(color: .black, location: 0.16),
+                        .init(color: .black, location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .padding(.horizontal, isStreamingActive ? 12 : 0)
+            .padding(.vertical, isStreamingActive ? 4 : 0)
+            .background(
+                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                    .fill(DesignTokens.rowFillColor.opacity(
+                        isStreamingActive ? (colorScheme == .dark ? 0.55 : 0.72) : 0
+                    ))
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                    .strokeBorder(
+                        DesignTokens.hairlineBorderColor(for: colorScheme).opacity(isStreamingActive ? 1 : 0),
+                        lineWidth: 0.75
+                    )
+            }
+            .onAppear {
+                if isStreamingActive {
+                    proxy.scrollTo("ios-live-thinking-bottom", anchor: .bottom)
+                }
+            }
+            .onChange(of: summary.count) { _, _ in
+                if isStreamingActive {
+                    proxy.scrollTo("ios-live-thinking-bottom", anchor: .bottom)
+                }
+            }
+        }
+    }
+}
+
+private struct ChatBoundedReasoningScrollView: View {
+    let text: String
+    let maxHeight: CGFloat
+    @State private var contentHeight: CGFloat? = nil
+
+    var body: some View {
+        ScrollView(.vertical) {
+            Text(verbatim: text)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    ceil(geometry.size.height)
+                } action: { height in
+                    contentHeight = height
+                }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: min(contentHeight ?? maxHeight, maxHeight))
+    }
+}
+
 enum ChatThinkingDisclosurePolicy {
     static func initialExpanded(isFinished: Bool) -> Bool { !isFinished }
 
@@ -611,6 +650,7 @@ struct ChatThinkingProcessView: View {
     let isRetrieving: Bool
     @State private var isExpanded: Bool
     @State private var userChangedExpansion = false
+    @State private var contentHeight: CGFloat? = nil
 
     init(text: String, isFinished: Bool, isRetrieving: Bool) {
         self.text = text
@@ -641,20 +681,27 @@ struct ChatThinkingProcessView: View {
                 }
                 .padding(.top, 6)
             } else {
-                ScrollView {
+                ScrollView(.vertical) {
                     Text(text)
                         .font(.footnote)
                         .foregroundColor(.secondary)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 6)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self) { geometry in
+                            ceil(geometry.size.height)
+                        } action: { height in
+                            contentHeight = height
+                        }
                         .transaction { transaction in
                             // Streaming reasoning should grow in place. It must not
                             // inherit the timeline's insertion/scroll animations.
                             transaction.animation = nil
                         }
                 }
-                .frame(maxHeight: 240)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: min(contentHeight ?? 240, 240))
             }
         } label: {
             VStack(alignment: .leading, spacing: 4) {

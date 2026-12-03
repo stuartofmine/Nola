@@ -11,6 +11,7 @@ internal data class PendingPermissionNavigationTarget(
 internal fun ChatUiState.pendingPermissionNavigation(
     messageCount: Int,
     hasUiSurfaceFailure: Boolean = false,
+    dockedV2SurfaceCount: Int = v2UiSurfaces.size,
 ): PendingPermissionNavigationTarget? {
     val hostQueue = hostPermissionQueue
     val host = hostQueue.firstOrNull()
@@ -24,7 +25,7 @@ internal fun ChatUiState.pendingPermissionNavigation(
     val rejectedUiActionCount = if (rejectedQueuedUiAction?.takeIf { it.identity.conversationId == conversationId } != null) 1 else 0
     val uiSurfaceFailureCount = if (hasUiSurfaceFailure) 1 else 0
     val v2CompactionSummaryCount = if (!v2CompactionSummary.isNullOrBlank()) 1 else 0
-    val v2UiSurfacesCount = v2UiSurfaces.size
+    val v2UiSurfacesCount = dockedV2SurfaceCount.coerceAtLeast(0)
     val v2UserQuestionCount = if (userQuestionQueue.isNotEmpty()) 1 else 0
     return PendingPermissionNavigationTarget(
         count = count,

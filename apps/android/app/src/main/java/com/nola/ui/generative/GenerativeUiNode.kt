@@ -113,7 +113,11 @@ internal fun GenerativeUiNode(
                     }
                 }
                 DisposableEffect(id) { onDispose { composition(id, false) } }
-                OutlinedTextField(value = text, enabled = editable, label = { Text(label) },
+                OutlinedTextField(
+                    value = text,
+                    enabled = editable,
+                    label = label.takeIf { it.isNotEmpty() }?.let { { Text(it) } },
+                    placeholder = node.text("placeholder").takeIf { it.isNotEmpty() }?.let { { Text(it) } },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     singleLine = variant != "longText",
                     visualTransformation = if (variant == "obscured") PasswordVisualTransformation() else VisualTransformation.None,
@@ -153,9 +157,26 @@ internal fun GenerativeUiNode(
                 val minimum = node.number("min", 0.0).toFloat()
                 val maximum = node.number("max", 100.0).toFloat()
                 if (minimum.isFinite() && maximum.isFinite() && minimum < maximum) {
-                    Text(label)
+                    val sliderValue = ((current as? JsonPrimitive)?.floatOrNull ?: minimum).coerceIn(minimum, maximum)
+                    val formattedValue = if (sliderValue % 1f == 0f) sliderValue.toInt().toString() else "%.1f".format(sliderValue)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (label.isNotEmpty()) {
+                            Text(label, modifier = Modifier.weight(1f))
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        Text(
+                            formattedValue,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Slider(enabled = editable,
-                        value = ((current as? JsonPrimitive)?.floatOrNull ?: minimum).coerceIn(minimum, maximum),
+                        value = sliderValue,
                         onValueChange = { edit(id, "value", JsonPrimitive(it)) },
                         valueRange = minimum..maximum,
                         steps = (node.number("steps", 0.0).toInt() - 1).coerceIn(0, 10000),
@@ -163,12 +184,18 @@ internal fun GenerativeUiNode(
                 }
             }
             "ChoicePicker" -> {
-                Text(label)
+                if (label.isNotEmpty()) Text(label)
                 val isMultiple = node.text("variant") == "multipleSelection"
-                val selected = (current as? JsonArray)?.toList().orEmpty()
+                val selected = when (current) {
+                    is JsonArray -> current.toList()
+                    is JsonPrimitive -> if (current.contentOrNull.isNullOrEmpty()) emptyList() else listOf(current)
+                    else -> emptyList()
+                }
                 (node.props["options"] as? JsonArray).orEmpty().forEachIndexed { index, option ->
                     val fields = option as? JsonObject
-                    val optionValue = fields?.get("value")
+                    val optionValue = fields?.get("value") ?: (option as? JsonPrimitive)
+                    val optionLabel = (fields?.get("label") as? JsonPrimitive)?.contentOrNull
+                        ?: (optionValue as? JsonPrimitive)?.contentOrNull.orEmpty()
                     if (optionValue != null) key(index) {
                         val isSelected = optionValue in selected
                         val onSelectOption: () -> Unit = {
@@ -214,7 +241,7 @@ internal fun GenerativeUiNode(
                                     colors = com.nola.ui.components.nolaRadioButtonColors(),
                                 )
                             }
-                            Text((fields["label"] as? JsonPrimitive)?.contentOrNull.orEmpty(), Modifier.padding(12.dp))
+                            Text(optionLabel, Modifier.padding(12.dp))
                         }
                     }
                 }

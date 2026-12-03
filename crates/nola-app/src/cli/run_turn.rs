@@ -2148,7 +2148,8 @@ pub(super) fn append_expert_and_host_context_blocks(
                 _ => String::new(),
             };
             if !content_text.is_empty() {
-                let clipped: String = content_text.chars().take(4000).collect();
+                let char_budget = if kind == "attachment" { 64_000 } else { 4_000 };
+                let clipped: String = content_text.chars().take(char_budget).collect();
                 let text = format!("[{title}]\n{clipped}");
                 if let Some(source) = comp.get("context_source_id") {
                     if let Some(source_id) = source.as_str().filter(|s| !s.is_empty()) {

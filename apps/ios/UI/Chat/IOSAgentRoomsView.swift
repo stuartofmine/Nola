@@ -1298,7 +1298,7 @@ struct IOSAgentRoomTimeline: View {
                     ForEach(workspace.room?.room.participants ?? []) { participant in
                         if let owner = UUID(uuidString: participant.contextConversationID),
                            let execution = container.chatManager.executionForConversation(owner) {
-                            IOSAgentRoomMemberStatus(participant: participant, execution: execution)
+                            IOSAgentRoomMemberStatus(participant: participant, execution: execution, isHorizontalStrip: true)
                         }
                     }
                 }.padding(.horizontal, 16)
@@ -1474,7 +1474,9 @@ private struct IOSAgentRoomMemberStatus: View {
     let participant: IOSRoomParticipant
     @ObservedObject var execution: ChatManager
     var showsIdentity = true
+    var isHorizontalStrip = false
     @State private var expandedError = false
+    @State private var permissionHeight: CGFloat? = nil
 
     private var permission: HostAgentPermissionRequest? {
         execution.pendingHostPermissionRequest ?? execution.localAgentPermissionRequest.map {
@@ -1528,15 +1530,30 @@ private struct IOSAgentRoomMemberStatus: View {
                     .frame(minHeight: 44)
             }
             if let permission {
-                ScrollView {
-                HostPermissionDecisionCard(request: permission,
+                let card = HostPermissionDecisionCard(request: permission,
                     onPermissionDecision: execution.permissionDecisionHandler(
                         localRequest: execution.localAgentPermissionRequest,
                         hostRequest: execution.pendingHostPermissionRequest))
                     .accessibilityElement(children: .contain)
                     .environment(\.submittingHostPermissionRequestID, execution.submittingHostPermissionRequestID)
                     .accessibilityIdentifier("room.permission." + participant.id)
-                }.frame(width: 344).frame(maxHeight: 420)
+                if isHorizontalStrip {
+                    ScrollView(.vertical) {
+                        card
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self) { geometry in
+                                ceil(geometry.size.height)
+                            } action: { height in
+                                permissionHeight = height
+                            }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxWidth: 344)
+                    .frame(maxHeight: min(permissionHeight ?? 420, 420))
+                } else {
+                    card
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             if execution.remoteRunNeedsResume {
                 Button("room.resume") { execution.resumeObservedRemoteRun() }.frame(minHeight: 44)

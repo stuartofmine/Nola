@@ -432,35 +432,25 @@ struct MacConversationCanvas: View {
                         )
                         .accessibilityIdentifier("chat.v2.compactionBanner")
                     }
-                    if let conversationID = model.selectedConversationID,
-                       let v2Surfaces = model.v2UISurfacesByConversation[conversationID],
-                       !v2Surfaces.isEmpty {
-                        let indexedSurfaces: [(key: String, json: String)] = v2Surfaces.enumerated().map { index, json in
-                            (key: MacV2UISurfaceCard.surfaceKey(for: json, index: index), json: json)
-                        }
-                        let surfaceStack = VStack(alignment: .leading, spacing: 8) {
-                            ForEach(indexedSurfaces, id: \.key) { item in
-                                MacV2UISurfaceCard(
-                                    snapshotJSON: item.json,
-                                    conversationID: conversationID,
-                                    onSubmit: { convID, interactionData in
-                                        try await model.submitV2UIInteraction(
-                                            conversationId: convID,
-                                            interactionData: interactionData
-                                        )
-                                    }
-                                )
+                    if let conversationID = model.selectedConversationID {
+                        let dockedSurfaces = unrenderedV2UISurfaces(for: conversationID)
+                        if !dockedSurfaces.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(dockedSurfaces, id: \.key) { item in
+                                    MacV2UISurfaceCard(
+                                        snapshotJSON: item.json,
+                                        conversationID: conversationID,
+                                        onSubmit: { convID, interactionData in
+                                            try await model.submitV2UIInteraction(
+                                                conversationId: convID,
+                                                interactionData: interactionData
+                                            )
+                                        }
+                                    )
+                                }
                             }
+                            .accessibilityIdentifier("chat.v2.uiSurfaces")
                         }
-                        ViewThatFits(in: .vertical) {
-                            surfaceStack
-                            ScrollView {
-                                surfaceStack
-                            }
-                            .frame(maxHeight: 320)
-                        }
-                        .frame(maxHeight: 320)
-                        .accessibilityIdentifier("chat.v2.uiSurfaces")
                     }
                     if let request = model.selectedPendingRemotePermission {
                         MacHostPermissionCard(
@@ -868,8 +858,32 @@ struct MacConversationCanvas: View {
             || model.selectedUserInputSubmissionError != nil
             || model.canCancelRejectedUIQueue
             || model.v2CompactionSummary != nil
-            || !(model.selectedConversationID.flatMap { model.v2UISurfacesByConversation[$0] } ?? []).isEmpty
+            || !(model.selectedConversationID.map { unrenderedV2UISurfaces(for: $0) } ?? []).isEmpty
             || MacExpertPermissionDock.hasControls(workspace: expertWorkspace, conversationID: model.selectedConversationID)
+    }
+
+    /// Filter out v2 A2UI surfaces that are already rendered inline inside the conversation's
+    /// transcript messages so the same surface is never duplicated in the composer dock.
+    private func unrenderedV2UISurfaces(for conversationID: String) -> [(key: String, json: String)] {
+        guard let v2Surfaces = model.v2UISurfacesByConversation[conversationID], !v2Surfaces.isEmpty else {
+            return []
+        }
+        var inlineSurfaceIDs = Set<String>()
+        for message in model.selectedMessages {
+            for part in message.uiSurfaceParts {
+                inlineSurfaceIDs.insert(part.surface.identity.surface_id)
+            }
+            for ref in message.uiHistoryReferences {
+                inlineSurfaceIDs.insert(ref.identity.surface_id)
+            }
+        }
+        return v2Surfaces.enumerated().compactMap { index, json in
+            let key = MacV2UISurfaceCard.surfaceKey(for: json, index: index)
+            if inlineSurfaceIDs.contains(key) {
+                return nil
+            }
+            return (key: key, json: json)
+        }
     }
 }
 

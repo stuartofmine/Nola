@@ -41,7 +41,7 @@
 <style>
     .chat-error-strip {
         display: flex;
-        align-items: center;
+        align-items: flex-start;
         gap: 8px;
         padding: 6px 12px;
         background: transparent;
@@ -53,6 +53,7 @@
         flex: none;
         width: 14px;
         height: 14px;
+        margin-top: 2px;
         fill: none;
         stroke: color-mix(in srgb, var(--danger) 78%, var(--muted));
         stroke-width: 1.9;
@@ -62,9 +63,8 @@
     .chat-error-text {
         flex: 1;
         min-width: 0;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        white-space: normal;
+        overflow-wrap: anywhere;
         font-size: 12.5px;
         line-height: 1.4;
     }

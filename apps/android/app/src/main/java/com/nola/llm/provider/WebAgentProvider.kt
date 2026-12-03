@@ -354,6 +354,25 @@ class WebAgentProvider @Inject constructor(
         )
     }
 
+    suspend fun parseDocumentAttachment(
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray,
+        configuration: Config? = config,
+    ): String? {
+        val cfg = configuration ?: return null
+        if (bytes.isEmpty() || bytes.size > 20 * 1024 * 1024) return null
+        val encoded = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        return webHostApi.parseDocumentAttachment(
+            hostBaseUrl = cfg.hostBaseUrl,
+            token = cfg.token,
+            filename = filename,
+            mimeType = mimeType,
+            base64Data = encoded,
+            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
+        )
+    }
+
     suspend fun cancelAdmittedSubmission(identity: com.nola.data.remote.api.RemoteSubmissionIdentity,
         configuration: Config? = config) {
         val cfg = configuration ?: error("Web Agent Host is not configured")

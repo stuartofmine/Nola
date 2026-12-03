@@ -8,6 +8,7 @@ struct IOSRoomConversationView: View {
     @State private var hasMarkedText = false
     @State private var highlightedMention: String?
     @State private var dismissedMentionText: String?
+    @State private var mentionListHeight: CGFloat? = nil
 
     init(workspace: IOSAgentRoomWorkspace, submission: IOSRoomSubmissionWorkspace) {
         roomWorkspace = workspace
@@ -51,7 +52,7 @@ struct IOSRoomConversationView: View {
                             .accessibilityHint(Text("room.remove_mention"))
                     }
                     if mentionsVisible {
-                        ScrollView {
+                        ScrollView(.vertical) {
                             VStack(alignment: .leading, spacing: 4) {
                                 ForEach(submission.candidates) { member in
                                     Button { submission.mention(member); focused = true } label: {
@@ -68,7 +69,15 @@ struct IOSRoomConversationView: View {
                                         .accessibilityIdentifier("room.mention." + member.id)
                                 }
                             }
-                        }.frame(maxHeight: 192)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self) { geometry in
+                                ceil(geometry.size.height)
+                            } action: { height in
+                                mentionListHeight = height
+                            }
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(maxHeight: min(mentionListHeight ?? 192, 192))
                     }
                     roomComposerBox
                 }.padding(16)

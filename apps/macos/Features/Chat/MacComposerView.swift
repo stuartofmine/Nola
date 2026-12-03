@@ -899,6 +899,7 @@ struct MacComposerView: View {
             ))
             .help("Attach Files")
             .accessibilityLabel(String(localized: "Attach Files"))
+            .layoutPriority(2)
 
             Spacer(minLength: 6)
 
@@ -908,6 +909,7 @@ struct MacComposerView: View {
                 reasoningMenu
                 permissionModeMenu
                 sendOrStopButton
+                    .layoutPriority(2)
             }
         }
         .padding(.horizontal, 12)

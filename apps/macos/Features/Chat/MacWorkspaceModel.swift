@@ -79,11 +79,11 @@ final class MacWorkspaceModel {
             // No source admission exists yet; recover a pending submission by
             // its exact receipt before attempting remote UI reads.
             return nil
-        case .unavailable: throw MacApplicationPortError.rejected("无法确认此会话的来源 Host。")
+        case .unavailable: throw MacApplicationPortError.rejected(String(localized: "Unable to verify the source Host for this conversation."))
         }
         let target = try remoteConversationTargets[conversationID] ?? remoteHost.captureSubmissionTarget()
         guard target.configuration.expectedHostID == hostID else {
-            throw MacApplicationPortError.rejected("请重新连接此会话绑定的 Host。")
+            throw MacApplicationPortError.rejected(String(localized: "Please reconnect to the Host bound to this conversation."))
         }
         return MacRemoteSubmissionTarget(configuration: target.configuration, clientID: target.clientID,
             expectedSourceStoreEpoch: epoch)
@@ -247,11 +247,11 @@ final class MacWorkspaceModel {
     }
 
     private func deliverUIInteraction(_ input: AppleUISubmission<MacCanonicalJSONValue>, source: AppleUIIntentSource) async -> AppleUISubmissionOutcome<MacCanonicalJSONValue> {
-        guard let databaseURL = canonicalRepository?.databaseURL else { return .rejected("会话存储不可用。") }
+        guard let databaseURL = canonicalRepository?.databaseURL else { return .rejected(String(localized: "Conversation storage is unavailable.")) }
         var localCommandStarted = false
         do {
             guard try uiIntentSource(identity: input.interaction.identity) == source else {
-                return .unknown("会话来源已改变，请连接原 Host 后查询提交结果。")
+                return .unknown(String(localized: "The conversation source has changed. Connect to the original Host to check the submission result."))
             }
             if let target = try uiRemoteTarget(conversationID: input.interaction.identity.owner.conversation_id) {
                 let result = await remoteHost.submitUIInteraction(input, target: target)
@@ -272,7 +272,7 @@ final class MacWorkspaceModel {
             }
             return .committed(receipt)
         } catch MacApplicationServiceError.rejected(let message) { return localCommandStarted ? .rejected(message) : .unknown(message) }
-        catch MacApplicationServiceError.revisionConflict { return .rejected("表单已更新，请重新确认后提交。") }
+        catch MacApplicationServiceError.revisionConflict { return .rejected(String(localized: "The form has been updated. Please review and submit again.")) }
         catch { return .unknown(error.localizedDescription) }
     }
 
@@ -743,7 +743,7 @@ final class MacWorkspaceModel {
         if !isDraft, let target = try uiRemoteTarget(conversationID: conversationID) { return target }
         guard let repository = canonicalRepository else { throw MacApplicationPortError.serviceUnavailable }
         guard try repository.remoteSubmissionIntent(conversationID: conversationID) == nil else {
-            throw MacApplicationPortError.rejected("请先确认此会话尚未完成的远程提交。")
+            throw MacApplicationPortError.rejected(String(localized: "Please resolve the pending remote submission for this conversation first."))
         }
         guard try repository.sessionProjection(conversationID: conversationID) == nil,
               let conversation = conversations.first(where: { $0.id == conversationID }),
@@ -4269,6 +4269,9 @@ final class MacWorkspaceModel {
         activeConversationID = context
         activeAssistantMessageID = assistantID
         activeRunExecutionLocation = .connectedHost
+        if selectedConversationID == context {
+            v2CompactionSummary = nil
+        }
         isRunning = true
         startProjectionObservation(conversationID: context, selectionRevision: conversationLoadRevision)
         runCoordinator.replaceTask(Task {
@@ -4672,6 +4675,7 @@ final class MacWorkspaceModel {
         // can publish persistence notifications. This prevents a reload from
         // replacing the newly appended turn with the previous disk snapshot.
         terminalObservedConversationIDs.remove(selectedConversationID)
+        v2CompactionSummary = nil
         isRunning = true
         activeConversationID = selectedConversationID
         activeRunExecutionLocation = executionLocation
@@ -5191,7 +5195,8 @@ final class MacWorkspaceModel {
                 droppedFolderCount += 1
                 continue
             }
-            acceptedURLs.append(standardized)
+            // Keep the original URL so macOS security-scoped bookmarks remain valid for async extraction.
+            acceptedURLs.append(url)
         }
         if droppedFolderCount > 0 {
             attachmentImportNotices[conversationID] = String(
