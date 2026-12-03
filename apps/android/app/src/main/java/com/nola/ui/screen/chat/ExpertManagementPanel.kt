@@ -787,7 +787,7 @@ internal fun ExpertManagementPanel(
                     onClick = { back() },
                     enabled = !busy,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(46.dp),
+                    modifier = Modifier.heightIn(min = 46.dp),
                 ) { Text(stringResource(R.string.common_cancel)) }
                 val saveExpertEnabled = !busy && catalogReady && name.isNotBlank() && directory != null &&
                     (editorOwnerKey == null || editorOwnerKey == sourceKey) &&
@@ -800,7 +800,7 @@ internal fun ExpertManagementPanel(
                     colors = com.nola.ui.components.nolaPrimaryButtonColors(),
                     border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveExpertEnabled),
                     elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                    modifier = Modifier.weight(1f).height(46.dp).testTag("expert.editor.save"),
+                    modifier = Modifier.weight(1f).heightIn(min = 46.dp).testTag("expert.editor.save"),
                     onClick = { perform {
                         val snapshot = checkNotNull(directory)
                         check(editorOwnerKey == null || editorOwnerKey == sourceKey) { sourceChangedMessage }

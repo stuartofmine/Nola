@@ -1288,6 +1288,9 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             } else {
                 decoded = object
             }
+            if let extracted = decoded["extracted"] as? Bool, !extracted {
+                throw NolaError.llm(.invalidResponse(reason: "Host parser could not extract text from this document"))
+            }
             guard let text = decoded["text"] as? String,
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw NolaError.llm(.invalidResponse(reason: "Host parser returned empty text"))

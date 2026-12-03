@@ -8,7 +8,7 @@ import {
 } from './v2Chat';
 
 export const MAX_IMAGE_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-export const MAX_NON_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_NON_IMAGE_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 export const TEXT_FILE_EXTENSIONS = new Set([
     'txt', 'md', 'markdown', 'json', 'yaml', 'yml', 'toml', 'xml', 'csv', 'tsv',
@@ -226,7 +226,12 @@ export function shouldShowMessageBody(msg: V2Message): boolean {
     if (!trimmed) return false;
     if (msg.expertReplies.some(reply => reply.content.trim() === trimmed)) return false;
     const joined = msg.expertReplies.map(reply => reply.content.trim()).filter(Boolean).join('\n\n');
-    return trimmed !== joined;
+    if (trimmed === joined) return false;
+    const headedJoined = msg.expertReplies
+        .filter(reply => reply.content.trim())
+        .map(reply => `### @${reply.expertName}\n\n${reply.content.trim()}`)
+        .join('\n\n');
+    return trimmed !== headedJoined;
 }
 
 export function isEmptyAssistantMessage(msg: V2Message): boolean {
@@ -305,9 +310,31 @@ export async function processAttachmentFiles(
                 rejected.push(label);
                 continue;
             }
-            const mimeType = file.type || 'application/octet-stream';
+            const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+            const inferredMimeByExt: Record<string, string> = {
+                pdf: 'application/pdf',
+                docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                xls: 'application/vnd.ms-excel',
+                ods: 'application/vnd.oasis.opendocument.spreadsheet',
+                odt: 'application/vnd.oasis.opendocument.text',
+                rtf: 'application/rtf',
+                doc: 'application/msword',
+            };
+            const isStructuredDoc =
+                ext in inferredMimeByExt ||
+                file.type === 'application/pdf' ||
+                file.type.includes('wordprocessingml') ||
+                file.type.includes('presentationml') ||
+                file.type.includes('spreadsheetml') ||
+                file.type === 'application/vnd.ms-excel' ||
+                file.type === 'application/msword' ||
+                file.type === 'application/rtf' ||
+                file.type === 'text/rtf';
+            const mimeType = file.type || inferredMimeByExt[ext] || 'application/octet-stream';
             const bytes = new Uint8Array(await file.arrayBuffer());
-            if (isLikelyTextAttachment(file) && !bytes.includes(0)) {
+            if (!isStructuredDoc && isLikelyTextAttachment(file) && !bytes.includes(0)) {
                 try {
                     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
                     added.push({
@@ -322,15 +349,23 @@ export async function processAttachmentFiles(
             }
             const fallbackLabel = `[Binary attachment '${file.name}' (${mimeType}, ${file.size} bytes)]`;
             let parsedText = fallbackLabel;
+            let extracted = false;
             try {
                 const parsed = await parseV2Attachment({
                     filename: file.name,
                     mimeType,
                     dataBase64: bytesToBase64(bytes),
                 });
-                if (parsed.text) parsedText = parsed.text.slice(0, 64_000);
+                if (parsed.text) {
+                    parsedText = parsed.text.slice(0, 64_000);
+                    extracted = parsed.extracted;
+                }
             } catch {
-                // Keep structured binary marker without corrupting bytes via file.text().
+                // Handled below
+            }
+            if (isStructuredDoc && !extracted) {
+                rejected.push(label);
+                continue;
             }
             added.push({ name: file.name, mimeType, text: parsedText });
         } catch {

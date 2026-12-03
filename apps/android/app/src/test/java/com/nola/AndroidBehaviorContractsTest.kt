@@ -511,6 +511,16 @@ class AndroidBehaviorContractsTest {
         assertEquals(1, target.count)
         assertEquals("run_shell", target.toolName)
 
+        // When inline A2UI surfaces are rendered inside message bubbles, only docked surfaces occupy
+        // top-level LazyColumn slots before the permission card.
+        val dockedTarget = stateWithAllOptionalItems.pendingPermissionNavigation(
+            messageCount = 3,
+            hasUiSurfaceFailure = true,
+            dockedV2SurfaceCount = 1,
+        )
+        assertNotNull(dockedTarget)
+        assertEquals(9, dockedTarget!!.itemIndex)
+
         val localPerm = AndroidAgentPermissionRequest(
             allowConversation = false,
             requestId = "local-1",

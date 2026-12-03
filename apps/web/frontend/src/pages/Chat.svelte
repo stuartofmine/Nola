@@ -825,6 +825,15 @@
                             updateObserved(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
                                 callId, name, status: ok ? 'completed' : 'failed', summary,
                             }) }));
+                            if (ok && name === 'propose_agent_plan') {
+                                void getV2ConversationPlan(convId)
+                                    .then(plan => {
+                                        if (serial === generation && active?.conversationId === convId) {
+                                            conversationPlan = plan;
+                                        }
+                                    })
+                                    .catch(() => {});
+                            }
                         },
                         onUiSurface: snapshot => {
                             if (serial !== generation) return;
@@ -1303,10 +1312,16 @@
     }
 
     async function reloadActiveConversation(conversationId: string, serial = generation): Promise<void> {
-        const canonical = await loadV2MessagesWithUsage(conversationId);
+        const [canonical, plan] = await Promise.all([
+            loadV2MessagesWithUsage(conversationId),
+            getV2ConversationPlan(conversationId).catch(() => null),
+        ]);
         if (serial !== generation || active?.conversationId !== conversationId) return;
         applyCanonicalMessages(canonical.messages);
         sessionUsage = canonical.usage;
+        if (plan) {
+            conversationPlan = plan;
+        }
     }
 
     async function addAttachmentFiles(files: FileList | File[]) {
@@ -1623,6 +1638,15 @@
                             updateAssistant(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
                                 callId, name, status: ok ? 'completed' : 'failed', summary,
                             }) }));
+                            if (ok && name === 'propose_agent_plan') {
+                                void getV2ConversationPlan(conv.conversationId)
+                                    .then(plan => {
+                                        if (serial === generation && active?.conversationId === conv.conversationId) {
+                                            conversationPlan = plan;
+                                        }
+                                    })
+                                    .catch(() => {});
+                            }
                         },
                         onUiSurface: snapshot => {
                             if (serial !== generation) return;
@@ -1749,8 +1773,14 @@
                     void conversationManager?.refresh();
                     // Await canonical messages so persisted seq numbers and session usage are ready before Edit/Regenerate.
                     try {
-                        const canonical = await loadV2MessagesWithUsage(conv.conversationId);
+                        const [canonical, plan] = await Promise.all([
+                            loadV2MessagesWithUsage(conv.conversationId),
+                            getV2ConversationPlan(conv.conversationId).catch(() => null),
+                        ]);
                         if (serial === generation && active?.conversationId === conv.conversationId) {
+                            if (plan) {
+                                conversationPlan = plan;
+                            }
                             if (streamErrored && canonical.messages.length <= preSendMessageCount && !hasAssistantOutput) {
                                 applyCanonicalMessages(canonical.messages);
                                 if (!preserveDraft) {
@@ -1834,8 +1864,14 @@
                             : false;
                         let canonicalReloaded = false;
                         try {
-                            const canonical = await loadV2MessagesWithUsage(conv.conversationId);
+                            const [canonical, plan] = await Promise.all([
+                                loadV2MessagesWithUsage(conv.conversationId),
+                                getV2ConversationPlan(conv.conversationId).catch(() => null),
+                            ]);
                             if (serial !== generation || active?.conversationId !== conv.conversationId) return;
+                            if (plan) {
+                                conversationPlan = plan;
+                            }
                             canonicalReloaded = true;
                             sessionUsage = canonical.usage;
                             if (canonical.messages.length > preSendMessageCount) {
@@ -3087,11 +3123,15 @@
         background-color: var(--composer-pill-bg, var(--surface-subtle));
         color: var(--content);
         font-size: 12px;
-        line-height: 30px;
         white-space: nowrap;
         flex: 0 0 auto;
         cursor: pointer;
         transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
+    }
+    .toolbar-btn {
+        display: inline-flex;
+        align-items: center;
+        line-height: 1.2;
     }
     .composer-plus-btn {
         width: 34px;
@@ -3120,6 +3160,7 @@
         stroke-linejoin: round;
     }
     .toolbar-select {
+        line-height: normal;
         padding: 0 26px 0 12px;
         background-color: var(--composer-pill-bg, var(--surface-subtle));
         background-image: var(--select-chevron);
@@ -3559,6 +3600,10 @@
         .composer-stop-btn {
             min-width: 44px;
             min-height: 44px;
+        }
+        .composer-toolbar .toolbar-btn,
+        .composer-toolbar .toolbar-select {
+            height: 44px;
         }
         .composer-toolbar {
             height: 44px;

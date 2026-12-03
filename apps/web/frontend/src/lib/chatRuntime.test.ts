@@ -779,6 +779,29 @@ test('message helpers handle running tool calls, partial merges, empty assistant
         }),
         true,
     );
+    assert.equal(
+        shouldShowMessageBody({
+            id: 'a5',
+            role: 'assistant',
+            content: '### @Architect\n\nDesign looks solid.\n\n### @Reviewer\n\nAdd edge-case tests.',
+            expertReplies: [
+                { expertName: 'Architect', content: 'Design looks solid.' },
+                { expertName: 'Reviewer', content: 'Add edge-case tests.' },
+            ],
+        }),
+        false,
+    );
+    assert.equal(
+        shouldShowMessageBody({
+            id: 'a6',
+            role: 'assistant',
+            content: '### @Architect\n\nDesign looks solid.\n\nExtra host summary.',
+            expertReplies: [
+                { expertName: 'Architect', content: 'Design looks solid.' },
+            ],
+        }),
+        true,
+    );
 });
 
 test('attachment helpers detect text files and encode base64 accurately', () => {

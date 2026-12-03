@@ -225,11 +225,22 @@ private fun SurfaceContent(
                 border = androidx.compose.foundation.BorderStroke(1.dp, com.nola.ui.components.NolaDialogTokens.borderColor),
                 tonalElevation = 0.dp,
             ) {
-                Column(Modifier.heightIn(max = maximumDialogHeight).padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Column(Modifier.heightIn(max = maximumDialogHeight)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 20.dp, top = 12.dp, end = 20.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
                         TextButton(onClick = { modal = null }) { Text(context.getString(R.string.common_close)) }
                     }
-                    renderedSnapshot.nodes[id]?.slots?.get("content").orEmpty().forEach { render(it) }
+                    Column(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        renderedSnapshot.nodes[id]?.slots?.get("content").orEmpty().forEach { render(it) }
+                    }
                 }
             }
         }

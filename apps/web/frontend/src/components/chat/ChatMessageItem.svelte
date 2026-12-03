@@ -260,7 +260,7 @@
         gap: 10px;
         min-width: 0;
     }
-    .message:not(:last-child) {
+    .message.assistant:not(:last-child) {
         content-visibility: auto;
         contain-intrinsic-size: auto 120px;
     }

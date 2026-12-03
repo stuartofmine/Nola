@@ -162,18 +162,19 @@ enum ChatAttachmentPipeline {
                 )
             }
 
-            if contentType?.conforms(to: .pdf) == true || url.pathExtension.lowercased() == "pdf" {
+            if contentType?.conforms(to: .pdf) == true || url.pathExtension.lowercased() == "pdf" || isPDFData(data) {
                 return try await parsePDF(
                     data: data,
                     filename: filename,
-                    typeLabel: typeLabel,
-                    mimeType: mimeType,
+                    typeLabel: url.pathExtension.isEmpty ? "PDF" : typeLabel,
+                    mimeType: "application/pdf",
                     digest: digest,
                     parserHost: parserHost
                 )
             }
 
-            if url.pathExtension.lowercased() == "docx" {
+            let lowerExt = url.pathExtension.lowercased()
+            if lowerExt == "docx" || mimeType.contains("wordprocessingml.document") {
                 do {
                     let text = try await Task.detached(priority: .userInitiated) {
                         try OfficeDocumentTextExtractor.extractDOCX(from: data)
@@ -185,6 +186,62 @@ enum ChatAttachmentPipeline {
                         extractedContent: limited(text),
                         isImage: false,
                         extractionLabel: localized("chat.attachment.extraction.docx", "DOCX text"),
+                        contentDigest: digest,
+                        importWarning: truncationWarning(for: text)
+                    )
+                } catch {
+                    if parserHost == nil {
+                        return unavailableDraft(
+                            filename: filename,
+                            typeLabel: typeLabel,
+                            sizeBytes: data.count,
+                            digest: digest,
+                            warning: error.localizedDescription
+                        )
+                    }
+                }
+            }
+
+            if lowerExt == "pptx" || mimeType.contains("presentationml.presentation") {
+                do {
+                    let text = try await Task.detached(priority: .userInitiated) {
+                        try OfficeDocumentTextExtractor.extractPPTX(from: data)
+                    }.value
+                    return ChatAttachmentDraft(
+                        name: filename,
+                        typeLabel: url.pathExtension.isEmpty ? "PPTX" : typeLabel,
+                        sizeBytes: data.count,
+                        extractedContent: limited(text),
+                        isImage: false,
+                        extractionLabel: localized("chat.attachment.extraction.pptx", "PPTX text"),
+                        contentDigest: digest,
+                        importWarning: truncationWarning(for: text)
+                    )
+                } catch {
+                    if parserHost == nil {
+                        return unavailableDraft(
+                            filename: filename,
+                            typeLabel: typeLabel,
+                            sizeBytes: data.count,
+                            digest: digest,
+                            warning: error.localizedDescription
+                        )
+                    }
+                }
+            }
+
+            if lowerExt == "xlsx" || mimeType.contains("spreadsheetml.sheet") {
+                do {
+                    let text = try await Task.detached(priority: .userInitiated) {
+                        try OfficeDocumentTextExtractor.extractXLSX(from: data)
+                    }.value
+                    return ChatAttachmentDraft(
+                        name: filename,
+                        typeLabel: url.pathExtension.isEmpty ? "XLSX" : typeLabel,
+                        sizeBytes: data.count,
+                        extractedContent: limited(text),
+                        isImage: false,
+                        extractionLabel: localized("chat.attachment.extraction.xlsx", "XLSX text"),
                         contentDigest: digest,
                         importWarning: truncationWarning(for: text)
                     )
@@ -275,9 +332,9 @@ enum ChatAttachmentPipeline {
         digest: String,
         parserHost: ChatAttachmentParserHost?
     ) async throws -> ChatAttachmentDraft {
-        let pdfResult = try await Task.detached(priority: .userInitiated) {
+        let pdfResult: (extracted: String, usedOCR: Bool, skippedOCRPages: Int, skippedPDFPages: Int, openedLocally: Bool) = await Task.detached(priority: .userInitiated) {
             guard let document = PDFDocument(data: data) else {
-                throw AttachmentPipelineError.invalidPDF
+                return ("", false, 0, 0, false)
             }
 
             var sections: [String] = []
@@ -315,7 +372,8 @@ enum ChatAttachmentPipeline {
                 extracted: sections.joined(separator: "\n\n"),
                 usedOCR: usedOCR,
                 skippedOCRPages: skippedOCRPages,
-                skippedPDFPages: skippedPDFPages
+                skippedPDFPages: skippedPDFPages,
+                openedLocally: true
             )
         }.value
 
@@ -342,6 +400,9 @@ enum ChatAttachmentPipeline {
                     importWarning: truncationWarning(for: extracted)
                 )
             } catch {
+                if !pdfResult.openedLocally {
+                    throw AttachmentPipelineError.invalidPDF
+                }
                 return unavailableDraft(
                     filename: filename,
                     typeLabel: typeLabel,
@@ -353,6 +414,10 @@ enum ChatAttachmentPipeline {
                     )
                 )
             }
+        }
+
+        if !pdfResult.openedLocally {
+            throw AttachmentPipelineError.invalidPDF
         }
 
         let warning: String?
@@ -386,9 +451,13 @@ enum ChatAttachmentPipeline {
         )
     }
 
+    nonisolated private static func isPDFData(_ data: Data) -> Bool {
+        data.starts(with: Data("%PDF-".utf8))
+    }
+
     private static func readData(from url: URL) async throws -> Data {
         try await Task.detached(priority: .userInitiated) {
-            try Data(contentsOf: url, options: [.mappedIfSafe])
+            try Data(contentsOf: url)
         }.value
     }
 

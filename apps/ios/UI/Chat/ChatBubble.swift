@@ -218,7 +218,18 @@ struct ChatBubble: View {
             }
         }
         .sheet(item: $previewAttachment) { item in
-            ChatAttachmentQuickLook(url: item.url)
+            NavigationStack {
+                ChatAttachmentQuickLook(url: item.url)
+                    .navigationTitle(item.url.lastPathComponent)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(L10n.close) {
+                                previewAttachment = nil
+                            }
+                        }
+                    }
+            }
         }
         .onDisappear {
             copyFeedbackTask?.cancel()

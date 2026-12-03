@@ -410,7 +410,7 @@ internal fun ChatScreen(
     }
     renameTargetId?.let { targetId ->
         NolaAlertDialog(
-            modifier = Modifier.dismissImeOnBlankTap(),
+            modifier = Modifier.imePadding().dismissImeOnBlankTap(),
             onDismissRequest = { renameTargetId = null },
             title = { Text(stringResource(R.string.chat_rename_conversation)) },
             text = {
@@ -648,7 +648,12 @@ internal fun ChatScreen(
         attachmentMessage = context.getString(R.string.chat_attachment_importing)
         scope.launch {
             try {
-                val result = attachmentImporter.import(AndroidAttachmentImportRequest(uris))
+                val result = attachmentImporter.import(
+                    AndroidAttachmentImportRequest(
+                        uris = uris,
+                        hostDocumentParser = if (isWebHostModel) viewModel::parseDocumentAttachmentOnHost else null,
+                    )
+                )
                 val merged = attachments + result.attachments
                 attachments = merged.takeLast(MAX_CHAT_ATTACHMENTS)
                 attachmentMessage = when {
@@ -1918,8 +1923,17 @@ internal fun ChatScreen(
                                 "image/*",
                                 "text/*",
                                 "application/json",
+                                "application/xml",
                                 "application/pdf",
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                "application/rtf",
+                                "application/msword",
+                                "application/vnd.ms-excel",
+                                "application/vnd.ms-powerpoint",
+                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                "application/vnd.oasis.opendocument.text",
+                                "application/vnd.oasis.opendocument.spreadsheet"
                             )
                         )
                     }
@@ -2055,7 +2069,7 @@ internal fun ChatScreen(
     v2EditTarget?.let { target ->
         var submitting by remember(target.id) { mutableStateOf(false) }
         NolaAlertDialog(
-            modifier = Modifier.dismissImeOnBlankTap(),
+            modifier = Modifier.imePadding().dismissImeOnBlankTap(),
             onDismissRequest = { if (!submitting) v2EditTargetId = null },
             title = { Text(stringResource(R.string.chat_edit_resend)) },
             text = {
@@ -2181,9 +2195,28 @@ internal fun ChatTranscript(
     var userScrollSession by remember(listState) { mutableStateOf(false) }
     val reduceMotion = rememberReduceMotionEnabled()
     val currentReduceMotion by rememberUpdatedState(reduceMotion)
+    val dockedV2Surfaces = remember(timelineMessages, state.v2UiSurfaces, state.conversationId) {
+        val inlineSurfaceIds = timelineMessages.asSequence()
+            .flatMap { msg ->
+                msg.canonicalParts.asSequence().mapNotNull { part ->
+                    runCatching {
+                        com.nola.data.local.uiReferencePresentation(part, state.conversationId, msg.id)
+                            ?.reference?.identity?.surface_id
+                    }.getOrNull()
+                }
+            }
+            .toSet()
+        state.v2UiSurfaces.filter { snapshot ->
+            val identity = snapshot["identity"] as? kotlinx.serialization.json.JsonObject
+            val surfaceId = (snapshot["surface_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                ?: (identity?.get("surface_id") as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+            surfaceId == null || surfaceId !in inlineSurfaceIds
+        }
+    }
     val permissionNavigation = state.pendingPermissionNavigation(
         messageCount = timelineMessages.size,
         hasUiSurfaceFailure = uiSurfaceFailure != null,
+        dockedV2SurfaceCount = dockedV2Surfaces.size,
     )
     val currentPermissionNavigation by rememberUpdatedState(permissionNavigation)
     val permissionScope = rememberCoroutineScope()
@@ -2336,7 +2369,7 @@ internal fun ChatTranscript(
             (state.toolEvents.lastOrNull()?.detailPreview?.length ?: 0)) / 24,
         state.processingState.isGenerating,
         state.v2CompactionSummary,
-        state.v2UiSurfaces.size,
+        dockedV2Surfaces.size,
         state.userQuestionQueue.firstOrNull()?.requestId,
         state.hostPermissionQueue.firstOrNull()?.id,
         state.agentPermissionRequest?.requestId,
@@ -2529,9 +2562,9 @@ internal fun ChatTranscript(
                 }
             }
 
-            if (state.v2UiSurfaces.isNotEmpty()) {
+            if (dockedV2Surfaces.isNotEmpty()) {
                 itemsIndexed(
-                    items = state.v2UiSurfaces,
+                    items = dockedV2Surfaces,
                     key = { index, snapshot ->
                         val identity = snapshot["identity"] as? kotlinx.serialization.json.JsonObject
                         val surfaceId = (snapshot["surface_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }

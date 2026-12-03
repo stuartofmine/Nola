@@ -111,6 +111,51 @@ pub fn approve_agent_plan(store: &Store, session_id: &str) -> Result<Value, Stri
     Ok(plan)
 }
 
+fn normalize_todo_status(raw: &str) -> String {
+    let norm = raw.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "" | "pending" | "todo" | "open" | "not_started" => "pending".to_string(),
+        "in_progress" | "in-progress" | "in progress" | "active" | "running" | "working" => {
+            "in_progress".to_string()
+        }
+        "done" | "completed" | "complete" | "finished" => "done".to_string(),
+        "blocked" | "stuck" | "waiting" => "blocked".to_string(),
+        _ => norm,
+    }
+}
+
+fn first_non_empty_str<'a>(val: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|k| {
+        val.get(*k)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
+}
+
+fn extract_option_strings(val: &Value) -> Vec<String> {
+    let Some(arr) = val
+        .get("options")
+        .or_else(|| val.get("choices"))
+        .and_then(|v| v.as_array())
+    else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| match item {
+            Value::String(s) => {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }
+            Value::Object(_) => {
+                first_non_empty_str(item, &["label", "title", "text", "name", "value"])
+                    .map(ToString::to_string)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 struct UpdateTodosTool {
     store: Store,
     state: Arc<PlanningState>,
@@ -148,28 +193,42 @@ impl ToolHandler for UpdateTodosTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(arr) = args.get("todos").and_then(|v| v.as_array()) else {
+        let Some(arr) = args
+            .get("todos")
+            .or_else(|| args.get("items"))
+            .or_else(|| args.get("tasks"))
+            .and_then(|v| v.as_array())
+        else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'todos' array", None);
         };
         let items: Vec<TodoItem> = arr
             .iter()
             .enumerate()
-            .map(|(i, v)| TodoItem {
-                id: v
-                    .get("id")
-                    .and_then(|s| s.as_str())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("t{}", i + 1)),
-                title: v
-                    .get("title")
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                status: v
+            .map(|(i, v)| {
+                if let Some(s) = v.as_str() {
+                    return TodoItem {
+                        id: format!("t{}", i + 1),
+                        title: s.trim().to_string(),
+                        status: "pending".to_string(),
+                    };
+                }
+                let id = match v.get("id") {
+                    Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
+                    Some(Value::Number(n)) => n.to_string(),
+                    _ => format!("t{}", i + 1),
+                };
+                let title = first_non_empty_str(
+                    v,
+                    &["title", "content", "text", "task", "description", "label"],
+                )
+                .unwrap_or("")
+                .to_string();
+                let status = v
                     .get("status")
                     .and_then(|s| s.as_str())
-                    .unwrap_or("pending")
-                    .to_string(),
+                    .map(normalize_todo_status)
+                    .unwrap_or_else(|| "pending".to_string());
+                TodoItem { id, title, status }
             })
             .collect();
         *self.state.todos.lock().unwrap() = items.clone();
@@ -212,13 +271,46 @@ impl ToolHandler for ProposePlanTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("Plan");
-        let content = args
-            .get("content")
-            .or_else(|| args.get("markdown"))
+        let title = args
+            .get("title")
             .and_then(|v| v.as_str())
-            .unwrap_or("");
-        *self.state.latest_plan.lock().unwrap() = Some(content.to_string());
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Plan");
+        let body = first_non_empty_str(
+            &args,
+            &["content", "markdown", "plan", "body", "description", "summary"],
+        );
+        let rendered_steps = args
+            .get("steps")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| match item {
+                        Value::String(s) => {
+                            let t = s.trim();
+                            (!t.is_empty()).then(|| t.to_string())
+                        }
+                        Value::Object(_) => first_non_empty_str(
+                            item,
+                            &["title", "content", "text", "step", "description", "name"],
+                        )
+                        .map(ToString::to_string),
+                        _ => None,
+                    })
+                    .enumerate()
+                    .map(|(idx, step)| format!("{}. {step}", idx + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .filter(|s| !s.is_empty());
+        let content = match (body, rendered_steps) {
+            (Some(b), Some(steps)) => format!("{b}\n\n{steps}"),
+            (Some(b), None) => b.to_string(),
+            (None, Some(steps)) => steps,
+            (None, None) => String::new(),
+        };
+        *self.state.latest_plan.lock().unwrap() = Some(content.clone());
         let key = format!("plan:{}", ctx.session_id);
         let prev_rev = self
             .store
@@ -271,20 +363,46 @@ impl ToolHandler for RequestUserInputTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(question) = args.get("question").and_then(|v| v.as_str()) else {
+        let mut options = extract_option_strings(&args);
+        let question = if let Some(q) =
+            first_non_empty_str(&args, &["question", "prompt", "message", "title", "text"])
+        {
+            q.to_string()
+        } else if let Some(arr) = args.get("questions").and_then(|v| v.as_array()) {
+            let extracted: Vec<(String, Vec<String>)> = arr
+                .iter()
+                .filter_map(|item| match item {
+                    Value::String(s) => {
+                        let t = s.trim();
+                        (!t.is_empty()).then(|| (t.to_string(), Vec::new()))
+                    }
+                    Value::Object(_) => first_non_empty_str(
+                        item,
+                        &["question", "prompt", "message", "title", "text"],
+                    )
+                    .map(|q| (q.to_string(), extract_option_strings(item))),
+                    _ => None,
+                })
+                .collect();
+            if extracted.is_empty() {
+                return ToolExecutionResult::err_structured("missing_param", "missing 'question'", None);
+            } else if extracted.len() == 1 {
+                if options.is_empty() {
+                    options = extracted[0].1.clone();
+                }
+                extracted[0].0.clone()
+            } else {
+                extracted
+                    .into_iter()
+                    .map(|(q, _)| q)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        } else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'question'", None);
         };
-        let options: Vec<String> = args
-            .get("options")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(ToString::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
         let cb = self.state.user_input.lock().unwrap().clone();
-        match cb.and_then(|f| f(question, &options)) {
+        match cb.and_then(|f| f(&question, &options)) {
             Some(answer) => ToolExecutionResult::ok_structured(
                 json!({"question": question, "answer": answer}),
                 "Received user input",
@@ -295,5 +413,114 @@ impl ToolHandler for RequestUserInputTool {
                 None,
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planning_tools_forgive_weak_model_parameter_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(PlanningState::default());
+        let mut reg = ToolRegistry::default();
+        register_planning_tools(store, &state, &mut reg);
+        let ctx = ToolContext::new(dir.path()).with_session_id("sess-plan-weak");
+
+        // update_agent_todos: items alias, string item, numeric id, content/task alias, status normalization
+        let todos_res = reg.execute(
+            "update_agent_todos",
+            &ctx,
+            json!({
+                "items": [
+                    "Plain string task",
+                    {"id": 2, "content": "Run unit tests", "status": "In-Progress"},
+                    {"task": "Ship release", "status": "completed"},
+                    {"label": "Await review", "status": "stuck"},
+                    {"description": "Backlog item", "status": "not_started"}
+                ]
+            }),
+        );
+        assert!(!todos_res.is_error);
+        let todos = todos_res.payload.to_model_value()["todos"].clone();
+        assert_eq!(todos[0]["id"], "t1");
+        assert_eq!(todos[0]["title"], "Plain string task");
+        assert_eq!(todos[0]["status"], "pending");
+        assert_eq!(todos[1]["id"], "2");
+        assert_eq!(todos[1]["title"], "Run unit tests");
+        assert_eq!(todos[1]["status"], "in_progress");
+        assert_eq!(todos[2]["status"], "done");
+        assert_eq!(todos[3]["status"], "blocked");
+        assert_eq!(todos[4]["status"], "pending");
+
+        // propose_agent_plan: blank title fallback + summary + steps rendering
+        let plan_res = reg.execute(
+            "propose_agent_plan",
+            &ctx,
+            json!({
+                "title": "   ",
+                "summary": "Refactor auth flow",
+                "steps": ["Audit handlers", {"title": "Add regression tests"}]
+            }),
+        );
+        assert!(!plan_res.is_error);
+        let pv = plan_res.payload.to_model_value();
+        assert_eq!(pv["title"], "Plan");
+        assert_eq!(
+            pv["content"],
+            "Refactor auth flow\n\n1. Audit handlers\n2. Add regression tests"
+        );
+
+        // request_user_input: prompt alias + choices with objects
+        let captured = Arc::new(Mutex::new(Vec::<(String, Vec<String>)>::new()));
+        let cap_cb = Arc::clone(&captured);
+        state.set_user_input_callback(Some(Arc::new(move |q, opts| {
+            cap_cb
+                .lock()
+                .unwrap()
+                .push((q.to_string(), opts.to_vec()));
+            Some("ok".to_string())
+        })));
+
+        let r1 = reg.execute(
+            "request_user_input",
+            &ctx,
+            json!({
+                "prompt": "Pick environment",
+                "choices": ["staging", {"label": "production"}, {"value": "dev"}]
+            }),
+        );
+        assert!(!r1.is_error);
+
+        // request_user_input: single-item questions array with embedded options
+        let r2 = reg.execute(
+            "request_user_input",
+            &ctx,
+            json!({
+                "questions": [
+                    {"text": "Deploy now?", "options": [{"title": "Yes"}, "No"]}
+                ]
+            }),
+        );
+        assert!(!r2.is_error);
+
+        // request_user_input: multi-item questions array joined
+        let r3 = reg.execute(
+            "request_user_input",
+            &ctx,
+            json!({
+                "questions": ["First question?", {"prompt": "Second question?"}]
+            }),
+        );
+        assert!(!r3.is_error);
+
+        let log = captured.lock().unwrap();
+        assert_eq!(log[0].0, "Pick environment");
+        assert_eq!(log[0].1, vec!["staging", "production", "dev"]);
+        assert_eq!(log[1].0, "Deploy now?");
+        assert_eq!(log[1].1, vec!["Yes", "No"]);
+        assert_eq!(log[2].0, "First question?\nSecond question?");
     }
 }
