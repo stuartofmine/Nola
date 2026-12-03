@@ -3535,3 +3535,16 @@
 "chat.more_settings.select_conversation_first" = "Sélectionnez une conversation avant de modifier les paramètres";
 "chat.context.reload_memory_before_saving" = "Rechargez le profil mémoire avant d’enregistrer";
 "chat.more_settings.conversation_model_limits.invalid" = "Saisissez des limites de jetons valides dans la plage autorisée (contexte : 512–4 000 000, sortie : 64–1 000 000).";
+"chat.host.waiting_submission_confirmation" = "En attente de confirmation de l’envoi initial par l’hôte. Vous pouvez l’annuler sans le renvoyer.";
+"error.networking.server_error" = "Erreur du serveur (%d)";
+"error.networking.unknown" = "Erreur réseau : %@";
+"error.llm.network" = "Erreur réseau du modèle : %@";
+"error.llm.model_load_failed" = "Échec du chargement du modèle local : %@";
+"error.llm.inference_error" = "Erreur d’inférence : %@";
+"error.llm.invalid_input" = "Entrée invalide : %@";
+"error.llm.invalid_response" = "Réponse invalide : %@";
+"error.storage.save_failed" = "Échec de l’enregistrement : %@";
+"error.storage.load_failed" = "Échec du chargement : %@";
+"error.storage.delete_failed" = "Échec de la suppression : %@";
+"error.data_source.permission_denied" = "Autorisation refusée pour %@";
+"error.data_source.unknown" = "Erreur de source de données : %@";

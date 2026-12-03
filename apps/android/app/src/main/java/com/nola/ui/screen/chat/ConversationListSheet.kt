@@ -131,7 +131,8 @@ fun ConversationListScreen(
 
 
     renameTargetId?.let { targetId ->
-        AlertDialog(
+        val renameEnabled = renameDraft.trim().isNotEmpty()
+        com.nola.ui.components.NolaAlertDialog(
             modifier = Modifier.dismissImeOnBlankTap(),
             onDismissRequest = { renameTargetId = null },
             title = { Text(stringResource(R.string.chat_rename_conversation)) },
@@ -145,12 +146,17 @@ fun ConversationListScreen(
                 )
             },
             confirmButton = {
-                TextButton(
+                androidx.compose.material3.Button(
                     onClick = {
                         onRenameConversation(targetId, renameDraft)
                         renameTargetId = null
                     },
-                    enabled = renameDraft.trim().isNotEmpty()
+                    enabled = renameEnabled,
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = renameEnabled),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
                 ) {
                     Text(stringResource(R.string.common_save))
                 }
@@ -164,7 +170,7 @@ fun ConversationListScreen(
     }
 
     deleteTarget?.let { target ->
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { deleteTargetId = null },
             title = { Text(stringResource(R.string.conversation_delete_title)) },
             text = {
@@ -180,11 +186,18 @@ fun ConversationListScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    onDeleteConversation(target.id)
-                    deleteTargetId = null
-                }) {
-                    Text(stringResource(R.string.common_delete), color = NolaColors.danger)
+                androidx.compose.material3.Button(
+                    onClick = {
+                        onDeleteConversation(target.id)
+                        deleteTargetId = null
+                    },
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Text(stringResource(R.string.common_delete))
                 }
             },
             dismissButton = {
@@ -230,10 +243,7 @@ fun ConversationListScreen(
                 TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
             }
             val waitingCount = conversations.count { activity[it.id]?.isWaitingForUser == true }
-            val chipColors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
+            val chipColors = com.nola.ui.components.nolaChoiceChipColors()
             Row(
                 Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = nolaPageGutter(), vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -242,7 +252,7 @@ fun ConversationListScreen(
                     selected = !needsResponseOnly,
                     onClick = { needsResponseOnly = false },
                     colors = chipColors,
-                    border = null,
+                    border = com.nola.ui.components.nolaChoiceChipBorder(selected = !needsResponseOnly),
                     shape = CircleShape,
                     label = { Text(stringResource(R.string.activity_all)) },
                 )
@@ -250,7 +260,7 @@ fun ConversationListScreen(
                     selected = needsResponseOnly,
                     onClick = { needsResponseOnly = true },
                     colors = chipColors,
-                    border = null,
+                    border = com.nola.ui.components.nolaChoiceChipBorder(selected = needsResponseOnly),
                     shape = CircleShape,
                     label = {
                         val base = stringResource(R.string.conversations_waiting)

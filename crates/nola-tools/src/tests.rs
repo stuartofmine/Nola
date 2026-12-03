@@ -2369,3 +2369,580 @@ fn p0_6_bash_tool_context_cancel_kills_process_group_immediately() {
         "expected cancelled bash to terminate promptly, took {elapsed:?}"
     );
 }
+
+#[test]
+fn set_workspace_blocks_system_prefixes_and_allows_temp_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+
+    // `set_workspace` must be registered among Core tools
+    let core_names: Vec<String> = reg
+        .all_specs()
+        .into_iter()
+        .take(13)
+        .map(|s| s.schema.name)
+        .collect();
+    assert!(
+        core_names.iter().any(|n| n == "set_workspace"),
+        "set_workspace must be registered in the Core tools section: {core_names:?}"
+    );
+
+    // Temp dir (e.g. macOS /private/var/folders/...) must be allowed
+    let ok = crate::resolve_and_validate_workspace_path(
+        dir.path().to_str().unwrap(),
+        dir.path(),
+    );
+    assert!(ok.is_ok(), "temp dir should be allowed: {ok:?}");
+
+    // System prefixes like /etc and /etc/ssh (or /usr/bin) must be rejected
+    #[cfg(unix)]
+    {
+        for blocked in ["/etc", "/etc/ssh", "/usr", "/usr/bin", "/bin"] {
+            if std::path::Path::new(blocked).is_dir() {
+                let err = crate::resolve_and_validate_workspace_path(blocked, dir.path());
+                assert!(
+                    err.is_err(),
+                    "expected system path '{blocked}' to be rejected"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn tool_search_ranks_exact_and_normalized_names_highest() {
+    let reg = ToolRegistry::with_builtin_tools();
+
+    // Space vs underscore normalization + exact name match
+    let ws = reg.search_specs("web search");
+    assert!(!ws.is_empty());
+    assert_eq!(ws[0].schema.name, "web_search");
+
+    let fo = reg.search_specs("file outline");
+    assert!(!fo.is_empty());
+    assert_eq!(fo[0].schema.name, "file_outline");
+
+    // Exact name beats partial description matches
+    let git_res = reg.search_specs("git");
+    assert!(!git_res.is_empty());
+    assert_eq!(git_res[0].schema.name, "git");
+}
+
+#[cfg(unix)]
+#[test]
+fn bash_timeout_zero_grandchild_pipe_cwd_and_control_validation() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ToolContext::new(dir.path());
+    ctx.sandbox_mode = SandboxMode::Disabled;
+    let reg = ToolRegistry::with_builtin_tools();
+
+    // 1. timeout_secs: 0 must fall back to default (120s), NOT clamp to 1s
+    let t0 = reg.execute(
+        "bash",
+        &ctx,
+        json!({"command": "sleep 1.2 && echo survived_zero", "timeout_secs": 0}),
+    );
+    assert!(!t0.is_error, "timeout_secs: 0 must not clamp to 1s: {:?}", t0.payload);
+    assert!(t0.payload.to_model_value()["stdout"]
+        .as_str()
+        .unwrap_or("")
+        .contains("survived_zero"));
+
+    // 2. Grandchild holding stdout open must not hang BashTool::execute after leader exits
+    let started = Instant::now();
+    let gc = reg.execute(
+        "bash",
+        &ctx,
+        json!({"command": "(sleep 30 &) ; echo leader_done", "timeout_secs": 15}),
+    );
+    let elapsed = started.elapsed();
+    assert!(!gc.is_error, "grandchild pipe exit failed: {:?}", gc.payload);
+    assert!(
+        gc.payload.to_model_value()["stdout"]
+            .as_str()
+            .unwrap_or("")
+            .contains("leader_done")
+    );
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "grandchild holding stdout open should not hang bash; took {elapsed:?}"
+    );
+
+    // 3. Invalid cwd returns clear not_found / not_a_directory errors
+    let missing_cwd = reg.execute(
+        "bash",
+        &ctx,
+        json!({"command": "echo hi", "cwd": "does_not_exist"}),
+    );
+    assert!(missing_cwd.is_error);
+    assert_eq!(missing_cwd.payload.to_model_value()["error"], "not_found");
+
+    std::fs::write(dir.path().join("plain.txt"), "x").unwrap();
+    let file_cwd = reg.execute(
+        "bash",
+        &ctx,
+        json!({"command": "echo hi", "cwd": "plain.txt"}),
+    );
+    assert!(file_cwd.is_error);
+    assert_eq!(file_cwd.payload.to_model_value()["error"], "not_a_directory");
+
+    // 4. bash_control rejects unknown action
+    let bad_action = reg.execute(
+        "bash_control",
+        &ctx,
+        json!({"job_id": "job_1", "action": "bogus"}),
+    );
+    assert!(bad_action.is_error);
+    assert_eq!(
+        bad_action.payload.to_model_value()["error"],
+        "invalid_action"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn apply_patch_symlink_no_deadlock_and_trailing_newline_flip() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+    let ctx = ToolContext::new(dir.path());
+
+    // 1. Symlink to a real file in the same patch must not self-deadlock
+    let real = dir.path().join("real.txt");
+    let link = dir.path().join("link.txt");
+    std::fs::write(&real, "line1\nline2\n").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    // Observe both paths so continuity check passes
+    let r1 = reg.execute("read_file", &ctx, json!({"path": "real.txt"}));
+    assert!(!r1.is_error);
+    let r2 = reg.execute("read_file", &ctx, json!({"path": "link.txt"}));
+    assert!(!r2.is_error);
+
+    let patch = "\
+--- a/real.txt
++++ b/real.txt
+@@ -1,2 +1,2 @@
+-line1
++line1_mod
+ line2
+--- a/link.txt
++++ b/link.txt
+@@ -1,2 +1,2 @@
+-line1_mod
++line1_mod2
+ line2
+";
+    let res = reg.execute("apply_patch", &ctx, json!({"patch": patch, "dry_run": true}));
+    // Must complete without deadlocking (either ok or error, never hang)
+    assert!(res.payload.to_model_value().is_object());
+
+    // 2. Patch adding a trailing newline to a file without one flips no_trailing_newline true -> false
+    let nonl = dir.path().join("nonl.txt");
+    std::fs::write(&nonl, "hello").unwrap();
+    let r3 = reg.execute("read_file", &ctx, json!({"path": "nonl.txt"}));
+    assert!(!r3.is_error);
+    let add_nl_patch = "\
+--- a/nonl.txt
++++ b/nonl.txt
+@@ -1,1 +1,1 @@
+-hello
+\\ No newline at end of file
++hello
+";
+    let res_nl = reg.execute("apply_patch", &ctx, json!({"patch": add_nl_patch}));
+    assert!(!res_nl.is_error, "add_nl_patch failed: {:?}", res_nl.payload);
+    assert_eq!(std::fs::read_to_string(&nonl).unwrap(), "hello\n");
+}
+
+#[test]
+fn code_exec_enforces_allowed_tools_blocks_set_workspace_and_spills_large_output() {
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+
+    // 1. CodeExecTool spec must be read_only: false
+    let spec = reg.get("code_exec").unwrap().spec();
+    assert!(!spec.read_only, "code_exec must have read_only: false");
+
+    // 2. Dispatcher enforcing available_tool_names and blocking set_workspace
+    let dispatcher: crate::CodeModeDispatcher = Arc::new(|name, _args| Ok(json!({"called": name})));
+    let ctx = ToolContext::new(dir.path()).with_code_mode_dispatcher(
+        dispatcher,
+        vec!["read_file".into(), "set_workspace".into()],
+    );
+
+    // Allowed tool works
+    let ok = reg.execute(
+        "code_exec",
+        &ctx,
+        json!({"code": "return tools.read_file({path: 'a'});"}),
+    );
+    assert!(!ok.is_error, "{:?}", ok.payload);
+    assert_eq!(ok.payload.to_model_value()["result"]["called"], "read_file");
+
+    // set_workspace is always blocked even if listed in available_tool_names
+    let sw = reg.execute(
+        "code_exec",
+        &ctx,
+        json!({"code": "return tools.set_workspace({path: '/tmp'});"}),
+    );
+    assert!(sw.is_error, "set_workspace must be blocked inside code_exec");
+
+    // Tool outside available_tool_names is blocked
+    let bash_try = reg.execute(
+        "code_exec",
+        &ctx,
+        json!({"code": "return tools.bash({command: 'echo hi'});"}),
+    );
+    assert!(
+        bash_try.is_error,
+        "tool not in available_tool_names must be blocked inside code_exec"
+    );
+
+    // 3. Large return (> 64 KiB) spills to OutputStore
+    let big = reg.execute(
+        "code_exec",
+        &ctx,
+        json!({"code": "return 'x'.repeat(80000);"}),
+    );
+    assert!(!big.is_error, "{:?}", big.payload);
+    let bv = big.payload.to_model_value();
+    assert_eq!(bv["truncated"], true);
+    assert!(bv["full_output_id"].as_str().is_some());
+}
+
+#[test]
+fn git_add_all_stays_within_workspace_and_paths_validated() {
+    use std::process::Command;
+
+    let repo = tempfile::tempdir().unwrap();
+    let sub = repo.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(repo.path())
+        .status()
+        .unwrap()
+        .success());
+    Command::new("git")
+        .args(["config", "user.name", "Nola Test"])
+        .current_dir(repo.path())
+        .status()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.email", "test@nola.local"])
+        .current_dir(repo.path())
+        .status()
+        .unwrap();
+
+    std::fs::write(repo.path().join("outside.txt"), "outside\n").unwrap();
+    std::fs::write(sub.join("inside.txt"), "inside\n").unwrap();
+
+    let reg = ToolRegistry::with_builtin_tools();
+    let ctx = ToolContext::new(&sub);
+
+    // 1. `git add all: true` must only stage files inside `sub` (`git add -A -- .`), NOT `../outside.txt`
+    let add_res = reg.execute("git", &ctx, json!({"action": "add", "all": true}));
+    assert!(!add_res.is_error, "{:?}", add_res.payload);
+
+    let staged = Command::new("git")
+        .args(["diff", "--cached", "--name-only"])
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+    let staged_str = String::from_utf8_lossy(&staged.stdout);
+    assert!(staged_str.contains("sub/inside.txt"), "staged: {staged_str}");
+    assert!(
+        !staged_str.contains("outside.txt"),
+        "git add all:true must not stage files outside workspace_root: {staged_str}"
+    );
+
+    // 2. Escaping paths are rejected on add, diff, log, blame
+    for args in [
+        json!({"action": "add", "path": "../outside.txt"}),
+        json!({"action": "diff", "path": "../outside.txt"}),
+        json!({"action": "log", "path": "../outside.txt"}),
+        json!({"action": "blame", "path": "../outside.txt"}),
+    ] {
+        let r = reg.execute("git", &ctx, args.clone());
+        assert!(r.is_error, "expected workspace escape error for {args}");
+        assert_eq!(
+            r.payload.to_model_value()["error"],
+            "path_outside_workspace"
+        );
+    }
+}
+
+#[test]
+fn seatbelt_profile_protects_git_hooks_unconditionally_and_worktree_git_file() {
+    let dir = tempfile::tempdir().unwrap();
+    // Workspace without `.git/hooks` yet, and with `.git` as a regular worktree pointer file
+    std::fs::write(dir.path().join(".git"), "gitdir: /tmp/fake-worktree\n").unwrap();
+    let sbpl = crate::sandbox::build_seatbelt_profile(
+        dir.path(),
+        nola_types::PermissionProfile::Cautious,
+        false,
+    )
+    .unwrap();
+    assert!(
+        sbpl.contains(".git/hooks"),
+        "SBPL must deny .git/hooks unconditionally even when absent"
+    );
+    assert!(
+        sbpl.contains(".git/config"),
+        "SBPL must deny .git/config unconditionally even when absent"
+    );
+    let git_file = dir.path().join(".git");
+    let enc_git = serde_json::to_string(git_file.to_str().unwrap()).unwrap();
+    assert!(
+        sbpl.contains(&format!("(deny file-write* (subpath {enc_git}))")),
+        "SBPL must deny writes to regular .git worktree pointer file"
+    );
+}
+
+/// Ported from OpenAI Codex CLI `apply_patch/src/parser.rs` test matrix plus end-to-end
+/// execution, CRLF, Unicode punctuation, Move-to, End-of-File, and workspace-boundary checks.
+#[test]
+fn codex_apply_patch_parser_matrix() {
+    use crate::file_pipeline::{
+        parse_codex_patch, parse_codex_patch_strict, CodexHunk, CodexUpdateChunk,
+    };
+
+    // 1. Missing Begin/End markers
+    assert_eq!(
+        parse_codex_patch_strict("bad"),
+        Err("The first line of the patch must be '*** Begin Patch'".to_string())
+    );
+    assert_eq!(
+        parse_codex_patch_strict("*** Begin Patch\nbad"),
+        Err("The last line of the patch must be '*** End Patch'".to_string())
+    );
+
+    // 2. Whitespace-padded markers
+    let padded = concat!(
+        "*** Begin Patch",
+        " ",
+        "\n*** Add File: foo\n+hi\n",
+        " ",
+        "*** End Patch"
+    );
+    assert_eq!(
+        parse_codex_patch_strict(padded).unwrap().hunks,
+        vec![CodexHunk::AddFile {
+            path: "foo".into(),
+            contents: "hi\n".into(),
+        }]
+    );
+
+    // 3. Empty Update File hunk rejected
+    let empty_update = parse_codex_patch_strict(
+        "*** Begin Patch\n*** Update File: test.py\n*** End Patch",
+    );
+    assert!(
+        empty_update
+            .as_ref()
+            .is_err_and(|e| e.contains("Update file hunk for path 'test.py' is empty")),
+        "expected empty update error, got {empty_update:?}"
+    );
+
+    // 4. Empty patch (no hunks)
+    assert_eq!(
+        parse_codex_patch_strict("*** Begin Patch\n*** End Patch")
+            .unwrap()
+            .hunks,
+        Vec::new()
+    );
+
+    // 5. Combined Add + Delete + Update with Move to + @@ context
+    let multi = "\
+*** Begin Patch
+*** Add File: path/add.py
++abc
++def
+*** Delete File: path/delete.py
+*** Update File: path/update.py
+*** Move to: path/update2.py
+@@ def f():
+-    pass
++    return 123
+*** End Patch";
+    assert_eq!(
+        parse_codex_patch_strict(multi).unwrap().hunks,
+        vec![
+            CodexHunk::AddFile {
+                path: "path/add.py".into(),
+                contents: "abc\ndef\n".into(),
+            },
+            CodexHunk::DeleteFile {
+                path: "path/delete.py".into(),
+            },
+            CodexHunk::UpdateFile {
+                path: "path/update.py".into(),
+                move_path: Some("path/update2.py".into()),
+                chunks: vec![CodexUpdateChunk {
+                    change_context: Some("def f():".into()),
+                    old_lines: vec!["    pass".into()],
+                    new_lines: vec!["    return 123".into()],
+                    is_end_of_file: false,
+                }],
+            },
+        ]
+    );
+
+    // 6. Update hunk without explicit @@ header for first chunk
+    let no_at = "*** Begin Patch\n*** Update File: file2.py\n import foo\n+bar\n*** End Patch";
+    assert_eq!(
+        parse_codex_patch_strict(no_at).unwrap().hunks,
+        vec![CodexHunk::UpdateFile {
+            path: "file2.py".into(),
+            move_path: None,
+            chunks: vec![CodexUpdateChunk {
+                change_context: None,
+                old_lines: vec!["import foo".into()],
+                new_lines: vec!["import foo".into(), "bar".into()],
+                is_end_of_file: false,
+            }],
+        }]
+    );
+
+    // 7. *** End of File marker with trailing blank line before *** End Patch
+    let eof_patch =
+        "*** Begin Patch\n*** Update File: file.txt\n@@\n+quux\n*** End of File\n\n*** End Patch";
+    assert_eq!(
+        parse_codex_patch(eof_patch).unwrap().hunks,
+        vec![CodexHunk::UpdateFile {
+            path: "file.txt".into(),
+            move_path: None,
+            chunks: vec![CodexUpdateChunk {
+                change_context: None,
+                old_lines: Vec::new(),
+                new_lines: vec!["quux".into()],
+                is_end_of_file: true,
+            }],
+        }]
+    );
+
+    // 8. Lenient heredoc unwrapping (<<EOF, <<'EOF', <<"EOF") and mismatched quote rejection
+    for heredoc in [
+        format!("<<EOF\n{no_at}\nEOF\n"),
+        format!("<<'EOF'\n{no_at}\nEOF\n"),
+        format!("<<\"EOF\"\n{no_at}\nEOF\n"),
+    ] {
+        assert!(parse_codex_patch_strict(&heredoc).is_err());
+        assert_eq!(parse_codex_patch(&heredoc).unwrap().hunks.len(), 1);
+    }
+    let mismatched = format!("<<\"EOF'\n{no_at}\nEOF\n");
+    assert!(parse_codex_patch(&mismatched).is_err());
+
+    // 9. Environment ID preamble (valid and empty)
+    let env_ok = parse_codex_patch_strict(
+        "*** Begin Patch\n*** Environment ID: remote\n*** Add File: hello.txt\n+hello\n*** End Patch",
+    )
+    .unwrap();
+    assert_eq!(env_ok.environment_id.as_deref(), Some("remote"));
+    assert_eq!(env_ok.hunks.len(), 1);
+
+    let env_empty = parse_codex_patch_strict(
+        "*** Begin Patch\n*** Environment ID:   \n*** Add File: hello.txt\n+hello\n*** End Patch",
+    );
+    assert_eq!(
+        env_empty,
+        Err("apply_patch environment_id cannot be empty".to_string())
+    );
+}
+
+#[test]
+fn codex_apply_patch_end_to_end_add_update_move_delete_crlf_unicode_and_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+    let ctx = ToolContext::new(dir.path());
+
+    // Seed existing files (one LF, one CRLF, one with Unicode curly quotes, one to delete)
+    std::fs::write(dir.path().join("update.py"), "def f():\n    pass\n").unwrap();
+    std::fs::write(dir.path().join("crlf.txt"), "alpha\r\nbeta\r\ngamma\r\n").unwrap();
+    std::fs::write(dir.path().join("unicode.txt"), "say \u{201C}hello\u{201D}\nend\n").unwrap();
+    std::fs::write(dir.path().join("obsolete.txt"), "bye\n").unwrap();
+
+    // Observe existing files via read_file so Nola's continuity guard passes
+    for f in ["update.py", "crlf.txt", "unicode.txt", "obsolete.txt"] {
+        let r = reg.execute("read_file", &ctx, json!({"path": f}));
+        assert!(!r.is_error, "read_file({f}) failed: {:?}", r.payload);
+    }
+
+    // 1. Multi-hunk Codex patch: Add + Delete + Update-with-Move-to + CRLF + Unicode + End of File
+    let patch = "\
+*** Begin Patch
+*** Add File: sub/added.txt
++line one
++line two
+*** Delete File: obsolete.txt
+*** Update File: update.py
+*** Move to: moved.py
+@@ def f():
+-    pass
++    return 42
+*** Update File: crlf.txt
+@@
+ alpha
+-beta
++BETA
+ gamma
+*** Update File: unicode.txt
+@@
+-say \"hello\"
++say \"world\"
+*** End Patch";
+
+    // Dry-run validates without modifying disk
+    let dry = reg.execute("apply_patch", &ctx, json!({"patch": patch, "dry_run": true}));
+    assert!(!dry.is_error, "dry_run failed: {:?}", dry.payload);
+    assert!(!dir.path().join("sub/added.txt").exists());
+    assert!(dir.path().join("obsolete.txt").exists());
+
+    // Real execution applies all hunks cleanly
+    let res = reg.execute("apply_patch", &ctx, json!({"patch": patch}));
+    assert!(!res.is_error, "codex apply_patch failed: {:?}", res.payload);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("sub/added.txt")).unwrap(),
+        "line one\nline two\n"
+    );
+    assert!(!dir.path().join("obsolete.txt").exists());
+    assert!(!dir.path().join("update.py").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("moved.py")).unwrap(),
+        "def f():\n    return 42\n"
+    );
+    // CRLF endings preserved!
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("crlf.txt")).unwrap(),
+        "alpha\r\nBETA\r\ngamma\r\n"
+    );
+    // Unicode punctuation normalized match succeeded!
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("unicode.txt")).unwrap(),
+        "say \"world\"\nend\n"
+    );
+
+    // 2. Append at End of File using *** End of File + heredoc wrapper
+    let eof_patch = "<<'EOF'\n*** Begin Patch\n*** Update File: moved.py\n@@\n+    # eof\n*** End of File\n\n*** End Patch\nEOF\n";
+    let res_eof = reg.execute("apply_patch", &ctx, json!({"patch": eof_patch}));
+    assert!(!res_eof.is_error, "eof patch failed: {:?}", res_eof.payload);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("moved.py")).unwrap(),
+        "def f():\n    return 42\n    # eof\n"
+    );
+
+    // 3. Workspace boundary escape MUST be blocked for Add, Update, Move to, and Delete
+    for bad_patch in [
+        "*** Begin Patch\n*** Add File: ../escape.txt\n+x\n*** End Patch",
+        "*** Begin Patch\n*** Update File: moved.py\n*** Move to: ../escape_move.py\n@@\n-    # eof\n+    # x\n*** End Patch",
+        "*** Begin Patch\n*** Delete File: /etc/hosts\n*** End Patch",
+    ] {
+        let bad = reg.execute("apply_patch", &ctx, json!({"patch": bad_patch}));
+        assert!(bad.is_error, "escape patch must be rejected: {bad_patch}");
+    }
+}

@@ -309,7 +309,7 @@ struct MacInspectorProgressView: View {
                         .disabled(controlBusy)
                         .accessibilityIdentifier("mac-goal-retry")
                     Button("Discard", role: .destructive) { discardPending() }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(MacActionButtonStyle())
                         .disabled(controlBusy)
                         .accessibilityIdentifier("mac-goal-discard")
                 }
@@ -328,7 +328,7 @@ struct MacInspectorProgressView: View {
                     }
                     if snapshot?.can_cancel == true {
                         Button("Cancel", role: .destructive) { goalToCancel = .init(action: .cancel, expectedGoalId: goal.id, expectedControlToken: token) }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(MacActionButtonStyle())
                             .accessibilityIdentifier("mac-goal-cancel")
                     }
                 }.disabled(controlBusy)

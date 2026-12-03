@@ -35,6 +35,7 @@
     const previewReady = () => !readOnly && snapshot.phase === 'ready' && (!hasDrafts || validatedGeneration === draftGeneration
         && previewSnapshot?.revision === snapshot.revision && draftRevision === snapshot.revision);
     const renderedSnapshot = () => hasDrafts && previewReady() && previewSnapshot ? previewSnapshot : snapshot;
+    const renderedRootId = $derived(renderedSnapshot().root_instance_id);
     // Drafts remain local. Only Core evaluates checks; no action or edit is
     // committed by this cancellable projection request.
     $effect(() => {
@@ -209,8 +210,8 @@
         <p role="status">{t($locale, 'a2ui.pending')}</p>
     {:else if snapshot.phase === 'deleted'}
         <p role="status">{t($locale, 'a2ui.deleted')}</p>
-    {:else if snapshot.root_instance_id}
-        <Node id={snapshot.root_instance_id} />
+    {:else if renderedRootId}
+        <Node id={renderedRootId} />
     {:else if snapshot.summary}<p>{snapshot.summary}</p>{/if}
     {#if failure}<p role="alert">{failure}</p>{/if}
     {#if !readOnly && restoreFailed}<button type="button" onclick={() => restoreRetry++}>{t($locale, 'a2ui.restoreRetry')}</button>{/if}
@@ -239,7 +240,7 @@
         --a2ui-color-text: var(--content);
         --a2ui-color-text-muted: var(--muted);
         --a2ui-color-primary: var(--primary);
-        --a2ui-color-on-primary: var(--on-primary);
+        --a2ui-color-on-primary: var(--on-accent);
         --a2ui-color-accent: var(--accent);
         --a2ui-color-border: var(--border);
         --a2ui-color-danger: var(--danger);

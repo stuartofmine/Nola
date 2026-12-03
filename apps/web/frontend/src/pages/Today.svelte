@@ -89,6 +89,6 @@
     .matter-meta { color:var(--muted); font-size:12px; line-height:20px; margin:0 0 8px; }
     .pending-matter h3 { font-size:21px; line-height:31px; font-weight:550; letter-spacing:-.4px; margin:0; overflow-wrap:anywhere; }
     .matter-summary { margin:10px 0 0; font-size:15px; line-height:25px; color:var(--muted); }
-    .matter-action { display:inline-flex; align-items:center; gap:12px; min-height:44px; margin-top:14px; padding:8px 14px; border-radius:8px; background:var(--primary); color:var(--on-primary); font-size:14px; }
-    .matter-action:hover { color:var(--on-primary); background:color-mix(in srgb, var(--primary) 88%, var(--canvas)); }
+    .matter-action { display:inline-flex; align-items:center; gap:12px; min-height:44px; margin-top:14px; padding:8px 16px; border:1px solid var(--primary-border); border-radius:12px; background:var(--primary-bg); color:var(--on-primary); font-size:14px; font-weight:600; }
+    .matter-action:hover { color:var(--on-primary); background:var(--primary-hover-bg); border-color:var(--primary-hover-border); }
 </style>

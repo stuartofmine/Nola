@@ -598,7 +598,7 @@ struct MacDiagnosticsCenterView: View {
                     selectedLevel = nil
                     selectedModule = ""
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(MacActionButtonStyle())
             } else if !detailedLoggingEnabled {
                 Button(String(localized: "Detailed Logging")) {
                     detailedLoggingEnabled = true
@@ -659,7 +659,7 @@ struct MacDiagnosticsCenterView: View {
                     systemImage: followsLatest ? "arrow.down.to.line.compact" : "arrow.down.to.line"
                 )
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(MacActionButtonStyle())
             .help(followsLatest ? String(localized: "Stop Following") : String(localized: "Follow Latest"))
             .accessibilityValue(followsLatest ? String(localized: "On") : String(localized: "Off"))
             ViewThatFits(in: .horizontal) {
@@ -667,7 +667,7 @@ struct MacDiagnosticsCenterView: View {
                 compactActionButtons
             }
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(MacActionButtonStyle())
         .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
         .padding(.vertical, 12)
     }

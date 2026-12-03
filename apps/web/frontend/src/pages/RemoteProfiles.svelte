@@ -442,7 +442,7 @@
     .compact-actions summary,.discovered summary { cursor:pointer;border:1px solid var(--border);border-radius:8px;padding:7px 10px;white-space:nowrap;list-style:none }
     .compact-actions summary::-webkit-details-marker,.discovered summary::-webkit-details-marker { display:none }
     .compact-menu[popover],.discovered-list[popover] { position: fixed; margin: 0; right: auto; min-width: 0; box-sizing: border-box; }
-    .compact-menu,.discovered-list { position:absolute;z-index:3;right:0;top:calc(100% + 4px);max-height:260px;min-width:220px;max-width:min(440px,90vw);overflow:auto;background:var(--surface-elevated);border:1px solid var(--border);border-radius:10px;box-shadow:var(--dialog-shadow);padding:6px;display:grid;gap:2px }
+    .compact-menu,.discovered-list { position:absolute;z-index:3;right:0;top:calc(100% + 4px);max-height:260px;min-width:220px;max-width:min(440px,90vw);overflow:auto;background:var(--dialog-bg, var(--surface));border:1px solid var(--dialog-border);border-radius:14px;box-shadow:var(--dialog-shadow);padding:6px;display:grid;gap:2px }
     .compact-actions[open] > .compact-menu,.discovered[open] > .discovered-list { animation: menu-enter var(--motion-base) ease-out; }
     @keyframes menu-enter { from { opacity:0; transform:translateY(-3px); } to { opacity:1; transform:translateY(0); } }
     .compact-menu button,.discovered-list button { text-align:start;overflow-wrap:anywhere }

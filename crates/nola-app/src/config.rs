@@ -1109,9 +1109,10 @@ pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, Stri
                 .unwrap_or("chat_completions");
             let protocol = ModelProtocol::parse(proto_raw).unwrap_or(ModelProtocol::OpenAiChat);
             let api_key = resolve_api_key(conn);
-            let caps = entry
-                .and_then(|e| e.capabilities.clone())
-                .unwrap_or_default();
+            let caps = crate::web_api::infer_model_capabilities(
+                &sel.model,
+                entry.and_then(|e| e.capabilities.as_ref()),
+            );
             return Ok(ModelRouteConfig {
                 connection_id: conn.id.clone(),
                 endpoint: conn.endpoint.clone(),
@@ -1194,12 +1195,28 @@ pub(crate) fn frozen_system_blocks_for_run(
     cfg: &AppliedConfig,
     tools_enabled: bool,
 ) -> Vec<FrozenSystemBlock> {
+    frozen_system_blocks_with_options(workspace_root, cfg, tools_enabled, true)
+}
+
+pub(crate) fn frozen_system_blocks_with_options(
+    workspace_root: &Path,
+    cfg: &AppliedConfig,
+    tools_enabled: bool,
+    supports_a2ui: bool,
+) -> Vec<FrozenSystemBlock> {
+    let ui_guidance = if supports_a2ui {
+        "- Interactive UI (A2UI): You can render native interactive UI cards directly inside the conversation with `render_ui_surface` (auto-allowed, no confirmation prompt). Proactively call `render_ui_surface` instead of plain-text questionnaires or static bullet lists whenever interactive controls make the reply faster and clearer — e.g. multi-field forms, trip/schedule/budget planners, preference or parameter configurators (sliders, choice pickers, checkboxes, date/time pickers), tabbed side-by-side comparisons when comparing 2+ options/tools/plans for the user to pick, interactive checklists, quizzes, or actionable decision cards. Once rendered, do NOT duplicate the form or option table in markdown text — write only a concise 1-2 sentence intro. Use plain text for simple Q&A or explanations.\n"
+    } else {
+        "- Terminal interaction: This terminal client does NOT render graphical UI cards. When asking the user to choose among options or answer a clarifying question, use `request_user_input` (interactive terminal selector) or concise numbered text options.\n"
+    };
     let text = if tools_enabled {
         format!(
             "You are Nola, a local-first personal AI assistant and software engineering agent.\n\
              Workspace root: {}\n\
              Principles:\n\
              - For greetings, general questions, or conversation that does not reference workspace files, answer directly without running workspace exploration tools (such as list_dir, glob, or bash).\n\
+             {ui_guidance}\
+             - Workspace switching: If the user asks you to work on a local repository or folder outside the current workspace root (or asks you to switch/set the workspace), call `set_workspace` with that directory path (it requests user approval in cautious mode and takes effect immediately in this turn) instead of telling the user to manually reconfigure the app.\n\
              - Inspect files before editing; make surgical, verified changes when working on a codebase or files.\n\
              - Use tool_search when you need specialized deferred tools (spawn_agent, task_control, list_experts, delegate_expert, web_fetch, web_search, code_exec, lsp_diagnostics, skills, memory, goals, rooms, MCP).\n\
              - Never use bash, grep, or sqlite3 to probe Nola's own internal application data directories (~/.nola, Application Support/Nola/State, nola*.db, or vault files); use Nola's built-in tools instead.\n\
@@ -1521,5 +1538,35 @@ mod tests {
         assert_eq!(fallbacks[0].api_key, "sk-vault-backup-456");
         assert_eq!(fallbacks[1].endpoint, "https://fallback.example.com/v1");
         assert_eq!(fallbacks[1].model, "qwen3-coder");
+    }
+
+    #[test]
+    fn tui_system_blocks_disable_a2ui_guidance_and_subagent_factory_strips_a2ui_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = AppliedConfig::default();
+
+        let gui_blocks = frozen_system_blocks_with_options(tmp.path(), &cfg, true, true);
+        let gui_text: String = gui_blocks.iter().map(|b| b.text.as_str()).collect();
+        assert!(gui_text.contains("render_ui_surface"));
+
+        let tui_blocks = frozen_system_blocks_with_options(tmp.path(), &cfg, true, false);
+        let tui_text: String = tui_blocks.iter().map(|b| b.text.as_str()).collect();
+        assert!(
+            !tui_text.contains("render_ui_surface"),
+            "TUI system prompt must not instruct model to call render_ui_surface"
+        );
+        assert!(tui_text.contains("request_user_input"));
+
+        let store = Store::open_in_memory().unwrap();
+        let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+            store,
+            tmp.path().to_path_buf(),
+            None,
+        ));
+        let factory = crate::build_subagent_tool_factory(&suite, Vec::new());
+        let reg = factory(tmp.path());
+        assert!(reg.get("render_ui_surface").is_none());
+        assert!(reg.get("delete_ui_surface").is_none());
+        assert!(reg.get("read_file").is_some());
     }
 }

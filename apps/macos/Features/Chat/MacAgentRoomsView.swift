@@ -710,7 +710,7 @@ struct MacExpertDirectoryManagementView: View {
                                     Button(String(localized: "Delete", table: "ExpertLibrary"), role: .destructive) {
                                         confirmsDelete = true
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(MacActionButtonStyle())
                                     .disabled(isSaving)
                                     .accessibilityIdentifier("mac-expert-delete")
                                 }

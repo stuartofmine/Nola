@@ -152,7 +152,9 @@ pub fn build_seatbelt_profile(
             (regex #\"^/dev/ttys[0-9]+$\"))\n",
     );
 
-    // Protect `.git/hooks` and `.git/config` under non-AllowAll profiles (including ancestor unlink).
+    // Protect `.git/hooks` and `.git/config` under non-AllowAll profiles unconditionally
+    // (even if `.git/hooks` does not exist yet), and deny writes to `<ws>/.git` when `.git`
+    // is a regular file (worktree pointer).
     if profile != PermissionProfile::AllowAll {
         let mut protected: BTreeSet<std::path::PathBuf> = BTreeSet::new();
         for base in [
@@ -162,13 +164,11 @@ pub fn build_seatbelt_profile(
         .into_iter()
         .flatten()
         {
-            let hooks = base.join(".git/hooks");
-            if hooks.exists() {
-                protected.insert(hooks);
-            }
-            let cfg = base.join(".git/config");
-            if cfg.exists() {
-                protected.insert(cfg);
+            protected.insert(base.join(".git/hooks"));
+            protected.insert(base.join(".git/config"));
+            let git_entry = base.join(".git");
+            if git_entry.is_file() {
+                protected.insert(git_entry);
             }
         }
         let mut ancestors: BTreeSet<std::path::PathBuf> = BTreeSet::new();
@@ -340,6 +340,11 @@ pub fn build_shell_command(
             let git_config = workspace_root.join(".git/config");
             if git_config.exists() {
                 let s = git_config.to_string_lossy().into_owned();
+                cmd.args(["--ro-bind", &s, &s]);
+            }
+            let git_entry = workspace_root.join(".git");
+            if git_entry.is_file() {
+                let s = git_entry.to_string_lossy().into_owned();
                 cmd.args(["--ro-bind", &s, &s]);
             }
         }

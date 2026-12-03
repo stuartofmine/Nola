@@ -477,7 +477,7 @@ struct ChatContextSheet: View {
                             }
                             .frame(minWidth: 44)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(NolaSecondaryButtonStyle())
                         .disabled(isSearchingMemory || memorySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
 
@@ -598,10 +598,10 @@ struct ChatContextSheet: View {
                                 .frame(width: 20, height: 20)
                                 Text(String(localized: "chat.context.memory.save"))
                             }
+                            .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .foregroundStyle(DesignTokens.onActionColor)
+                        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
                         .disabled(!hasUnsavedChanges || isSavingMemoryProfile || isCompacting)
                     }
                 }
@@ -642,9 +642,10 @@ struct ChatContextSheet: View {
                                 .frame(width: 20, height: 20)
                                 Text(String(localized: "chat.context.compact.run"))
                             }
+                            .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12))
                         .disabled(isSavingMemoryProfile || isCompacting)
 
                         Button(String(localized: "chat.context.reload")) {
@@ -1869,9 +1870,13 @@ struct ChatContextSheet: View {
                     HStack(spacing: 10) {
                         Text(verbatim: "n")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(DesignTokens.onActionColor)
+                            .foregroundStyle(DesignTokens.choiceSelectedForegroundColor)
                             .frame(width: 26, height: 26)
-                            .background(DesignTokens.actionColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .background(DesignTokens.choiceSelectedFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(DesignTokens.choiceSelectedBorderColor, lineWidth: 1)
+                            )
                         VStack(alignment: .leading, spacing: 2) {
                             Text(NSLocalizedString("inspector.main_session", value: "Main Session · Nola", comment: "Main session node"))
                                 .font(.caption.weight(.semibold))

@@ -10,6 +10,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,9 +80,25 @@ internal fun GenerativeUiNode(
                 val clicked = { node.actions["action"]?.let(dispatch); Unit }
                 val modifier = Modifier.heightIn(min = 48.dp)
                 when (node.text("variant")) {
-                    "primary" -> Button(enabled = actionable, onClick = clicked, modifier = modifier) { labelSlot("child") }
+                    "primary" -> Button(
+                        enabled = actionable,
+                        onClick = clicked,
+                        shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                        colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                        border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = actionable),
+                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                        modifier = modifier,
+                    ) { labelSlot("child") }
                     "borderless" -> TextButton(enabled = actionable, onClick = clicked, modifier = modifier) { labelSlot("child") }
-                    else -> OutlinedButton(enabled = actionable, onClick = clicked, modifier = modifier) { labelSlot("child") }
+                    else -> Button(
+                        enabled = actionable,
+                        onClick = clicked,
+                        shape = com.nola.ui.components.NolaDialogTokens.optionShape,
+                        colors = com.nola.ui.components.nolaOptionButtonColors(),
+                        border = com.nola.ui.components.nolaOptionButtonBorder(),
+                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                        modifier = modifier,
+                    ) { labelSlot("child") }
                 }
             }
             "TextField" -> {
@@ -123,7 +140,12 @@ internal fun GenerativeUiNode(
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(checked = checked, enabled = editable, onCheckedChange = null)
+                    Checkbox(
+                        checked = checked,
+                        enabled = editable,
+                        onCheckedChange = null,
+                        colors = com.nola.ui.components.nolaCheckboxColors(),
+                    )
                     Text(label, modifier = Modifier.padding(12.dp))
                 }
             }
@@ -178,9 +200,19 @@ internal fun GenerativeUiNode(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (isMultiple) {
-                                Checkbox(checked = isSelected, enabled = editable, onCheckedChange = null)
+                                Checkbox(
+                                    checked = isSelected,
+                                    enabled = editable,
+                                    onCheckedChange = null,
+                                    colors = com.nola.ui.components.nolaCheckboxColors(),
+                                )
                             } else {
-                                RadioButton(selected = isSelected, enabled = editable, onClick = null)
+                                RadioButton(
+                                    selected = isSelected,
+                                    enabled = editable,
+                                    onClick = null,
+                                    colors = com.nola.ui.components.nolaRadioButtonColors(),
+                                )
                             }
                             Text((fields["label"] as? JsonPrimitive)?.contentOrNull.orEmpty(), Modifier.padding(12.dp))
                         }
@@ -190,13 +222,31 @@ internal fun GenerativeUiNode(
             "DateTimeInput" -> GenerativeUiDateInput(label,
                 (current as? JsonPrimitive)?.contentOrNull.orEmpty(),
                 node.flag("enableDate", false), node.flag("enableTime", false), editable,
+                min = node.text("min").ifBlank { null },
+                max = node.text("max").ifBlank { null },
                 changed = { edit(id, "value", JsonPrimitive(it)) })
             "Tabs" -> {
                 val titles = (node.props["tab_titles"] as? JsonArray).orEmpty()
                 var selected by remember(id) { mutableIntStateOf(0) }
                 if (titles.isNotEmpty()) {
                     val selectedIndex = selected.coerceIn(titles.indices)
-                    ScrollableTabRow(selectedTabIndex = selectedIndex) {
+                    ScrollableTabRow(
+                        selectedTabIndex = selectedIndex,
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        indicator = { tabPositions ->
+                            if (selectedIndex in tabPositions.indices) {
+                                TabRowDefaults.SecondaryIndicator(
+                                    modifier = Modifier.tabIndicatorOffset(tabPositions[selectedIndex]),
+                                    color = if (com.nola.ui.components.NolaColors.isDark) {
+                                        androidx.compose.ui.graphics.Color(0xFFA1A1AA)
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                )
+                            }
+                        },
+                    ) {
                         titles.forEachIndexed { index, title ->
                             Tab(selected = selectedIndex == index, onClick = { selected = index },
                                 text = { Text((title as? JsonPrimitive)?.contentOrNull.orEmpty()) })

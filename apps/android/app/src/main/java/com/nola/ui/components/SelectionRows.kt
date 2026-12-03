@@ -34,7 +34,12 @@ fun NolaRadioOption(
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = null, enabled = enabled)
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            enabled = enabled,
+            colors = nolaRadioButtonColors(),
+        )
         Text(
             label,
             style = MaterialTheme.typography.bodyMedium,

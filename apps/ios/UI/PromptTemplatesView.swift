@@ -330,7 +330,7 @@ struct PromptTemplateRow: View {
                     Label(L10n.promptTemplatesView, systemImage: "eye")
                         .font(.caption)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(NolaSecondaryButtonStyle())
                 .controlSize(.regular)
             }
         }

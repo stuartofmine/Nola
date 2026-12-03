@@ -94,8 +94,7 @@ internal fun ExpertBubbleColorEditor(agentId: String, name: String, onDismiss: (
     var draft by remember(agentId) { mutableStateOf(saved) }
     var saveFailed by remember(agentId) { mutableStateOf(false) }
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    AlertDialog(
-        containerColor = MaterialTheme.colorScheme.background,
+    com.nola.ui.components.NolaAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.expert_color_title, name)) },
         text = {
@@ -114,7 +113,11 @@ internal fun ExpertBubbleColorEditor(agentId: String, name: String, onDismiss: (
                         .selectable(selected = candidate == draft, role = Role.RadioButton, onClick = { draft = candidate })
                         .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        RadioButton(selected = candidate == draft, onClick = null)
+                        RadioButton(
+                            selected = candidate == draft,
+                            onClick = null,
+                            colors = com.nola.ui.components.nolaRadioButtonColors(),
+                        )
                         Box(Modifier.size(28.dp).background(candidate.background(dark), CircleShape)
                             .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape))
                         Text(stringResource(candidate.label), color = MaterialTheme.colorScheme.onSurface)

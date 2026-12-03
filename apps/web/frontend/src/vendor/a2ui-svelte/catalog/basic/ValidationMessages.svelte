@@ -13,7 +13,7 @@
 
 {#if show && !validation.valid}
 	<div class="a2ui-errors" {id} role="alert">
-		{#each validation.errors as message (message)}
+		{#each validation.errors as message, i (`${i}:${message}`)}
 			<span>{message}</span>
 		{/each}
 	</div>

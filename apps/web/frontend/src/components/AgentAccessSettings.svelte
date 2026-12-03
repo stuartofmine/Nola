@@ -106,7 +106,7 @@
     fieldset { border: 0; margin: 0; padding: 0; }
     h2, h3, p { margin: 0; }
     header { display: grid; gap: 8px; }
-    textarea { width: 100%; min-height: 80px; resize: vertical; padding: 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--canvas); color: inherit; font: inherit; }
+    textarea { width: 100%; min-height: 80px; resize: vertical; padding: 10px; border-radius: 7px; border: 1px solid var(--input-border); background: var(--input-bg); color: inherit; font: inherit; }
     .toggle { display: flex; align-items: center; gap: 8px; }
     .toggle input { width: auto; }
 </style>

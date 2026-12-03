@@ -170,11 +170,22 @@ internal fun ConversationProgressPanel(
         }
     }
     cancelRequest?.let { observed ->
-        AlertDialog(onDismissRequest = { cancelRequest = null },
+        com.nola.ui.components.NolaAlertDialog(
+            onDismissRequest = { cancelRequest = null },
             title = { Text(stringResource(R.string.goal_cancel)) },
             text = { Text(stringResource(R.string.goal_cancel_explanation)) },
-            confirmButton = { TextButton(onClick = { cancelRequest = null; submit("cancel", observed) }) { Text(stringResource(R.string.goal_cancel), color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { cancelRequest = null }) { Text(stringResource(R.string.common_cancel)) } })
+            confirmButton = {
+                Button(
+                    onClick = { cancelRequest = null; submit("cancel", observed) },
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) { Text(stringResource(R.string.goal_cancel)) }
+            },
+            dismissButton = { TextButton(onClick = { cancelRequest = null }) { Text(stringResource(R.string.common_cancel)) } }
+        )
     }
     Column(Modifier.fillMaxSize()) {
         NolaTopAppBar(title = stringResource(R.string.inspector_progress), onBack = onClose) {
@@ -252,7 +263,16 @@ internal fun ConversationProgressPanel(
                             enabled = !submitting,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Button(onClick = { submit("start") }, enabled = !submitting && objective.isNotBlank()) {
+                        val startEnabled = !submitting && objective.isNotBlank()
+                        Button(
+                            onClick = { submit("start") },
+                            enabled = startEnabled,
+                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = startEnabled),
+                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                            modifier = Modifier.heightIn(min = 46.dp),
+                        ) {
                             Text(stringResource(R.string.goal_start))
                         }
                     } else {
@@ -452,10 +472,11 @@ private fun FocusAndDelegationOverview(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.primary),
+                        .background(com.nola.ui.components.NolaDialogTokens.primaryCtaContainerColor)
+                        .border(0.75.dp, com.nola.ui.components.NolaDialogTokens.primaryCtaBorderColor, RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("n", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimary)
+                    Text("n", style = MaterialTheme.typography.labelLarge, color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor)
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(stringResource(R.string.inspector_main_session_nola), style = MaterialTheme.typography.labelLarge)

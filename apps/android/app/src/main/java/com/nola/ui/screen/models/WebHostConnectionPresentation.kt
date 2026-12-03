@@ -2,6 +2,7 @@ package com.nola.ui.screen.models
 
 import android.content.Context
 import com.nola.R
+import com.nola.core.ErrorCategory
 import com.nola.data.remote.dto.AgentSettingsResponse
 import com.nola.data.remote.dto.HOST_PERMISSION_PROTOCOL_VERSION
 import com.nola.data.remote.api.normalizeWebHostBaseUrl
@@ -94,30 +95,72 @@ internal fun tailcatErrorStringRes(code: String): Int = when {
     else -> R.string.models_tailcat_verify_failed
 }
 
-internal fun webHostConnectionMessage(context: Context, error: Throwable, verifyingPairedHost: Boolean = false): String {
+internal fun webHostConnectionMessage(context: Context, error: Throwable, verifyingPairedHost: Boolean = false): String =
+    resolveWebHostConnectionMessage(
+        error = error,
+        verifyingPairedHost = verifyingPairedHost,
+        resolveString = { resId -> context.getString(resId) },
+        resolveFormattedString = { resId, arg -> context.getString(resId, arg) },
+    )
+
+internal fun resolveWebHostConnectionMessage(
+    error: Throwable,
+    verifyingPairedHost: Boolean = false,
+    resolveString: (Int) -> String,
+    resolveFormattedString: (Int, Any) -> String = { resId, arg -> "${resolveString(resId)}:$arg" },
+): String {
     val raw = error.message.orEmpty()
     val normalized = raw.lowercase()
+    if (error is com.nola.data.remote.api.TailcatConnectionException) {
+        return resolveString(tailcatErrorStringRes(error.code))
+    }
+    if (verifyingPairedHost && error is com.nola.data.remote.api.WebHostStatusException &&
+        error.verificationRoute == com.nola.data.remote.dto.VerifiedHostTransport.DirectWithoutTailcat
+    ) {
+        return resolveFormattedString(R.string.models_direct_verify_failed_without_tailcat, error.statusCode)
+    }
+    if (error is WebHostVerificationException) {
+        return when (error.failure) {
+            WebHostVerificationFailure.UnsupportedProtocol -> resolveString(R.string.models_error_host_protocol)
+            WebHostVerificationFailure.IdentityChanged -> resolveString(R.string.models_error_host_identity_changed)
+        }
+    }
+    if (raw == resolveString(R.string.models_error_host_pairing_failed)) {
+        return raw
+    }
+    val canonical = (error as? com.nola.data.remote.api.WebHostStatusException)?.canonicalError
+    if (canonical != null) {
+        when (canonical.category) {
+            ErrorCategory.AUTH -> return resolveString(R.string.models_error_host_unauthorized)
+            ErrorCategory.NETWORK -> {
+                val resId = if (canonical.code.contains("timeout", ignoreCase = true)) {
+                    R.string.models_error_host_timeout
+                } else {
+                    R.string.models_error_host_unreachable
+                }
+                return resolveString(resId)
+            }
+            ErrorCategory.RATE_LIMIT,
+            ErrorCategory.UPSTREAM,
+            ErrorCategory.CONFLICT -> {
+                return canonical.userMessage.takeIf { it.isNotBlank() }
+                    ?: resolveString(R.string.models_error_host_generic)
+            }
+            else -> Unit
+        }
+    }
     return when {
-        error is com.nola.data.remote.api.TailcatConnectionException -> context.getString(tailcatErrorStringRes(error.code))
-        verifyingPairedHost && error is com.nola.data.remote.api.WebHostStatusException &&
-            error.verificationRoute == com.nola.data.remote.dto.VerifiedHostTransport.DirectWithoutTailcat ->
-            context.getString(R.string.models_direct_verify_failed_without_tailcat, error.statusCode)
-        error is WebHostVerificationException && error.failure == WebHostVerificationFailure.UnsupportedProtocol ->
-            context.getString(R.string.models_error_host_protocol)
-        error is WebHostVerificationException && error.failure == WebHostVerificationFailure.IdentityChanged ->
-            context.getString(R.string.models_error_host_identity_changed)
-        raw == context.getString(R.string.models_error_host_pairing_failed) -> raw
         error is java.net.SocketTimeoutException || normalized.contains("timed out") ->
-            context.getString(R.string.models_error_host_timeout)
+            resolveString(R.string.models_error_host_timeout)
         error is java.net.ConnectException ||
             error is java.net.UnknownHostException ||
             normalized.contains("failed to connect") ||
             normalized.contains("connection refused") ->
-            context.getString(R.string.models_error_host_unreachable)
+            resolveString(R.string.models_error_host_unreachable)
         error is com.nola.data.remote.api.WebHostStatusException && (error.statusCode == 401 || error.statusCode == 403) ->
-            context.getString(R.string.models_error_host_unauthorized)
+            resolveString(R.string.models_error_host_unauthorized)
         normalized.contains("401") || normalized.contains("403") || normalized.contains("unauthorized") ->
-            context.getString(R.string.models_error_host_unauthorized)
-        else -> context.getString(R.string.models_error_host_generic)
+            resolveString(R.string.models_error_host_unauthorized)
+        else -> resolveString(R.string.models_error_host_generic)
     }
 }

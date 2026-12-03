@@ -367,7 +367,7 @@ struct ModelsView: View {
                         Task { await openHostMessagingManagement(messaging, model: model) }
                     }
                     .accessibilityIdentifier("model.host.messaging.manage")
-                    .buttonStyle(.bordered)
+                    .buttonStyle(NolaSecondaryButtonStyle())
                     .disabled(isOpeningHostManagement)
                     .overlay {
                         if isOpeningHostManagement { ProgressView().controlSize(.small) }
@@ -521,7 +521,7 @@ struct ModelsView: View {
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: 36)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(NolaSecondaryButtonStyle())
                         .tint(.secondary)
                     } else if localRuntime.loadingModelName != runtimeModel.name && isSelected(model) {
                         Button { startLocalModel(runtimeModel) } label: {
@@ -547,7 +547,7 @@ struct ModelsView: View {
                         .padding(.horizontal, 12)
                         .frame(minHeight: 36)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(NolaSecondaryButtonStyle())
                     .accessibilityLabel(NSLocalizedString("model.center.configure_host", value: "Configure host", comment: "Configure host button"))
                 }
 
@@ -1374,7 +1374,7 @@ struct IOSModelInferenceTestView: View {
                     Button(NSLocalizedString("model.center.parameters", value: "Parameters", comment: "Model parameters")) {
                         showParameters = true
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(NolaSecondaryButtonStyle())
                     Spacer()
                     Button {
                         isRunning ? stop() : run()

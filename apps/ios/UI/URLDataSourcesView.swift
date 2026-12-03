@@ -231,7 +231,7 @@ struct URLDataSourcesView: View {
                     guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
                     UIApplication.shared.open(url)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(NolaSecondaryButtonStyle())
 
                 Text(L10n.backgroundRefreshHint)
                     .font(.caption)
@@ -306,14 +306,14 @@ struct URLDataSourcesView: View {
                         Button(NSLocalizedString("common.retry", value: "Retry", comment: "Retry button")) {
                             Task { await retryRunNow(sourceId: sourceId) }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(NolaSecondaryButtonStyle())
                     }
 
                     if feedback.allowOpenSettings {
                         Button(L10n.permissionGoToSettings) {
                             openSystemSettings()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(NolaSecondaryButtonStyle())
                     }
 
                     Button(L10n.close) {
@@ -706,7 +706,7 @@ private struct URLActionRow: View {
                         .font(.caption.weight(.semibold))
                 }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(NolaSecondaryButtonStyle())
             .disabled(!source.enabled || isRunningNow)
         }
     }

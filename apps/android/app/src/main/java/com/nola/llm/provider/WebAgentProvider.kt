@@ -445,6 +445,7 @@ class WebAgentProvider @Inject constructor(
         expertMentions: JsonObject? = null,
         expertSourceEpoch: String? = null,
         mainAgentDispatch: Boolean = true,
+        uiAction: JsonObject? = null,
     ): JsonObject {
         val cfg = checkNotNull(configuration)
         require(selectedExperts.isNullOrEmpty() || !expertSourceEpoch.isNullOrBlank()) { "Expert directory source is unavailable" }
@@ -483,6 +484,7 @@ class WebAgentProvider @Inject constructor(
         val dispatch = if (mainAgentDispatch) mapOf("expert_dispatch" to JsonPrimitive("main_agent")) else emptyMap()
         return JsonObject(request + dispatch + (currentUserDisplayText?.let { mapOf("current_user_display_text" to JsonPrimitive(it)) } ?: emptyMap()) +
             (expertMentions?.let { mapOf("expert_mentions" to it) } ?: emptyMap()) +
+            (uiAction?.let { mapOf("ui_action" to it) } ?: emptyMap()) +
             (selectedExperts?.takeIf { it.isNotEmpty() }?.let { mapOf("selected_experts" to it, "expected_source_store_epoch" to JsonPrimitive(checkNotNull(expertSourceEpoch))) } ?: emptyMap()))
     }
 

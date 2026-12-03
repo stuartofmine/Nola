@@ -465,17 +465,27 @@ fun IntelligenceScreen(
         val entries = if (target.kind == IntelligenceEntryKind.Preference) profile.userPreferences else profile.longTermMemory
         val index = target.index
         val unchanged = index != null && entries.getOrNull(index) == target.initialValue
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { pendingEntryDeletion = null },
             title = { Text(stringResource(R.string.common_delete)) },
             text = { Column {
                 Text(target.initialValue)
                 Text(stringResource(if (unchanged) R.string.ui_delete_entry_message else R.string.ui_entry_changed))
             } },
-            confirmButton = { TextButton(enabled = unchanged, onClick = {
-                if (index != null) viewModel.deleteEntry(target.kind, index, target.initialValue)
-                pendingEntryDeletion = null
-            }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) } },
+            confirmButton = {
+                Button(
+                    enabled = unchanged,
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    onClick = {
+                        if (index != null) viewModel.deleteEntry(target.kind, index, target.initialValue)
+                        pendingEntryDeletion = null
+                    },
+                ) { Text(stringResource(R.string.common_delete)) }
+            },
             dismissButton = { TextButton(onClick = { pendingEntryDeletion = null }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
@@ -542,7 +552,7 @@ fun IntelligenceScreen(
     }
 
     pendingDeletion?.let { target ->
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { pendingDeletion = null },
             title = { Text(stringResource(R.string.common_delete)) },
             text = {
@@ -554,13 +564,20 @@ fun IntelligenceScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    when (target) {
-                        is CapabilityDeletion.Skill -> viewModel.deleteSkill(target.skill, target.snapshot)
-                        is CapabilityDeletion.Mcp -> viewModel.deleteMcpServer(target.server)
-                    }
-                    pendingDeletion = null
-                }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
+                Button(
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    onClick = {
+                        when (target) {
+                            is CapabilityDeletion.Skill -> viewModel.deleteSkill(target.skill, target.snapshot)
+                            is CapabilityDeletion.Mcp -> viewModel.deleteMcpServer(target.server)
+                        }
+                        pendingDeletion = null
+                    },
+                ) { Text(stringResource(R.string.common_delete)) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeletion = null }) { Text(stringResource(R.string.common_cancel)) }
@@ -569,7 +586,7 @@ fun IntelligenceScreen(
     }
 
     state.errorMessage?.takeIf { editor == null && skillEditor == null && mcpEditor == null }?.let { message ->
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = viewModel::clearError,
             title = { Text(stringResource(R.string.intelligence_save_error_title)) },
             text = { Text(message) },
@@ -979,6 +996,9 @@ private fun CapabilityLibraryCard(
                     Button(
                         onClick = onAdd,
                         shape = CircleShape,
+                        colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                        border = com.nola.ui.components.nolaPrimaryButtonBorder(),
+                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text(addLabel) }
@@ -1153,6 +1173,9 @@ internal fun SkillEditorDialog(editor: SkillEditor, isSaving: Boolean, errorMess
     ModalBottomSheet(
         modifier = Modifier.dismissImeOnBlankTap(),
         onDismissRequest = requestDismiss,
+        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
         sheetState = sheetState,
     ) {
         Column(
@@ -1206,7 +1229,16 @@ internal fun SkillEditorDialog(editor: SkillEditor, isSaving: Boolean, errorMess
                     Text(stringResource(if (editor.isEditable) R.string.common_cancel else R.string.common_ok))
                 }
                 if (editor.isEditable) {
-                    Button(onClick = { onSave(name, description, content) }, enabled = !isSaving && name.isNotBlank() && content.isNotBlank()) {
+                    val saveSkillEnabled = !isSaving && name.isNotBlank() && content.isNotBlank()
+                    Button(
+                        onClick = { onSave(name, description, content) },
+                        enabled = saveSkillEnabled,
+                        shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                        colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                        border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveSkillEnabled),
+                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) {
                         Text(stringResource(R.string.common_save))
                     }
                 }
@@ -1246,6 +1278,9 @@ internal fun McpEditorDialog(
     ModalBottomSheet(
         modifier = Modifier.dismissImeOnBlankTap(),
         onDismissRequest = requestDismiss,
+        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
         sheetState = sheetState,
     ) {
         Column(
@@ -1293,7 +1328,16 @@ internal fun McpEditorDialog(
                     Text(stringResource(if (editor.isEditable) R.string.common_cancel else R.string.common_ok))
                 }
                 if (editor.isEditable) {
-                    Button(onClick = { onSave(name, normalizedUrl) }, enabled = !isSaving && !revisionChanged && name.isNotBlank() && isValidUrl) {
+                    val saveMcpEnabled = !isSaving && !revisionChanged && name.isNotBlank() && isValidUrl
+                    Button(
+                        onClick = { onSave(name, normalizedUrl) },
+                        enabled = saveMcpEnabled,
+                        shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                        colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                        border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveMcpEnabled),
+                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) {
                         Text(stringResource(R.string.common_save))
                     }
                 }
@@ -1346,7 +1390,7 @@ private fun IntelligenceEditorDialog(
         IntelligenceEntryKind.Preference -> if (editor.index == null) stringResource(R.string.intelligence_add_preference) else stringResource(R.string.intelligence_edit_preference)
         IntelligenceEntryKind.Memory -> if (editor.index == null) stringResource(R.string.intelligence_add_memory) else stringResource(R.string.intelligence_edit_memory)
     }
-    AlertDialog(
+    com.nola.ui.components.NolaAlertDialog(
         modifier = Modifier.dismissImeOnBlankTap().imePadding(),
         onDismissRequest = requestDismiss,
         title = { Text(title) },
@@ -1375,7 +1419,16 @@ private fun IntelligenceEditorDialog(
             TextButton(onClick = requestDismiss, enabled = !isSaving) { Text(stringResource(R.string.common_cancel)) }
         },
         confirmButton = {
-            Button(onClick = { onSave(value) }, enabled = !isSaving && value.isNotBlank()) {
+            val saveEntryEnabled = !isSaving && value.isNotBlank()
+            Button(
+                onClick = { onSave(value) },
+                enabled = saveEntryEnabled,
+                shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveEntryEnabled),
+                elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                modifier = Modifier.heightIn(min = 44.dp),
+            ) {
                 Text(stringResource(R.string.intelligence_save))
             }
         }

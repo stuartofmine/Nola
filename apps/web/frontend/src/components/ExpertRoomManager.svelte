@@ -772,11 +772,12 @@
         box-sizing: border-box;
         width: min(860px, calc(100vw - 32px));
         max-height: min(86dvh, 780px);
-        padding: 18px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius, 12px);
-        background: var(--panel);
+        padding: 20px;
+        border: 1px solid var(--dialog-border);
+        border-radius: 20px;
+        background: var(--dialog-bg, var(--surface));
         color: var(--content);
+        box-shadow: var(--dialog-shadow);
         overflow: hidden;
     }
     .expert-room-dialog[open] {
@@ -785,7 +786,9 @@
         gap: 12px;
     }
     .expert-room-dialog::backdrop {
-        background: rgb(0 0 0 / 0.45);
+        background: rgb(0 0 0 / 0.48);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
     }
     .mgr-standalone {
         max-width: 980px;
@@ -1128,7 +1131,7 @@
         border: none;
         padding: 0;
         font-size: 11px;
-        color: var(--action);
+        color: var(--accent);
         cursor: pointer;
     }
     .tool-suite-grid {
@@ -1137,18 +1140,22 @@
         gap: 6px;
     }
     .tool-chip {
-        padding: 4px 9px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--surface);
+        padding: 5px 11px;
+        border-radius: 12px;
+        border: 1px solid var(--choice-border);
+        background: var(--choice-bg);
         color: var(--content);
-        font-size: 11px;
+        font-size: 11.5px;
         cursor: pointer;
     }
+    .tool-chip:hover:not(:disabled) {
+        background: var(--choice-hover-bg);
+        border-color: var(--choice-hover-border);
+    }
     .tool-chip.selected {
-        background: var(--action);
-        border-color: var(--action);
-        color: var(--on-action);
+        background: var(--primary-bg);
+        border-color: var(--primary-border);
+        color: var(--on-primary);
         font-weight: 600;
     }
     .subagent-toggle {

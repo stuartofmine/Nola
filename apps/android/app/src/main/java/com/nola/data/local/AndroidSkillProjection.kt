@@ -20,8 +20,7 @@ internal fun decodeAndroidUserSkills(value: JsonElement): List<UploadedContent> 
             require(revision > 0) { "Skill editor revision must be positive" }
             val source = record.getValue("source").jsonPrimitive.content
             when (if (source == "builtin") "built_in" else source) {
-                "built_in" -> null
-                "user" -> UploadedContent(
+                "built_in", "user" -> UploadedContent(
                     canonicalRevision = revision,
                     canonicalSkillRecord = record,
                     name = record.getValue("display_name").jsonPrimitive.content,
@@ -45,8 +44,7 @@ internal fun decodeAndroidUserSkills(value: JsonElement): List<UploadedContent> 
             val rawName = envelope.getValue("name").jsonPrimitive.content
             val rawSource = envelope["source"]?.jsonPrimitive?.contentOrNull ?: "user"
             when (if (rawSource == "builtin") "built_in" else rawSource) {
-                "built_in" -> null
-                "user" -> {
+                "built_in", "user" -> {
                     val revision = envelope["revision"]?.jsonPrimitive?.contentOrNull?.toLong() ?: 1L
                     require(revision > 0) { "Skill editor revision must be positive" }
                     val id = (envelope["id"]?.jsonPrimitive?.contentOrNull ?: rawName)

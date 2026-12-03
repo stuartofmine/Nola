@@ -463,11 +463,14 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
 
     func loadCapabilityLibrary() throws -> ChatCapabilityLibrarySnapshot {
         try queue.sync {
-            let skills = try applicationRuntime.listSkills().filter { $0.source != "built_in" }.map { record in
-                guard let item = record.uploadedContextItem else {
-                    throw IOSApplicationRuntimeError.rejected("Cannot decode Skill: \(record.id)")
+            let skills = try applicationRuntime.listSkills().compactMap { record -> UserUploadedContextItem? in
+                if let item = record.uploadedContextItem {
+                    return item
                 }
-                return item
+                if record.source == "built_in" || record.source == "builtin" {
+                    return nil
+                }
+                throw IOSApplicationRuntimeError.rejected("Cannot decode Skill: \(record.id)")
             }
             let servers = try applicationRuntime.listMCPServers().map { record in
                 guard let item = record.userMCPServer else {

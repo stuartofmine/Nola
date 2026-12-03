@@ -1,21 +1,46 @@
 <script lang="ts">
 	import { isPlainText, renderMarkdown } from './markdown.js';
 
+	type TextVariant = 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6' | 'caption' | 'body';
+
 	interface Props {
 		text?: unknown;
-		variant?: 'caption' | 'body';
+		variant?: TextVariant;
 		weight?: number;
 		ariaLabel?: string;
 	}
 
 	let { text = '', variant = 'body', weight, ariaLabel }: Props = $props();
 
+	const HEADING_VARIANTS = new Set<TextVariant>(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
 	const value = $derived(text === null || text === undefined ? '' : String(text));
 	// Escaping happens inside renderMarkdown; plain strings skip it entirely.
 	const plain = $derived(isPlainText(value));
+	const headingTag = $derived(HEADING_VARIANTS.has(variant) ? variant : null);
 </script>
 
-{#if plain}
+{#if headingTag}
+	<svelte:element
+		this={headingTag}
+		class="a2ui-text a2ui-heading"
+		class:a2ui-markdown={!plain}
+		class:h1={variant === 'h1'}
+		class:h2={variant === 'h2'}
+		class:h3={variant === 'h3'}
+		class:h4={variant === 'h4'}
+		class:h5={variant === 'h5'}
+		class:h6={variant === 'h6'}
+		style:flex-grow={weight}
+		aria-label={ariaLabel}
+	>
+		{#if plain}
+			{value}
+		{:else}
+			{@html renderMarkdown(value)}
+		{/if}
+	</svelte:element>
+{:else if plain}
 	<span
 		class="a2ui-text"
 		class:caption={variant === 'caption'}
@@ -40,6 +65,32 @@
 		line-height: 1.5;
 		min-width: 0;
 		overflow-wrap: anywhere;
+	}
+	.a2ui-heading {
+		margin: 0 0 0.25em;
+		line-height: 1.25;
+		font-weight: 600;
+	}
+	.a2ui-heading.h1 {
+		font-size: 1.5rem;
+		font-weight: 650;
+	}
+	.a2ui-heading.h2 {
+		font-size: 1.25rem;
+		font-weight: 650;
+	}
+	.a2ui-heading.h3 {
+		font-size: 1.0625rem;
+	}
+	.a2ui-heading.h4 {
+		font-size: 0.9375rem;
+	}
+	.a2ui-heading.h5 {
+		font-size: 0.875rem;
+	}
+	.a2ui-heading.h6 {
+		font-size: 0.8125rem;
+		color: var(--a2ui-color-text-muted);
 	}
 	.caption {
 		font-size: 0.8125rem;

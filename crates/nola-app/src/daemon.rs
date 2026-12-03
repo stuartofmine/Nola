@@ -13,9 +13,9 @@ use chrono::{Datelike, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use nola_engine::{compact_session_now, load_session_plan, load_session_todos, load_session_usage};
 use nola_llm::LlmClient;
 use nola_modules::a2ui::{
-    build_nodes_from_spec, catalog_digest, commit_ui_interaction, delete_ui_surface,
-    list_conversation_surfaces, preview_ui_surface, read_ui_surface_changes,
-    read_ui_surface_revision, upsert_ui_surface, UiDraftPreviewInput, UiInteraction,
+    apply_a2ui_messages, build_nodes_from_spec, catalog_digest, commit_ui_interaction,
+    delete_ui_surface, list_conversation_surfaces, preview_ui_surface, read_ui_surface_changes,
+    read_ui_surface_revision, upsert_ui_surface_with_options, UiDraftPreviewInput, UiInteraction,
     UiSurfaceIdentity, UiSurfaceOwner, UiSurfaceRevisionRef, DEFAULT_CATALOG_ID,
     MAX_ACTIVE_SURFACES_PER_CONVERSATION,
 };
@@ -42,6 +42,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 mod compaction_aux;
 mod context;
 mod conversation_access;
+pub(crate) mod live_journal;
 pub(crate) use conversation_access::conversation_system_source_allowed;
 mod domain;
 mod projection;
@@ -1221,11 +1222,10 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
                     "received_at": received_at,
                     "completed_at": Utc::now().to_rfc3339(),
                     "status": "rejected",
-                    "error": {
-                        "code": "idempotency_conflict",
-                        "message": format!("request_id '{request_id}' was already used with a different command payload"),
-                        "recoverable": false
-                    }
+                    "error": daemon_error_payload(
+                        "idempotency_conflict",
+                        format!("request_id '{request_id}' was already used with a different command payload"),
+                    )
                 });
             }
             return existing;
@@ -1300,11 +1300,7 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
                         "received_at": received_at,
                         "completed_at": completed_at,
                         "status": "rejected",
-                        "error": {
-                            "code": "revision_conflict",
-                            "message": payload_str,
-                            "recoverable": false
-                        }
+                        "error": daemon_error_payload("revision_conflict", payload_str)
                     })
                 }
             } else {
@@ -1315,11 +1311,7 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
                     "received_at": received_at,
                     "completed_at": completed_at,
                     "status": "rejected",
-                    "error": {
-                        "code": "revision_conflict",
-                        "message": payload_str,
-                        "recoverable": false
-                    }
+                    "error": daemon_error_payload("revision_conflict", payload_str)
                 })
             }
         }
@@ -1330,11 +1322,7 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
             "received_at": received_at,
             "completed_at": completed_at,
             "status": "rejected",
-            "error": {
-                "code": code,
-                "message": msg,
-                "recoverable": code == "storage_error"
-            }
+            "error": daemon_error_payload(code, msg)
         }),
     };
 
@@ -1348,6 +1336,22 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
         }
     }
     resp
+}
+
+pub(crate) fn daemon_error_payload(code: &str, message: impl Into<String>) -> Value {
+    let msg = message.into();
+    let ce = nola_types::CanonicalError::from_code(code, msg.clone());
+    let recoverable = ce.retryable || matches!(code, "storage_error" | "conversation_busy");
+    json!({
+        "code": ce.code,
+        "message": msg,
+        "recoverable": recoverable,
+        "schema_version": ce.schema_version,
+        "category": ce.category,
+        "retryable": ce.retryable,
+        "recovery_action": ce.recovery_action,
+        "user_message": ce.user_message
+    })
 }
 
 pub fn dispatch_command(
@@ -3979,6 +3983,57 @@ pub fn dispatch_command(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("default");
+            let authority_id = args
+                .get("authority_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| crate::web_api::ensure_source_store_epoch(store));
+            let originating_run_id = args
+                .get("originating_run_id")
+                .or_else(|| args.get("run_id"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(new_id);
+            let message_id = args
+                .get("message_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("ui-{}", now_ms()));
+            if let Some(msgs) = args.get("messages").and_then(Value::as_array) {
+                let owner = UiSurfaceOwner {
+                    authority_id,
+                    conversation_id: conv_id.to_string(),
+                    participant_id: "assistant".into(),
+                    context_id: "conversation".into(),
+                    originating_run_id,
+                    message_id,
+                    part_id: "part-surface".into(),
+                };
+                let snap = apply_a2ui_messages(store, owner, msgs)
+                    .map_err(|e| ("ui_surface_error", e))?;
+                return Ok(serde_json::to_value(snap).unwrap_or(Value::Null));
+            }
+            if args.get("createSurface").is_some()
+                || args.get("updateComponents").is_some()
+                || args.get("updateDataModel").is_some()
+                || args.get("deleteSurface").is_some()
+            {
+                let owner = UiSurfaceOwner {
+                    authority_id,
+                    conversation_id: conv_id.to_string(),
+                    participant_id: "assistant".into(),
+                    context_id: "conversation".into(),
+                    originating_run_id,
+                    message_id,
+                    part_id: "part-surface".into(),
+                };
+                let snap = apply_a2ui_messages(store, owner, std::slice::from_ref(args))
+                    .map_err(|e| ("ui_surface_error", e))?;
+                return Ok(serde_json::to_value(snap).unwrap_or(Value::Null));
+            }
             let surface_id = args
                 .get("surface_id")
                 .and_then(|v| v.as_str())
@@ -3989,35 +4044,31 @@ pub fn dispatch_command(
                 .and_then(|v| v.as_str())
                 .unwrap_or("Interactive UI Surface");
             let data_model = args.get("data_model").cloned().unwrap_or_else(|| json!({}));
+            let send_data_model = args
+                .get("sendDataModel")
+                .or_else(|| args.get("send_data_model"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let (root_id, nodes) =
                 build_nodes_from_spec(args).map_err(|e| ("invalid_ui_spec", e))?;
-            let authority_id = args
-                .get("authority_id")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-                .or_else(|| {
-                    store
-                        .get_kv("host_id")
-                        .ok()
-                        .flatten()
-                        .and_then(|v| v.as_str().map(ToString::to_string))
-                })
-                .unwrap_or_else(|| "local-host".into());
             let owner = UiSurfaceOwner {
                 authority_id,
                 conversation_id: conv_id.to_string(),
                 participant_id: "assistant".into(),
                 context_id: "conversation".into(),
-                originating_run_id: new_id(),
-                message_id: args
-                    .get("message_id")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("ui-{}", now_ms())),
+                originating_run_id,
+                message_id,
                 part_id: format!("part-{surface_id}"),
             };
-            let snap = upsert_ui_surface(
-                store, owner, surface_id, summary, root_id, nodes, data_model,
+            let snap = upsert_ui_surface_with_options(
+                store,
+                owner,
+                surface_id,
+                summary,
+                root_id,
+                nodes,
+                data_model,
+                send_data_model,
             )
             .map_err(|e| ("ui_surface_error", e))?;
             Ok(serde_json::to_value(snap).unwrap_or(json!({})))
@@ -4069,13 +4120,17 @@ pub fn dispatch_command(
                 .map_err(|e| ("invalid_argument", format!("invalid UI interaction: {e}")))?;
             let committed = commit_ui_interaction(store, &interaction)
                 .map_err(|e| ("ui_interaction_rejected", e))?;
-            Ok(json!({
+            let mut out = json!({
                 "snapshot": committed.snapshot,
                 "queued_submission_id": if committed.action_id.is_some() { submission_id } else { None },
                 "action_id": committed.action_id,
                 "summary": committed.summary,
                 "data_model": committed.data_model
-            }))
+            });
+            if let Some(ref client_dm) = committed.a2ui_client_data_model {
+                out["a2uiClientDataModel"] = client_dm.clone();
+            }
+            Ok(out)
         }
         "delete_ui_surface" => {
             let conv_id = args

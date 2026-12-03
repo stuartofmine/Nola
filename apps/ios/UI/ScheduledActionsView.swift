@@ -109,7 +109,7 @@ struct ScheduledActionsView: View {
                             Button(NSLocalizedString("common.retry", value: "Retry", comment: "Retry action")) {
                                 scheduleLoadLatestRuns()
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(NolaSecondaryButtonStyle())
                             .controlSize(.regular)
                             .frame(minHeight: 44)
                         }
@@ -141,7 +141,7 @@ struct ScheduledActionsView: View {
                             searchText = ""
                             selectedFilter = .all
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(NolaSecondaryButtonStyle())
                         .frame(maxWidth: .infinity)
                     }
                 } else {
@@ -418,7 +418,7 @@ private struct ScheduledActionsHeroCard: View {
                     )
                     .font(.callout.weight(.semibold))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(NolaSecondaryButtonStyle())
                 .controlSize(.regular)
                 .frame(minHeight: 44)
             }
@@ -613,10 +613,14 @@ private struct ScheduledActionsEmptyCard: View {
                     Text(NSLocalizedString("scheduled.timeline.create", value: "Create in chat", comment: "Create automation in chat"))
                 }
                 .font(.callout.weight(.semibold))
-                .foregroundStyle(DesignTokens.onActionColor)
+                .foregroundStyle(DesignTokens.choiceSelectedForegroundColor)
                 .padding(.horizontal, 22)
                 .frame(minHeight: 44)
-                .background(DesignTokens.actionColor, in: Capsule(style: .continuous))
+                .background(DesignTokens.choiceSelectedFillColor, in: Capsule(style: .continuous))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(DesignTokens.choiceSelectedBorderColor, lineWidth: 1)
+                )
                 .contentShape(Capsule(style: .continuous))
             }
             .buttonStyle(.nolaTactileControl)
@@ -776,7 +780,7 @@ private struct ScheduledActionSimpleRow: View {
                     )
                     .font(.caption.weight(.semibold))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(NolaSecondaryButtonStyle())
                 .controlSize(.regular)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("scheduled.action.history.\(source.id.uuidString)")

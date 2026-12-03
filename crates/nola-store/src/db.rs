@@ -54,6 +54,72 @@ impl StoreError {
     }
 }
 
+impl From<&StoreError> for nola_types::CanonicalError {
+    fn from(err: &StoreError) -> Self {
+        use nola_types::{CanonicalError, ErrorCategory, RecoveryAction};
+
+        match err {
+            StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows) => CanonicalError::new(
+                "not_found",
+                ErrorCategory::NotFound,
+                "Requested record was not found.",
+            )
+            .with_debug_detail(err.to_string()),
+            StoreError::Sqlite(_) => CanonicalError::new(
+                "storage_error",
+                ErrorCategory::Storage,
+                "A local database error occurred.",
+            )
+            .with_debug_detail(err.to_string()),
+            StoreError::Io(_) => CanonicalError::new(
+                "storage_io_error",
+                ErrorCategory::Storage,
+                "A local storage I/O error occurred.",
+            )
+            .with_debug_detail(err.to_string()),
+            StoreError::Json(_) => CanonicalError::new(
+                "storage_serialization_error",
+                ErrorCategory::Storage,
+                "Stored data could not be decoded.",
+            )
+            .with_debug_detail(err.to_string()),
+            StoreError::Crypto(_) => CanonicalError::new(
+                "storage_crypto_error",
+                ErrorCategory::Storage,
+                "Local encrypted vault operation failed.",
+            )
+            .with_debug_detail(err.to_string()),
+            StoreError::LockBusy(_) => CanonicalError::new(
+                "storage_lock_busy",
+                ErrorCategory::Conflict,
+                "Another Nola process is currently using the database. Please retry shortly.",
+            )
+            .with_retryable(true)
+            .with_recovery_action(RecoveryAction::WaitAndRetry)
+            .with_debug_detail(err.to_string()),
+            StoreError::IncompatibleSchema(_) => CanonicalError::new(
+                "incompatible_schema",
+                ErrorCategory::Validation,
+                "The database schema is incompatible with this version of Nola.",
+            )
+            .with_recovery_action(RecoveryAction::None)
+            .with_debug_detail(err.to_string()),
+            StoreError::Other(_) => CanonicalError::new(
+                "storage_error",
+                ErrorCategory::Storage,
+                "A local storage error occurred.",
+            )
+            .with_debug_detail(err.to_string()),
+        }
+    }
+}
+
+impl From<StoreError> for nola_types::CanonicalError {
+    fn from(err: StoreError) -> Self {
+        Self::from(&err)
+    }
+}
+
 /// Sync outbox/change-log record persisted in `sync_changes`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncChangeRecord {
@@ -3486,5 +3552,40 @@ mod tests {
         assert!(store.get_kv("msg_admission:other_sess:m1").unwrap().is_some());
         store.delete_session("other_sess").unwrap();
         assert!(store.get_kv("source_submission_req:shared").unwrap().is_none());
+    }
+
+    #[test]
+    fn store_error_converts_to_canonical_error() {
+        use nola_types::{CanonicalError, ErrorCategory, RecoveryAction};
+
+        let not_found = StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows);
+        let c_nf = CanonicalError::from(&not_found);
+        assert_eq!(c_nf.category, ErrorCategory::NotFound);
+        assert_eq!(c_nf.default_http_status(), 404);
+        assert!(c_nf.debug_detail.is_some());
+
+        let schema = StoreError::IncompatibleSchema("user_version=1".into());
+        let c_schema = CanonicalError::from(&schema);
+        assert_eq!(c_schema.category, ErrorCategory::Validation);
+        assert_eq!(c_schema.recovery_action, RecoveryAction::None);
+        assert!(!c_schema.user_message.contains("user_version=1"));
+        assert!(c_schema
+            .debug_detail
+            .as_deref()
+            .unwrap()
+            .contains("user_version=1"));
+
+        let io_err = StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "/secret/path/nola.db",
+        ));
+        let c_io = CanonicalError::from(&io_err);
+        assert_eq!(c_io.category, ErrorCategory::Storage);
+        assert!(!c_io.user_message.contains("/secret/path"));
+        assert!(c_io
+            .debug_detail
+            .as_deref()
+            .unwrap()
+            .contains("/secret/path"));
     }
 }

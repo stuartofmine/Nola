@@ -3504,3 +3504,16 @@
 "chat.more_settings.select_conversation_first" = "Selecciona una conversación antes de editar los parámetros";
 "chat.context.reload_memory_before_saving" = "Vuelve a cargar el perfil de memoria antes de guardar";
 "chat.more_settings.conversation_model_limits.invalid" = "Introduce límites de tokens válidos dentro del rango permitido (contexto: 512–4,000,000, salida: 64–1,000,000).";
+"chat.host.waiting_submission_confirmation" = "Esperando a que el host confirme el envío original. Puedes cancelarlo sin volver a enviarlo.";
+"error.networking.server_error" = "Error del servidor (%d)";
+"error.networking.unknown" = "Error de red: %@";
+"error.llm.network" = "Error de red del modelo: %@";
+"error.llm.model_load_failed" = "No se pudo cargar el modelo local: %@";
+"error.llm.inference_error" = "Error de inferencia: %@";
+"error.llm.invalid_input" = "Entrada no válida: %@";
+"error.llm.invalid_response" = "Respuesta no válida: %@";
+"error.storage.save_failed" = "Error al guardar: %@";
+"error.storage.load_failed" = "Error al cargar: %@";
+"error.storage.delete_failed" = "Error al eliminar: %@";
+"error.data_source.permission_denied" = "Permiso denegado para %@";
+"error.data_source.unknown" = "Error de fuente de datos: %@";

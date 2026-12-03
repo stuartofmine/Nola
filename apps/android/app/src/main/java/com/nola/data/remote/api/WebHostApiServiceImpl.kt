@@ -1,6 +1,8 @@
 package com.nola.data.remote.api
 
 import com.nola.core.AndroidAgentPermissionMode
+import com.nola.core.CanonicalError
+import com.nola.core.CanonicalErrorParser
 
 import com.nola.data.remote.dto.AgentSettingsResponse
 import com.nola.data.remote.mobile_crypto.EncryptedEnvelope
@@ -118,7 +120,16 @@ class WebHostApiServiceImpl @Inject constructor(
         }
         val text = response.body<String>()
         if (response.status.value !in 200..299) {
-            error("WebHost v2 rejected $path (${response.status.value}): ${decryptErrorText(text, token)}")
+            val decryptedBody = decryptErrorText(text, token)
+            val canonicalError = CanonicalErrorParser.parseFromJson(decryptedBody, response.status.value)
+            if (canonicalError != null) {
+                throw WebHostStatusException(
+                    statusCode = response.status.value,
+                    errorCode = canonicalError.code,
+                    canonicalError = canonicalError,
+                )
+            }
+            error("WebHost v2 rejected $path (${response.status.value}): $decryptedBody")
         }
         return decryptOrParseJsonObject(text, token)
     }
@@ -149,10 +160,24 @@ class WebHostApiServiceImpl @Inject constructor(
         }
         val text = response.body<String>()
         if (response.status.value !in 200..299) {
+            val decryptedBody = decryptErrorText(text, token)
+            val canonicalError = CanonicalErrorParser.parseFromJson(decryptedBody, response.status.value)
             if (onRoute != null) {
-                throw WebHostStatusException(response.status.value, verificationRoute = route)
+                throw WebHostStatusException(
+                    statusCode = response.status.value,
+                    errorCode = canonicalError?.code,
+                    verificationRoute = route,
+                    canonicalError = canonicalError,
+                )
             }
-            error("WebHost v2 GET $path failed (${response.status.value}): ${decryptErrorText(text, token)}")
+            if (canonicalError != null) {
+                throw WebHostStatusException(
+                    statusCode = response.status.value,
+                    errorCode = canonicalError.code,
+                    canonicalError = canonicalError,
+                )
+            }
+            error("WebHost v2 GET $path failed (${response.status.value}): $decryptedBody")
         }
         if (route != null) onRoute?.invoke(route)
         return decryptOrParseJsonObject(text, token)
@@ -850,9 +875,16 @@ internal fun prepareBoundAgentStreamPayload(req: JsonObject): JsonObject {
     }
 }
 
-class WebHostStatusException(val statusCode: Int, val errorCode: String? = null, val expertRejection: JsonObject? = null,
-    val verificationRoute: VerifiedHostTransport? = null) :
-    IllegalStateException("Web Host request failed ($statusCode)" + (errorCode?.let { ": $it" } ?: ""))
+class WebHostStatusException(
+    val statusCode: Int,
+    val errorCode: String? = null,
+    val expertRejection: JsonObject? = null,
+    val verificationRoute: VerifiedHostTransport? = null,
+    val canonicalError: CanonicalError? = null,
+) : IllegalStateException(
+    canonicalError?.userMessage?.takeIf { it.isNotBlank() }
+        ?: ("Web Host request failed ($statusCode)" + (errorCode?.let { ": $it" } ?: ""))
+)
 
 internal fun boundedWebHostErrorCode(error: JsonObject): String? =
     ((error["code"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
@@ -883,17 +915,19 @@ internal suspend fun postEncryptedWebHostRequest(client: HttpClient, url: String
         if (response.status.value !in 200..299) {
             // Only an authenticated, bounded protocol code is exposed; never log arbitrary Host text.
             var expertRejection: JsonObject? = null
+            var canonicalError: CanonicalError? = null
             val code = try {
                 val errorBytes = response.bodyAsChannel().readRemaining(16_385).readBytes()
                 require(errorBytes.size <= 16_384)
                 val errorEnvelope = Json.decodeFromString<EncryptedEnvelope>(errorBytes.decodeToString(throwOnInvalidSequence = true))
                 val error = MobileCrypto.decryptJsonObject(errorEnvelope, token)
                 expertRejection = boundedExpertRejection(error)
-                boundedWebHostErrorCode(error)
+                canonicalError = CanonicalErrorParser.parseFromJsonObject(error, response.status.value)
+                boundedWebHostErrorCode(error) ?: canonicalError?.code
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) { null }
-            throw WebHostStatusException(response.status.value, code, expertRejection)
+            throw WebHostStatusException(response.status.value, code, expertRejection, canonicalError = canonicalError)
         }
         // Read at most one byte beyond the wire budget, including chunked responses.
         // Streaming execute also closes the response when validation throws.

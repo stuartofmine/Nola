@@ -324,7 +324,7 @@ struct MacNotificationCenterView: View {
                             NSWorkspace.shared.open(url)
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(MacActionButtonStyle())
                     .controlSize(.small)
                 }
             }

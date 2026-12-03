@@ -657,13 +657,15 @@ impl ToolHandler for ReadFileTool {
             byte_capped || (total_lines > 0 && start <= total_lines && actual_end < total_lines);
 
         let is_full = total_lines == 0 || (!truncated && start <= 1);
-        ctx.file_state.record_line_range(
-            &path,
-            digest.clone(),
-            clamped_start,
-            actual_end.max(clamped_start),
-            is_full,
-        );
+        if !(actual_end == 0 && total_lines > 0) {
+            ctx.file_state.record_line_range(
+                &path,
+                digest.clone(),
+                clamped_start,
+                actual_end.max(clamped_start),
+                is_full,
+            );
+        }
 
         ToolExecutionResult::ok_structured(
             json!({
@@ -1354,7 +1356,7 @@ fn find_closest_match_snippet(original: &str, old_text: &str) -> Option<Value> {
     }))
 }
 
-// --- 4. apply_patch (Pure Rust Unified Diff, dry_run = false by default, ZERO `git` dep!) ---
+// --- 4. apply_patch (Pure Rust Unified Diff + Codex Structured Patch, dry_run = false by default) ---
 
 pub struct ApplyPatchTool;
 
@@ -1363,11 +1365,11 @@ impl ToolHandler for ApplyPatchTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "apply_patch".into(),
-                description: "Apply a unified diff patch in pure Rust (supports multi-file create/modify/delete without requiring git; verifies read coverage of every hunk range). dry_run defaults to false.".into(),
+                description: "Apply a unified diff or Codex structured patch (*** Begin Patch / *** Add File / *** Update File / *** Delete File / *** Move to / *** End Patch) in pure Rust without requiring git; verifies read coverage of every hunk range. dry_run defaults to false.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "patch": { "type": "string", "description": "Unified diff text (--- a/... / +++ b/... / @@ ... @@)" },
+                        "patch": { "type": "string", "description": "Unified diff text (--- a/... / +++ b/... / @@ ... @@) or Codex structured patch (*** Begin Patch ... *** End Patch)" },
                         "dry_run": { "type": "boolean", "description": "Validate without writing (default false)" }
                     },
                     "required": ["patch"]
@@ -1384,6 +1386,9 @@ impl ToolHandler for ApplyPatchTool {
             return ToolExecutionResult::err_structured("missing_param", "missing required 'patch'", None);
         };
         let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+        if looks_like_codex_patch(patch) {
+            return execute_codex_patch(ctx, patch, dry_run);
+        }
         let file_patches = match parse_unified_diff(patch) {
             Ok(p) if !p.is_empty() => p,
             Ok(_) => {
@@ -1396,12 +1401,16 @@ impl ToolHandler for ApplyPatchTool {
             Err(e) => return ToolExecutionResult::err_structured("invalid_patch", e, None),
         };
 
-        // Acquire per-path locks in deterministic sorted order to prevent deadlocks across parallel calls.
+        // Acquire per-path locks in deterministic sorted canonical order to prevent deadlocks
+        // across parallel calls or when a single patch touches both a file and a symlink to it.
         let mut unique_targets: BTreeSet<PathBuf> = BTreeSet::new();
         for fp in &file_patches {
             let is_delete = fp.new_path == "/dev/null";
             let rel = if is_delete { &fp.old_path } else { &fp.new_path };
-            unique_targets.insert(resolve_path(&ctx.workspace_root, rel));
+            unique_targets.insert(canonicalize_nearest_ancestor(&resolve_path(
+                &ctx.workspace_root,
+                rel,
+            )));
         }
         let lock_arcs: Vec<Arc<Mutex<()>>> = unique_targets
             .iter()
@@ -1437,11 +1446,19 @@ impl ToolHandler for ApplyPatchTool {
                 if let Err(e) = ensure_regular_file(&target) {
                     return ToolExecutionResult::err_structured("not_regular_file", e, None);
                 }
-                if let Ok(existing_bytes) = fs::read(&target) {
-                    let current_sha = sha256_hex(&existing_bytes);
-                    if let Err(err) = ctx.file_state.verify_observed(&target, &current_sha) {
-                        return coverage_err_to_result(&target, err, &current_sha);
+                let existing_bytes = match fs::read(&target) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        return ToolExecutionResult::err_structured(
+                            "read_error",
+                            format!("cannot read {}: {e}", target.display()),
+                            None,
+                        );
                     }
+                };
+                let current_sha = sha256_hex(&existing_bytes);
+                if let Err(err) = ctx.file_state.verify_observed(&target, &current_sha) {
+                    return coverage_err_to_result(&target, err, &current_sha);
                 }
                 planned.push((target, None));
             } else {
@@ -1595,6 +1612,7 @@ struct Hunk {
     old_start: usize,
     old_count: usize,
     lines: Vec<(char, String)>,
+    old_no_trailing_newline: bool,
     new_no_trailing_newline: bool,
 }
 
@@ -1660,12 +1678,18 @@ fn parse_unified_diff(patch: &str) -> Result<Vec<FilePatch>, String> {
                     let mut old_rem = old_count;
                     i += 1;
                     let mut hlines = Vec::new();
+                    let mut old_no_trailing_newline = false;
                     let mut new_no_trailing_newline = false;
                     let mut last_tag = ' ';
                     while i < lines.len() && (old_rem > 0 || new_rem > 0) {
                         let l = lines[i];
                         if l.starts_with("\\ No newline") {
-                            if last_tag == '+' || last_tag == ' ' {
+                            if last_tag == '-' {
+                                old_no_trailing_newline = true;
+                            } else if last_tag == '+' {
+                                new_no_trailing_newline = true;
+                            } else if last_tag == ' ' {
+                                old_no_trailing_newline = true;
                                 new_no_trailing_newline = true;
                             }
                             i += 1;
@@ -1700,7 +1724,12 @@ fn parse_unified_diff(patch: &str) -> Result<Vec<FilePatch>, String> {
                         i += 1;
                     }
                     if i < lines.len() && lines[i].starts_with("\\ No newline") {
-                        if last_tag == '+' || last_tag == ' ' {
+                        if last_tag == '-' {
+                            old_no_trailing_newline = true;
+                        } else if last_tag == '+' {
+                            new_no_trailing_newline = true;
+                        } else if last_tag == ' ' {
+                            old_no_trailing_newline = true;
                             new_no_trailing_newline = true;
                         }
                         i += 1;
@@ -1709,6 +1738,7 @@ fn parse_unified_diff(patch: &str) -> Result<Vec<FilePatch>, String> {
                         old_start,
                         old_count,
                         lines: hlines,
+                        old_no_trailing_newline,
                         new_no_trailing_newline,
                     });
                 } else {
@@ -1766,6 +1796,8 @@ fn apply_hunks(original: &str, hunks: &[Hunk]) -> Result<String, String> {
     for hunk in hunks {
         if hunk.new_no_trailing_newline {
             no_trailing_newline = true;
+        } else if hunk.old_no_trailing_newline {
+            no_trailing_newline = false;
         }
         let expected_old: Vec<&str> = hunk
             .lines
@@ -1879,6 +1911,735 @@ fn find_hunk_position(lines: &[String], expected: &[&str], hint: usize, min_idx:
         }
     }
     None
+}
+
+// --- Codex Structured Patch (`*** Begin Patch` ... `*** End Patch`) ---
+
+const CODEX_BEGIN_PATCH_MARKER: &str = "*** Begin Patch";
+const CODEX_END_PATCH_MARKER: &str = "*** End Patch";
+const CODEX_ENV_ID_MARKER: &str = "*** Environment ID:";
+const CODEX_ADD_FILE_MARKER: &str = "*** Add File: ";
+const CODEX_DELETE_FILE_MARKER: &str = "*** Delete File: ";
+const CODEX_UPDATE_FILE_MARKER: &str = "*** Update File: ";
+const CODEX_MOVE_TO_MARKER: &str = "*** Move to: ";
+const CODEX_EOF_MARKER: &str = "*** End of File";
+const CODEX_CHANGE_CONTEXT_MARKER: &str = "@@ ";
+const CODEX_EMPTY_CHANGE_CONTEXT_MARKER: &str = "@@";
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub(crate) enum CodexHunk {
+    AddFile {
+        path: String,
+        contents: String,
+    },
+    DeleteFile {
+        path: String,
+    },
+    UpdateFile {
+        path: String,
+        move_path: Option<String>,
+        chunks: Vec<CodexUpdateChunk>,
+    },
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Clone)]
+pub(crate) struct CodexUpdateChunk {
+    pub(crate) change_context: Option<String>,
+    pub(crate) old_lines: Vec<String>,
+    pub(crate) new_lines: Vec<String>,
+    pub(crate) is_end_of_file: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub(crate) struct ParsedCodexPatch {
+    pub(crate) hunks: Vec<CodexHunk>,
+    pub(crate) environment_id: Option<String>,
+}
+
+fn looks_like_codex_patch(patch: &str) -> bool {
+    let lines: Vec<&str> = patch.trim().lines().collect();
+    if lines
+        .first()
+        .is_some_and(|l| l.trim() == CODEX_BEGIN_PATCH_MARKER)
+    {
+        return true;
+    }
+    if lines.len() >= 2
+        && matches!(lines[0].trim(), "<<EOF" | "<<'EOF'" | "<<\"EOF\"")
+        && lines[1].trim() == CODEX_BEGIN_PATCH_MARKER
+    {
+        return true;
+    }
+    false
+}
+
+fn is_codex_hunk_header(trimmed: &str) -> bool {
+    trimmed.starts_with(CODEX_ADD_FILE_MARKER)
+        || trimmed.starts_with(CODEX_DELETE_FILE_MARKER)
+        || trimmed.starts_with(CODEX_UPDATE_FILE_MARKER)
+        || trimmed == CODEX_END_PATCH_MARKER
+}
+
+fn check_codex_boundaries_strict<'a>(lines: &'a [&'a str]) -> Result<&'a [&'a str], String> {
+    let first = lines.first().map(|l| l.trim());
+    let last = lines.last().map(|l| l.trim());
+    match (first, last) {
+        (Some(f), Some(l)) if f == CODEX_BEGIN_PATCH_MARKER && l == CODEX_END_PATCH_MARKER => {
+            Ok(lines)
+        }
+        (Some(f), _) if f != CODEX_BEGIN_PATCH_MARKER => {
+            Err("The first line of the patch must be '*** Begin Patch'".into())
+        }
+        _ => Err("The last line of the patch must be '*** End Patch'".into()),
+    }
+}
+
+fn check_codex_boundaries_lenient<'a>(lines: &'a [&'a str]) -> Result<&'a [&'a str], String> {
+    let strict_err = match check_codex_boundaries_strict(lines) {
+        Ok(ok) => return Ok(ok),
+        Err(e) => e,
+    };
+    if lines.len() >= 4 {
+        let first = lines[0].trim();
+        let last = lines[lines.len() - 1].trim();
+        if matches!(first, "<<EOF" | "<<'EOF'" | "<<\"EOF\"") && last.ends_with("EOF") {
+            return check_codex_boundaries_strict(&lines[1..lines.len() - 1]);
+        }
+    }
+    Err(strict_err)
+}
+
+#[cfg(test)]
+pub(crate) fn parse_codex_patch_strict(patch: &str) -> Result<ParsedCodexPatch, String> {
+    parse_codex_patch_inner(patch, true)
+}
+
+pub(crate) fn parse_codex_patch(patch: &str) -> Result<ParsedCodexPatch, String> {
+    parse_codex_patch_inner(patch, false)
+}
+
+fn parse_codex_patch_inner(patch: &str, strict: bool) -> Result<ParsedCodexPatch, String> {
+    let raw_lines: Vec<&str> = patch.trim().lines().collect();
+    let patch_lines = if strict {
+        check_codex_boundaries_strict(&raw_lines)?
+    } else {
+        check_codex_boundaries_lenient(&raw_lines)?
+    };
+    if patch_lines.len() < 2 {
+        return Err("The last line of the patch must be '*** End Patch'".into());
+    }
+
+    let inner = &patch_lines[1..patch_lines.len() - 1];
+    let mut idx = 0usize;
+    let mut environment_id: Option<String> = None;
+
+    while idx < inner.len() && inner[idx].trim().is_empty() {
+        idx += 1;
+    }
+    if idx < inner.len() {
+        let trimmed = inner[idx].trim();
+        if let Some(rest) = trimmed.strip_prefix(CODEX_ENV_ID_MARKER) {
+            let env_val = rest.trim();
+            if env_val.is_empty() {
+                return Err("apply_patch environment_id cannot be empty".into());
+            }
+            environment_id = Some(env_val.to_string());
+            idx += 1;
+        }
+    }
+
+    let mut hunks = Vec::new();
+    while idx < inner.len() {
+        let trimmed = inner[idx].trim();
+        if trimmed.is_empty() {
+            idx += 1;
+            continue;
+        }
+        let line_number = idx + 2; // 1-based line inside patch (line 1 is *** Begin Patch)
+
+        if let Some(rest) = trimmed.strip_prefix(CODEX_ADD_FILE_MARKER) {
+            let path = unquote_diff_path(rest.trim());
+            if path.is_empty() {
+                return Err(format!("invalid hunk at line {line_number}, empty add file path"));
+            }
+            idx += 1;
+            let mut contents = String::new();
+            while idx < inner.len() {
+                let raw = inner[idx];
+                let tr = raw.trim();
+                if is_codex_hunk_header(tr) {
+                    break;
+                }
+                if let Some(added) = raw.strip_prefix('+') {
+                    contents.push_str(added);
+                    contents.push('\n');
+                    idx += 1;
+                } else if tr.is_empty()
+                    && inner[idx + 1..]
+                        .iter()
+                        .find(|l| !l.trim().is_empty())
+                        .is_none_or(|l| is_codex_hunk_header(l.trim()))
+                {
+                    idx += 1;
+                    break;
+                } else {
+                    return Err(format!(
+                        "invalid hunk at line {}, expected '+' line in Add File hunk",
+                        idx + 2
+                    ));
+                }
+            }
+            hunks.push(CodexHunk::AddFile { path, contents });
+        } else if let Some(rest) = trimmed.strip_prefix(CODEX_DELETE_FILE_MARKER) {
+            let path = unquote_diff_path(rest.trim());
+            if path.is_empty() {
+                return Err(format!(
+                    "invalid hunk at line {line_number}, empty delete file path"
+                ));
+            }
+            idx += 1;
+            hunks.push(CodexHunk::DeleteFile { path });
+        } else if let Some(rest) = trimmed.strip_prefix(CODEX_UPDATE_FILE_MARKER) {
+            let path = unquote_diff_path(rest.trim());
+            if path.is_empty() {
+                return Err(format!(
+                    "invalid hunk at line {line_number}, empty update file path"
+                ));
+            }
+            idx += 1;
+            let move_path = if idx < inner.len() {
+                if let Some(mv) = inner[idx].trim().strip_prefix(CODEX_MOVE_TO_MARKER) {
+                    let mv_clean = unquote_diff_path(mv.trim());
+                    if mv_clean.is_empty() {
+                        return Err(format!(
+                            "invalid hunk at line {}, empty move target path",
+                            idx + 2
+                        ));
+                    }
+                    idx += 1;
+                    Some(mv_clean)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let mut chunks = Vec::new();
+            while idx < inner.len() {
+                let raw = inner[idx];
+                let tr = raw.trim();
+                if is_codex_hunk_header(tr) {
+                    break;
+                }
+                if tr.is_empty() {
+                    idx += 1;
+                    continue;
+                }
+                let change_context = if tr == CODEX_EMPTY_CHANGE_CONTEXT_MARKER {
+                    idx += 1;
+                    None
+                } else if let Some(ctx_text) = tr.strip_prefix(CODEX_CHANGE_CONTEXT_MARKER) {
+                    idx += 1;
+                    Some(ctx_text.to_string())
+                } else if chunks.is_empty()
+                    && (raw.starts_with(' ') || raw.starts_with('-') || raw.starts_with('+'))
+                {
+                    None
+                } else {
+                    return Err(format!(
+                        "invalid hunk at line {}, expected '@@' context header",
+                        idx + 2
+                    ));
+                };
+
+                let mut chunk = CodexUpdateChunk {
+                    change_context,
+                    old_lines: Vec::new(),
+                    new_lines: Vec::new(),
+                    is_end_of_file: false,
+                };
+                while idx < inner.len() {
+                    let cline = inner[idx];
+                    let ctr = cline.trim();
+                    if ctr == CODEX_EOF_MARKER {
+                        chunk.is_end_of_file = true;
+                        idx += 1;
+                        break;
+                    }
+                    if ctr == CODEX_EMPTY_CHANGE_CONTEXT_MARKER
+                        || ctr.starts_with(CODEX_CHANGE_CONTEXT_MARKER)
+                        || is_codex_hunk_header(ctr)
+                    {
+                        break;
+                    }
+                    if let Some(s) = cline.strip_prefix(' ') {
+                        chunk.old_lines.push(s.to_string());
+                        chunk.new_lines.push(s.to_string());
+                        idx += 1;
+                    } else if let Some(s) = cline.strip_prefix('-') {
+                        chunk.old_lines.push(s.to_string());
+                        idx += 1;
+                    } else if let Some(s) = cline.strip_prefix('+') {
+                        chunk.new_lines.push(s.to_string());
+                        idx += 1;
+                    } else if cline.is_empty() {
+                        let next_is_boundary = inner[idx + 1..]
+                            .iter()
+                            .find(|l| !l.trim().is_empty())
+                            .is_none_or(|l| {
+                                let t = l.trim();
+                                is_codex_hunk_header(t)
+                                    || t == CODEX_EMPTY_CHANGE_CONTEXT_MARKER
+                                    || t.starts_with(CODEX_CHANGE_CONTEXT_MARKER)
+                            });
+                        if next_is_boundary {
+                            idx += 1;
+                            break;
+                        }
+                        chunk.old_lines.push(String::new());
+                        chunk.new_lines.push(String::new());
+                        idx += 1;
+                    } else {
+                        return Err(format!(
+                            "invalid hunk at line {}, unexpected line in Update File chunk",
+                            idx + 2
+                        ));
+                    }
+                }
+                if !chunk.old_lines.is_empty() || !chunk.new_lines.is_empty() || chunk.is_end_of_file
+                {
+                    chunks.push(chunk);
+                }
+            }
+            if chunks.is_empty() {
+                return Err(format!("Update file hunk for path '{path}' is empty"));
+            }
+            hunks.push(CodexHunk::UpdateFile {
+                path,
+                move_path,
+                chunks,
+            });
+        } else {
+            return Err(format!(
+                "invalid hunk at line {line_number}, '{trimmed}' is not a valid hunk header"
+            ));
+        }
+    }
+
+    Ok(ParsedCodexPatch {
+        hunks,
+        environment_id,
+    })
+}
+
+fn normalize_unicode_punctuation(s: &str) -> String {
+    s.trim()
+        .chars()
+        .map(|c| match c {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}'
+            | '\u{2212}' => '-',
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
+            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => '"',
+            '\u{00A0}' | '\u{2002}' | '\u{2003}' | '\u{2004}' | '\u{2005}' | '\u{2006}'
+            | '\u{2007}' | '\u{2008}' | '\u{2009}' | '\u{200A}' | '\u{202F}' | '\u{205F}'
+            | '\u{3000}' => ' ',
+            other => other,
+        })
+        .collect()
+}
+
+fn seek_codex_sequence(
+    lines: &[String],
+    pattern: &[String],
+    start: usize,
+    eof: bool,
+) -> Option<usize> {
+    if pattern.is_empty() {
+        return Some(start.min(lines.len()));
+    }
+    if pattern.len() > lines.len() {
+        return None;
+    }
+    let search_start = if eof && lines.len() >= pattern.len() {
+        lines.len() - pattern.len()
+    } else {
+        start
+    };
+    let max_start = lines.len() - pattern.len();
+
+    // 1. Exact match
+    for i in search_start..=max_start {
+        if lines[i..i + pattern.len()] == *pattern {
+            return Some(i);
+        }
+    }
+    // 2. Right-trimmed match
+    for i in search_start..=max_start {
+        if lines[i..i + pattern.len()]
+            .iter()
+            .zip(pattern.iter())
+            .all(|(a, b)| a.trim_end() == b.trim_end())
+        {
+            return Some(i);
+        }
+    }
+    // 3. Fully trimmed match
+    for i in search_start..=max_start {
+        if lines[i..i + pattern.len()]
+            .iter()
+            .zip(pattern.iter())
+            .all(|(a, b)| a.trim() == b.trim())
+        {
+            return Some(i);
+        }
+    }
+    // 4. Unicode punctuation normalized match
+    for i in search_start..=max_start {
+        if lines[i..i + pattern.len()]
+            .iter()
+            .zip(pattern.iter())
+            .all(|(a, b)| normalize_unicode_punctuation(a) == normalize_unicode_punctuation(b))
+        {
+            return Some(i);
+        }
+    }
+    // If EOF-anchored search didn't find it, retry from `start`
+    if eof && search_start > start {
+        return seek_codex_sequence(lines, pattern, start, false);
+    }
+    None
+}
+
+/// Apply Codex update chunks to `original`, returning `(updated_content, touched_1based_ranges)`.
+fn apply_codex_chunks(
+    original: &str,
+    chunks: &[CodexUpdateChunk],
+) -> Result<(String, Vec<(usize, usize)>), String> {
+    let line_ending = if original.contains("\r\n") { "\r\n" } else { "\n" };
+    let had_trailing_newline = original.is_empty() || original.ends_with('\n');
+    let orig_lines: Vec<String> = if original.is_empty() {
+        Vec::new()
+    } else {
+        original.lines().map(ToString::to_string).collect()
+    };
+
+    // First locate every chunk against `orig_lines` in order so we can validate read coverage
+    // against original line numbers before applying replacements!
+    let mut cursor = 0usize;
+    let mut replacements: Vec<(usize, usize, Vec<String>)> = Vec::with_capacity(chunks.len());
+    let mut touched_ranges: Vec<(usize, usize)> = Vec::new();
+
+    for chunk in chunks {
+        if let Some(ctx_line) = &chunk.change_context {
+            let ctx_pat = vec![ctx_line.clone()];
+            let found_ctx = seek_codex_sequence(&orig_lines, &ctx_pat, cursor, false)
+                .ok_or_else(|| format!("failed to find context line '{ctx_line}'"))?;
+            cursor = found_ctx + 1;
+        }
+        if chunk.old_lines.is_empty() {
+            let insert_at = if chunk.is_end_of_file {
+                orig_lines.len()
+            } else {
+                cursor.min(orig_lines.len())
+            };
+            replacements.push((insert_at, 0, chunk.new_lines.clone()));
+            continue;
+        }
+        let found = seek_codex_sequence(&orig_lines, &chunk.old_lines, cursor, chunk.is_end_of_file)
+            .ok_or_else(|| {
+                format!(
+                    "failed to find expected lines starting with '{}'",
+                    chunk.old_lines.first().map(String::as_str).unwrap_or("")
+                )
+            })?;
+        let old_len = chunk.old_lines.len();
+        touched_ranges.push((found + 1, found + old_len));
+        replacements.push((found, old_len, chunk.new_lines.clone()));
+        cursor = found + old_len;
+    }
+
+    let mut lines = orig_lines;
+    for (pos, old_len, new_lines) in replacements.into_iter().rev() {
+        lines.splice(pos..(pos + old_len), new_lines);
+    }
+
+    let mut out = lines.join(line_ending);
+    if !out.is_empty() && had_trailing_newline {
+        out.push_str(line_ending);
+    }
+    Ok((out, touched_ranges))
+}
+
+enum PlannedCodexOp {
+    Write(PathBuf, String, ResourceOperation),
+    Delete(PathBuf),
+}
+
+fn execute_codex_patch(ctx: &ToolContext, patch: &str, dry_run: bool) -> ToolExecutionResult {
+    let parsed = match parse_codex_patch(patch) {
+        Ok(p) if !p.hunks.is_empty() => p,
+        Ok(_) => {
+            return ToolExecutionResult::err_structured(
+                "empty_patch",
+                "no file hunks found in patch",
+                None,
+            );
+        }
+        Err(e) => return ToolExecutionResult::err_structured("invalid_patch", e, None),
+    };
+
+    let mut unique_targets: BTreeSet<PathBuf> = BTreeSet::new();
+    for hunk in &parsed.hunks {
+        match hunk {
+            CodexHunk::AddFile { path, .. } | CodexHunk::DeleteFile { path } => {
+                unique_targets.insert(canonicalize_nearest_ancestor(&resolve_path(
+                    &ctx.workspace_root,
+                    path,
+                )));
+            }
+            CodexHunk::UpdateFile {
+                path, move_path, ..
+            } => {
+                unique_targets.insert(canonicalize_nearest_ancestor(&resolve_path(
+                    &ctx.workspace_root,
+                    path,
+                )));
+                if let Some(mv) = move_path {
+                    unique_targets.insert(canonicalize_nearest_ancestor(&resolve_path(
+                        &ctx.workspace_root,
+                        mv,
+                    )));
+                }
+            }
+        }
+    }
+    let lock_arcs: Vec<Arc<Mutex<()>>> = unique_targets
+        .iter()
+        .map(|p| ctx.file_locks.lock_for(p))
+        .collect();
+    let mut _guards = Vec::with_capacity(lock_arcs.len());
+    for arc in &lock_arcs {
+        _guards.push(arc.lock().unwrap());
+    }
+
+    let mut planned: Vec<PlannedCodexOp> = Vec::new();
+    let mut dry_run_files: Vec<String> = Vec::new();
+
+    for hunk in &parsed.hunks {
+        match hunk {
+            CodexHunk::AddFile { path, contents } => {
+                let target = resolve_path(&ctx.workspace_root, path);
+                if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
+                    && !path_within_workspace(&ctx.workspace_root, &target)
+                {
+                    return ToolExecutionResult::err_structured(
+                        "workspace_escape",
+                        format!("patch target '{}' escapes workspace boundary", target.display()),
+                        None,
+                    );
+                }
+                if target.exists() {
+                    if let Err(e) = ensure_regular_file(&target) {
+                        return ToolExecutionResult::err_structured("not_regular_file", e, None);
+                    }
+                    let existing_bytes = match fs::read(&target) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            return ToolExecutionResult::err_structured(
+                                "read_error",
+                                format!("cannot read {}: {e}", target.display()),
+                                None,
+                            );
+                        }
+                    };
+                    let current_sha = sha256_hex(&existing_bytes);
+                    if let Err(err) = ctx.file_state.verify_observed(&target, &current_sha) {
+                        return coverage_err_to_result(&target, err, &current_sha);
+                    }
+                }
+                dry_run_files.push(target.display().to_string());
+                planned.push(PlannedCodexOp::Write(
+                    target,
+                    contents.clone(),
+                    ResourceOperation::Create,
+                ));
+            }
+            CodexHunk::DeleteFile { path } => {
+                let target = resolve_path(&ctx.workspace_root, path);
+                if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
+                    && !path_within_workspace(&ctx.workspace_root, &target)
+                {
+                    return ToolExecutionResult::err_structured(
+                        "workspace_escape",
+                        format!("patch target '{}' escapes workspace boundary", target.display()),
+                        None,
+                    );
+                }
+                if !target.exists() {
+                    return ToolExecutionResult::err_structured(
+                        "patch_target_missing",
+                        format!("cannot delete missing file {}", target.display()),
+                        None,
+                    );
+                }
+                if let Err(e) = ensure_regular_file(&target) {
+                    return ToolExecutionResult::err_structured("not_regular_file", e, None);
+                }
+                let existing_bytes = match fs::read(&target) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        return ToolExecutionResult::err_structured(
+                            "read_error",
+                            format!("cannot read {}: {e}", target.display()),
+                            None,
+                        );
+                    }
+                };
+                let current_sha = sha256_hex(&existing_bytes);
+                if let Err(err) = ctx.file_state.verify_observed(&target, &current_sha) {
+                    return coverage_err_to_result(&target, err, &current_sha);
+                }
+                dry_run_files.push(target.display().to_string());
+                planned.push(PlannedCodexOp::Delete(target));
+            }
+            CodexHunk::UpdateFile {
+                path,
+                move_path,
+                chunks,
+            } => {
+                let source = resolve_path(&ctx.workspace_root, path);
+                if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
+                    && !path_within_workspace(&ctx.workspace_root, &source)
+                {
+                    return ToolExecutionResult::err_structured(
+                        "workspace_escape",
+                        format!("patch target '{}' escapes workspace boundary", source.display()),
+                        None,
+                    );
+                }
+                if !source.exists() {
+                    return ToolExecutionResult::err_structured(
+                        "patch_target_missing",
+                        format!("cannot update missing file {}", source.display()),
+                        None,
+                    );
+                }
+                if let Err(e) = ensure_regular_file(&source) {
+                    return ToolExecutionResult::err_structured("not_regular_file", e, None);
+                }
+                let original = match fs::read_to_string(&source) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return ToolExecutionResult::err_structured(
+                            "read_error",
+                            format!("cannot read {}: {e}", source.display()),
+                            None,
+                        );
+                    }
+                };
+                let current_sha = sha256_hex(original.as_bytes());
+                if let Err(err) = ctx.file_state.verify_observed(&source, &current_sha) {
+                    return coverage_err_to_result(&source, err, &current_sha);
+                }
+                let (updated, touched_ranges) = match apply_codex_chunks(&original, chunks) {
+                    Ok(res) => res,
+                    Err(e) => {
+                        return ToolExecutionResult::err_structured(
+                            "hunk_apply_failed",
+                            format!("{}: {e}", source.display()),
+                            None,
+                        );
+                    }
+                };
+                for (start_line, end_line) in touched_ranges {
+                    if let Err(err) = ctx.file_state.covers_line_range(
+                        &source,
+                        &current_sha,
+                        start_line,
+                        end_line,
+                    ) {
+                        return coverage_err_to_result(&source, err, &current_sha);
+                    }
+                }
+                if let Some(mv) = move_path {
+                    let dest = resolve_path(&ctx.workspace_root, mv);
+                    if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
+                        && !path_within_workspace(&ctx.workspace_root, &dest)
+                    {
+                        return ToolExecutionResult::err_structured(
+                            "workspace_escape",
+                            format!(
+                                "patch move target '{}' escapes workspace boundary",
+                                dest.display()
+                            ),
+                            None,
+                        );
+                    }
+                    let same_file = canonicalize_nearest_ancestor(&source)
+                        == canonicalize_nearest_ancestor(&dest);
+                    if !same_file && dest.exists() {
+                        if let Err(e) = ensure_regular_file(&dest) {
+                            return ToolExecutionResult::err_structured("not_regular_file", e, None);
+                        }
+                        let dest_bytes = match fs::read(&dest) {
+                            Ok(b) => b,
+                            Err(e) => {
+                                return ToolExecutionResult::err_structured(
+                                    "read_error",
+                                    format!("cannot read {}: {e}", dest.display()),
+                                    None,
+                                );
+                            }
+                        };
+                        let dest_sha = sha256_hex(&dest_bytes);
+                        if let Err(err) = ctx.file_state.verify_observed(&dest, &dest_sha) {
+                            return coverage_err_to_result(&dest, err, &dest_sha);
+                        }
+                    }
+                    dry_run_files.push(dest.display().to_string());
+                    planned.push(PlannedCodexOp::Write(dest, updated, ResourceOperation::Edit));
+                    if !same_file {
+                        planned.push(PlannedCodexOp::Delete(source));
+                    }
+                } else {
+                    dry_run_files.push(source.display().to_string());
+                    planned.push(PlannedCodexOp::Write(
+                        source,
+                        updated,
+                        ResourceOperation::Edit,
+                    ));
+                }
+            }
+        }
+    }
+
+    if dry_run {
+        return ToolExecutionResult::ok_structured(
+            json!({"dry_run": true, "files": dry_run_files}),
+            format!("Dry-run validated patch for {} file(s)", dry_run_files.len()),
+        );
+    }
+
+    let mut effects = Vec::new();
+    for op in planned {
+        let res = match op {
+            PlannedCodexOp::Write(target, content, op_hint) => {
+                FileMutationPipeline::write_bytes(ctx, &target, content.as_bytes(), op_hint)
+            }
+            PlannedCodexOp::Delete(target) => FileMutationPipeline::delete_file(ctx, &target),
+        };
+        match res {
+            Ok(eff) => effects.push(eff),
+            Err(e) => return ToolExecutionResult::err_structured("patch_write_error", e, None),
+        }
+    }
+    let count = effects.len();
+    ToolExecutionResult::ok_structured(
+        json!({"dry_run": false, "files_changed": count, "effects": effects}),
+        format!("Applied patch to {count} file(s)"),
+    )
+    .with_effects(effects)
 }
 
 // --- 5. delete_file ---

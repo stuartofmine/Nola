@@ -7,11 +7,11 @@
 //! - `validation_snapshot` ignoring `.git`, `__pycache__`, `target`, `node_modules`, `.venv`.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fs::{self, File};
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -31,7 +31,6 @@ const MAX_CAPTURED_BYTES: usize = 256 * 1024;
 const FOREGROUND_HEAD_BYTES: usize = 64 * 1024;
 const FOREGROUND_TAIL_BYTES: usize = 192 * 1024;
 const MAX_SPOOL_BYTES: usize = 32 * 1024 * 1024;
-static SPOOL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Head+Tail bounded pipe accumulator + full-output spool file when output exceeds 256 KiB
 /// so huge build/test logs NEVER permanently destroy middle bytes before `OutputStore` sees them!
@@ -40,34 +39,23 @@ struct HeadTailCapture {
     head: Vec<u8>,
     tail: VecDeque<u8>,
     total_bytes: usize,
-    spool_path: Option<PathBuf>,
-    spool_file: Option<File>,
+    spool_file: Option<tempfile::NamedTempFile>,
     spool_written: usize,
     spool_failed: bool,
 }
 
-impl Drop for HeadTailCapture {
-    fn drop(&mut self) {
-        let _ = self.spool_file.take();
-        if let Some(p) = self.spool_path.take() {
-            let _ = fs::remove_file(p);
-        }
-    }
-}
-
 impl HeadTailCapture {
     fn ensure_spool(&mut self) {
-        if self.spool_file.is_some() || self.spool_path.is_some() || self.spool_failed {
+        if self.spool_file.is_some() || self.spool_failed {
             return;
         }
-        let seq = SPOOL_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "nola-bash-spool-{}-{seq}.tmp",
-            std::process::id()
-        ));
-        match File::create(&path) {
-            Ok(mut file) => {
+        match tempfile::Builder::new()
+            .prefix("nola-bash-spool-")
+            .tempfile()
+        {
+            Ok(mut tmp) => {
                 let mut written = 0usize;
+                let file = tmp.as_file_mut();
                 if file.write_all(&self.head).is_ok() {
                     written += self.head.len();
                 }
@@ -79,8 +67,7 @@ impl HeadTailCapture {
                     written += s2.len();
                 }
                 self.spool_written = written;
-                self.spool_path = Some(path);
-                self.spool_file = Some(file);
+                self.spool_file = Some(tmp);
             }
             Err(_) => {
                 self.spool_failed = true;
@@ -99,14 +86,14 @@ impl HeadTailCapture {
             if let Some(f) = self.spool_file.as_mut() {
                 let rem = MAX_SPOOL_BYTES.saturating_sub(self.spool_written);
                 let to_write = data.len().min(rem);
-                if to_write > 0 && f.write_all(&data[..to_write]).is_ok() {
+                if to_write > 0 && f.as_file_mut().write_all(&data[..to_write]).is_ok() {
                     self.spool_written += to_write;
                 }
             }
         } else if let Some(f) = self.spool_file.as_mut() {
             let rem = MAX_SPOOL_BYTES.saturating_sub(self.spool_written);
             let to_write = data.len().min(rem);
-            if to_write > 0 && f.write_all(&data[..to_write]).is_ok() {
+            if to_write > 0 && f.as_file_mut().write_all(&data[..to_write]).is_ok() {
                 self.spool_written += to_write;
             }
         }
@@ -150,18 +137,23 @@ impl HeadTailCapture {
             }
         };
 
-        let full_text = if let Some(mut f) = self.spool_file.take() {
+        let full_text = if let Some(mut tmp) = self.spool_file.take() {
+            let f = tmp.as_file_mut();
             let _ = f.flush();
-            drop(f);
-            self.spool_path.as_ref().and_then(|p| {
-                fs::read(p)
-                    .ok()
-                    .map(|raw| strip_ansi(&String::from_utf8_lossy(&raw)))
-            })
+            if f.seek(SeekFrom::Start(0)).is_ok() {
+                let mut raw = Vec::new();
+                if f.read_to_end(&mut raw).is_ok() {
+                    Some(strip_ansi(&String::from_utf8_lossy(&raw)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
         } else {
             None
         };
-        // `Drop` cleans up `self.spool_path`.
+        // `NamedTempFile` auto-removes the spool file on drop.
         (preview, omitted, full_text)
     }
 }
@@ -316,10 +308,8 @@ impl Drop for ShellExecutionPipeline {
     fn drop(&mut self) {
         if let Ok(jobs) = self.jobs.lock() {
             for job in jobs.values() {
-                if job.exit_code.lock().unwrap().is_none() {
-                    let mut ch = job.child.lock().unwrap();
-                    kill_process_group(&mut ch);
-                }
+                let mut ch = job.child.lock().unwrap();
+                kill_process_group(&mut ch);
             }
         }
     }
@@ -331,8 +321,10 @@ impl ShellExecutionPipeline {
             .map(|(_, job)| job).collect();
         for job in jobs {
             let mut child = job.child.lock().unwrap();
-            if matches!(child.try_wait(), Ok(None)) {
-                kill_process_group(&mut child);
+            kill_process_group(&mut child);
+            let mut exit = job.exit_code.lock().unwrap();
+            if exit.is_none() {
+                *exit = Some(-1);
             }
         }
     }
@@ -571,6 +563,8 @@ impl ToolHandler for BashTool {
         let cwd = args
             .get("cwd")
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(|p| resolve_path(&ctx.workspace_root, p))
             .unwrap_or_else(|| ctx.workspace_root.clone());
         if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
@@ -582,9 +576,24 @@ impl ToolHandler for BashTool {
                 None,
             );
         }
+        if !cwd.exists() {
+            return ToolExecutionResult::err_structured(
+                "not_found",
+                format!("shell cwd does not exist: {}", cwd.display()),
+                None,
+            );
+        }
+        if !cwd.is_dir() {
+            return ToolExecutionResult::err_structured(
+                "not_a_directory",
+                format!("shell cwd is not a directory: {}", cwd.display()),
+                None,
+            );
+        }
         let timeout_secs = args
             .get("timeout_secs")
             .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0)
             .unwrap_or(120)
             .clamp(1, 1800);
         let background = args
@@ -663,7 +672,7 @@ impl ToolHandler for BashTool {
         let deadline = started + Duration::from_secs(timeout_secs);
         let mut timed_out = false;
         let mut cancelled = false;
-        let exit_code = loop {
+        let mut exit_code = loop {
             match child.try_wait() {
                 Ok(Some(st)) => break st.code().unwrap_or(-1),
                 Ok(None) => {
@@ -686,11 +695,45 @@ impl ToolHandler for BashTool {
                 Err(_) => break -1,
             }
         };
+        let pipes_finished = |out: &Option<thread::JoinHandle<()>>,
+                              err: &Option<thread::JoinHandle<()>>| {
+            out.as_ref().is_none_or(thread::JoinHandle::is_finished)
+                && err.as_ref().is_none_or(thread::JoinHandle::is_finished)
+        };
+        if !pipes_finished(&t_out, &t_err) {
+            let grace_deadline = (Instant::now() + Duration::from_millis(250)).min(deadline);
+            while !pipes_finished(&t_out, &t_err) {
+                if ctx
+                    .cancel
+                    .as_ref()
+                    .is_some_and(|c| c.load(Ordering::Relaxed))
+                {
+                    cancelled = true;
+                    exit_code = 130;
+                    break;
+                }
+                if Instant::now() >= grace_deadline {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            if !pipes_finished(&t_out, &t_err) {
+                kill_process_group(&mut child);
+                let kill_deadline = Instant::now() + Duration::from_millis(200);
+                while !pipes_finished(&t_out, &t_err) && Instant::now() < kill_deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
         if let Some(h) = t_out {
-            let _ = h.join();
+            if h.is_finished() {
+                let _ = h.join();
+            }
         }
         if let Some(h) = t_err {
-            let _ = h.join();
+            if h.is_finished() {
+                let _ = h.join();
+            }
         }
         let duration_ms = started.elapsed().as_millis() as u64;
 
@@ -878,10 +921,20 @@ impl ToolHandler for BashControlTool {
             .get("action")
             .and_then(|v| v.as_str())
             .unwrap_or("status");
+        if !matches!(action, "status" | "wait" | "stop") {
+            return ToolExecutionResult::err_structured(
+                "invalid_action",
+                format!(
+                    "unsupported bash_control action '{action}'; expected 'status', 'wait', or 'stop'"
+                ),
+                None,
+            );
+        }
         let wait_ms = match action {
             "wait" => args
                 .get("wait_ms")
                 .and_then(|v| v.as_u64())
+                .filter(|&n| n > 0)
                 .unwrap_or(2_000)
                 .clamp(50, 60_000),
             _ => 0,

@@ -60,7 +60,19 @@
 </dialog>
 
 <style>
-    dialog { max-width: 420px; }
+    dialog { max-width: 440px; }
     .confirmation { display: grid; gap: 16px; }
-    h2, p { margin: 0; overflow-wrap: anywhere; }
+    h2 { margin: 0; font-size: 1.05rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+    p { margin: 0; font-size: 0.9rem; line-height: 1.55; overflow-wrap: anywhere; }
+    .actions { padding-top: 4px; gap: 10px; }
+    .actions button { border-radius: 12px; padding-inline: 16px; }
+    .actions button:not(.primary):not(.danger) {
+        background: var(--choice-bg);
+        border-color: var(--choice-border);
+        color: var(--content);
+    }
+    .actions button:not(.primary):not(.danger):hover:not(:disabled) {
+        background: var(--choice-hover-bg);
+        border-color: var(--choice-hover-border);
+    }
 </style>

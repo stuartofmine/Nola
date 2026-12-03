@@ -614,19 +614,19 @@ struct IOSAgentRoomsView: View {
                     } label: {
                         Text(role.localizedName(locale: locale))
                             .font(.caption.weight(isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? DesignTokens.onActionColor : DesignTokens.contentColor)
+                            .foregroundStyle(isSelected ? DesignTokens.choiceSelectedForegroundColor : DesignTokens.contentColor)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
+                            .padding(.vertical, 8)
                             .background(
-                                isSelected ? DesignTokens.actionColor : DesignTokens.rowFillColor,
+                                isSelected ? DesignTokens.choiceSelectedFillColor : DesignTokens.choiceFillColor,
                                 in: Capsule()
                             )
                             .overlay(
                                 Capsule()
-                                    .stroke(isSelected ? Color.clear : DesignTokens.borderColor, lineWidth: 0.75)
+                                    .stroke(isSelected ? DesignTokens.choiceSelectedBorderColor(for: colorScheme) : DesignTokens.borderColor, lineWidth: 1)
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.nolaTactileControl)
                 }
             }
             .padding(.vertical, 4)
@@ -737,20 +737,20 @@ struct IOSAgentRoomsView: View {
                                 .font(.caption.weight(isSelected ? .semibold : .medium))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(isSelected ? DesignTokens.onActionColor : DesignTokens.contentColor)
+                        .foregroundStyle(isSelected ? DesignTokens.choiceSelectedForegroundColor : DesignTokens.contentColor)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            isSelected ? DesignTokens.actionColor : DesignTokens.rowFillColor,
+                            isSelected ? DesignTokens.choiceSelectedFillColor : DesignTokens.choiceFillColor,
                             in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
-                                .stroke(isSelected ? Color.clear : DesignTokens.borderColor, lineWidth: 0.75)
+                                .stroke(isSelected ? DesignTokens.choiceSelectedBorderColor(for: colorScheme) : DesignTokens.borderColor, lineWidth: 1)
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.nolaTactileControl)
                     .accessibilityIdentifier("experts.tool." + item.id)
                 }
             }

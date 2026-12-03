@@ -160,12 +160,7 @@ internal fun ActivityScreen(
                 )
             }
             item {
-                val colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f),
-                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                val colors = com.nola.ui.components.nolaChoiceChipColors()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -179,7 +174,7 @@ internal fun ActivityScreen(
                             selected = isSelected,
                             onClick = { source = value },
                             colors = colors,
-                            border = if (isSelected) null else BorderStroke(0.75.dp, NolaColors.hairlineBorder),
+                            border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
                             shape = CircleShape,
                             label = { Text(stringResource(label), maxLines = 1, softWrap = false) },
                         )
@@ -188,7 +183,7 @@ internal fun ActivityScreen(
                         selected = needsResponse,
                         onClick = { needsResponse = !needsResponse },
                         colors = colors,
-                        border = if (needsResponse) null else BorderStroke(0.75.dp, NolaColors.hairlineBorder),
+                        border = com.nola.ui.components.nolaChoiceChipBorder(selected = needsResponse),
                         shape = CircleShape,
                         label = { Text(stringResource(R.string.activity_needs_response), maxLines = 1, softWrap = false) },
                     )
@@ -252,6 +247,9 @@ internal fun ActivityScreen(
         var showTechnicalDetails by remember(selected.entry.run_id) { mutableStateOf(false) }
         ModalBottomSheet(
             onDismissRequest = viewModel::closeDetail,
+            containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+            tonalElevation = 0.dp,
+            shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
             sheetState = sheetState,
         ) {
             Column(

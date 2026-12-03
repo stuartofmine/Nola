@@ -1,5 +1,13 @@
 import { reasoningOptions, type ReasoningConfiguration } from './modelProfiles';
-import { api, apiResponse, ApiError, extractErrorText } from './api';
+import {
+    api,
+    ApiError,
+    apiErrorFromPayload,
+    apiResponse,
+    extractErrorText,
+    parseCanonicalError,
+    type CanonicalError,
+} from './api';
 import {
     parseChatConversation,
     parseChatConversations,
@@ -372,6 +380,7 @@ function parseTurnOutcome(record: Record<string, unknown>): V2TurnOutcome | unde
 export interface V2Message {
     outcome?: V2TurnOutcome;
     id: string;
+    renderKey?: string;
     seq?: number;
     role: 'user' | 'assistant' | 'system';
     content: string;
@@ -386,6 +395,105 @@ export interface V2Message {
     expertMentions?: Pick<V2Expert, 'id' | 'name'>[];
     createdAtMs?: number;
     streaming?: boolean;
+}
+
+export function messageRenderKey(msg: Pick<V2Message, 'id' | 'renderKey'>): string {
+    return msg.renderKey || msg.id;
+}
+
+export function isOptimisticMessageId(id: string): boolean {
+    return (
+        id.startsWith('u-') ||
+        id.startsWith('a-') ||
+        id.startsWith('live-') ||
+        id.startsWith('obs-')
+    );
+}
+
+export function reconcileCanonicalMessages(
+    previous: readonly V2Message[],
+    incoming: readonly V2Message[],
+    reasoningOpenByMessage: Record<string, boolean>,
+): { messages: V2Message[]; reasoningOpenByMessage: Record<string, boolean> } {
+    if (!incoming.length) {
+        return { messages: [], reasoningOpenByMessage };
+    }
+    if (!previous.length) {
+        return { messages: incoming.map(m => ({ ...m })), reasoningOpenByMessage };
+    }
+
+    const prevById = new Map<string, V2Message>();
+    for (const prev of previous) {
+        prevById.set(prev.id, prev);
+    }
+    const incomingIds = new Set(incoming.map(m => m.id));
+    const result: V2Message[] = incoming.map(m => ({ ...m }));
+    const matchedIncomingIndices = new Set<number>();
+    const usedRenderKeys = new Set<string>();
+    const idMigrations: Array<[string, string]> = [];
+
+    for (let i = 0; i < result.length; i += 1) {
+        const prev = prevById.get(result[i].id);
+        if (!prev) continue;
+        matchedIncomingIndices.add(i);
+        const key = messageRenderKey(prev);
+        if (!usedRenderKeys.has(key)) {
+            result[i].renderKey = key;
+            usedRenderKeys.add(key);
+        }
+        if (prev.role === 'assistant' && prev.reasoning?.trim() && !result[i].reasoning?.trim()) {
+            result[i].reasoning = prev.reasoning;
+        }
+    }
+
+    const unmatchedOptimistic = previous.filter(
+        prev => isOptimisticMessageId(prev.id) && !incomingIds.has(prev.id),
+    );
+    if (unmatchedOptimistic.length > 0) {
+        const pairedIncoming = new Set<number>();
+        for (let p = unmatchedOptimistic.length - 1; p >= 0; p -= 1) {
+            const prev = unmatchedOptimistic[p];
+            let matchIdx = -1;
+            for (let i = result.length - 1; i >= 0; i -= 1) {
+                if (matchedIncomingIndices.has(i) || pairedIncoming.has(i)) continue;
+                if (result[i].role === prev.role) {
+                    matchIdx = i;
+                    break;
+                }
+            }
+            if (matchIdx < 0) continue;
+            pairedIncoming.add(matchIdx);
+            const key = messageRenderKey(prev);
+            if (!usedRenderKeys.has(key)) {
+                result[matchIdx].renderKey = key;
+                usedRenderKeys.add(key);
+            }
+            idMigrations.push([prev.id, result[matchIdx].id]);
+            if (
+                prev.role === 'assistant' &&
+                prev.reasoning?.trim() &&
+                !result[matchIdx].reasoning?.trim()
+            ) {
+                result[matchIdx].reasoning = prev.reasoning;
+            }
+        }
+    }
+
+    let nextReasoningOpen = reasoningOpenByMessage;
+    if (idMigrations.length > 0) {
+        let migrated: Record<string, boolean> | null = null;
+        for (const [oldId, newId] of idMigrations) {
+            if (!Object.prototype.hasOwnProperty.call(reasoningOpenByMessage, oldId)) continue;
+            if (!migrated) migrated = { ...reasoningOpenByMessage };
+            if (!Object.prototype.hasOwnProperty.call(migrated, newId)) {
+                migrated[newId] = migrated[oldId];
+            }
+            delete migrated[oldId];
+        }
+        if (migrated) nextReasoningOpen = migrated;
+    }
+
+    return { messages: result, reasoningOpenByMessage: nextReasoningOpen };
 }
 
 export interface V2ModelChoice {
@@ -1209,9 +1317,13 @@ export function dispatchV2StreamFrame(
                 parseTurnOutcome(ev),
             );
             break;
-        case 'error':
-            callbacks.onError?.(extractErrorText(ev.message ?? ev.error, 'Unknown error'));
+        case 'error': {
+            const canonical = parseCanonicalError(ev.error_detail) ?? parseCanonicalError(ev);
+            callbacks.onError?.(
+                canonical?.user_message ?? extractErrorText(ev.message ?? ev.error, 'Unknown error'),
+            );
             break;
+        }
     }
 }
 
@@ -1269,16 +1381,7 @@ export async function streamV2ChatMessage(
     });
     if (!response.ok) {
         const body = await response.json().catch(() => ({} as Record<string, unknown>));
-        const errObj = body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>) : undefined;
-        throw new ApiError(
-            response.status,
-            extractErrorText(body.error ?? body.detail ?? body.message ?? body, `HTTP ${response.status}`),
-            typeof body.code === 'string'
-                ? body.code
-                : typeof errObj?.code === 'string'
-                  ? errObj.code
-                  : undefined,
-        );
+        throw apiErrorFromPayload(response.status, body);
     }
     callbacks.onAccepted?.();
     let sawTerminalEvent = false;
@@ -2201,7 +2304,8 @@ export async function subscribeV2ConversationTasks(
     });
     if (!response.ok) {
         if (response.status === 404) return;
-        throw new ApiError(response.status, `HTTP ${response.status}`);
+        const body = await response.json().catch(() => ({} as Record<string, unknown>));
+        throw apiErrorFromPayload(response.status, body);
     }
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.includes('application/json')) {
@@ -2562,7 +2666,8 @@ export async function streamV2ConversationObserve(
     });
     if (!response.ok) {
         if (response.status === 404) return;
-        throw new ApiError(response.status, `HTTP ${response.status}`);
+        const body = await response.json().catch(() => ({} as Record<string, unknown>));
+        throw apiErrorFromPayload(response.status, body);
     }
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.includes('application/json')) {
@@ -2694,6 +2799,7 @@ export interface V2ConversationRuntimeSnapshot {
     control: V2ConversationControlState;
     background_tasks: BackgroundTaskSummary[];
     last_error?: string | null;
+    last_error_detail?: CanonicalError | null;
     updated_at_ms: number;
 }
 
@@ -2850,6 +2956,7 @@ export function parseRuntimeSnapshot(
             updated_at_ms: Number.isFinite(rawUpdatedMs) ? rawUpdatedMs : 0,
         });
     }
+    const lastErrorDetail = parseCanonicalError(raw.last_error_detail) ?? null;
     return {
         schema_version: Number(raw.schema_version ?? 1),
         conversation_id: String(raw.conversation_id ?? fallbackConversationId),
@@ -2872,7 +2979,8 @@ export function parseRuntimeSnapshot(
             updated_at_ms: Number(ctrlRaw.updated_at_ms ?? 0),
         },
         background_tasks,
-        last_error: typeof raw.last_error === 'string' ? raw.last_error : null,
+        last_error: typeof raw.last_error === 'string' ? raw.last_error : lastErrorDetail?.user_message ?? null,
+        last_error_detail: lastErrorDetail,
         updated_at_ms: Number(raw.updated_at_ms ?? 0),
     };
 }

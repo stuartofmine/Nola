@@ -367,15 +367,15 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
                 }
             } else if snapshot.phase == .deleted {
                 Text(String(localized: "a2ui.deleted", defaultValue: "This interface was removed."))
-            } else if let root = snapshot.root_instance_id { node(root).disabled(disabled) }
-            else if !snapshot.summary.isEmpty { Text(snapshot.summary) }
+            } else if let root = displaySnapshot.root_instance_id { node(root).disabled(disabled) }
+            else if !displaySnapshot.summary.isEmpty { Text(displaySnapshot.summary) }
             if editing.pending { ProgressView().controlSize(.small) }
             if let failure = editing.failure { Label(failure, systemImage: "exclamationmark.circle").foregroundStyle(Color("NolaDanger")) }
             if snapshot.phase == .ready && !editing.pending && editing.unresolved == nil && !editing.drafts.isEmpty && (editing.failure != nil || editing.draftRevision != snapshot.revision) {
                 Button(String(localized: "a2ui.revalidate", defaultValue: "Validate again")) {
                     editing.revalidate(against: snapshot)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(AppleSurfaceSecondaryButtonStyle())
                 .disabled(surfaceIsComposing)
                 Button(String(localized: "a2ui.discardEdits", defaultValue: "Discard edits and use current values")) {
                     editing.drafts = [:]
@@ -384,11 +384,11 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
                     editing.preview = nil
                     editing.failure = nil
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(AppleSurfaceSecondaryButtonStyle())
             }
             if snapshot.phase == .ready || snapshot.phase == .pending, let unresolved = editing.unresolved {
                 Button(String(localized: "a2ui.checkSubmission", defaultValue: "Check submission result")) { Task { await deliver(unresolved) } }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(AppleSurfaceSecondaryButtonStyle())
                     .disabled(editing.pending)
             }
         }
@@ -663,13 +663,13 @@ struct AppleUIReferencedSurfaceView<JSON: JournalJSONValue>: View {
                         else if case .unknown(let message) = result { failure = message }
                     }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(AppleSurfaceSecondaryButtonStyle())
                 .disabled(reconciling)
             }
             if let failure {
                 Text(failure).font(.caption).foregroundStyle(Color("NolaDanger"))
                 Button(String(localized: "a2ui.reloadForm", defaultValue: "Reload form")) { retry &+= 1 }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(AppleSurfaceSecondaryButtonStyle())
             }
             if snapshot == nil { AppleUIHistoryView(reference: reference, load: readRevision) }
         }
@@ -714,5 +714,29 @@ struct AppleUIReferencedSurfaceView<JSON: JournalJSONValue>: View {
             } catch is CancellationError { }
             catch { failure = error.localizedDescription }
         }
+    }
+}
+
+private struct AppleSurfaceSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let fill: Color = colorScheme == .dark
+            ? (configuration.isPressed ? Color.white.opacity(0.14) : Color.white.opacity(0.06))
+            : (configuration.isPressed ? Color.black.opacity(0.08) : Color.black.opacity(0.04))
+        let border: Color = colorScheme == .dark
+            ? Color.white.opacity(0.12)
+            : Color.black.opacity(0.10)
+        configuration.label
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(fill, in: shape)
+            .overlay(shape.strokeBorder(border, lineWidth: 1))
+            .contentShape(shape)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.86 : 1) : 0.48)
     }
 }

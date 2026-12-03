@@ -3251,3 +3251,16 @@
 "chat.more_settings.select_conversation_first" = "請先選擇對話再編輯參數";
 "chat.context.reload_memory_before_saving" = "儲存前請先重新載入記憶設定";
 "chat.more_settings.conversation_model_limits.invalid" = "請輸入允許範圍內的有效 Token 上限（上下文：512–4,000,000，輸出：64–1,000,000）。";
+"chat.host.waiting_submission_confirmation" = "正在等待宿主機確認原提交。你可以直接取消，不必重新傳送。";
+"error.networking.server_error" = "伺服器錯誤（%d）";
+"error.networking.unknown" = "網路錯誤：%@";
+"error.llm.network" = "模型網路錯誤：%@";
+"error.llm.model_load_failed" = "本機模型載入失敗：%@";
+"error.llm.inference_error" = "推論錯誤：%@";
+"error.llm.invalid_input" = "輸入無效：%@";
+"error.llm.invalid_response" = "回應無效：%@";
+"error.storage.save_failed" = "儲存失敗：%@";
+"error.storage.load_failed" = "載入失敗：%@";
+"error.storage.delete_failed" = "刪除失敗：%@";
+"error.data_source.permission_denied" = "%@ 權限遭拒";
+"error.data_source.unknown" = "資料來源錯誤：%@";

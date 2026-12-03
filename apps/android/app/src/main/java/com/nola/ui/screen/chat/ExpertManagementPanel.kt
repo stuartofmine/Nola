@@ -301,13 +301,20 @@ internal fun ExpertManagementPanel(
         } else onBack()
     }
     if (showDiscardConfirm) {
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { showDiscardConfirm = false },
             title = { Text(stringResource(R.string.scheduled_discard_title)) },
             text = { Text(stringResource(R.string.ui_unsaved_changes)) },
             confirmButton = {
-                TextButton(onClick = { showDiscardConfirm = false; editing = false; editingID = null }) {
-                    Text(stringResource(R.string.scheduled_discard_changes), color = MaterialTheme.colorScheme.error)
+                Button(
+                    onClick = { showDiscardConfirm = false; editing = false; editingID = null },
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Text(stringResource(R.string.scheduled_discard_changes))
                 }
             },
             dismissButton = {
@@ -579,6 +586,8 @@ internal fun ExpertManagementPanel(
                         FilterChip(
                             selected = selectedRole,
                             enabled = !busy,
+                            colors = com.nola.ui.components.nolaChoiceChipColors(),
+                            border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !busy, selected = selectedRole),
                             onClick = {
                                 finishTextEntry()
                                 templateID = role.id
@@ -721,6 +730,8 @@ internal fun ExpertManagementPanel(
                             FilterChip(
                                 selected = checked,
                                 enabled = !busy,
+                                colors = com.nola.ui.components.nolaChoiceChipColors(),
+                                border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !busy, selected = checked),
                                 onClick = {
                                     finishTextEntry()
                                     selectedTools = if (checked) selectedTools - toolId else selectedTools + toolId
@@ -760,7 +771,7 @@ internal fun ExpertManagementPanel(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(
+                    com.nola.ui.components.NolaSwitch(
                         checked = subagentCallable,
                         onCheckedChange = { subagentCallable = it },
                         enabled = !busy,
@@ -778,13 +789,17 @@ internal fun ExpertManagementPanel(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.height(46.dp),
                 ) { Text(stringResource(R.string.common_cancel)) }
+                val saveExpertEnabled = !busy && catalogReady && name.isNotBlank() && directory != null &&
+                    (editorOwnerKey == null || editorOwnerKey == sourceKey) &&
+                    (executor != null || effort == "automatic" || effort in declaredEfforts) &&
+                    (!modelSelectionTouched || inheritModel || selectedModel != null) &&
+                    (editingID != null || inheritModel || selectedModel != null)
                 Button(
-                    enabled = !busy && catalogReady && name.isNotBlank() && directory != null &&
-                        (editorOwnerKey == null || editorOwnerKey == sourceKey) &&
-                        (executor != null || effort == "automatic" || effort in declaredEfforts) &&
-                        (!modelSelectionTouched || inheritModel || selectedModel != null) &&
-                        (editingID != null || inheritModel || selectedModel != null),
-                    shape = RoundedCornerShape(12.dp),
+                    enabled = saveExpertEnabled,
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveExpertEnabled),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                     modifier = Modifier.weight(1f).height(46.dp).testTag("expert.editor.save"),
                     onClick = { perform {
                         val snapshot = checkNotNull(directory)
@@ -967,6 +982,9 @@ internal fun ExpertManagementPanel(
                             Button(
                                 onClick = startCreateExpert,
                                 shape = CircleShape,
+                                colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                                border = com.nola.ui.components.nolaPrimaryButtonBorder(),
+                                elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) {

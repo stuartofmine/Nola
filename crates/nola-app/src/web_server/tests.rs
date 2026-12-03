@@ -47,6 +47,7 @@ fn server_started_handshake_matches_desktop_and_mac_contracts() {
     assert_eq!(frame["type"], "server.started");
     assert_eq!(frame["protocol_version"], 1);
     assert_eq!(frame["loopback"], true);
+    assert_eq!(frame["bind_host"], "127.0.0.1");
     assert_eq!(frame["origin"], "http://127.0.0.1:28421");
     assert_eq!(frame["client_api"], "http://127.0.0.1:28421/api/mobile");
     assert_eq!(frame["host_id"], "nola-host-0000000000000000");
@@ -56,6 +57,24 @@ fn server_started_handshake_matches_desktop_and_mac_contracts() {
 
     let lan = server_started_handshake("0.0.0.0", 5001);
     assert_eq!(lan["loopback"], false);
+    assert_eq!(lan["bind_host"], "0.0.0.0");
+    let lan_origin = lan["origin"].as_str().expect("lan origin string");
+    assert!(
+        !lan_origin.contains("0.0.0.0"),
+        "0.0.0.0 bind must resolve to a reachable origin, got {lan_origin}"
+    );
+    assert!(lan_origin.starts_with("http://") && lan_origin.ends_with(":5001"));
+    assert_eq!(lan["client_api"], format!("{lan_origin}/api/mobile"));
+
+    let ipv6_any = server_started_handshake("::", 5002);
+    assert_eq!(ipv6_any["loopback"], false);
+    assert_eq!(ipv6_any["bind_host"], "::");
+    let ipv6_origin = ipv6_any["origin"].as_str().expect("ipv6 wildcard origin");
+    assert!(
+        !ipv6_origin.contains("[::]") && !ipv6_origin.contains("0.0.0.0"),
+        ":: bind must resolve to a reachable origin, got {ipv6_origin}"
+    );
+    assert!(ipv6_origin.starts_with("http://") && ipv6_origin.ends_with(":5002"));
 }
 
 #[test]
@@ -2273,6 +2292,7 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
         active_cancels: Arc::new(Mutex::new(BTreeMap::new())),
         pending_interactions: Arc::new(PendingInteractions::default()),
         native_browser: Arc::new(NativeBrowserBridge::default()),
+        browser_manager: Arc::new(BrowserManager::default()),
         tool_plans: Arc::new(Mutex::new(BTreeMap::new())),
         mcp_manager: Arc::new(McpManager::new(None)),
         pty_manager: Arc::new(PtyManager::default()),
@@ -2288,6 +2308,7 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
         messaging_worker: Arc::new(Mutex::new(None)),
         oauth_flows: Arc::new(Mutex::new(BTreeMap::new())),
         auxiliary_ops: Arc::new(Mutex::new(BTreeMap::new())),
+        self_lan_host: None,
     });
 
     let srv_handle = std::thread::spawn(move || {
@@ -2422,7 +2443,7 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
     let unresolved = get_json(&observe_url);
     assert_eq!(unresolved["result"]["recovery"],"inconsistent");
     assert!(unresolved["result"]["terminal_seal"].is_null());
-    PairedTurnJournal::finish(journal,&store,"failed","");
+    PairedTurnJournal::finish(journal, &store, "failed", "", "");
     let obs = get_json(&format!("{observe_url}&expected_run_id=sub-prep-1&assistant_message_id=sub-prep-1:assistant"));
     assert_eq!(obs["result"]["terminal_seal"]["result"]["value"]["kind"],"failed");
     let records = store.list_module_records_with_prefix::<Value>("assistant_journal_record",
@@ -2729,7 +2750,9 @@ fn p1_7_and_p1_8_webserver_opens_sse_immediately_and_persists_partial_and_turn_f
     let cancels: Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>> =
         Arc::new(Mutex::new(BTreeMap::new()));
     let pending = Arc::new(PendingInteractions::default());
-    let native_browser = Arc::new(NativeBrowserBridge::default());
+    let browser_manager = Arc::new(BrowserManager::with_native_bridge(Arc::new(
+        NativeBrowserBridge::default(),
+    )));
     let mcp_manager = Arc::new(McpManager::new(None));
     let host_id = "test-host".to_string();
 
@@ -2744,7 +2767,7 @@ fn p1_7_and_p1_8_webserver_opens_sse_immediately_and_persists_partial_and_turn_f
                 suite_srv,
                 cancels,
                 pending,
-                native_browser,
+                browser_manager,
                 mcp_manager,
                 Arc::new(PtyManager::default()),
                 Arc::new(ShellExecutionPipeline::default()),
@@ -4337,4 +4360,1225 @@ fn stress_seven_subsystems_simultaneous_goals_scheduler_skills_mcp_plugins_subag
     // Shut down mock HTTP server cleanly.
     http_stop.store(true, Ordering::SeqCst);
     http_thread.join().expect("mock OpenAI server thread panicked");
+}
+
+#[test]
+fn paired_mobile_multi_turn_frontier_and_submission_e2e() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    // 1. Local mock OpenAI SSE server serving Turn 1 and Turn 2 deterministically.
+    let llm_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let llm_addr = llm_listener.local_addr().unwrap();
+    let llm_thread = std::thread::spawn(move || {
+        for reply in ["Turn 1 reply", "Turn 2 reply"] {
+            let (mut sock, _) = llm_listener.accept().unwrap();
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+            // Drain HTTP headers + Content-Length body before responding.
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                match sock.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(&chunk[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let end = pos + 4;
+                                header_end = Some(end);
+                                let hdr_str = String::from_utf8_lossy(&raw[..pos]);
+                                for line in hdr_str.lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.trim().eq_ignore_ascii_case("content-length") {
+                                            content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end {
+                            if raw.len() >= end + content_len {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let sse_body = format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{reply}\"}},\"finish_reason\":null}}]}}\n\n\
+                 data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+                 data: [DONE]\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse_body.len(),
+                sse_body
+            );
+            let _ = sock.write_all(resp.as_bytes());
+            let _ = sock.flush();
+        }
+    });
+
+    // 2. Spin up a real WebServerState + tiny_http Server wired to the mock OpenAI LLM.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    crate::config::bind_store_vault_path(&store, &dir.path().join("vault.json")).unwrap();
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
+
+    let applied: crate::config::AppliedConfig = serde_json::from_value(json!({
+        "llm": {
+            "default_model": { "connection": "mock", "model": "mock-1" },
+            "connections": [{
+                "id": "mock",
+                "endpoint": format!("http://{llm_addr}"),
+                "protocol": "chat_completions",
+                "models": [{ "id": "mock-1" }]
+            }]
+        }
+    }))
+    .unwrap();
+    save_applied_config(&store, &applied).unwrap();
+
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    let host_id = "nola-host-paired-e2e".to_string();
+    let access_token = format!("{}-fixture", "paired-e2e-mobile");
+    let client_id = "ios-client-e2e";
+    let conv_id = "conv-paired-e2e-new";
+
+    let state = Arc::new(WebServerState {
+        store: store.clone(),
+        suite: Arc::clone(&suite),
+        ui_dir: dir.path().to_path_buf(),
+        static_dir: dir.path().to_path_buf(),
+        loopback: true,
+        env_token_override: false,
+        host_id: host_id.clone(),
+        access_token: access_token.clone(),
+        sessions: Arc::new(Mutex::new(BTreeMap::new())),
+        handoffs: Arc::new(Mutex::new(HashMap::new())),
+        nonces: Arc::new(Mutex::new(BoundedNonceCache::default())),
+        active_cancels: Arc::new(Mutex::new(BTreeMap::new())),
+        pending_interactions: Arc::new(PendingInteractions::default()),
+        native_browser: Arc::new(NativeBrowserBridge::default()),
+        browser_manager: Arc::new(BrowserManager::default()),
+        tool_plans: Arc::new(Mutex::new(BTreeMap::new())),
+        mcp_manager: Arc::new(McpManager::new(None)),
+        pty_manager: Arc::new(PtyManager::default()),
+        shell_pipeline: Arc::new(ShellExecutionPipeline::default()),
+        subagent_manager: Arc::new(Mutex::new(None)),
+        tailcat: TailcatConfig {
+            ingress: false,
+            helper_path: None,
+            helper_sha256: None,
+            web_port: port,
+        },
+        tailcat_leases: Arc::new(TailcatLeaseManager::default()),
+        messaging_worker: Arc::new(Mutex::new(None)),
+        oauth_flows: Arc::new(Mutex::new(BTreeMap::new())),
+        auxiliary_ops: Arc::new(Mutex::new(BTreeMap::new())),
+        self_lan_host: None,
+    });
+
+    let srv_stop = Arc::new(AtomicBool::new(false));
+    let srv_stop_bg = Arc::clone(&srv_stop);
+    let srv_handle = std::thread::spawn(move || {
+        std::thread::scope(|scope| {
+            while !srv_stop_bg.load(Ordering::Acquire) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(50)) {
+                    let state = Arc::clone(&state);
+                    scope.spawn(move || handle_http_request(req, state));
+                }
+            }
+        });
+    });
+
+    // 3. Real Mobile HMAC-SHA256 + AES-256-GCM wire client helpers.
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let nonce_seq = std::sync::atomic::AtomicU64::new(1);
+
+    let send_mobile_post = |path: &str, plaintext_body: &Value| -> reqwest::blocking::Response {
+        let encrypted_env = encrypt_mobile_json_envelope(plaintext_body, &access_token).unwrap();
+        let raw_bytes = serde_json::to_vec(&encrypted_env).unwrap();
+        let body_sha = sha256_hex(&raw_bytes);
+        let ts = Utc::now().timestamp().to_string();
+        let nonce = format!("paired-e2e-nonce-{}", nonce_seq.fetch_add(1, Ordering::Relaxed));
+        let msg = format!("v1\nPOST\n{path}\n{ts}\n{nonce}\n{body_sha}");
+        let sig = base64url_encode(&hmac_sha256(access_token.as_bytes(), msg.as_bytes()));
+
+        client
+            .post(format!("{base}{path}"))
+            .header("Content-Type", "application/json")
+            .header("X-Nola-Mobile-Auth", sig)
+            .header("X-Nola-Mobile-Timestamp", ts)
+            .header("X-Nola-Mobile-Nonce", nonce)
+            .header("X-Nola-Mobile-Body-SHA256", body_sha)
+            .header("X-Nola-Mobile-Crypto", "aes-gcm-v1")
+            .body(raw_bytes)
+            .send()
+            .unwrap()
+    };
+
+    let post_mobile_json = |path: &str, plaintext_body: Value| -> Value {
+        let resp = send_mobile_post(path, &plaintext_body);
+        let status = resp.status();
+        let raw_val: Value = resp.json().unwrap();
+        assert_eq!(status, 200, "POST {path} returned {status}: {raw_val}");
+        decrypt_mobile_json_envelope(&raw_val, &access_token).unwrap()
+    };
+
+    let post_mobile_sse = |path: &str, plaintext_body: Value| -> (Vec<Value>, bool) {
+        let resp = send_mobile_post(path, &plaintext_body);
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let raw_sse = resp.text().unwrap();
+        assert_eq!(status, 200, "POST {path} returned {status}: {raw_sse}");
+        assert!(
+            content_type.contains("text/event-stream"),
+            "expected SSE content-type, got {content_type}"
+        );
+        let mut frames = Vec::new();
+        let mut saw_done = false;
+        for line in raw_sse.lines() {
+            if let Some(data) = line.strip_prefix("data: ") {
+                let trimmed = data.trim();
+                if trimmed == "[DONE]" {
+                    saw_done = true;
+                    continue;
+                }
+                let env: Value = serde_json::from_str(trimmed)
+                    .unwrap_or_else(|e| panic!("invalid SSE JSON `{trimmed}`: {e}"));
+                assert_eq!(
+                    env["type"], "encrypted",
+                    "mobile SSE frame must be AES-GCM encrypted: {env}"
+                );
+                let decrypted = decrypt_mobile_json_envelope(&env, &access_token).unwrap();
+                frames.push(decrypted);
+            }
+        }
+        (frames, saw_done)
+    };
+
+    let with_request_digest = |mut body: Value| -> Value {
+        let digest = sha256_hex(
+            crate::daemon::canonical_json_value(&body)
+                .to_string()
+                .as_bytes(),
+        );
+        body.as_object_mut()
+            .unwrap()
+            .insert("request_digest".into(), json!(digest));
+        body
+    };
+
+    let cfg_path = format!("/api/mobile/chat/conversations/{conv_id}/configuration");
+    let msg_path = format!("/api/mobile/chat/conversations/{conv_id}/messages");
+
+    // --- Turn 1 ---
+    // 1a. Frontier query on brand-new conversation returns null parent & null configuration_revision.
+    let cfg1 = post_mobile_json(
+        &cfg_path,
+        json!({
+            "expected_host_id": host_id,
+            "client_id": client_id
+        }),
+    );
+    assert_eq!(cfg1["source_host_id"], host_id);
+    assert!(
+        cfg1["result"]["parent_message_id"].is_null(),
+        "new conversation frontier must have null parent_message_id: {cfg1}"
+    );
+    assert!(
+        cfg1["result"]["configuration_revision"].is_null(),
+        "new conversation frontier must have null configuration_revision: {cfg1}"
+    );
+
+    // 1b. Submit Turn 1 via exact PairedTurnJournal wire payload.
+    let turn1_body = with_request_digest(json!({
+        "submission_id": "sub-1",
+        "user_message_id": "sub-1",
+        "assistant_message_id": "sub-1:assistant",
+        "client_id": client_id,
+        "expected_host_id": host_id,
+        "conversationId": conv_id,
+        "content": "Hello from paired mobile turn 1"
+    }));
+    let (frames1, done1) = post_mobile_sse(&msg_path, turn1_body);
+    assert!(done1, "Turn 1 SSE must terminate cleanly with [DONE]");
+    assert!(
+        !frames1.iter().any(|f| f["type"] == "error"),
+        "Turn 1 SSE must not contain error frames: {frames1:?}"
+    );
+    let receipt1 = frames1
+        .iter()
+        .find(|f| f["type"] == "submission_receipt")
+        .expect("Turn 1 SSE must emit submission_receipt");
+    assert_eq!(receipt1["receipt"]["phase"], "admitted");
+    assert_eq!(receipt1["receipt"]["identity"]["submission_id"], "sub-1");
+    assert_eq!(
+        receipt1["receipt"]["identity"]["assistant_message_id"],
+        "sub-1:assistant"
+    );
+    assert!(
+        frames1.iter().any(|f| {
+            f["type"] == "text_delta"
+                && f["delta"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Turn 1 reply")
+        }),
+        "Turn 1 SSE must stream assistant text delta: {frames1:?}"
+    );
+
+    // --- Turn 2 (regression for real iPhone multi-turn frontier mismatch) ---
+    // 2a. Frontier query MUST return canonical `sub-1:assistant` (NEVER synthetic `msg-4`)!
+    let cfg2 = post_mobile_json(
+        &cfg_path,
+        json!({
+            "expected_host_id": host_id,
+            "client_id": client_id,
+            "expected_run_id": "sub-1",
+            "assistant_message_id": "sub-1:assistant"
+        }),
+    );
+    assert_eq!(cfg2["source_host_id"], host_id);
+    assert_eq!(
+        cfg2["result"]["parent_message_id"], "sub-1:assistant",
+        "Turn 2 frontier must return canonical paired assistant_message_id, not synthetic msg-N: {cfg2}"
+    );
+    assert!(
+        cfg2["result"]["configuration_revision"]
+            .as_i64()
+            .unwrap_or(0)
+            >= 1,
+        "Turn 2 frontier must have configuration_revision >= 1: {cfg2}"
+    );
+
+    // 2b. Submit Turn 2 chained onto `expected_parent_message_id = "sub-1:assistant"`.
+    let turn2_body = with_request_digest(json!({
+        "submission_id": "sub-2",
+        "user_message_id": "sub-2",
+        "assistant_message_id": "sub-2:assistant",
+        "client_id": client_id,
+        "expected_host_id": host_id,
+        "conversationId": conv_id,
+        "expected_parent_message_id": "sub-1:assistant",
+        "content": "Follow-up from paired mobile turn 2"
+    }));
+    let (frames2, done2) = post_mobile_sse(&msg_path, turn2_body);
+    assert!(done2, "Turn 2 SSE must terminate cleanly with [DONE]");
+    assert!(
+        !frames2.iter().any(|f| f["type"] == "error"),
+        "Turn 2 SSE must not contain error frames: {frames2:?}"
+    );
+    let receipt2 = frames2
+        .iter()
+        .find(|f| f["type"] == "submission_receipt")
+        .expect("Turn 2 SSE must emit submission_receipt");
+    assert_eq!(receipt2["receipt"]["phase"], "admitted");
+    assert_eq!(receipt2["receipt"]["identity"]["submission_id"], "sub-2");
+    assert_eq!(
+        receipt2["receipt"]["identity"]["assistant_message_id"],
+        "sub-2:assistant"
+    );
+    assert!(
+        frames2.iter().any(|f| {
+            f["type"] == "text_delta"
+                && f["delta"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Turn 2 reply")
+        }),
+        "Turn 2 SSE must stream assistant text delta: {frames2:?}"
+    );
+
+    // --- Turn 3 ---
+    // 3. Frontier query after Turn 2 MUST advance to `sub-2:assistant`.
+    let cfg3 = post_mobile_json(
+        &cfg_path,
+        json!({
+            "expected_host_id": host_id,
+            "client_id": client_id,
+            "expected_run_id": "sub-2",
+            "assistant_message_id": "sub-2:assistant"
+        }),
+    );
+    assert_eq!(cfg3["source_host_id"], host_id);
+    assert_eq!(
+        cfg3["result"]["parent_message_id"], "sub-2:assistant",
+        "Turn 3 frontier must return canonical paired assistant_message_id `sub-2:assistant`: {cfg3}"
+    );
+    assert!(
+        cfg3["result"]["configuration_revision"]
+            .as_i64()
+            .unwrap_or(0)
+            >= 1
+    );
+
+    // --- Negative conflict test ---
+    // 4. Append a concurrent Web `chat_user` event directly to `conv_id` after Turn 2.
+    //    The frontier MUST move off `sub-2:assistant` so `parentChanged` conflict detection fires!
+    store
+        .append_event(
+            conv_id,
+            "chat_user",
+            json!({
+                "content": "Concurrent message from Web UI"
+            }),
+            now_ms(),
+        )
+        .unwrap();
+    let cfg_conflict = post_mobile_json(
+        &cfg_path,
+        json!({
+            "expected_host_id": host_id,
+            "client_id": client_id,
+            "expected_run_id": "sub-2",
+            "assistant_message_id": "sub-2:assistant"
+        }),
+    );
+    assert_ne!(
+        cfg_conflict["result"]["parent_message_id"].as_str(),
+        Some("sub-2:assistant"),
+        "frontier MUST change after concurrent Web chat_user event so parentChanged conflict detection works: {cfg_conflict}"
+    );
+    assert!(
+        cfg_conflict["result"]["parent_message_id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "conflict frontier should point to the newly appended Web message id: {cfg_conflict}"
+    );
+
+    srv_stop.store(true, Ordering::Release);
+    srv_handle.join().expect("web server thread panicked");
+    llm_thread.join().expect("mock OpenAI server thread panicked");
+}
+
+#[test]
+fn respond_api_json_auto_enriches_4xx_and_5xx_with_canonical_error_detail() {
+    use tiny_http::Server;
+
+    let server = Server::http("127.0.0.1:0").expect("bind test server");
+    let addr = server.server_addr().to_ip().expect("ip addr");
+
+    let cases: Vec<(u16, Value)> = vec![
+        (
+            404,
+            json!({"error": "conversation_not_found", "message": "Conversation not found"}),
+        ),
+        (
+            409,
+            json!({"error": "conversation_busy", "message": "A turn is already running"}),
+        ),
+        (
+            500,
+            json!({"error": "storage_error", "message": "database is locked"}),
+        ),
+        (200, json!({"ok": true, "items": []})),
+    ];
+    let expected_count = cases.len() + 1; // +1 for respond_api_error
+
+    let server_thread = std::thread::spawn(move || {
+        for (status, body) in cases {
+            if let Ok(req) = server.recv() {
+                let _ = respond_api_json(req, status, &body, None);
+            }
+        }
+        if let Ok(req) = server.recv() {
+            let ce = nola_types::CanonicalError::from_code(
+                "rate_limited",
+                "Too many requests, please wait",
+            );
+            let _ = super::auth::respond_api_error(req, &ce, None);
+        }
+    });
+
+    let fetch = || -> (u16, Value) {
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+        use std::io::{Read, Write};
+        stream
+            .write_all(b"GET /test HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (head, body) = raw.split_once("\r\n\r\n").expect("http response split");
+        let status: u16 = head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (status, serde_json::from_str(body).expect("valid json body"))
+    };
+
+    // 1. 404 Not Found
+    let (s404, b404) = fetch();
+    assert_eq!(s404, 404);
+    assert_eq!(b404["error"], "conversation_not_found");
+    assert_eq!(b404["message"], "Conversation not found");
+    assert_eq!(b404["error_detail"]["schema_version"], 1);
+    assert_eq!(b404["error_detail"]["code"], "conversation_not_found");
+    assert_eq!(b404["error_detail"]["category"], "not_found");
+    assert_eq!(b404["error_detail"]["retryable"], false);
+    assert_eq!(b404["error_detail"]["recovery_action"], "refresh_state");
+    assert_eq!(b404["error_detail"]["http_status"], 404);
+
+    // 2. 409 Conflict (conversation_busy)
+    let (s409, b409) = fetch();
+    assert_eq!(s409, 409);
+    assert_eq!(b409["error"], "conversation_busy");
+    assert_eq!(b409["message"], "A turn is already running");
+    assert_eq!(b409["error_detail"]["category"], "conflict");
+    assert_eq!(b409["error_detail"]["retryable"], false);
+    assert_eq!(b409["error_detail"]["recovery_action"], "cancel_active_turn");
+    assert_eq!(b409["error_detail"]["http_status"], 409);
+
+    // 3. 500 Storage Error
+    let (s500, b500) = fetch();
+    assert_eq!(s500, 500);
+    assert_eq!(b500["error"], "storage_error");
+    assert_eq!(b500["message"], "database is locked");
+    assert_eq!(b500["error_detail"]["category"], "storage");
+    assert_eq!(b500["error_detail"]["retryable"], false);
+    assert_eq!(b500["error_detail"]["recovery_action"], "retry");
+    assert_eq!(b500["error_detail"]["http_status"], 500);
+
+    // 4. 200 OK must NOT inject error_detail
+    let (s200, b200) = fetch();
+    assert_eq!(s200, 200);
+    assert_eq!(b200["ok"], true);
+    assert!(b200.get("error_detail").is_none());
+
+    // 5. respond_api_error emits canonical envelope + default_http_status (429)
+    let (s429, b429) = fetch();
+    assert_eq!(s429, 429);
+    assert_eq!(b429["ok"], false);
+    assert_eq!(b429["code"], "rate_limited");
+    assert_eq!(b429["error"], "rate_limited");
+    assert_eq!(b429["message"], "Too many requests, please wait");
+    assert_eq!(b429["error_detail"]["category"], "rate_limit");
+    assert_eq!(b429["error_detail"]["retryable"], true);
+    assert_eq!(b429["error_detail"]["recovery_action"], "wait_and_retry");
+    assert_eq!(b429["error_detail"]["http_status"], 429);
+
+    let _ = expected_count;
+    server_thread.join().expect("server thread joined");
+}
+
+#[test]
+fn daemon_rejected_command_enriches_canonical_error_and_recoverability() {
+    // Direct daemon_error_payload classification checks
+    for (code, expected_recoverable, expected_category) in [
+        ("rate_limited", true, "rate_limit"),
+        ("conversation_busy", true, "conflict"),
+        ("storage_error", true, "storage"),
+        ("invalid_argument", false, "validation"),
+        ("not_found", false, "not_found"),
+    ] {
+        let err = crate::daemon::daemon_error_payload(code, format!("err: {code}"));
+        assert_eq!(err["code"], code);
+        assert_eq!(err["message"], format!("err: {code}"));
+        assert_eq!(
+            err["recoverable"], expected_recoverable,
+            "unexpected recoverable for {code}: {err}"
+        );
+        assert_eq!(err["schema_version"], 1);
+        assert_eq!(err["category"], expected_category);
+        assert_eq!(err["user_message"], format!("err: {code}"));
+        assert!(err["recovery_action"].is_string());
+        assert!(err["retryable"].is_boolean());
+    }
+
+    // End-to-end handle_envelope rejected command check
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let resp = crate::daemon::handle_envelope(
+        &store,
+        &suite,
+        &json!({
+            "client_id": "test-client",
+            "request_id": "req-err-1",
+            "command": {
+                "type": "load_conversation_export_page"
+            }
+        }),
+    );
+    assert_eq!(resp["status"], "rejected");
+    assert_eq!(resp["error"]["code"], "invalid_argument");
+    assert_eq!(resp["error"]["recoverable"], false);
+    assert_eq!(resp["error"]["schema_version"], 1);
+    assert_eq!(resp["error"]["category"], "validation");
+    assert_eq!(resp["error"]["retryable"], false);
+    assert_eq!(resp["error"]["recovery_action"], "edit_and_retry");
+
+    let resp_nf = crate::daemon::handle_envelope(
+        &store,
+        &suite,
+        &json!({
+            "client_id": "test-client",
+            "request_id": "req-err-2",
+            "command": {
+                "type": "load_conversation_export_page",
+                "conversation_id": "nonexistent-conv-404"
+            }
+        }),
+    );
+    assert_eq!(resp_nf["status"], "rejected");
+    assert_eq!(resp_nf["error"]["code"], "not_found");
+    assert_eq!(resp_nf["error"]["recoverable"], false);
+    assert_eq!(resp_nf["error"]["schema_version"], 1);
+    assert_eq!(resp_nf["error"]["category"], "not_found");
+    assert_eq!(resp_nf["error"]["retryable"], false);
+    assert_eq!(resp_nf["error"]["recovery_action"], "refresh_state");
+
+    // FFI null-pointer execution also carries canonical error_detail
+    let raw_ptr = unsafe {
+        crate::ffi::nola_core_application_execute(std::ptr::null_mut(), std::ptr::null(), 0)
+    };
+    assert!(!raw_ptr.is_null());
+    let json_str = unsafe { std::ffi::CStr::from_ptr(raw_ptr) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    unsafe { crate::ffi::nola_core_free_c_string(raw_ptr) };
+    let ffi_val: Value = serde_json::from_str(&json_str).unwrap();
+    assert_eq!(ffi_val["status"], "rejected");
+    assert_eq!(ffi_val["error"]["message"], "null pointer");
+    assert_eq!(ffi_val["error_detail"]["schema_version"], 1);
+    assert_eq!(ffi_val["error_detail"]["category"], "validation");
+}
+
+#[test]
+fn paired_turn_journal_finish_publishes_reasoning_part_before_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let host_id = "host-reasoning-1";
+    let conv_id = "conv-paired-reasoning";
+    let run_id = "sub-reasoning-1";
+    let assistant_id = "sub-reasoning-1:assistant";
+    let frozen = json!({
+        "expected_host_id": host_id,
+        "submission_id": run_id,
+        "client_id": "ios-1",
+        "user_message_id": "u-reasoning-1",
+        "assistant_message_id": assistant_id
+    });
+    let digest = sha256_hex(
+        crate::daemon::canonical_json_value(&frozen)
+            .to_string()
+            .as_bytes(),
+    );
+    let mut submission = frozen;
+    submission["request_digest"] = json!(digest);
+
+    let journal =
+        PairedTurnJournal::admit(&store, host_id, conv_id, &submission, "explain gravity").unwrap();
+    assert!(journal.is_some());
+
+    let reasoning_text = "Step 1: consider spacetime curvature.";
+    let final_text = "Gravity is the curvature of spacetime.";
+    PairedTurnJournal::finish(journal, &store, "completed", final_text, reasoning_text);
+
+    // Query `read_assistant_journal` from sequence 0 through the terminal journal head.
+    let heads = crate::daemon::dispatch_command(
+        &store,
+        &suite,
+        "local_run_assistant_journal_heads",
+        &json!({
+            "conversation_id": conv_id,
+            "run_id": run_id,
+            "limit": 16
+        }),
+    )
+    .unwrap();
+    let through = heads[0].clone();
+    assert_eq!(through["sequence"], "2");
+
+    let read_res = crate::daemon::dispatch_command(
+        &store,
+        &suite,
+        "read_assistant_journal",
+        &json!({
+            "after": {
+                "identity": through["identity"],
+                "sequence": "0"
+            },
+            "through": through,
+            "max_records": 16
+        }),
+    )
+    .unwrap();
+    assert_eq!(read_res["status"], "records");
+    let records = read_res["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2, "expected reasoning + text parts in order");
+
+    // Part 1: reasoning (ordinal 1)
+    let r_head = &records[0]["batch"]["head"];
+    assert_eq!(r_head["part_id"], format!("{assistant_id}:reasoning"));
+    assert_eq!(r_head["order_key"]["position"], "1");
+    assert_eq!(r_head["metadata"]["kind"], "reasoning");
+    assert_eq!(r_head["metadata"]["data"]["state"], "completed");
+    assert_eq!(
+        r_head["metadata"]["data"]["title"],
+        json!({"kind": "inline", "value": "Thinking"})
+    );
+    assert_eq!(r_head["bodies"][0]["field"], "reasoning_summary");
+
+    // Verify reasoning_summary body content was persisted.
+    let reasoning_body = store
+        .get_kv(&format!(
+            "assistant_journal_content:{conv_id}:{run_id}:{assistant_id}:reasoning:reasoning_summary"
+        ))
+        .unwrap()
+        .unwrap();
+    assert_eq!(reasoning_body["text"], reasoning_text);
+
+    // Part 2: text (ordinal 2)
+    let t_head = &records[1]["batch"]["head"];
+    assert_eq!(t_head["part_id"], format!("{assistant_id}:text"));
+    assert_eq!(t_head["order_key"]["position"], "2");
+    assert_eq!(t_head["metadata"]["kind"], "text");
+    assert_eq!(t_head["bodies"][0]["field"], "markdown");
+
+    let text_body = store
+        .get_kv(&format!(
+            "assistant_journal_content:{conv_id}:{run_id}:{assistant_id}:text:markdown"
+        ))
+        .unwrap()
+        .unwrap();
+    assert_eq!(text_body["text"], final_text);
+}
+
+#[test]
+fn paired_turn_journal_streams_live_reasoning_tool_and_text_parts_without_flicker() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("nola.db")).unwrap();
+    let suite = nola_modules::ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let host_id = "host-live-stream";
+    let conv_id = "conv-live-stream";
+    let run_id = "sub-live-stream-1";
+    let assistant_id = "sub-live-stream-1:assistant";
+    let frozen = json!({
+        "expected_host_id": host_id,
+        "submission_id": run_id,
+        "client_id": "ios-live-1",
+        "user_message_id": "u-live-1",
+        "assistant_message_id": assistant_id
+    });
+    let digest = sha256_hex(
+        crate::daemon::canonical_json_value(&frozen)
+            .to_string()
+            .as_bytes(),
+    );
+    let mut submission = frozen;
+    submission["request_digest"] = json!(digest);
+
+    let mut journal = PairedTurnJournal::admit(
+        &store,
+        host_id,
+        conv_id,
+        &submission,
+        "inspect Cargo.toml and summarize",
+    )
+    .unwrap()
+    .expect("paired turn admitted");
+
+    // 1. First reasoning delta immediately emits assistant_journal_committed_v1.
+    let f1 = journal.on_agent_event(
+        &store,
+        &nola_engine::AgentEvent::ReasoningDelta {
+            delta: "Let me check Cargo.toml first.".into(),
+        },
+    );
+    assert_eq!(f1.len(), 1);
+    assert_eq!(f1[0]["type"], "assistant_journal_committed_v1");
+    assert_eq!(f1[0]["session_id"], conv_id);
+    assert_eq!(f1[0]["source_host_id"], host_id);
+
+    // 2. ToolStarted seals reasoning (completed) and publishes running tool part.
+    let f2 = journal.on_agent_event(
+        &store,
+        &nola_engine::AgentEvent::ToolStarted {
+            call_id: "call-read-1".into(),
+            name: "read_file".into(),
+            arguments: json!({"path": "Cargo.toml"}),
+        },
+    );
+    assert_eq!(f2.len(), 2, "expected reasoning-seal + tool-started commits");
+    assert!(f2.iter().all(|f| f["type"] == "assistant_journal_committed_v1"));
+
+    // 3. ToolFinished updates the same tool part to completed with output summary.
+    let f3 = journal.on_agent_event(
+        &store,
+        &nola_engine::AgentEvent::ToolFinished {
+            call_id: "call-read-1".into(),
+            name: "read_file".into(),
+            is_error: false,
+            summary: "Read 42 lines from Cargo.toml".into(),
+            effects: Vec::new(),
+            full_output_ref: None,
+        },
+    );
+    assert_eq!(f3.len(), 1);
+    assert_eq!(f3[0]["type"], "assistant_journal_committed_v1");
+
+    // 4. First text delta immediately emits assistant_journal_committed_v1.
+    let f4 = journal.on_agent_event(
+        &store,
+        &nola_engine::AgentEvent::TextDelta {
+            delta: "Cargo.toml defines ".into(),
+        },
+    );
+    assert_eq!(f4.len(), 1);
+    assert_eq!(f4[0]["type"], "assistant_journal_committed_v1");
+
+    // 5. StreamReset clears active text without concatenating stale prefix.
+    let _ = journal.on_agent_event(&store, &nola_engine::AgentEvent::StreamReset);
+    let _ = journal.on_agent_event(
+        &store,
+        &nola_engine::AgentEvent::TextDelta {
+            delta: "Final clean summary.".into(),
+        },
+    );
+
+    // 6. finish_and_frames seals text (is_final: true) and emits terminal seal hint.
+    let terminal_frames = PairedTurnJournal::finish_and_frames(
+        Some(journal),
+        &store,
+        "completed",
+        "Final clean summary.",
+        "Let me check Cargo.toml first.",
+    );
+    assert!(
+        terminal_frames
+            .iter()
+            .any(|f| f["type"] == "assistant_journal_committed_v1"),
+        "expected final assistant_journal_committed_v1"
+    );
+    let seal_frame = terminal_frames
+        .iter()
+        .find(|f| f["type"] == "assistant_run_terminal_committed_v1")
+        .expect("expected assistant_run_terminal_committed_v1");
+    assert_eq!(seal_frame["session_id"], conv_id);
+    assert_eq!(seal_frame["source_host_id"], host_id);
+    assert_eq!(seal_frame["run_id"], run_id);
+    assert!(seal_frame["seal_digest"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+
+    // Verify all 3 canonical part kinds exist in chronological ordinal order:
+    // reasoning (1) -> tool (2) -> text (3), with clean non-duplicated text!
+    let heads = crate::daemon::dispatch_command(
+        &store,
+        &suite,
+        "local_run_assistant_journal_heads",
+        &json!({
+            "conversation_id": conv_id,
+            "run_id": run_id,
+            "limit": 16
+        }),
+    )
+    .unwrap();
+    let through = heads[0].clone();
+    let parts_res = crate::daemon::dispatch_command(
+        &store,
+        &suite,
+        "read_assistant_journal_parts",
+        &json!({
+            "through": through,
+            "limit": 16
+        }),
+    )
+    .unwrap();
+    let parts = parts_res["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 3, "expected reasoning + tool + text parts");
+    assert_eq!(parts[0]["metadata"]["kind"], "reasoning");
+    assert_eq!(parts[0]["metadata"]["data"]["state"], "completed");
+    assert_eq!(parts[0]["order_key"]["position"], "1");
+
+    assert_eq!(parts[1]["metadata"]["kind"], "tool");
+    assert_eq!(parts[1]["part_id"], "tool:call-read-1");
+    assert_eq!(parts[1]["metadata"]["data"]["state"], "completed");
+    assert_eq!(parts[1]["order_key"]["position"], "2");
+
+    assert_eq!(parts[2]["metadata"]["kind"], "text");
+    assert_eq!(parts[2]["metadata"]["data"]["is_final"], true);
+    assert_eq!(parts[2]["order_key"]["position"], "3");
+
+    let final_text_body = store
+        .get_kv(&format!(
+            "assistant_journal_content:{conv_id}:{run_id}:{assistant_id}:text:markdown"
+        ))
+        .unwrap()
+        .unwrap();
+    assert_eq!(final_text_body["text"], "Final clean summary.");
+
+    let tool_output_body = store
+        .get_kv(&format!(
+            "assistant_journal_content:{conv_id}:{run_id}:tool:call-read-1:tool_output_text"
+        ))
+        .unwrap()
+        .unwrap();
+    assert_eq!(tool_output_body["text"], "Read 42 lines from Cargo.toml");
+}
+
+#[test]
+fn live_journal_publisher_emits_ui_surface_part_on_render_tool_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+
+    let conv_id = "conv-lj-ui-1";
+    let run_id = "run-lj-ui-1";
+    let assistant_id = "asst-lj-ui-1";
+    let epoch = crate::web_api::ensure_source_store_epoch(&store);
+
+    let owner = nola_modules::a2ui::UiSurfaceOwner {
+        authority_id: epoch.clone(),
+        conversation_id: conv_id.into(),
+        participant_id: "assistant".into(),
+        context_id: "conversation".into(),
+        originating_run_id: run_id.into(),
+        message_id: assistant_id.into(),
+        part_id: "part-deploy_form".into(),
+    };
+    let (root, nodes) = nola_modules::a2ui::build_nodes_from_spec(&json!({
+        "root_id": "t1",
+        "components": [{ "id": "t1", "component": "Text", "text": "Ready" }]
+    }))
+    .unwrap();
+    let snap = nola_modules::a2ui::upsert_ui_surface(
+        &store,
+        owner,
+        "deploy_form",
+        "Deploy Form",
+        root,
+        nodes,
+        json!({}),
+    )
+    .unwrap();
+
+    let run_state = json!({
+        "conversation_id": conv_id,
+        "run_id": run_id,
+        "assistant_message_id": assistant_id,
+        "session_id": conv_id,
+        "created_at_ms": 1_700_000_000_000i64,
+        "journal_identity": crate::daemon::journal_identity_value(&store, conv_id, run_id, assistant_id),
+        "journal_seq": 0u64,
+        "sequence": 1u64,
+        "status": "running"
+    });
+    let mut publisher = crate::daemon::live_journal::LiveJournalPublisher::new(
+        run_state,
+        "host-ui-test".into(),
+        1,
+        None,
+    );
+
+    let _ = publisher.on_agent_event(
+        &store,
+        &nola_engine::AgentEvent::ToolStarted {
+            call_id: "call-ui-1".into(),
+            name: "render_ui_surface".into(),
+            arguments: json!({ "surface_id": "deploy_form" }),
+        },
+    );
+    let frames = publisher.on_agent_event(
+        &store,
+        &nola_engine::AgentEvent::ToolFinished {
+            call_id: "call-ui-1".into(),
+            name: "render_ui_surface".into(),
+            is_error: false,
+            summary: "Rendered A2UI surface 'deploy_form'".into(),
+            effects: vec![],
+            full_output_ref: None,
+        },
+    );
+    // Expect 2 committed frames: 1 for tool completion + 1 for ui_surface part
+    assert_eq!(frames.len(), 2);
+
+    let heads = crate::daemon::dispatch_command(
+        &store,
+        &suite,
+        "local_run_assistant_journal_heads",
+        &json!({ "conversation_id": conv_id, "run_id": run_id, "limit": 16 }),
+    )
+    .unwrap();
+    let parts_res = crate::daemon::dispatch_command(
+        &store,
+        &suite,
+        "read_assistant_journal_parts",
+        &json!({ "through": heads[0], "limit": 16 }),
+    )
+    .unwrap();
+    let parts = parts_res["parts"].as_array().unwrap();
+    let ui_part = parts
+        .iter()
+        .find(|p| p["metadata"]["kind"] == "ui_surface")
+        .expect("expected ui_surface journal part");
+    assert_eq!(ui_part["part_id"], "part-deploy_form");
+    assert_eq!(
+        ui_part["metadata"]["data"]["surface"]["identity"]["surface_id"],
+        snap.identity.surface_id
+    );
+    assert_eq!(ui_part["metadata"]["data"]["surface"]["revision"], json!(1));
+    assert_eq!(ui_part["metadata"]["data"]["summary"], "Deploy Form");
+}
+
+#[test]
+fn paired_ui_surface_endpoints_wrap_source_store_epoch_filter_deleted_and_reject_in_envelope() {
+    use tiny_http::Server;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
+
+    let host_id = "nola-host-ui-paired".to_string();
+    let conv_id = "conv-ui-paired";
+    let epoch = crate::web_api::ensure_source_store_epoch(&store);
+
+    let owner = nola_modules::a2ui::UiSurfaceOwner {
+        authority_id: epoch.clone(),
+        conversation_id: conv_id.into(),
+        participant_id: "assistant".into(),
+        context_id: "conversation".into(),
+        originating_run_id: "run-p1".into(),
+        message_id: "msg-p1".into(),
+        part_id: "part-active_form".into(),
+    };
+    let (root, nodes) = nola_modules::a2ui::build_nodes_from_spec(&json!({
+        "root_id": "col",
+        "components": [
+            { "id": "col", "component": "Column", "children": ["inp", "btn"] },
+            { "id": "inp", "component": "TextField", "label": "Env", "bind": "/env" },
+            { "id": "btn", "component": "Button", "text": "Go", "action_id": "go" }
+        ]
+    }))
+    .unwrap();
+    let active_snap = nola_modules::a2ui::upsert_ui_surface_with_options(
+        &store,
+        owner.clone(),
+        "active_form",
+        "Active Form",
+        root.clone(),
+        nodes.clone(),
+        json!({ "env": "dev" }),
+        true,
+    )
+    .unwrap();
+    let _ = nola_modules::a2ui::upsert_ui_surface(
+        &store,
+        owner,
+        "deleted_form",
+        "Deleted Form",
+        root,
+        nodes,
+        json!({ "env": "old" }),
+    )
+    .unwrap();
+    let _ = nola_modules::a2ui::delete_ui_surface(&store, conv_id, "deleted_form").unwrap();
+
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    let state = Arc::new(WebServerState {
+        store: store.clone(),
+        suite: Arc::clone(&suite),
+        ui_dir: dir.path().to_path_buf(),
+        static_dir: dir.path().to_path_buf(),
+        loopback: true,
+        env_token_override: false,
+        host_id: host_id.clone(),
+        access_token: "test-ui-tok".into(),
+        sessions: Arc::new(Mutex::new(BTreeMap::new())),
+        handoffs: Arc::new(Mutex::new(HashMap::new())),
+        nonces: Arc::new(Mutex::new(BoundedNonceCache::default())),
+        active_cancels: Arc::new(Mutex::new(BTreeMap::new())),
+        pending_interactions: Arc::new(PendingInteractions::default()),
+        native_browser: Arc::new(NativeBrowserBridge::default()),
+        browser_manager: Arc::new(BrowserManager::default()),
+        tool_plans: Arc::new(Mutex::new(BTreeMap::new())),
+        mcp_manager: Arc::new(McpManager::new(None)),
+        pty_manager: Arc::new(PtyManager::default()),
+        shell_pipeline: Arc::new(ShellExecutionPipeline::default()),
+        subagent_manager: Arc::new(Mutex::new(None)),
+        tailcat: TailcatConfig {
+            ingress: false,
+            helper_path: None,
+            helper_sha256: None,
+            web_port: port,
+        },
+        tailcat_leases: Arc::new(TailcatLeaseManager::default()),
+        messaging_worker: Arc::new(Mutex::new(None)),
+        oauth_flows: Arc::new(Mutex::new(BTreeMap::new())),
+        auxiliary_ops: Arc::new(Mutex::new(BTreeMap::new())),
+        self_lan_host: None,
+    });
+
+    let srv_stop = Arc::new(AtomicBool::new(false));
+    let srv_stop_bg = Arc::clone(&srv_stop);
+    let srv_handle = std::thread::spawn(move || {
+        std::thread::scope(|scope| {
+            while !srv_stop_bg.load(Ordering::Acquire) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(25)) {
+                    let state = Arc::clone(&state);
+                    scope.spawn(move || handle_http_request(req, state));
+                }
+            }
+        });
+    });
+
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+
+    // 1. Paired /ui-surfaces returns source_store_epoch and filters out deleted surfaces
+    let list_resp = client
+        .post(format!("{base}/api/chat/conversations/{conv_id}/ui-surfaces"))
+        .header("Origin", &base)
+        .json(&json!({ "expected_host_id": host_id }))
+        .send()
+        .unwrap();
+    assert_eq!(list_resp.status().as_u16(), 200);
+    let list_json: Value = list_resp.json().unwrap();
+    assert_eq!(list_json["source_host_id"], host_id);
+    assert_eq!(list_json["source_store_epoch"], epoch);
+    let listed = list_json["result"].as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["identity"]["surface_id"], "active_form");
+
+    // 2. Edit-only ui-interaction has queued_submission_id == null
+    let edit_resp = client
+        .post(format!(
+            "{base}/api/chat/conversations/{conv_id}/ui-interactions"
+        ))
+        .header("Origin", &base)
+        .json(&json!({
+            "expected_host_id": host_id,
+            "input": {
+                "submission_id": "sub-edit-only",
+                "interaction": {
+                    "identity": active_snap.identity,
+                    "expected_surface_revision": 1,
+                    "edits": [{ "type": "set", "instance_id": "inp", "binding": "value", "value": "staging" }],
+                    "action": null
+                }
+            }
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(edit_resp.status().as_u16(), 200);
+    let edit_json: Value = edit_resp.json().unwrap();
+    assert_eq!(edit_json["source_store_epoch"], epoch);
+    assert_eq!(edit_json["result"]["status"], "committed");
+    assert!(edit_json["result"]["receipt"]["queued_submission_id"].is_null());
+
+    // 3. Action ui-interaction includes queued_submission_id and a2uiClientDataModel
+    let act_resp = client
+        .post(format!(
+            "{base}/api/chat/conversations/{conv_id}/ui-interactions"
+        ))
+        .header("Origin", &base)
+        .json(&json!({
+            "expected_host_id": host_id,
+            "input": {
+                "submission_id": "sub-action-1",
+                "interaction": {
+                    "identity": active_snap.identity,
+                    "expected_surface_revision": 2,
+                    "edits": [],
+                    "action": { "instance_id": "btn", "action_id": "go" }
+                }
+            }
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(act_resp.status().as_u16(), 200);
+    let act_json: Value = act_resp.json().unwrap();
+    assert_eq!(
+        act_json["result"]["receipt"]["queued_submission_id"],
+        "sub-action-1"
+    );
+    assert_eq!(
+        act_json["result"]["a2uiClientDataModel"]["surfaces"]["active_form"]["env"],
+        "staging"
+    );
+
+    // 4. Stale revision on paired request returns HTTP 200 with wrapped conflict envelope
+    let conflict_paired = client
+        .post(format!(
+            "{base}/api/chat/conversations/{conv_id}/ui-interactions"
+        ))
+        .header("Origin", &base)
+        .json(&json!({
+            "expected_host_id": host_id,
+            "input": {
+                "interaction": {
+                    "identity": active_snap.identity,
+                    "expected_surface_revision": 1,
+                    "edits": [],
+                    "action": null
+                }
+            }
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(conflict_paired.status().as_u16(), 200);
+    let conflict_paired_json: Value = conflict_paired.json().unwrap();
+    assert_eq!(conflict_paired_json["source_store_epoch"], epoch);
+    assert_eq!(conflict_paired_json["result"]["status"], "conflict");
+    assert!(conflict_paired_json["result"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("revision conflict"));
+
+    // 5. Stale revision on non-paired web request returns HTTP 409 with status "conflict"
+    let conflict_web = client
+        .post(format!(
+            "{base}/api/chat/conversations/{conv_id}/ui-interactions"
+        ))
+        .header("Origin", &base)
+        .json(&json!({
+            "identity": active_snap.identity,
+            "expected_surface_revision": 1,
+            "edits": [],
+            "action": null
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(conflict_web.status().as_u16(), 409);
+    let conflict_web_json: Value = conflict_web.json().unwrap();
+    assert_eq!(conflict_web_json["status"], "conflict");
+
+    srv_stop.store(true, Ordering::Release);
+    srv_handle.join().unwrap();
 }

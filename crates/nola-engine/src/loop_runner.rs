@@ -7,9 +7,9 @@
 //! - Clean `OutputLimit` continuation + cancellation + `--json-schema` validation.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use nola_llm::{adapter_for, CallParams, LlmClient, LlmError, RetryNotice};
 use nola_store::{EventPage, Store, StoreError, DEFAULT_MAX_EVENTS_PER_SCOPE};
@@ -70,6 +70,50 @@ impl AgentError {
             AgentError::SchemaValidation(msg) => format!("Output schema validation failed: {msg}"),
             AgentError::Cancelled => "Turn cancelled.".to_string(),
         }
+    }
+}
+
+impl From<&AgentError> for nola_types::CanonicalError {
+    fn from(err: &AgentError) -> Self {
+        use nola_types::{CanonicalError, ErrorCategory, RecoveryAction};
+
+        match err {
+            AgentError::Llm(llm_err) => CanonicalError::from(llm_err),
+            AgentError::Store(store_err) => CanonicalError::from(store_err),
+            AgentError::CorruptedSessionState { session_id, reason } => CanonicalError::new(
+                "corrupted_session_state",
+                ErrorCategory::Storage,
+                err.user_friendly_message(),
+            )
+            .with_recovery_action(RecoveryAction::RefreshState)
+            .with_debug_detail(format!("session_id={session_id}: {reason}"))
+            .with_metadata("session_id", json!(session_id)),
+            AgentError::ConcurrentSessionConflict { session_id, reason } => CanonicalError::new(
+                "revision_conflict",
+                ErrorCategory::Conflict,
+                err.user_friendly_message(),
+            )
+            .with_recovery_action(RecoveryAction::RefreshState)
+            .with_debug_detail(format!("session_id={session_id}: {reason}"))
+            .with_metadata("session_id", json!(session_id)),
+            AgentError::SchemaValidation(msg) => CanonicalError::new(
+                "schema_validation_failed",
+                ErrorCategory::Validation,
+                err.user_friendly_message(),
+            )
+            .with_recovery_action(RecoveryAction::EditAndRetry)
+            .with_debug_detail(msg.clone()),
+            AgentError::Cancelled => {
+                CanonicalError::new("cancelled", ErrorCategory::Cancelled, err.user_friendly_message())
+                    .with_recovery_action(RecoveryAction::None)
+            }
+        }
+    }
+}
+
+impl From<AgentError> for nola_types::CanonicalError {
+    fn from(err: AgentError) -> Self {
+        Self::from(&err)
     }
 }
 
@@ -843,14 +887,22 @@ impl AgentEngine {
         // so `tools.<name>(args)` executes under full policy, Plan Mode, and hook enforcement!
         let nested_effects: Arc<Mutex<Vec<ResourceEffect>>> = Arc::new(Mutex::new(Vec::new()));
         let nested_reminders: Arc<Mutex<Vec<RuntimeReminder>>> = Arc::new(Mutex::new(Vec::new()));
+        let live_workspace: Arc<RwLock<PathBuf>> =
+            Arc::new(RwLock::new(run_ctx.workspace_root.clone()));
         let base_inner_ctx = run_ctx.clone();
         let code_mode_dispatcher: CodeModeDispatcher = {
             let reg = Arc::clone(&self.registry);
             let mw = Arc::clone(&middleware);
             let eff_buf = Arc::clone(&nested_effects);
             let rem_buf = Arc::clone(&nested_reminders);
+            let ws_lock = Arc::clone(&live_workspace);
             Arc::new(move |tool_name: &str, args: Value| -> Result<Value, String> {
-                let outcome = mw.execute(&reg, &base_inner_ctx, tool_name, args);
+                let mut inner_ctx = base_inner_ctx.clone();
+                inner_ctx.workspace_root = ws_lock
+                    .read()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_else(|poisoned| poisoned.into_inner().clone());
+                let outcome = mw.execute(&reg, &inner_ctx, tool_name, args);
                 if !outcome.reminders.is_empty() {
                     if let Ok(mut buf) = rem_buf.lock() {
                         buf.extend(outcome.reminders);
@@ -875,7 +927,7 @@ impl AgentEngine {
             .map(|s| s.schema.name)
             .filter(|n| n != "code_exec")
             .collect();
-        let run_ctx =
+        let mut run_ctx =
             run_ctx.with_code_mode_dispatcher(code_mode_dispatcher, available_tool_names);
 
         let budget = ContextBudget::for_window(
@@ -1559,6 +1611,38 @@ impl AgentEngine {
                                 "Follow the loaded '{skill_name}' skill instructions from the tool result above."
                             ),
                         });
+                    }
+                }
+                // Live workspace switch: immediately update `run_ctx.workspace_root`, refresh
+                // workspace-scoped durable grants, and persist onto the SQLite `Session` row so
+                // subsequent tools in this turn (and reloads across all clients) use the new root.
+                if tc.name == "set_workspace" && !out.result.is_error {
+                    let val = out.result.payload.to_model_value();
+                    if let Some(new_ws) = val.get("workspace_root").and_then(|v| v.as_str()) {
+                        let new_path = std::path::PathBuf::from(new_ws);
+                        if new_path.is_dir() {
+                            run_ctx.workspace_root = new_path.clone();
+                            if let Ok(mut ws) = live_workspace.write() {
+                                *ws = new_path;
+                            }
+                            active_policy.apply_durable_grants(
+                                &self.store,
+                                &session_id,
+                                &run_ctx.workspace_root,
+                            );
+                            middleware.update_policy(active_policy.clone());
+                            if let Ok(Some(mut sess)) = self.store.get_session(&session_id) {
+                                sess.workspace_root = new_ws.to_string();
+                                sess.updated_at_ms = now_ms();
+                                let _ = self.store.upsert_session(&sess);
+                            }
+                            pending_reminders.push(RuntimeReminder {
+                                tag: "workspace_switched".into(),
+                                text: format!(
+                                    "Active conversation workspace is now {new_ws}. Subsequent file, git, and bash tools now operate inside this workspace."
+                                ),
+                            });
+                        }
                     }
                 }
 

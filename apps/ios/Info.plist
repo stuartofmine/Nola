@@ -48,6 +48,10 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_nola._tcp</string>
+	</array>
 	<key>NSCalendarsUsageDescription</key>
 	<string>$(PRODUCT_NAME) uses your calendar for summaries and actions you approve. Calendar data stays on this device unless you explicitly approve sharing a specific result with a paired host.</string>
 	<key>NSCameraUsageDescription</key>

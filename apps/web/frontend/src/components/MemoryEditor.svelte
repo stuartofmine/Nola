@@ -71,6 +71,6 @@
 <style>
     dialog { max-width: 640px; } form, fieldset, label { display: grid; gap: 12px; min-width: 0; }
     fieldset { padding: 0; border: 0; } textarea, input, select { width: 100%; min-width: 0; box-sizing: border-box; }
-    textarea { padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--canvas); color: inherit; font: inherit; resize: vertical; }
+    textarea { padding: 10px; border: 1px solid var(--input-border); border-radius: 8px; background: var(--input-bg); color: inherit; font: inherit; resize: vertical; }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; } button { min-height: 44px; } [role="alert"] { color: var(--danger); }
 </style>

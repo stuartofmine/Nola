@@ -436,7 +436,7 @@ struct MacExtensionsCenterView: View {
             )
             .font(.system(size: 12, weight: .medium))
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(MacActionButtonStyle())
         .controlSize(.small)
         .disabled(isLoading)
         .accessibilityIdentifier("mac.extensions.action.add_mcp")
@@ -1263,7 +1263,7 @@ private struct MacChromeExtensionManagerView: View {
                         } label: {
                             Label(macExtensionsText("mac.extensions.chrome.show_folder", "Show Extension Folder"), systemImage: "folder")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(MacActionButtonStyle())
 
                         Spacer()
 

@@ -23,6 +23,8 @@ use crate::{ToolContext, ToolHandler};
 const JS_CPU_TIMEOUT_SECS: u64 = 5;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const MAX_CODE_MODE_TOOL_CALLS: usize = 24;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const MAX_CODE_EXEC_INLINE_BYTES: usize = 64 * 1024;
 
 pub struct CodeExecTool;
 
@@ -31,18 +33,18 @@ impl ToolHandler for CodeExecTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "code_exec".into(),
-                description: "Evaluate a bounded JavaScript expression/program in an isolated QuickJS sandbox (5s CPU limit, 16 MiB memory limit). When host tool dispatch is enabled, exposes frozen global `ALL_TOOLS` and `tools.<name>(args)` (max 24 calls).".into(),
+                description: "Evaluate a bounded JavaScript function body in an isolated QuickJS sandbox (5s CPU limit, 16 MiB memory limit). Must use 'return <value>' to return a result. When host tool dispatch is enabled, exposes frozen global `ALL_TOOLS` and `tools.<name>(args)` (max 24 calls).".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "code": { "type": "string", "description": "JavaScript source returning a JSON-serializable value" }
+                        "code": { "type": "string", "description": "JavaScript function body; must use 'return <value>' to return a JSON-serializable result" }
                     },
                     "required": ["code"]
                 }),
             },
             tier: ToolTier::Deferred,
             domain: CapabilityDomain::System,
-            read_only: true,
+            read_only: false,
         }
     }
 
@@ -98,6 +100,8 @@ impl ToolHandler for CodeExecTool {
             };
 
             let dispatcher = ctx.code_mode_dispatcher.clone();
+            let allowed_tools: std::collections::BTreeSet<String> =
+                ctx.available_tool_names.iter().cloned().collect();
             let tool_names_json = serde_json::to_string(&ctx.available_tool_names)
                 .unwrap_or_else(|_| "[]".to_string());
             let call_count = Arc::new(AtomicUsize::new(0));
@@ -143,9 +147,17 @@ Object.defineProperty(globalThis, 'tools', {{
                 let host_fn = Function::new(
                     js_ctx.clone(),
                     move |name: String, args_json: String| -> String {
-                        if name == "code_exec" {
-                            return json!({"__nola_err": "recursive code_exec calls are not allowed"})
-                                .to_string();
+                        if name == "code_exec" || name == "set_workspace" {
+                            return json!({
+                                "__nola_err": format!("calling '{name}' from code_exec is not allowed")
+                            })
+                            .to_string();
+                        }
+                        if !allowed_tools.is_empty() && !allowed_tools.contains(&name) {
+                            return json!({
+                                "__nola_err": format!("tool '{name}' is not allowed in this code_exec context")
+                            })
+                            .to_string();
                         }
                         let Some(ref dispatch) = dispatcher else {
                             return json!({"__nola_err": "host tool dispatch is not enabled in this context"})
@@ -201,6 +213,38 @@ Object.defineProperty(globalThis, 'tools', {{
             let calls_used = call_count.load(Ordering::SeqCst);
             match eval_result {
                 Ok(Some(json_str)) => {
+                    if json_str.len() > MAX_CODE_EXEC_INLINE_BYTES {
+                        let (preview, _, _) =
+                            crate::output_store::utf8_byte_slice(&json_str, 0, 4096);
+                        let mut out = json!({
+                            "truncated": true,
+                            "total_bytes": json_str.len(),
+                            "preview": preview
+                        });
+                        if calls_used > 0 {
+                            out["tool_calls_used"] = json!(calls_used);
+                        }
+                        match ctx
+                            .output_store
+                            .save_scoped(&ctx.session_id, "code_exec", &json_str)
+                        {
+                            Ok(meta) => {
+                                out["full_output_id"] = json!(meta.output_id);
+                                out["full_output_available"] = json!(true);
+                            }
+                            Err(e) => {
+                                out["full_output_available"] = json!(false);
+                                out["spill_error"] = json!(e);
+                            }
+                        }
+                        return ToolExecutionResult::ok_structured(
+                            out,
+                            format!(
+                                "Evaluated JavaScript in QuickJS sandbox (output {} bytes spilled to output store)",
+                                json_str.len()
+                            ),
+                        );
+                    }
                     let val: Value =
                         serde_json::from_str(&json_str).unwrap_or(Value::String(json_str));
                     let mut out = json!({"result": val});

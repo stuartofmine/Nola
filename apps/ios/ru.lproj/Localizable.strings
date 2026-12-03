@@ -3505,3 +3505,16 @@
 "chat.more_settings.select_conversation_first" = "Выберите диалог перед редактированием параметров";
 "chat.context.reload_memory_before_saving" = "Перезагрузите профиль памяти перед сохранением";
 "chat.more_settings.conversation_model_limits.invalid" = "Введите допустимые лимиты токенов (контекст: 512–4 000 000, вывод: 64–1 000 000).";
+"chat.host.waiting_submission_confirmation" = "Ожидание подтверждения исходной отправки от хоста. Вы можете отменить её без повторной отправки.";
+"error.networking.server_error" = "Ошибка сервера (%d)";
+"error.networking.unknown" = "Ошибка сети: %@";
+"error.llm.network" = "Сетевая ошибка модели: %@";
+"error.llm.model_load_failed" = "Не удалось загрузить локальную модель: %@";
+"error.llm.inference_error" = "Ошибка вывода модели: %@";
+"error.llm.invalid_input" = "Недопустимые входные данные: %@";
+"error.llm.invalid_response" = "Недопустимый ответ: %@";
+"error.storage.save_failed" = "Ошибка сохранения: %@";
+"error.storage.load_failed" = "Ошибка загрузки: %@";
+"error.storage.delete_failed" = "Ошибка удаления: %@";
+"error.data_source.permission_denied" = "Отказано в доступе к %@";
+"error.data_source.unknown" = "Ошибка источника данных: %@";

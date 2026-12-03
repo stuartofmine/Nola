@@ -220,8 +220,10 @@ private fun SurfaceContent(
     modal?.let { id ->
         Dialog(onDismissRequest = { modal = null }) {
             Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = com.nola.ui.components.NolaDialogTokens.shape,
+                color = com.nola.ui.components.NolaDialogTokens.containerColor,
+                border = androidx.compose.foundation.BorderStroke(1.dp, com.nola.ui.components.NolaDialogTokens.borderColor),
+                tonalElevation = 0.dp,
             ) {
                 Column(Modifier.heightIn(max = maximumDialogHeight).padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

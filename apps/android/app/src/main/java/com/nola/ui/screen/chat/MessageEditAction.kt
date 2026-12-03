@@ -62,7 +62,7 @@ internal fun MessageEditDialog(draft: AndroidMessageEditDraft, onText: (String, 
         val ref = draft.mentions.firstOrNull { it.agentId == id } ?: candidate(id) ?: return
         update(insertExpert(editor, draft.mentions, TextRange(range.start, range.end), ref))
     }
-    AlertDialog(containerColor = MaterialTheme.colorScheme.background,
+    com.nola.ui.components.NolaAlertDialog(
         modifier = Modifier.dismissImeOnBlankTap().imePadding(),
         onDismissRequest = { if (!draft.busy && !draft.outcomePending) onCancel() },
         title = { Text(stringResource(R.string.chat_edit_resend)) },

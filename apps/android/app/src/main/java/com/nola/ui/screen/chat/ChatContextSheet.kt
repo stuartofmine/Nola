@@ -289,7 +289,7 @@ fun ChatContextScreen(
 
     pendingSkillDeletion?.let { skill ->
         val displayName = if (skill.name.isBlank()) stringResource(R.string.chat_untitled_skill) else skill.name
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { pendingSkillDeletion = null },
             title = { Text(stringResource(R.string.chat_skill_delete_title)) },
             text = {
@@ -301,14 +301,19 @@ fun ChatContextScreen(
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         onSkillDelete(skill)
                         expandedSkillKey = null
                         pendingSkillDeletion = null
-                    }
+                    },
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
                 ) {
-                    Text(stringResource(R.string.common_delete), color = NolaColors.danger)
+                    Text(stringResource(R.string.common_delete))
                 }
             },
             dismissButton = {
@@ -320,7 +325,7 @@ fun ChatContextScreen(
     }
     pendingDocumentDeletion?.let { doc ->
         val displayName = doc.name.ifBlank { stringResource(R.string.chat_imported_document) }
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { pendingDocumentDeletion = null },
             title = { Text(stringResource(R.string.chat_document_delete_title)) },
             text = {
@@ -332,13 +337,18 @@ fun ChatContextScreen(
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         onDocumentDelete(doc)
                         pendingDocumentDeletion = null
-                    }
+                    },
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
                 ) {
-                    Text(stringResource(R.string.common_delete), color = NolaColors.danger)
+                    Text(stringResource(R.string.common_delete))
                 }
             },
             dismissButton = {
@@ -529,6 +539,7 @@ fun ChatContextScreen(
                                 selectedContextPane = pane
                             },
                             shape = SegmentedButtonDefaults.itemShape(index, ContextPane.entries.size),
+                            colors = com.nola.ui.components.nolaSegmentedButtonColors(),
                             modifier = if (pane == ContextPane.Knowledge) {
                                 Modifier.testTag(CHAT_CONTEXT_KNOWLEDGE_PANE_TEST_TAG)
                             } else {
@@ -720,6 +731,7 @@ fun ChatContextScreen(
                             singleLine = true
                         )
                         Spacer(Modifier.width(NolaSpacing.sm))
+                        val searchEnabled = searchQuery.isNotBlank() && !isSearching
                         Button(
                             onClick = {
                                 scope.launch {
@@ -739,11 +751,15 @@ fun ChatContextScreen(
                                     }
                                 }
                             },
-                            enabled = searchQuery.isNotBlank() && !isSearching,
+                            enabled = searchEnabled,
+                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = searchEnabled),
+                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             if (isSearching) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor)
                             } else {
                                 Text(stringResource(R.string.common_search))
                             }
@@ -880,6 +896,7 @@ fun ChatContextScreen(
                 // ---- Save & Compact Buttons ----
                 if (selectedContextPane != ContextPane.Tools) {
                     NolaCard {
+                        val saveEnabled = !isSaving && !isCompacting
                         Button(
                             onClick = {
                                 scope.launch {
@@ -901,15 +918,19 @@ fun ChatContextScreen(
                                     }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !isSaving && !isCompacting
+                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveEnabled),
+                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            enabled = saveEnabled
                         ) {
                             Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
                                 if (isSaving) {
                                     CircularProgressIndicator(
                                         Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
+                                        color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor
                                     )
                                 }
                             }
@@ -936,7 +957,10 @@ fun ChatContextScreen(
                                         }
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                shape = com.nola.ui.components.NolaDialogTokens.optionShape,
+                                colors = com.nola.ui.components.nolaOptionButtonColors(),
+                                border = com.nola.ui.components.nolaOptionButtonBorder(),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                                 enabled = !isSaving && !isCompacting
                             ) {
                                 Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
@@ -1249,8 +1273,11 @@ fun ChatContextScreen(
                             skillEditorOriginalKey = null
                             showSkillEditor = true
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+                        shape = com.nola.ui.components.NolaDialogTokens.optionShape,
+                        border = com.nola.ui.components.nolaOptionButtonBorder(),
+                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                        colors = com.nola.ui.components.nolaOptionButtonColors(),
                     ) {
                         Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(NolaSpacing.sm))

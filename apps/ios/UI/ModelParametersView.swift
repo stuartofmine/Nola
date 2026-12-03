@@ -337,7 +337,7 @@ struct ModelParametersView: View {
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(NolaSecondaryButtonStyle())
             .accessibilityLabel(L10n.done)
             .accessibilityIdentifier("model-parameters-dismiss-keyboard")
         }
@@ -347,21 +347,21 @@ struct ModelParametersView: View {
     private var parameterActionButtons: some View {
         Button(action: saveParameters) {
             Text(L10n.modelParametersSave)
+                .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.borderedProminent)
-        .tint(DesignTokens.actionColor)
-        .foregroundStyle(DesignTokens.onActionColor)
+        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
         .disabled(!hasUnsavedChanges || !hasValidParameters || editingSnapshot == nil)
         .accessibilityIdentifier("model-parameters-save")
 
         Button(action: resetToDefaults) {
             Text(L10n.modelParametersResetDefaults)
+                .font(.subheadline.weight(.medium))
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12))
         .disabled(editingSnapshot == nil)
     }
 

@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::process::Command;
+use std::sync::atomic::Ordering;
 
 use globset::Glob;
 use ignore::WalkBuilder;
@@ -226,6 +227,17 @@ impl ToolHandler for GlobTool {
             .filter_entry(|e| e.depth() == 0 || !is_noise_dir(&e.file_name().to_string_lossy()))
             .build();
         for dent in walker.flatten() {
+            if ctx
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Relaxed))
+            {
+                return ToolExecutionResult::err_structured(
+                    "cancelled",
+                    "glob search cancelled",
+                    Some(json!({"cancelled": true, "local_stop": true})),
+                );
+            }
             if !dent.file_type().map(|t| t.is_file()).unwrap_or(false) {
                 continue;
             }
@@ -367,11 +379,30 @@ impl ToolHandler for GrepTool {
         let mut matches = Vec::new();
         let mut file_hits = Vec::new();
         let mut truncated = false;
-        let walker = WalkBuilder::new(&base)
+        let mut builder = WalkBuilder::new(&base);
+        builder
             .hidden(false)
-            .filter_entry(|e| e.depth() == 0 || !is_noise_dir(&e.file_name().to_string_lossy()))
-            .build();
+            .filter_entry(|e| e.depth() == 0 || !is_noise_dir(&e.file_name().to_string_lossy()));
+        if base.is_file() {
+            builder
+                .ignore(false)
+                .git_ignore(false)
+                .git_global(false)
+                .git_exclude(false);
+        }
+        let walker = builder.build();
         'outer: for dent in walker.flatten() {
+            if ctx
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Relaxed))
+            {
+                return ToolExecutionResult::err_structured(
+                    "cancelled",
+                    "grep search cancelled",
+                    Some(json!({"cancelled": true, "local_stop": true})),
+                );
+            }
             if !dent.file_type().map(|t| t.is_file()).unwrap_or(false) {
                 continue;
             }

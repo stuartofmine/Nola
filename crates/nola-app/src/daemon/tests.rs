@@ -5449,3 +5449,79 @@ fn rc6_rc8_orphan_reconcile_interrupt_clear_and_case_insensitive_edited_resend()
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].payload["id"], "msg-keep");
 }
+
+#[test]
+fn default_skills_and_starter_experts_seed_once_with_nine_locales() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("nola.db")).unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+
+    // 1. Fresh store exposes all 6 built-in default skills with valid UUIDs.
+    let skills_res = dispatch_command(
+        &store,
+        &suite,
+        "skill",
+        &json!({"command": {"type": "list"}}),
+    )
+    .unwrap();
+    let skills = skills_res["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 6, "expected 6 default built-in skills");
+    for s in skills {
+        assert_eq!(s["source"], "built_in");
+        let id = s["id"].as_str().unwrap();
+        assert_eq!(id.len(), 36);
+        assert!(id.starts_with("22222222-2222-4222-8222-2222222222"));
+        assert_eq!(s["enabled"], true);
+    }
+
+    // 2. Fresh agent directory seeds 4 starter experts once and never resurrects deleted ones.
+    let dir_res = dispatch_command(
+        &store,
+        &suite,
+        "agent_room",
+        &json!({"command": {"type": "directory"}}),
+    )
+    .unwrap();
+    let agents = dir_res["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), 4, "expected 4 starter experts");
+    let first_id = agents[0]["id"].as_str().unwrap().to_string();
+    assert!(suite.delete_record("expert_peer", &first_id).unwrap());
+
+    let dir_after_delete = dispatch_command(
+        &store,
+        &suite,
+        "agent_room",
+        &json!({"command": {"type": "directory"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        dir_after_delete["agents"].as_array().unwrap().len(),
+        3,
+        "deleted starter expert must never be resurrected"
+    );
+
+    // 3. Role templates cover all 9 supported Nola locales.
+    let roles_res = dispatch_command(
+        &store,
+        &suite,
+        "agent_room",
+        &json!({"command": {"type": "role_templates"}}),
+    )
+    .unwrap();
+    let templates = roles_res["templates"].as_array().unwrap();
+    assert_eq!(templates.len(), 7);
+    for locale in ["zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru"] {
+        for tpl in templates {
+            assert!(
+                tpl["name"][locale].as_str().is_some_and(|s| !s.is_empty()),
+                "missing role template name for locale {locale}"
+            );
+            assert!(
+                tpl["description"][locale]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()),
+                "missing role template description for locale {locale}"
+            );
+        }
+    }
+}

@@ -112,7 +112,7 @@ struct MacAutomationCenterView: View {
                                             searchText = ""
                                             navigation.selectedFilter = .all
                                         }
-                                        .buttonStyle(.bordered)
+                                        .buttonStyle(MacActionButtonStyle())
                                     }
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 28)

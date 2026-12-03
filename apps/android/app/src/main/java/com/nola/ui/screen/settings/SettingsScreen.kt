@@ -292,7 +292,7 @@ internal fun SettingsContent(
 
     // Delete confirmation dialog
     if (showDeleteDialog) {
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { if (!isClearingData) showDeleteDialog = false },
             title = { Text(stringResource(R.string.settings_clear_all_data)) },
             text = {
@@ -318,13 +318,17 @@ internal fun SettingsContent(
                         }
                     },
                     enabled = !isClearingData,
-                    colors = ButtonDefaults.buttonColors(containerColor = NolaColors.danger)
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
+                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
                 ) {
                     if (isClearingData) {
                         CircularProgressIndicator(
                             Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onError
+                            color = com.nola.ui.components.NolaDialogTokens.destructiveContentColor
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.settings_clearing_data))
@@ -340,12 +344,17 @@ internal fun SettingsContent(
     }
 
     if (showExportDialog) {
-        AlertDialog(
+        com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { showExportDialog = false },
             title = { Text(stringResource(R.string.settings_export_confirm_title)) },
             text = { Text(stringResource(R.string.settings_export_confirm_message)) },
             confirmButton = {
                 Button(
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                    border = com.nola.ui.components.nolaPrimaryButtonBorder(),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
                     onClick = {
                         showExportDialog = false
                         if (onStartExportArchive != null) {
@@ -403,7 +412,15 @@ internal fun SettingsContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Button(onClick = onRefresh, enabled = !state.isLoading) {
+                Button(
+                    onClick = onRefresh,
+                    enabled = !state.isLoading,
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = !state.isLoading),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
                     Text(stringResource(R.string.common_retry))
                 }
             }
@@ -608,6 +625,8 @@ private fun SettingsLanguageCard() {
                                 else LocaleList.forLanguageTags(tag)
                         },
                         shape = CircleShape,
+                        colors = com.nola.ui.components.nolaChoiceChipColors(),
+                        border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
                         label = { Text(label, maxLines = 1) },
                     )
                 }
@@ -653,7 +672,7 @@ private fun DiagnosticLogsDialog(onDismiss: () -> Unit) {
             readRecentDiagnosticLogs(context)
         }
     }
-    AlertDialog(
+    com.nola.ui.components.NolaAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.settings_diagnostic_logs)) },
         text = {

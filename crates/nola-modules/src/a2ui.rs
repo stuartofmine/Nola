@@ -234,6 +234,50 @@ pub fn surface_storage_key(conversation_id: &str, surface_id: &str) -> String {
     format!("{conversation_id}::{surface_id}")
 }
 
+/// Extract the target `surface_id` from `render_ui_surface` or `delete_ui_surface` tool arguments
+/// (supports direct `surface_id`, single v0.9.1 envelopes, and `messages` arrays).
+pub fn extract_surface_id_from_args(args: &Value) -> Option<String> {
+    if let Some(sid) = args
+        .get("surface_id")
+        .or_else(|| args.get("surfaceId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(sid.to_string());
+    }
+    let from_envelope = |obj: &Value| -> Option<String> {
+        for key in [
+            "createSurface",
+            "updateComponents",
+            "updateDataModel",
+            "deleteSurface",
+        ] {
+            if let Some(sid) = obj
+                .get(key)
+                .and_then(|inner| inner.get("surfaceId").or_else(|| inner.get("surface_id")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(sid.to_string());
+            }
+        }
+        None
+    };
+    if let Some(sid) = from_envelope(args) {
+        return Some(sid);
+    }
+    if let Some(msgs) = args.get("messages").and_then(Value::as_array) {
+        for msg in msgs {
+            if let Some(sid) = from_envelope(msg) {
+                return Some(sid);
+            }
+        }
+    }
+    None
+}
+
 fn absolute_pointer(scope: &str, path: &str) -> String {
     if path.is_empty() || path == "/" {
         return if scope.is_empty() {
@@ -863,14 +907,43 @@ fn project_single_node(
     // Built-in prop-based validation
     let mut errors = validate_node(&projected)?;
 
-    // CheckRule validation arrays
+    // CheckRule validation arrays (forgiving against model mistakes like omitted `message`
+    // or mistakenly putting ChoicePicker string options into `checks`)
     if let Some(raw_checks) = checks_val {
-        let rules: Vec<CheckRule> = serde_json::from_value(raw_checks)
-            .map_err(|e| format!("invalid CheckRule array on '{}': {e}", node.component_id))?;
-        for rule in rules {
-            let cond_val = evaluator.resolve(&rule.condition, scope)?;
-            if cond_val.as_bool() != Some(true) {
-                errors.push(rule.message);
+        if let Some(arr) = raw_checks.as_array() {
+            let all_strings = !arr.is_empty() && arr.iter().all(|v| v.is_string());
+            if all_strings
+                && projected.component == "ChoicePicker"
+                && !projected.props.contains_key("options")
+            {
+                let opts: Vec<Value> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| json!({"label": s, "value": s}))
+                    .collect();
+                projected.props.insert("options".into(), Value::Array(opts));
+            } else {
+                for item in arr {
+                    if let Ok(rule) = serde_json::from_value::<CheckRule>(item.clone()) {
+                        let cond_val = evaluator.resolve(&rule.condition, scope)?;
+                        if cond_val.as_bool() != Some(true) {
+                            errors.push(rule.message);
+                        }
+                    } else if let Some(obj) = item.as_object() {
+                        if let Some(cond) = obj.get("condition") {
+                            let msg = obj
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or("Invalid value")
+                                .to_string();
+                            let cond_val = evaluator.resolve(cond, scope)?;
+                            if cond_val.as_bool() != Some(true) {
+                                errors.push(msg);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1120,6 +1193,34 @@ pub fn project_surface_nodes(
             template_only_ids.insert(tpl_id.to_string());
         }
     }
+    // Recursively collect all descendants of template roots so grandchildren of List templates
+    // are never expanded at root scope as phantom nodes.
+    let mut template_subtree_ids: BTreeSet<String> = BTreeSet::new();
+    let mut queue: std::collections::VecDeque<String> = template_only_ids.iter().cloned().collect();
+    while let Some(id) = queue.pop_front() {
+        if !template_subtree_ids.insert(id.clone()) {
+            continue;
+        }
+        if let Some(node) = base_nodes.get(&id) {
+            for child_id in node_child_ids(node) {
+                if !template_subtree_ids.contains(&child_id) {
+                    queue.push_back(child_id);
+                }
+            }
+        }
+    }
+    // Exclude any node that is also referenced from a static slot outside a template subtree.
+    let mut outside_referenced_ids: BTreeSet<String> = BTreeSet::new();
+    for (nid, node) in base_nodes {
+        if !template_subtree_ids.contains(nid) {
+            for slot_ids in node.slots.values() {
+                for child_id in slot_ids {
+                    outside_referenced_ids.insert(child_id.clone());
+                }
+            }
+        }
+    }
+    template_subtree_ids.retain(|id| !outside_referenced_ids.contains(id));
 
     #[allow(clippy::too_many_arguments)]
     fn expand_node(
@@ -1278,26 +1379,19 @@ pub fn project_surface_nodes(
 
     // Also include any non-template top-level nodes not already expanded (preserves disconnected static nodes)
     for id in base_nodes.keys() {
-        if !out_nodes.contains_key(id) && !template_only_ids.contains(id) {
-            let is_descendant_of_template = template_only_ids.iter().any(|tpl_id| {
-                base_nodes
-                    .get(tpl_id)
-                    .is_some_and(|tpl| node_child_ids(tpl).contains(id))
-            });
-            if !is_descendant_of_template {
-                expand_node(
-                    id,
-                    "",
-                    "",
-                    0,
-                    base_nodes,
-                    data_model,
-                    &budget,
-                    read_only,
-                    &mut out_nodes,
-                    &mut protected_identity_paths,
-                )?;
-            }
+        if !out_nodes.contains_key(id) && !template_subtree_ids.contains(id) {
+            expand_node(
+                id,
+                "",
+                "",
+                0,
+                base_nodes,
+                data_model,
+                &budget,
+                read_only,
+                &mut out_nodes,
+                &mut protected_identity_paths,
+            )?;
         }
     }
 
@@ -1428,9 +1522,6 @@ fn normalize_component_name(raw: &str) -> String {
         "tabs" => "Tabs".to_string(),
         "modal" | "dialog" => "Modal".to_string(),
         "icon" => "Icon".to_string(),
-        "image" | "img" => "Image".to_string(),
-        "video" => "Video".to_string(),
-        "audio" | "audioplayer" | "audio_player" => "AudioPlayer".to_string(),
         _ => trimmed.to_string(),
     }
 }
@@ -1502,8 +1593,17 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
         }
     }
     if component == "Slider" && !props.contains_key("steps") {
-        if let Some(step_val) = props.get("step").or_else(|| obj.get("step")).cloned() {
-            props.insert("steps".into(), step_val);
+        if let Some(step) = props
+            .get("step")
+            .or_else(|| obj.get("step"))
+            .and_then(Value::as_f64)
+        {
+            let min = props.get("min").and_then(Value::as_f64).unwrap_or(0.0);
+            let max = props.get("max").and_then(Value::as_f64).unwrap_or(100.0);
+            if step.is_finite() && min.is_finite() && max.is_finite() && step > 0.0 && max > min {
+                let intervals = ((max - min) / step).round().max(1.0) as u64;
+                props.insert("steps".into(), json!(intervals));
+            }
         }
     }
     if component == "DateTimeInput"
@@ -1522,19 +1622,28 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
             }
         }
     }
-    if let Some(child_id) = obj.get("child").and_then(|v| v.as_str()) {
+    let child_val = obj.get("child").cloned().or_else(|| props.remove("child"));
+    if let Some(child_id) = child_val.as_ref().and_then(|v| v.as_str()) {
         slots
             .entry("child".into())
             .or_insert_with(|| vec![child_id.to_string()]);
     }
     if component == "Modal" {
-        if let Some(trig) = obj.get("trigger") {
+        let trig_val = obj
+            .get("trigger")
+            .cloned()
+            .or_else(|| props.remove("trigger"));
+        if let Some(ref trig) = trig_val {
             let ids = extract_slot_ids(trig);
             if !ids.is_empty() {
                 slots.entry("trigger".into()).or_insert(ids);
             }
         }
-        if let Some(cont) = obj.get("content") {
+        let cont_val = obj
+            .get("content")
+            .cloned()
+            .or_else(|| props.remove("content"));
+        if let Some(ref cont) = cont_val {
             let ids = extract_slot_ids(cont);
             if !ids.is_empty() {
                 slots.entry("content".into()).or_insert(ids);
@@ -1542,7 +1651,8 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
         }
     }
     if component == "Tabs" {
-        if let Some(tabs) = obj.get("tabs").and_then(Value::as_array) {
+        let tabs_val = obj.get("tabs").cloned().or_else(|| props.remove("tabs"));
+        if let Some(tabs) = tabs_val.as_ref().and_then(Value::as_array) {
             let mut titles = Vec::with_capacity(tabs.len());
             for (tab_idx, tab) in tabs.iter().enumerate() {
                 if let Some(title) = tab.get("title") {
@@ -1559,7 +1669,11 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
             }
         }
     }
-    if let Some(children_val) = obj.get("children") {
+    let children_val = obj
+        .get("children")
+        .cloned()
+        .or_else(|| props.remove("children"));
+    if let Some(ref children_val) = children_val {
         if let Some(children) = children_val.as_array() {
             if component == "Tabs" {
                 for (tab_idx, child_val) in children.iter().enumerate() {
@@ -1596,7 +1710,8 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
             }
         }
     }
-    if let Some(bind_path) = obj.get("bind").and_then(|v| v.as_str()) {
+    let bind_val = obj.get("bind").cloned().or_else(|| props.remove("bind"));
+    if let Some(bind_path) = bind_val.as_ref().and_then(|v| v.as_str()) {
         bindings
             .entry("value".into())
             .or_insert_with(|| bind_path.to_string());
@@ -1628,16 +1743,24 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
             }
         }
     }
-    if let Some(action_id) = obj
+    let action_id_val = obj
         .get("action_id")
-        .or_else(|| obj.get("action"))
+        .cloned()
+        .or_else(|| props.remove("action_id"));
+    let action_val = obj
+        .get("action")
+        .cloned()
+        .or_else(|| props.remove("action"));
+    if let Some(action_id) = action_id_val
+        .as_ref()
+        .or(action_val.as_ref())
         .and_then(|v| v.as_str())
     {
         actions.entry("action".into()).or_insert(UiActionRef {
             instance_id: id.clone(),
             action_id: action_id.to_string(),
         });
-    } else if let Some(action_obj) = obj.get("action").and_then(Value::as_object) {
+    } else if let Some(action_obj) = action_val.as_ref().and_then(Value::as_object) {
         // v0.9.1 `action: {"event": {"name": "...", "context": {...}}}`
         let action_name = action_obj
             .get("event")
@@ -1885,7 +2008,7 @@ pub fn upsert_ui_surface_with_options(
 /// `updateDataModel`, `deleteSurface`) atomically to SQLite storage.
 pub fn apply_a2ui_messages(
     store: &Store,
-    owner: UiSurfaceOwner,
+    mut owner: UiSurfaceOwner,
     messages: &[Value],
 ) -> Result<Option<UiSnapshot>, String> {
     if messages.is_empty() {
@@ -1900,6 +2023,19 @@ pub fn apply_a2ui_messages(
     let mut deleted = false;
     let mut loaded_existing = false;
 
+    let check_surface_id = |active: &mut Option<String>, sid: &str| -> Result<(), String> {
+        if let Some(existing) = active.as_deref() {
+            if existing != sid {
+                return Err(format!(
+                    "mixed surfaceId in single A2UI messages batch: '{existing}' vs '{sid}'"
+                ));
+            }
+        } else {
+            *active = Some(sid.to_string());
+        }
+        Ok(())
+    };
+
     for msg in messages {
         let Some(obj) = msg.as_object() else {
             return Err("each A2UI message must be a JSON object".into());
@@ -1911,7 +2047,7 @@ pub fn apply_a2ui_messages(
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| "createSurface missing non-empty 'surfaceId'".to_string())?;
-            active_surface_id = Some(sid.to_string());
+            check_surface_id(&mut active_surface_id, sid)?;
             send_data_model = create
                 .get("sendDataModel")
                 .or_else(|| create.get("send_data_model"))
@@ -1933,6 +2069,7 @@ pub fn apply_a2ui_messages(
                 .map(ToString::to_string)
                 .or_else(|| active_surface_id.clone())
                 .ok_or_else(|| "updateComponents missing 'surfaceId'".to_string())?;
+            check_surface_id(&mut active_surface_id, &sid)?;
             if !loaded_existing {
                 let key = surface_storage_key(&owner.conversation_id, &sid);
                 if let Some(prev) = store
@@ -1951,12 +2088,18 @@ pub fn apply_a2ui_messages(
                 }
                 loaded_existing = true;
             }
-            active_surface_id = Some(sid);
+            let explicit_root_in_update = update
+                .get("root_instance_id")
+                .or_else(|| update.get("root_id"))
+                .or_else(|| update.get("root"))
+                .and_then(Value::as_str)
+                .is_some();
             let (parsed_root, parsed_nodes) = build_nodes_from_spec(&Value::Object(update.clone()))?;
+            let has_root_in_update = parsed_nodes.contains_key("root");
             for (k, v) in parsed_nodes {
                 base_nodes.insert(k, v);
             }
-            if root_id.is_none() || base_nodes.contains_key("root") {
+            if explicit_root_in_update || has_root_in_update || root_id.is_none() {
                 root_id = parsed_root.or(root_id);
             }
             validate_component_graph(&base_nodes)?;
@@ -1968,6 +2111,7 @@ pub fn apply_a2ui_messages(
                 .map(ToString::to_string)
                 .or_else(|| active_surface_id.clone())
                 .ok_or_else(|| "updateDataModel missing 'surfaceId'".to_string())?;
+            check_surface_id(&mut active_surface_id, &sid)?;
             if !loaded_existing {
                 let key = surface_storage_key(&owner.conversation_id, &sid);
                 if let Some(prev) = store
@@ -1986,7 +2130,6 @@ pub fn apply_a2ui_messages(
                 }
                 loaded_existing = true;
             }
-            active_surface_id = Some(sid);
             let path = dm.get("path").and_then(Value::as_str).unwrap_or("/");
             if let Some(val) = dm.get("value") {
                 json_pointer_set(&mut data_model, path, val.clone());
@@ -2001,7 +2144,7 @@ pub fn apply_a2ui_messages(
                 .map(ToString::to_string)
                 .or_else(|| active_surface_id.clone())
                 .ok_or_else(|| "deleteSurface missing 'surfaceId'".to_string())?;
-            active_surface_id = Some(sid);
+            check_surface_id(&mut active_surface_id, &sid)?;
             deleted = true;
         } else {
             return Err(
@@ -2013,6 +2156,7 @@ pub fn apply_a2ui_messages(
 
     let sid = active_surface_id
         .ok_or_else(|| "A2UI messages did not identify a surfaceId".to_string())?;
+    owner.part_id = format!("part-{sid}");
     if deleted {
         return delete_ui_surface(store, &owner.conversation_id, &sid);
     }
@@ -2053,6 +2197,9 @@ pub fn read_ui_surface_revision(
     else {
         return Ok(None);
     };
+    if stored.current.identity.generation != reference.identity.generation {
+        return Ok(None);
+    }
     if let Some(rev) = stored.revisions.get(&reference.revision) {
         return Ok(Some(rev.clone()));
     }
@@ -2083,9 +2230,9 @@ pub fn read_ui_surface_changes(
     };
     if stored.current.identity.generation != identity.generation {
         return Ok(json!({
-            "type": "snapshot",
-            "kind": "snapshot",
-            "snapshot": stored.current
+            "type": "missing",
+            "kind": "missing",
+            "identity": identity
         }));
     }
     if base_revision == Some(stored.current.revision) {
@@ -2170,6 +2317,15 @@ pub fn preview_ui_surface(
         .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "UI surface not found".to_string())?;
+    if stored.current.phase == "deleted" {
+        return Err("cannot preview a deleted UI surface".into());
+    }
+    if stored.current.identity.generation != input.identity.generation {
+        return Err(format!(
+            "generation conflict: expected {}, actual {}",
+            input.identity.generation, stored.current.identity.generation
+        ));
+    }
     if stored.current.revision != input.expected_surface_revision {
         return Err(format!(
             "revision conflict: expected {}, actual {}",
@@ -2265,9 +2421,19 @@ pub fn commit_ui_interaction(
 
     let action_id = interaction.action.as_ref().map(|a| a.action_id.clone());
     if let Some(ref act) = interaction.action {
-        let valid_action = projected_nodes
-            .get(&act.instance_id)
-            .is_some_and(|n| n.actions.values().any(|a| a.action_id == act.action_id));
+        let Some(target_node) = projected_nodes.get(&act.instance_id) else {
+            return Err(format!(
+                "action '{}' not found on node '{}'",
+                act.action_id, act.instance_id
+            ));
+        };
+        if target_node.props.get("disabled") == Some(&Value::Bool(true)) {
+            return Err(format!("UI node '{}' is disabled", act.instance_id));
+        }
+        let valid_action = target_node
+            .actions
+            .values()
+            .any(|a| a.action_id == act.action_id);
         if !valid_action {
             return Err(format!(
                 "action '{}' not found on node '{}'",
@@ -2369,10 +2535,30 @@ pub fn register_scoped_tools(
     authority_id: &str,
     conversation_id: &str,
 ) {
+    register_scoped_tools_with_turn(suite, registry, authority_id, conversation_id, None, None);
+}
+
+/// Register A2UI tools bound to a specific conversation, authority, and active turn identity.
+pub fn register_scoped_tools_with_turn(
+    suite: &Arc<ModulesSuite>,
+    registry: &mut ToolRegistry,
+    authority_id: &str,
+    conversation_id: &str,
+    originating_run_id: Option<&str>,
+    message_id: Option<&str>,
+) {
     registry.register(Arc::new(RenderUiSurfaceTool {
         suite: Arc::clone(suite),
         authority_id: authority_id.to_string(),
         conversation_id: conversation_id.to_string(),
+        originating_run_id: originating_run_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        message_id: message_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
     }));
     registry.register(Arc::new(DeleteUiSurfaceTool {
         suite: Arc::clone(suite),
@@ -2384,6 +2570,8 @@ pub struct RenderUiSurfaceTool {
     suite: Arc<ModulesSuite>,
     authority_id: String,
     conversation_id: String,
+    originating_run_id: Option<String>,
+    message_id: Option<String>,
 }
 
 fn effective_conversation_id(bound_id: &str, ctx_session_id: &str) -> String {
@@ -2407,13 +2595,13 @@ impl ToolHandler for RenderUiSurfaceTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "render_ui_surface".into(),
-                description: "Render or update an interactive A2UI surface directly inside the conversation. Use this instead of plain text when collecting multi-field input, structured configuration (forms, sliders, date/time pickers, checkboxes, choice pickers), or presenting interactive comparison/action cards. (Use request_user_input for a quick single-question clarification.) Minimal example: {\"surface_id\":\"prefs\",\"summary\":\"Preferences\",\"root_id\":\"card\",\"components\":[{\"id\":\"card\",\"component\":\"Card\",\"child\":\"col\"},{\"id\":\"col\",\"component\":\"Column\",\"children\":[\"name\",\"go\"]},{\"id\":\"name\",\"component\":\"TextField\",\"label\":\"Name\",\"bind\":\"/name\"},{\"id\":\"go\",\"component\":\"Button\",\"variant\":\"primary\",\"child\":\"go_lbl\",\"action_id\":\"submit\"},{\"id\":\"go_lbl\",\"component\":\"Text\",\"text\":\"Submit\"}],\"data_model\":{\"name\":\"\"}}.".into(),
+                description: "Render or update a native interactive A2UI card directly inside the chat (auto-allowed, instant inline UI). Proactively prefer this over plain-text questionnaires or static lists whenever the user benefits from interactive controls: multi-field forms, trip/schedule/budget planners, preference/parameter selectors (ChoicePicker, Slider, CheckBox, DateTimeInput, TextField), tabbed comparisons (Tabs), interactive checklists, quizzes, or decision/action cards (Card + Button). Use `request_user_input` only for a single blocking mid-task question. Example: {\"surface_id\":\"trip_prefs\",\"summary\":\"Trip Preferences\",\"root_id\":\"card\",\"components\":[{\"id\":\"card\",\"component\":\"Card\",\"child\":\"col\"},{\"id\":\"col\",\"component\":\"Column\",\"children\":[\"title\",\"dest\",\"days\",\"style\",\"go\"]},{\"id\":\"title\",\"component\":\"Text\",\"variant\":\"h3\",\"text\":\"Plan your trip\"},{\"id\":\"dest\",\"component\":\"TextField\",\"label\":\"Destination\",\"bind\":\"/destination\"},{\"id\":\"days\",\"component\":\"Slider\",\"label\":\"Days\",\"min\":1,\"max\":14,\"step\":1,\"bind\":\"/days\"},{\"id\":\"style\",\"component\":\"ChoicePicker\",\"label\":\"Pace\",\"options\":[\"Relaxed\",\"Balanced\",\"Packed\"],\"bind\":\"/pace\"},{\"id\":\"go\",\"component\":\"Button\",\"variant\":\"primary\",\"child\":\"go_lbl\",\"action_id\":\"plan_trip\"},{\"id\":\"go_lbl\",\"component\":\"Text\",\"text\":\"Generate Plan\"}],\"data_model\":{\"destination\":\"\",\"days\":5,\"pace\":\"Balanced\"}}.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "surface_id": { "type": "string", "description": "Stable identifier for this UI surface (e.g. 'deploy_form')" },
-                        "summary": { "type": "string", "description": "Short human-readable summary of the surface" },
-                        "root_id": { "type": "string", "description": "ID of the root component" },
+                        "surface_id": { "type": "string", "description": "Stable identifier for this UI surface (e.g. 'trip_prefs')" },
+                        "summary": { "type": "string", "description": "Short human-readable title/summary of the surface" },
+                        "root_id": { "type": "string", "description": "ID of the root component (typically a Card or Column)" },
                         "sendDataModel": { "type": "boolean", "description": "Include authoritative a2uiClientDataModel in committed action payloads" },
                         "components": {
                             "type": "array",
@@ -2427,10 +2615,23 @@ impl ToolHandler for RenderUiSurfaceTool {
                                     "children": {},
                                     "child": { "type": "string" },
                                     "bind": { "type": "string" },
-                                    "checks": { "type": "array" },
-                                    "action_id": { "type": "string" }
+                                    "checks": { "type": "array", "description": "Optional validation rules [{condition, message}] (NOT checkbox options; use 'options' on ChoicePicker)" },
+                                    "action_id": { "type": "string" },
+                                    "text": { "type": "string" },
+                                    "label": { "type": "string" },
+                                    "variant": { "type": "string" },
+                                    "placeholder": { "type": "string" },
+                                    "options": { "type": "array" },
+                                    "min": { "type": "number" },
+                                    "max": { "type": "number" },
+                                    "step": { "type": "number" },
+                                    "tabs": { "type": "array" },
+                                    "trigger": { "type": "string" },
+                                    "content": { "type": "string" },
+                                    "disabled": { "type": "boolean" }
                                 },
-                                "required": ["id", "component"]
+                                "required": ["id", "component"],
+                                "additionalProperties": true
                             }
                         },
                         "data_model": { "type": "object", "description": "Initial JSON data model for two-way component bindings" },
@@ -2446,13 +2647,16 @@ impl ToolHandler for RenderUiSurfaceTool {
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let conversation_id = effective_conversation_id(&self.conversation_id, &ctx.session_id);
-        let owner = UiSurfaceOwner {
+        let mut owner = UiSurfaceOwner {
             authority_id: self.authority_id.clone(),
             conversation_id,
             participant_id: "assistant".into(),
             context_id: "conversation".into(),
-            originating_run_id: new_id(),
-            message_id: format!("ui-{}", now_ms()),
+            originating_run_id: self.originating_run_id.clone().unwrap_or_else(new_id),
+            message_id: self
+                .message_id
+                .clone()
+                .unwrap_or_else(|| format!("ui-{}", now_ms())),
             part_id: format!(
                 "part-{}",
                 args.get("surface_id")
@@ -2511,17 +2715,16 @@ impl ToolHandler for RenderUiSurfaceTool {
             };
         }
 
-        let Some(surface_id) = args
+        let surface_id = args
             .get("surface_id")
+            .or_else(|| args.get("surfaceId"))
+            .or_else(|| args.get("id"))
             .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-        else {
-            return ToolExecutionResult::err_structured(
-                "missing_param",
-                "missing non-empty 'surface_id'",
-                None,
-            );
-        };
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("surface-{}", &new_id()[..8]));
+        owner.part_id = format!("part-{surface_id}");
         let summary = args
             .get("summary")
             .and_then(|v| v.as_str())
@@ -2539,7 +2742,7 @@ impl ToolHandler for RenderUiSurfaceTool {
         match upsert_ui_surface_with_options(
             &self.suite.store,
             owner,
-            surface_id,
+            &surface_id,
             summary,
             root_id,
             nodes,
@@ -2601,7 +2804,7 @@ impl ToolHandler for DeleteUiSurfaceTool {
         let conversation_id = effective_conversation_id(&self.conversation_id, &ctx.session_id);
         match delete_ui_surface(&self.suite.store, &conversation_id, surface_id) {
             Ok(Some(snapshot)) => ToolExecutionResult::ok_structured(
-                json!({"ui_surface": snapshot, "deleted": true}),
+                json!({"ui_surface": snapshot, "surface_id": surface_id, "deleted": true}),
                 format!("Deleted A2UI surface '{surface_id}'"),
             ),
             Ok(None) => ToolExecutionResult::ok_structured(
@@ -3290,7 +3493,7 @@ mod tests {
         assert_eq!(nodes["tabs"].slots["tab:1"], vec!["dt"]);
         assert_eq!(nodes["modal"].slots["trigger"], vec!["open_btn"]);
         assert_eq!(nodes["modal"].slots["content"], vec!["slider"]);
-        assert_eq!(nodes["slider"].props["steps"], json!(5));
+        assert_eq!(nodes["slider"].props["steps"], json!(20));
         assert_eq!(nodes["dt"].props["enableDate"], json!(true));
         assert_eq!(nodes["div"].props["axis"], json!("vertical"));
         assert_eq!(nodes["cp"].props["displayStyle"], json!("chips"));
@@ -3332,5 +3535,266 @@ mod tests {
         assert_eq!(stored.revisions.len(), 20);
         assert_eq!(*stored.revisions.keys().next().unwrap(), 6);
         assert_eq!(*stored.revisions.keys().last().unwrap(), 25);
+    }
+
+    #[test]
+    fn list_template_grandchildren_do_not_leak_to_root_scope() {
+        let store = Store::open_in_memory().unwrap();
+        let (root, nodes) = build_nodes_from_spec(&json!({
+            "root_id": "list",
+            "components": [
+                { "id": "list", "component": "List", "children": { "componentId": "item_card", "path": "/items" } },
+                { "id": "item_card", "component": "Card", "child": "item_col" },
+                { "id": "item_col", "component": "Column", "children": ["item_name"] },
+                { "id": "item_name", "component": "TextField", "label": "Name", "required": true, "value": { "path": "name" } }
+            ]
+        }))
+        .unwrap();
+
+        let snap = upsert_ui_surface(
+            &store,
+            test_owner("conv-grandchild"),
+            "nested_list",
+            "Nested List",
+            root,
+            nodes,
+            json!({
+                "items": [
+                    { "id": "a", "name": "Alpha" },
+                    { "id": "b", "name": "Beta" }
+                ]
+            }),
+        )
+        .unwrap();
+
+        // Template root, child, and grandchild must NOT appear unexpanded at root scope
+        assert!(!snap.nodes.contains_key("item_card"));
+        assert!(!snap.nodes.contains_key("item_col"));
+        assert!(!snap.nodes.contains_key("item_name"));
+        // Expanded instances exist and pass validation
+        assert!(snap.nodes.contains_key("item_name__a"));
+        assert!(snap.nodes.contains_key("item_name__b"));
+        assert!(snap.nodes["item_name__a"].validation_errors.is_empty());
+        assert!(snap.nodes["item_name__b"].validation_errors.is_empty());
+    }
+
+    #[test]
+    fn apply_a2ui_messages_preserves_root_id_rejects_mixed_surface_and_sets_part_id() {
+        let store = Store::open_in_memory().unwrap();
+
+        // Mixed surfaceId in a single batch must be rejected
+        let mixed_err = apply_a2ui_messages(
+            &store,
+            test_owner("conv-mix"),
+            &[
+                json!({ "createSurface": { "surfaceId": "s1" } }),
+                json!({ "updateDataModel": { "surfaceId": "s2", "path": "/x", "value": 1 } }),
+            ],
+        )
+        .unwrap_err();
+        assert!(mixed_err.contains("mixed surfaceId"), "got: {mixed_err}");
+
+        // Initial creation with root_id = "root"
+        let snap1 = apply_a2ui_messages(
+            &store,
+            test_owner("conv-root"),
+            &[
+                json!({ "createSurface": { "surfaceId": "panel_a", "summary": "Panel A" } }),
+                json!({
+                    "updateComponents": {
+                        "surfaceId": "panel_a",
+                        "components": [
+                            { "id": "root", "component": "Column", "children": ["hdr"] },
+                            { "id": "hdr", "component": "Text", "text": "Original" }
+                        ]
+                    }
+                }),
+            ],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(snap1.root_instance_id.as_deref(), Some("root"));
+        assert_eq!(snap1.identity.owner.part_id, "part-panel_a");
+
+        // Follow-up leaf-only updateComponents must NOT overwrite root_id with "hdr"
+        let snap2 = apply_a2ui_messages(
+            &store,
+            test_owner("conv-root"),
+            &[json!({
+                "updateComponents": {
+                    "surfaceId": "panel_a",
+                    "components": [
+                        { "id": "hdr", "component": "Text", "text": "Updated" }
+                    ]
+                }
+            })],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(snap2.root_instance_id.as_deref(), Some("root"));
+        assert_eq!(snap2.nodes["hdr"].props["text"], json!("Updated"));
+        assert_eq!(snap2.identity.owner.part_id, "part-panel_a");
+    }
+
+    #[test]
+    fn generation_deleted_and_disabled_action_guards() {
+        let store = Store::open_in_memory().unwrap();
+        let (root, nodes) = build_nodes_from_spec(&json!({
+            "root_id": "col",
+            "components": [
+                { "id": "col", "component": "Column", "children": ["btn"] },
+                { "id": "btn", "component": "Button", "text": "Submit", "action_id": "go", "disabled": true }
+            ]
+        }))
+        .unwrap();
+
+        let s1 = upsert_ui_surface(
+            &store,
+            test_owner("conv-guards"),
+            "g_surf",
+            "Guards",
+            root.clone(),
+            nodes.clone(),
+            json!({}),
+        )
+        .unwrap();
+
+        // Disabled button action must be rejected
+        let disabled_act_err = commit_ui_interaction(
+            &store,
+            &UiInteraction {
+                identity: s1.identity.clone(),
+                expected_surface_revision: 1,
+                edits: vec![],
+                action: Some(UiActionRef {
+                    instance_id: "btn".into(),
+                    action_id: "go".into(),
+                }),
+            },
+        )
+        .unwrap_err();
+        assert!(disabled_act_err.contains("disabled"), "got: {disabled_act_err}");
+
+        // Delete surface -> preview must reject deleted surface
+        let _ = delete_ui_surface(&store, "conv-guards", "g_surf").unwrap();
+        let del_preview_err = preview_ui_surface(
+            &store,
+            &UiDraftPreviewInput {
+                identity: s1.identity.clone(),
+                expected_surface_revision: 2,
+                edits: vec![],
+                draft_generation: 1,
+            },
+        )
+        .unwrap_err();
+        assert!(del_preview_err.contains("deleted"), "got: {del_preview_err}");
+
+        // Recreate surface -> generation bumps to 2
+        let s2 = upsert_ui_surface(
+            &store,
+            test_owner("conv-guards"),
+            "g_surf",
+            "Guards Gen 2",
+            root,
+            nodes,
+            json!({}),
+        )
+        .unwrap();
+        assert_eq!(s2.identity.generation, 2);
+
+        // Stale gen 1 identity rejected/missing across preview, revision, and changes
+        let gen_preview_err = preview_ui_surface(
+            &store,
+            &UiDraftPreviewInput {
+                identity: s1.identity.clone(),
+                expected_surface_revision: 1,
+                edits: vec![],
+                draft_generation: 2,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            gen_preview_err.contains("generation conflict"),
+            "got: {gen_preview_err}"
+        );
+
+        let rev_stale = read_ui_surface_revision(
+            &store,
+            &UiSurfaceRevisionRef {
+                identity: s1.identity.clone(),
+                revision: 1,
+            },
+        )
+        .unwrap();
+        assert!(rev_stale.is_none());
+
+        let changes_stale = read_ui_surface_changes(&store, &s1.identity, Some(1)).unwrap();
+        assert_eq!(changes_stale["type"], json!("missing"));
+    }
+
+    #[test]
+    fn props_fallback_slider_steps_and_turn_scoped_tool_registration() {
+        let (_, nodes) = build_nodes_from_spec(&json!({
+            "root_id": "card",
+            "components": [
+                { "id": "card", "component": "Card", "props": { "child": "col" } },
+                { "id": "col", "component": "Column", "props": { "children": ["inp", "sld", "btn"] } },
+                { "id": "inp", "component": "TextField", "props": { "label": "Title", "bind": "/title" } },
+                { "id": "sld", "component": "Slider", "props": { "min": 0, "max": 10, "step": 0.5 } },
+                { "id": "btn", "component": "Button", "props": { "text": "Go", "action_id": "submit_go" } }
+            ]
+        }))
+        .unwrap();
+
+        assert_eq!(nodes["card"].slots["child"], vec!["col"]);
+        assert!(!nodes["card"].props.contains_key("child"));
+        assert_eq!(nodes["col"].slots["children"], vec!["inp", "sld", "btn"]);
+        assert!(!nodes["col"].props.contains_key("children"));
+        assert_eq!(nodes["inp"].bindings["value"], "/title");
+        assert!(!nodes["inp"].props.contains_key("bind"));
+        assert_eq!(nodes["sld"].props["steps"], json!(20));
+        assert_eq!(nodes["btn"].actions["action"].action_id, "submit_go");
+        assert!(!nodes["btn"].props.contains_key("action_id"));
+
+        // Unsupported media aliases must be rejected
+        assert!(build_nodes_from_spec(&json!({
+            "components": [{ "id": "img", "component": "Image" }]
+        }))
+        .is_err());
+
+        // Turn-scoped registration stamps originating_run_id, message_id, and part_id
+        let store = Store::open_in_memory().unwrap();
+        let suite = Arc::new(ModulesSuite::new(
+            store.clone(),
+            std::path::PathBuf::from("."),
+            None,
+        ));
+        let mut reg = ToolRegistry::with_builtin_tools();
+        register_scoped_tools_with_turn(
+            &suite,
+            &mut reg,
+            "epoch-99",
+            "conv-turn",
+            Some("run-abc"),
+            Some("msg-xyz"),
+        );
+        let ctx = ToolContext::new(".");
+        let res = reg.execute(
+            "render_ui_surface",
+            &ctx,
+            json!({
+                "messages": [
+                    { "createSurface": { "surfaceId": "env_surf" } },
+                    { "updateComponents": { "surfaceId": "env_surf", "components": [{ "id": "root", "component": "Text", "text": "Hi" }] } }
+                ]
+            }),
+        );
+        assert!(!res.is_error, "failed: {:?}", res.payload);
+        let surfaces = list_conversation_surfaces(&store, "conv-turn");
+        assert_eq!(surfaces.len(), 1);
+        assert_eq!(surfaces[0].identity.owner.authority_id, "epoch-99");
+        assert_eq!(surfaces[0].identity.owner.originating_run_id, "run-abc");
+        assert_eq!(surfaces[0].identity.owner.message_id, "msg-xyz");
+        assert_eq!(surfaces[0].identity.owner.part_id, "part-env_surf");
     }
 }

@@ -15,6 +15,9 @@ extension IOSApplicationRuntime {
         case "auxiliary_invocation":
             let kind = (arguments["command"] as? [String: Any])?["type"] as? String
             return kind == "inspect" || kind == "inspect_source"
+        case "data_source":
+            let kind = (arguments["command"] as? [String: Any])?["type"] as? String
+            return ["get", "list", "get_conversation_override", "resolve_for_conversation", "list_usage"].contains(kind ?? "")
         case "health", "sessions_list", "events_after", "projection_snapshot",
              "conversation_runtime_snapshot", "conversation_control_get",
              "projection_event_suffix", "projection_cursor_wait", "module_list", "memory_search",

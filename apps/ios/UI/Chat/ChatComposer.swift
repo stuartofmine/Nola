@@ -951,11 +951,15 @@ struct ChatComposer<ModelControl: View>: View {
                 .renderingMode(.template).resizable().scaledToFit()
                 .frame(width: isGenerating ? 13 : 16, height: isGenerating ? 13 : 16)
                 .contentTransition(reduceMotion ? .identity : .opacity)
-                .foregroundColor(isGenerating ? Color.white : (canSend ? DesignTokens.onActionColor : disabledSendForeground))
+                .foregroundColor(isGenerating ? Color.white : (canSend ? DesignTokens.choiceSelectedForegroundColor : disabledSendForeground))
                 .frame(width: 34, height: 34)
                 .background(
                     Circle()
-                        .fill(isGenerating ? DesignTokens.dangerColor : (canSend ? DesignTokens.actionColor : disabledSendFill))
+                        .fill(isGenerating ? DesignTokens.dangerColor : (canSend ? DesignTokens.choiceSelectedFillColor : disabledSendFill))
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(!isGenerating && canSend ? DesignTokens.choiceSelectedBorderColor : Color.clear, lineWidth: 1)
                 )
                 .frame(width: composerButtonSize, height: composerButtonSize)
         }

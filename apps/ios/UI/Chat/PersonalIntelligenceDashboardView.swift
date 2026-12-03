@@ -964,12 +964,11 @@ struct PersonalCapabilitiesLibraryView: View {
                 systemImage: "plus"
             )
             .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.borderedProminent)
-        .tint(DesignTokens.actionColor)
-        .foregroundStyle(DesignTokens.onActionColor)
+        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
         .frame(maxWidth: horizontalSizeClass == .compact ? .infinity : nil)
         .accessibilityLabel(selectedKind == .skills
             ? piText("personal.capabilities.add_skill", "Add Skill")

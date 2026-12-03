@@ -1532,7 +1532,7 @@ struct MacRemoteModelManagerView: View {
                 Button(String(localized: "Confirm capability settings", table: "ModelCenter")) {
                     model.wrappedValue.confirmExecutionCapabilities()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(MacActionButtonStyle())
                 .controlSize(.small)
             }
         }

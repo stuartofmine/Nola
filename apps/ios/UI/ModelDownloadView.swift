@@ -702,11 +702,10 @@ struct ModelRow: View {
                                 onSelect()
                             } label: {
                                 Text(L10n.modelActionUse)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 14)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(DesignTokens.actionColor)
-                            .foregroundStyle(DesignTokens.onActionColor)
-                            .controlSize(.small)
+                            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10))
                             .accessibilityIdentifier("model.download.use.\(model.rawValue)")
                         }
 
@@ -738,7 +737,7 @@ struct ModelRow: View {
                         } label: {
                             Label(L10n.modelActionDownload, systemImage: "arrow.clockwise")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(NolaSecondaryButtonStyle())
                         .disabled(!downloader.canStartDownload)
                     }
                     } else {
@@ -748,7 +747,7 @@ struct ModelRow: View {
                     } label: {
                         Label(L10n.modelActionDownload, systemImage: "arrow.down.circle")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(NolaSecondaryButtonStyle())
                     .disabled(!downloader.canStartDownload)
                 }
             }
