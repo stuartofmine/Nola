@@ -1007,6 +1007,7 @@
                             flushObservedDeltas();
                             if (outcome) updateObserved(m => ({ ...m, outcome }));
                             if (turnUsage) sessionUsage = mergeV2TokenUsage(sessionUsage, turnUsage);
+                            streaming = false;
                         },
                         onError: msg => {
                             if (serial !== generation) return;
@@ -1890,6 +1891,7 @@
                             if (turnUsage) {
                                 sessionUsage = mergeV2TokenUsage(sessionUsage, turnUsage);
                             }
+                            streaming = false;
                         },
                         onError: msg => {
                             if (serial !== generation) return;

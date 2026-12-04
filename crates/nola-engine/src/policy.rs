@@ -1808,6 +1808,7 @@ pub struct DurablePermissionGrant {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(default)]
     pub workspace_root: String,
     pub rule: PermissionRule,
     pub created_at_ms: i64,
@@ -1858,6 +1859,16 @@ struct StoredPermissionGrant {
     explicitly_approved: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredPermissionGrantRecord {
+    Durable(StoredPermissionGrant),
+    /// Client/conversation permission grant records (e.g. macOS `mac-conversation-*`
+    /// grants persisted via daemon `upsert_permission_grant`) share the `permission_grant`
+    /// namespace without a policy `rule` or `workspace_root`; accept and skip silently.
+    Opaque(#[allow(dead_code)] Value),
+}
+
 /// Persist a durable permission grant in `Store` (`module_records` kind `"permission_grant"`).
 pub fn persist_permission_grant(
     store: &Store,
@@ -1880,9 +1891,13 @@ pub fn load_active_permission_grants(
         .display()
         .to_string();
     store
-        .list_module_records::<StoredPermissionGrant>("permission_grant")
+        .list_module_records::<StoredPermissionGrantRecord>("permission_grant")
         .unwrap_or_default()
         .into_iter()
+        .filter_map(|record| match record {
+            StoredPermissionGrantRecord::Durable(stored) => Some(stored),
+            StoredPermissionGrantRecord::Opaque(_) => None,
+        })
         // Older session records do not distinguish a one-time decision from a session grant.
         // Workspace grants were always explicitly installed.
         .filter(|stored| stored.explicitly_approved || stored.grant.session_id.is_none())

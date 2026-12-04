@@ -3461,6 +3461,15 @@ struct ChatView: View {
                     metadata: execution.latestResponseMeta
                 )
                 applyCommittedAssistantProjection(execution.committedAssistantProjection)
+                // Clear active streaming state immediately so post-stream actions
+                // (Copy / Quote / Regenerate) appear without waiting for contextUsage.
+                if responseAssistantIDs[conversationId] == assistantMessageId {
+                    responseAssistantIDs[conversationId] = nil
+                }
+                if activeAssistantMessageID == assistantMessageId {
+                    activeAssistantMessageID = nil
+                    activeResponseConversationID = nil
+                }
                 if container.chatManager.currentConversationId == conversationId {
                     let usage = await execution.contextUsage(for: conversationId)
                     if container.chatManager.currentConversationId == conversationId {
