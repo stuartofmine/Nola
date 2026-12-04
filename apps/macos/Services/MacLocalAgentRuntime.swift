@@ -1776,7 +1776,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             throw MacLocalAgentRuntimeError.executableUnavailable
         }
         let executableReadyAt = ContinuousClock.now
-        let initialDeliverables = Self.deliverableSnapshot(at: request.projectURL)
+        let tracksDeliverables = !Self.isUnsafeDeliverableRoot(request.projectURL)
+        let initialDeliverables = tracksDeliverables ? Self.deliverableSnapshot(at: request.projectURL) : [:]
         let deliverablesReadyAt = ContinuousClock.now
         let toolPlan = try resumeSnapshot?.toolPlan ?? MacCoreToolPolicy.localPlan(
             executableURL: executableURL,
@@ -2284,11 +2285,13 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                     )
                     if MacAgentHostEventDrainBuffer.isTerminal(event) {
                         receivedTerminalEvent = true
-                        let changedDeliverables = Self.changedDeliverables(
-                            at: request.projectURL,
-                            comparedWith: initialDeliverables
-                        )
-                        event = event.addingArtifactURLs(changedDeliverables)
+                        if tracksDeliverables {
+                            let changedDeliverables = Self.changedDeliverables(
+                                at: request.projectURL,
+                                comparedWith: initialDeliverables
+                            )
+                            event = event.addingArtifactURLs(changedDeliverables)
+                        }
                         // The semantic Run is complete, but the Runtime
                         // Supervisor owns process cleanup and the session lock.
                         // Keep draining until normal EOF; presentation must not
@@ -2415,9 +2418,29 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         "png", "jpg", "jpeg", "gif", "svg", "zip"
     ]
 
+    private static let unsafeDeliverableRootPaths: Set<String> = [
+        "/", "/System", "/Library", "/Users", "/Applications",
+        "/private", "/var", "/usr", "/bin", "/sbin"
+    ]
+
+    private static let skippedDeliverableDirectoryNames: Set<String> = [
+        ".git", "node_modules", "target", ".build", "DerivedData"
+    ]
+
+    private static let maxDeliverableVisitedEntries = 500
+
+    private static func isUnsafeDeliverableRoot(_ root: URL) -> Bool {
+        let rawPath = root.standardizedFileURL.path
+        let normalized = rawPath.count > 1 && rawPath.hasSuffix("/")
+            ? String(rawPath.dropLast())
+            : rawPath
+        return normalized.isEmpty || unsafeDeliverableRootPaths.contains(normalized)
+    }
+
     private static func deliverableSnapshot(at root: URL) -> [String: String] {
+        guard !isUnsafeDeliverableRoot(root) else { return [:] }
         let keys: Set<URLResourceKey> = [
-            .isRegularFileKey, .contentModificationDateKey, .fileSizeKey
+            .isRegularFileKey, .isDirectoryKey, .contentModificationDateKey, .fileSizeKey
         ]
         guard let enumerator = FileManager.default.enumerator(
             at: root,
@@ -2427,8 +2450,12 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
 
         var snapshot: [String: String] = [:]
         var visited = 0
-        while let url = enumerator.nextObject() as? URL, visited < 10_000 {
+        while let url = enumerator.nextObject() as? URL, visited < maxDeliverableVisitedEntries {
             visited += 1
+            if skippedDeliverableDirectoryNames.contains(url.lastPathComponent) {
+                enumerator.skipDescendants()
+                continue
+            }
             guard deliverableExtensions.contains(url.pathExtension.lowercased()),
                   let values = try? url.resourceValues(forKeys: keys),
                   values.isRegularFile == true else { continue }
@@ -2442,7 +2469,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         at root: URL,
         comparedWith baseline: [String: String]
     ) -> [URL] {
-        deliverableSnapshot(at: root).compactMap { path, signature in
+        guard !isUnsafeDeliverableRoot(root) else { return [] }
+        return deliverableSnapshot(at: root).compactMap { path, signature in
             guard baseline[path] != signature else { return nil }
             return URL(fileURLWithPath: path).standardizedFileURL
         }

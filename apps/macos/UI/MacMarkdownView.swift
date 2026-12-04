@@ -24,16 +24,41 @@ enum MacMarkdownTypography {
     }
 }
 
+@MainActor
 enum MacMarkdownTableLayout {
+    private final class Entry {
+        let widths: [CGFloat]
+        init(_ widths: [CGFloat]) { self.widths = widths }
+    }
+
+    private static let cache: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>()
+        cache.countLimit = 512
+        return cache
+    }()
+
     /// Intrinsic, bounded columns; wide tables scroll instead of compressing
     /// to the chat viewport. Widths depend on content, never on scroll offset.
     static func columnWidths(headers: [String], rows: [[String]]) -> [CGFloat] {
-        headers.indices.map { index in
+        var cacheKeyParts: [String] = ["\(headers.count):\(rows.count)"]
+        cacheKeyParts.append(contentsOf: headers)
+        for row in rows {
+            cacheKeyParts.append("\u{1E}")
+            cacheKeyParts.append(contentsOf: row)
+        }
+        let rawKey = cacheKeyParts.joined(separator: "\u{1F}")
+        let key: NSString? = rawKey.utf8.count <= 65_536 ? rawKey as NSString : nil
+        if let key, let cached = cache.object(forKey: key) {
+            return cached.widths
+        }
+
+        let widths: [CGFloat] = headers.indices.map { index in
             let values = [headers[index]] + rows.compactMap { row in
                 row.indices.contains(index) ? row[index] : nil
             }
             let extent = values.map { value in
-                value.split(separator: "\n", omittingEmptySubsequences: false)
+                MacMarkdownInlinePreprocessor.replaceHTMLBreaks(value)
+                    .split(separator: "\n", omittingEmptySubsequences: false)
                     .map { line in
                         line.unicodeScalars.reduce(CGFloat.zero) { width, scalar in
                             width + (scalar.isASCII ? 7 : 13)
@@ -42,6 +67,10 @@ enum MacMarkdownTableLayout {
             }.max() ?? 0
             return min(320, max(extent <= 28 ? 64 : 144, extent + 20))
         }
+        if let key {
+            cache.setObject(Entry(widths), forKey: key)
+        }
+        return widths
     }
 }
 
@@ -104,8 +133,20 @@ enum MacInlineMarkdownCache {
 
     private static let entries: NSCache<NSString, Entry> = {
         let cache = NSCache<NSString, Entry>()
-        cache.countLimit = 256
-        cache.totalCostLimit = 4 * 1_024 * 1_024
+        cache.countLimit = 4096
+        cache.totalCostLimit = 16 * 1_024 * 1_024
+        return cache
+    }()
+
+    private final class ContentEntry {
+        let value: MacInlineMarkdownContent
+        init(_ value: MacInlineMarkdownContent) { self.value = value }
+    }
+
+    private static let contentEntries: NSCache<NSString, ContentEntry> = {
+        let cache = NSCache<NSString, ContentEntry>()
+        cache.countLimit = 4096
+        cache.totalCostLimit = 16 * 1_024 * 1_024
         return cache
     }()
 
@@ -513,6 +554,13 @@ enum MacInlineMarkdownCache {
     }
 
     static func content(_ source: String, mode: Mode) -> MacInlineMarkdownContent {
+        let bytes = source.utf8.count
+        let key: NSString? = bytes <= 32_768
+            ? "\(mode.rawValue):\(source)" as NSString : nil
+        if let key, let cached = contentEntries.object(forKey: key) {
+            return cached.value
+        }
+
         let segments = MacMarkdownMath.segments(source)
         var template = ""
         var replacements: [(String, Text)] = []
@@ -549,7 +597,15 @@ enum MacInlineMarkdownCache {
             start = range.upperBound
         }
         pieces.append(.attributed(AttributedString(attributed[start..<attributed.endIndex])))
-        return MacInlineMarkdownContent(pieces: pieces)
+        let result = MacInlineMarkdownContent(pieces: pieces)
+        if let key {
+            contentEntries.setObject(
+                ContentEntry(result),
+                forKey: key,
+                cost: bytes * 2 + pieces.count * 256
+            )
+        }
+        return result
     }
 }
 

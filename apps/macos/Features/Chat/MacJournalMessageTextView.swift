@@ -273,9 +273,10 @@ final class MacJournalPresentationOwner {
         let state = bodies[key] ?? mountedBodies[key]?.value ?? MacJournalBodyState()
         bodies[key] = state
         mountedBodies[key] = WeakBody(state)
-        // At most eight offscreen prefixes; mounted previews retain their own
-        // state and are never cancelled by another visible field being read.
-        while bodyOrder.count > 8 { bodies.removeValue(forKey: bodyOrder.removeFirst()) }
+        // Keep up to 128 offscreen prefixes so multi-part conversations do not
+        // constantly evict and reload journal part bodies; mounted previews
+        // retain their own state and are never cancelled by another visible field.
+        while bodyOrder.count > 128 { bodies.removeValue(forKey: bodyOrder.removeFirst()) }
         mountedBodies = mountedBodies.filter { $0.value.value != nil }
         return state
     }

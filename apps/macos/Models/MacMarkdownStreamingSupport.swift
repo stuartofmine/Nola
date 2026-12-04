@@ -181,8 +181,28 @@ enum MacMarkdownInlinePreprocessor {
         return output
     }
 
+    private static let inlineCodeSpanRegex = try! NSRegularExpression(pattern: #"(`+)[\s\S]*?\1"#)
+    private static let htmlBreakRegex = try! NSRegularExpression(pattern: #"(?i)<br\s*/?>"#)
+
+    /// Converts HTML `<br>`, `<br/>`, and `<br />` tags outside inline code
+    /// spans into newlines so Markdown tables and prose render clean line breaks.
+    static func replaceHTMLBreaks(_ source: String) -> String {
+        guard source.contains("<") else { return source }
+        let fullRange = NSRange(source.startIndex..<source.endIndex, in: source)
+        let matches = htmlBreakRegex.matches(in: source, range: fullRange)
+        guard !matches.isEmpty else { return source }
+        let protected = inlineCodeSpanRegex.matches(in: source, range: fullRange).map(\.range)
+        var result = source
+        for match in matches.reversed() {
+            guard !protected.contains(where: { NSIntersectionRange($0, match.range).length > 0 }),
+                  let range = Range(match.range, in: result) else { continue }
+            result.replaceSubrange(range, with: "\n")
+        }
+        return result
+    }
+
     static func prepare(_ source: String, repairingIncompleteSyntax: Bool) -> String {
-        var result = autolink(source)
+        var result = autolink(replaceHTMLBreaks(source))
         guard repairingIncompleteSyntax else { return result }
         result = closeUnbalanced("`", in: result)
         result = closeUnbalanced("~~", in: result)

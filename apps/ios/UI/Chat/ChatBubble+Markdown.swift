@@ -8,9 +8,80 @@ import BeautifulMermaid
 import SwiftMath
 
 enum ChatMarkdownDisplayNormalizer {
+    private static let htmlBreakRegex: NSRegularExpression = {
+        try! NSRegularExpression(pattern: #"<br\s*/?>"#, options: [.caseInsensitive])
+    }()
+
+    static func replaceHTMLBreaks(_ text: String) -> String {
+        guard text.contains("<") else { return text }
+        guard text.contains("`") else {
+            return replaceBreakTags(in: text)
+        }
+
+        var result = ""
+        result.reserveCapacity(text.count)
+        var segmentStart = text.startIndex
+        var index = text.startIndex
+
+        while index < text.endIndex {
+            if text[index] == "`" {
+                let tickStart = index
+                while index < text.endIndex, text[index] == "`" {
+                    index = text.index(after: index)
+                }
+                let tickCount = text.distance(from: tickStart, to: index)
+
+                if let closeEnd = findClosingBackticks(in: text, from: index, count: tickCount) {
+                    if segmentStart < tickStart {
+                        result += replaceBreakTags(in: String(text[segmentStart..<tickStart]))
+                    }
+                    result += text[tickStart..<closeEnd]
+                    index = closeEnd
+                    segmentStart = closeEnd
+                }
+            } else {
+                index = text.index(after: index)
+            }
+        }
+
+        if segmentStart < text.endIndex {
+            result += replaceBreakTags(in: String(text[segmentStart..<text.endIndex]))
+        }
+        return result
+    }
+
+    private static func replaceBreakTags(in text: String) -> String {
+        guard text.contains("<") else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return htmlBreakRegex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "\n")
+    }
+
+    private static func findClosingBackticks(
+        in text: String,
+        from start: String.Index,
+        count: Int
+    ) -> String.Index? {
+        var index = start
+        while index < text.endIndex {
+            if text[index] == "`" {
+                let runStart = index
+                while index < text.endIndex, text[index] == "`" {
+                    index = text.index(after: index)
+                }
+                if text.distance(from: runStart, to: index) == count {
+                    return index
+                }
+            } else {
+                index = text.index(after: index)
+            }
+        }
+        return nil
+    }
+
     static func preservingSoftLineBreaks(in markdown: String) -> String {
-        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard lines.count > 1 else { return markdown }
+        let breakNormalized = replaceHTMLBreaks(markdown)
+        let lines = breakNormalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard lines.count > 1 else { return breakNormalized }
 
         var output = ""
         var inFence = false
@@ -300,13 +371,13 @@ private final class ChatMarkdownInlineCacheEntry: NSObject {
 private enum ChatMarkdownInlineCache {
     private static let tokensCache: NSCache<NSString, ChatMarkdownInlineCacheEntry> = {
         let storage = NSCache<NSString, ChatMarkdownInlineCacheEntry>()
-        storage.countLimit = 512
+        storage.countLimit = 4096
         return storage
     }()
 
     private static let attributedCache: NSCache<NSString, ChatMarkdownInlineCacheEntry> = {
         let storage = NSCache<NSString, ChatMarkdownInlineCacheEntry>()
-        storage.countLimit = 512
+        storage.countLimit = 4096
         return storage
     }()
 
@@ -325,14 +396,15 @@ private enum ChatMarkdownInlineCache {
         if let hit = attributedCache.object(forKey: key), let cached = hit.attributed {
             return cached
         }
-        let normalized = ChatMarkdownDisplayNormalizer.preservingSoftLineBreaks(in: value)
+        let breakNormalized = ChatMarkdownDisplayNormalizer.replaceHTMLBreaks(value)
+        let normalized = ChatMarkdownDisplayNormalizer.preservingSoftLineBreaks(in: breakNormalized)
         let parsed = (try? AttributedString(
             markdown: normalized,
             options: AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace,
                 failurePolicy: .returnPartiallyParsedIfPossible
             )
-        )) ?? AttributedString(value)
+        )) ?? AttributedString(breakNormalized)
         let styled = AppleInlineReferenceStyle.applying(to: parsed, color: DesignTokens.secondaryContentColor)
         attributedCache.setObject(ChatMarkdownInlineCacheEntry(tokens: [], attributed: styled), forKey: key)
         return styled
@@ -1080,14 +1152,14 @@ enum ChatMarkdownBlockParser {
             } else if character == "\\" {
                 escaping = true
             } else if character == "|" {
-                cells.append(current.trimmingCharacters(in: .whitespaces))
+                cells.append(ChatMarkdownDisplayNormalizer.replaceHTMLBreaks(current.trimmingCharacters(in: .whitespaces)))
                 current = ""
             } else {
                 current.append(character)
             }
         }
         if escaping { current.append("\\") }
-        cells.append(current.trimmingCharacters(in: .whitespaces))
+        cells.append(ChatMarkdownDisplayNormalizer.replaceHTMLBreaks(current.trimmingCharacters(in: .whitespaces)))
         return cells
     }
 

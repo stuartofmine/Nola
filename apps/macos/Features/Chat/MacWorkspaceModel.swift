@@ -8451,11 +8451,13 @@ final class MacWorkspaceModel {
             response = session.visibleText
             assembler = session.assembler
             guard session.pendingSegmentCount > 0 else { break }
-            try? await Task.sleep(
-                for: .milliseconds(
-                    MacStreamingPresentationTiming.stepMilliseconds(queuedSegments: session.pendingSegmentCount)
+            if !finishing {
+                try? await Task.sleep(
+                    for: .milliseconds(
+                        MacStreamingPresentationTiming.stepMilliseconds(queuedSegments: session.pendingSegmentCount)
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -9826,7 +9828,12 @@ final class MacWorkspaceModel {
                 presentation.append(nodes)
             }
             presentation.updateMutableTextNode(mutableTail)
-            if markComplete { presentation.finish() }
+            if markComplete {
+                presentation.finish()
+                if message.deliveryState == .running {
+                    message.deliveryState = .completed
+                }
+            }
             message.presentation = presentation
         }
         scheduleArchiveSave(conversationID: conversationID, refreshContext: false)

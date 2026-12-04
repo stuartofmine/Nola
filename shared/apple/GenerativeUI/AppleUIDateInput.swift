@@ -50,22 +50,30 @@ struct AppleUIDateInput: View {
             Text(rawValue.isEmpty ? label : rawValue)
         } else {
         VStack(alignment: .leading, spacing: 6) {
-            if let minimum = minimum.flatMap(parse), let maximum = maximum.flatMap(parse), minimum <= maximum {
-                DatePicker(label, selection: selection, in: minimum...maximum, displayedComponents: components)
-            } else if let minimum = minimum.flatMap(parse) {
-                DatePicker(label, selection: selection, in: minimum..., displayedComponents: components)
-            } else if let maximum = maximum.flatMap(parse) {
-                DatePicker(label, selection: selection, in: ...maximum, displayedComponents: components)
-            } else {
-                DatePicker(label, selection: selection, displayedComponents: components)
-            }
             if rawValue.isEmpty {
-                // DatePicker needs a display date; do not silently commit today.
-                Button(String(localized: "a2ui.date.useShown", defaultValue: "Use shown date or time")) {
-                    let displayed = selection.wrappedValue
-                    selection.wrappedValue = displayed
+                // Keep the unset state explicit instead of showing a DatePicker
+                // populated with today's date while the bound value is still "".
+                HStack(spacing: 8) {
+                    if !label.isEmpty {
+                        Text(label)
+                    }
+                    Spacer(minLength: 8)
+                    Button(String(localized: "a2ui.date.useShown", defaultValue: "Use shown date or time")) {
+                        let displayed = selection.wrappedValue
+                        selection.wrappedValue = displayed
+                    }
+                    .buttonStyle(.bordered)
                 }
             } else {
+                if let minimum = minimum.flatMap(parse), let maximum = maximum.flatMap(parse), minimum <= maximum {
+                    DatePicker(label, selection: selection, in: minimum...maximum, displayedComponents: components)
+                } else if let minimum = minimum.flatMap(parse) {
+                    DatePicker(label, selection: selection, in: minimum..., displayedComponents: components)
+                } else if let maximum = maximum.flatMap(parse) {
+                    DatePicker(label, selection: selection, in: ...maximum, displayedComponents: components)
+                } else {
+                    DatePicker(label, selection: selection, displayedComponents: components)
+                }
                 Button(String(localized: "a2ui.date.clear", defaultValue: "Clear")) { changed("") }.buttonStyle(.borderless)
             }
         }
