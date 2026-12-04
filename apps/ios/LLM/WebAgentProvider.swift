@@ -980,17 +980,82 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
         public struct HostIdentity: Decodable, Equatable {
             public let id: String
+            public let name: String?
+            public let display_name: String?
             public let permission_protocol_version: Int
 
-            private enum CodingKeys: String, CodingKey { case id, permission_protocol_version }
+            public var effectiveDisplayName: String? {
+                if let display = display_name?.trimmingCharacters(in: .whitespacesAndNewlines), !display.isEmpty {
+                    return display
+                }
+                if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                    return name
+                }
+                return nil
+            }
+
+            private enum CodingKeys: String, CodingKey { case id, name, display_name, permission_protocol_version }
 
             public init(from decoder: Decoder) throws {
                 let values = try decoder.container(keyedBy: CodingKeys.self)
                 id = try values.decode(String.self, forKey: .id)
+                name = try? values.decodeIfPresent(String.self, forKey: .name)
+                display_name = try? values.decodeIfPresent(String.self, forKey: .display_name)
                 permission_protocol_version = try values.decode(Int.self, forKey: .permission_protocol_version)
                 guard permission_protocol_version == WebAgentProvider.hostPermissionProtocolVersion else {
                     throw DecodingError.dataCorruptedError(forKey: .permission_protocol_version, in: values, debugDescription: "Unsupported host permission protocol version")
                 }
+            }
+        }
+
+        public struct HostModelProfile: Decodable, Equatable, Identifiable {
+            public let id: String
+            public let displayName: String
+            public let modelName: String
+            public let provider: String?
+            public let enabled: Bool
+
+            private enum CodingKeys: String, CodingKey {
+                case id
+                case profile_id
+                case display_name
+                case displayName
+                case model_name
+                case modelName
+                case modelId
+                case provider
+                case enabled
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                let resolvedModel = decodeFirstNonBlankString(container, .model_name, .modelName, .modelId)
+                let resolvedID = decodeFirstNonBlankString(container, .id, .profile_id) ?? resolvedModel ?? UUID().uuidString
+                let resolvedDisplay = decodeFirstNonBlankString(container, .display_name, .displayName) ?? resolvedModel ?? resolvedID
+                self.id = resolvedID
+                self.modelName = resolvedModel ?? resolvedDisplay
+                self.displayName = resolvedDisplay
+                self.provider = decodeFirstNonBlankString(container, .provider)
+                self.enabled = decodeBoolish(container, .enabled) ?? true
+            }
+        }
+
+        public struct DefaultChatModelResolution: Decodable, Equatable {
+            public let kind: String?
+            public let profile_id: String?
+            public let model_id: String?
+            public let connection_id: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case kind, profile_id, model_id, connection_id
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.kind = decodeFirstNonBlankString(container, .kind)
+                self.profile_id = decodeFirstNonBlankString(container, .profile_id)
+                self.model_id = decodeFirstNonBlankString(container, .model_id)
+                self.connection_id = decodeFirstNonBlankString(container, .connection_id)
             }
         }
 
@@ -1004,6 +1069,41 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         public let execution_backends: [ExecutionBackend]
         public let execution_backend: String?
         public let messaging: Messaging?
+        public let model_profiles: [HostModelProfile]
+        public let default_chat_model_resolution: DefaultChatModelResolution?
+        public let workspace_root: String?
+        public let default_workspace_dir: String?
+        public let shared_root_dirs: [String]
+        public let is_scratch_workspace: Bool?
+        public let recent_workspaces: [String]
+
+        public var effectiveWorkspaceRoot: String? {
+            if let root = workspace_root?.trimmingCharacters(in: .whitespacesAndNewlines), !root.isEmpty {
+                return root
+            }
+            if let def = default_workspace_dir?.trimmingCharacters(in: .whitespacesAndNewlines), !def.isEmpty {
+                return def
+            }
+            return nil
+        }
+
+        public var defaultModelProfileID: String? {
+            default_chat_model_resolution?.profile_id
+        }
+
+        public var defaultModelID: String? {
+            default_chat_model_resolution?.model_id
+        }
+
+        public func isDefaultModel(_ profile: HostModelProfile) -> Bool {
+            if let defaultPID = defaultModelProfileID, !defaultPID.isEmpty, profile.id == defaultPID {
+                return true
+            }
+            if let defaultMID = defaultModelID, !defaultMID.isEmpty, profile.modelName == defaultMID {
+                return true
+            }
+            return false
+        }
 
         private enum CodingKeys: String, CodingKey {
             case uploaded_skills
@@ -1016,6 +1116,14 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             case execution_backends
             case execution_backend
             case messaging
+            case model_profiles
+            case default_chat_model_resolution
+            case workspace_root
+            case workspaceRoot
+            case default_workspace_dir
+            case shared_root_dirs
+            case is_scratch_workspace
+            case recent_workspaces
         }
 
         public init(from decoder: Decoder) throws {
@@ -1046,6 +1154,20 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             )
             self.execution_backend = try? container.decodeIfPresent(String.self, forKey: .execution_backend)
             self.messaging = try? container.decodeIfPresent(Messaging.self, forKey: .messaging)
+            self.model_profiles = decodeLossyArray(
+                HostModelProfile.self,
+                from: container,
+                forKey: .model_profiles
+            )
+            self.default_chat_model_resolution = try? container.decodeIfPresent(
+                DefaultChatModelResolution.self,
+                forKey: .default_chat_model_resolution
+            )
+            self.workspace_root = decodeFirstNonBlankString(container, .workspace_root, .workspaceRoot)
+            self.default_workspace_dir = decodeFirstNonBlankString(container, .default_workspace_dir)
+            self.shared_root_dirs = decodeLossyStringArray(container, .shared_root_dirs) ?? []
+            self.is_scratch_workspace = decodeBoolish(container, .is_scratch_workspace)
+            self.recent_workspaces = decodeLossyStringArray(container, .recent_workspaces) ?? []
         }
     }
 
@@ -1296,6 +1418,121 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 throw NolaError.llm(.invalidResponse(reason: "Host parser returned empty text"))
             }
             return text
+        } catch {
+            throw friendlyHostError(error, baseURL: baseURL)
+        }
+    }
+
+    public static func fetchWorkspaceDirectories(
+        baseURL: URL,
+        token: String,
+        path: String? = nil,
+        pinnedCertificateSHA256: String? = nil
+    ) async throws -> IOSHostWorkspaceDirectoryListing {
+        guard MobileHostTransportPolicy.allows(baseURL) else {
+            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
+        }
+        NolaTailcatTransport.register(
+            baseURL: baseURL,
+            token: token,
+            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
+            certificatePin: pinnedCertificateSHA256
+        )
+        var url = mobileURL(baseURL: baseURL, path: "workspace/directories")
+        if let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            url = url.appending(queryItems: [URLQueryItem(name: "path", value: trimmed)])
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
+        applyMobileAuth(to: &request, token: token)
+
+        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        defer {
+            if session !== URLSession.shared {
+                session.finishTasksAndInvalidate()
+            }
+        }
+        do {
+            let (data, response) = try await session.data(for: request)
+            try validateHTTP(response: response, data: data)
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw NolaError.llm(.invalidResponse(reason: "Invalid host workspace directories response"))
+            }
+            let decoded: [String: Any]
+            if object["type"] as? String == "encrypted" {
+                decoded = try decryptMobileJSON(object, token: token)
+            } else {
+                decoded = object
+            }
+            let normalized = try JSONSerialization.data(withJSONObject: decoded)
+            return try JSONDecoder().decode(IOSHostWorkspaceDirectoryListing.self, from: normalized)
+        } catch {
+            throw friendlyHostError(error, baseURL: baseURL)
+        }
+    }
+
+    public static func updateConversationWorkspace(
+        baseURL: URL,
+        token: String,
+        conversationId: String,
+        workspaceRoot: String,
+        pinnedCertificateSHA256: String? = nil
+    ) async throws -> (workspaceRoot: String, isScratch: Bool) {
+        guard MobileHostTransportPolicy.allows(baseURL) else {
+            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
+        }
+        let trimmedConversationId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedConversationId.isEmpty else {
+            throw NolaError.llm(.invalidResponse(reason: "Conversation identifier is required."))
+        }
+        NolaTailcatTransport.register(
+            baseURL: baseURL,
+            token: token,
+            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
+            certificatePin: pinnedCertificateSHA256
+        )
+        let encodedID = trimmedConversationId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmedConversationId
+        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(encodedID)/workspace")
+        var request = URLRequest(url: url)
+        request.httpMethod = "PATCH"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
+        request.httpBody = try JSONSerialization.data(withJSONObject: encryptMobileJSON(
+            ["workspace_root": workspaceRoot],
+            token: token
+        ))
+        applyMobileAuth(to: &request, token: token)
+
+        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        defer {
+            if session !== URLSession.shared {
+                session.finishTasksAndInvalidate()
+            }
+        }
+        do {
+            let (data, response) = try await session.data(for: request)
+            try validateHTTP(response: response, data: data)
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw NolaError.llm(.invalidResponse(reason: "Invalid host workspace update response"))
+            }
+            let decoded: [String: Any]
+            if object["type"] as? String == "encrypted" {
+                decoded = try decryptMobileJSON(object, token: token)
+            } else {
+                decoded = object
+            }
+            let resolvedPath = (decoded["workspace_root"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let isScratch = (decoded["is_scratch_workspace"] as? Bool) ?? false
+            return (
+                workspaceRoot: (resolvedPath?.isEmpty == false ? resolvedPath! : workspaceRoot),
+                isScratch: isScratch
+            )
         } catch {
             throw friendlyHostError(error, baseURL: baseURL)
         }
@@ -3803,5 +4040,80 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             }
         }
         return error
+    }
+}
+
+nonisolated public struct IOSHostWorkspaceDirectoryEntry: Decodable, Equatable, Identifiable, Sendable {
+    public var id: String { path }
+    public let name: String
+    public let path: String
+    public let is_root: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case path
+        case is_root
+    }
+
+    public init(name: String, path: String, is_root: Bool) {
+        self.name = name
+        self.path = path
+        self.is_root = is_root
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.is_root = decodeBoolish(container, .is_root) ?? false
+    }
+}
+
+nonisolated public struct IOSHostWorkspaceDirectoryListing: Decodable, Equatable, Sendable {
+    public let path: String?
+    public let parent: String?
+    public let entries: [IOSHostWorkspaceDirectoryEntry]
+    public let shared_root_dirs: [String]
+    public let default_workspace_dir: String?
+    public let is_scratch_workspace: Bool
+    public let recent_workspaces: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case parent
+        case entries
+        case shared_root_dirs
+        case default_workspace_dir
+        case is_scratch_workspace
+        case recent_workspaces
+    }
+
+    public init(
+        path: String?,
+        parent: String?,
+        entries: [IOSHostWorkspaceDirectoryEntry],
+        shared_root_dirs: [String],
+        default_workspace_dir: String?,
+        is_scratch_workspace: Bool,
+        recent_workspaces: [String]
+    ) {
+        self.path = path
+        self.parent = parent
+        self.entries = entries
+        self.shared_root_dirs = shared_root_dirs
+        self.default_workspace_dir = default_workspace_dir
+        self.is_scratch_workspace = is_scratch_workspace
+        self.recent_workspaces = recent_workspaces
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = decodeFirstNonBlankString(container, .path)
+        self.parent = decodeFirstNonBlankString(container, .parent)
+        self.entries = decodeLossyArray(IOSHostWorkspaceDirectoryEntry.self, from: container, forKey: .entries)
+        self.shared_root_dirs = decodeLossyStringArray(container, .shared_root_dirs) ?? []
+        self.default_workspace_dir = decodeFirstNonBlankString(container, .default_workspace_dir)
+        self.is_scratch_workspace = decodeBoolish(container, .is_scratch_workspace) ?? false
+        self.recent_workspaces = decodeLossyStringArray(container, .recent_workspaces) ?? []
     }
 }

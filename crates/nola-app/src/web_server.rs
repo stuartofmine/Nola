@@ -1988,6 +1988,36 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     return;
                 }
             }
+            let requested_workspace = body
+                .get("workspace_root")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let resolved_workspace = if let Some(raw_ws) = requested_workspace {
+                match crate::web_api::validate_host_workspace_directory(&store, &suite, raw_ws) {
+                    Ok(path) => path.display().to_string(),
+                    Err((code, message)) => {
+                        let status = if code == "sensitive_workspace_path"
+                            || code == "workspace_outside_shared_roots"
+                        {
+                            403
+                        } else {
+                            400
+                        };
+                        let _ = respond_api_json(
+                            req,
+                            status,
+                            &json!({"error": code, "message": message}),
+                            crypto_tok,
+                        );
+                        return;
+                    }
+                }
+            } else {
+                crate::web_api::host_effective_default_workspace(&store, &suite)
+                    .display()
+                    .to_string()
+            };
             let id = new_id();
             let ts = now_ms();
             let sess = Session {
@@ -1998,11 +2028,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("New Conversation")
                     .to_string(),
-                workspace_root: body
-                    .get("workspace_root")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| suite.workspace_root.display().to_string()),
+                workspace_root: resolved_workspace,
                 model_connection: body
                     .get("selectedModelSource")
                     .and_then(|v| v.as_str())
@@ -3943,6 +3969,100 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let _ = respond_api_json(req, status, &json!({"error":code,"message":message}), crypto_tok);
                 }
             }
+        }
+        (Method::Get, "/api/workspace/directories") => {
+            let requested = parse_query_str(query, "path");
+            match crate::web_api::list_host_workspace_directories(&store, &suite, requested.as_deref()) {
+                Ok(payload) => {
+                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                }
+                Err((code, message)) => {
+                    let status = if code == "sensitive_workspace_path"
+                        || code == "workspace_outside_shared_roots"
+                    {
+                        403
+                    } else if code == "workspace_not_found" {
+                        404
+                    } else {
+                        400
+                    };
+                    let _ = respond_api_json(
+                        req,
+                        status,
+                        &json!({"error": code, "message": message}),
+                        crypto_tok,
+                    );
+                }
+            }
+        }
+        (Method::Patch, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/workspace") => {
+            let conv_id = percent_decode_path(
+                p.trim_start_matches("/api/chat/conversations/")
+                    .trim_end_matches("/workspace"),
+            );
+            let Some(mut sess) = store.get_session(&conv_id).ok().flatten() else {
+                let _ = respond_api_json(
+                    req,
+                    404,
+                    &json!({"error": "conversation_not_found", "message": "Conversation not found"}),
+                    crypto_tok,
+                );
+                return;
+            };
+            let raw_ws = body
+                .get("workspace_root")
+                .or_else(|| body.get("workspaceRoot"))
+                .or_else(|| body.get("path"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let resolved = if raw_ws.is_empty() || raw_ws.eq_ignore_ascii_case("default") {
+                crate::web_api::host_effective_default_workspace(&store, &suite)
+            } else {
+                match crate::web_api::validate_host_workspace_directory(&store, &suite, raw_ws) {
+                    Ok(path) => path,
+                    Err((code, message)) => {
+                        let status = if code == "sensitive_workspace_path"
+                            || code == "workspace_outside_shared_roots"
+                        {
+                            403
+                        } else if code == "workspace_not_found" {
+                            404
+                        } else {
+                            400
+                        };
+                        let _ = respond_api_json(
+                            req,
+                            status,
+                            &json!({"error": code, "message": message}),
+                            crypto_tok,
+                        );
+                        return;
+                    }
+                }
+            };
+            sess.workspace_root = resolved.display().to_string();
+            sess.updated_at_ms = now_ms();
+            if let Err(e) = store.upsert_session(&sess) {
+                let _ = respond_api_json(
+                    req,
+                    500,
+                    &json!({"error": "storage_error", "message": e.to_string()}),
+                    crypto_tok,
+                );
+                return;
+            }
+            let _ = respond_api_json(
+                req,
+                200,
+                &json!({
+                    "ok": true,
+                    "conversation_id": conv_id,
+                    "workspace_root": sess.workspace_root,
+                    "is_scratch_workspace": crate::web_api::is_scratch_workspace_path(&resolved)
+                }),
+                crypto_tok,
+            );
         }
         (Method::Patch, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") => {
             let owner = percent_decode_path(p.trim_start_matches("/api/chat/conversations/").trim_end_matches("/data-sources"));
@@ -6813,6 +6933,68 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let _ = respond_api_json(req, 400, &json!({"error":"invalid_mcp_servers"}), crypto_tok);
                 return;
             }
+            if let Some(raw_default) = body.get("default_workspace_dir") {
+                if let Some(s) = raw_default.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Err((code, message)) = crate::web_api::validate_host_shared_root_candidate(s) {
+                        let status = if code == "sensitive_workspace_path" { 403 } else { 400 };
+                        let _ = respond_api_json(
+                            req,
+                            status,
+                            &json!({"error": code, "message": message}),
+                            crypto_tok,
+                        );
+                        return;
+                    }
+                } else if !raw_default.is_null() && !raw_default.is_string() {
+                    let _ = respond_api_json(
+                        req,
+                        400,
+                        &json!({"error": "invalid_workspace_path", "message": "default_workspace_dir must be a string or null"}),
+                        crypto_tok,
+                    );
+                    return;
+                }
+            }
+            let validated_shared_roots: Option<Vec<String>> = if let Some(raw_roots) =
+                body.get("shared_root_dirs").or_else(|| body.get("allowed_dirs"))
+            {
+                let Some(arr) = raw_roots.as_array() else {
+                    let _ = respond_api_json(
+                        req,
+                        400,
+                        &json!({"error": "invalid_shared_root_dirs", "message": "shared_root_dirs must be an array of directory paths"}),
+                        crypto_tok,
+                    );
+                    return;
+                };
+                let mut out = Vec::new();
+                for item in arr {
+                    let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    match crate::web_api::validate_host_shared_root_candidate(s) {
+                        Ok(canon) => {
+                            let p = canon.display().to_string();
+                            if !out.contains(&p) {
+                                out.push(p);
+                            }
+                        }
+                        Err((code, message)) => {
+                            let status = if code == "sensitive_workspace_path" { 403 } else { 400 };
+                            let _ = respond_api_json(
+                                req,
+                                status,
+                                &json!({"error": code, "message": message}),
+                                crypto_tok,
+                            );
+                            return;
+                        }
+                    }
+                }
+                Some(out)
+            } else {
+                None
+            };
             let mut changed_servers = Vec::new();
             let mut removed_servers = Vec::new();
             let saved = store.with_write_tx(|tx| {
@@ -6824,6 +7006,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         {
                             dst.insert(key.clone(), value.clone());
                         }
+                    }
+                    if let Some(roots) = &validated_shared_roots {
+                        dst.insert("shared_root_dirs".into(), json!(roots));
+                        dst.insert("allowed_dirs".into(), json!(roots));
                     }
                 }
                 let current = tx.list_mcp_servers_with_revisions()?;

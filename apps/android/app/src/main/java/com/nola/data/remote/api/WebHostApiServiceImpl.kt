@@ -185,6 +185,45 @@ class WebHostApiServiceImpl @Inject constructor(
         return decryptOrParseJsonObject(text, token)
     }
 
+    private suspend fun patchV2Json(
+        hostBaseUrl: String,
+        token: String,
+        path: String,
+        body: JsonObject,
+        pinnedCertificateSha256: String,
+    ): JsonObject {
+        val url = webHostV2ApiUrl(hostBaseUrl, path)
+        val useMobileCrypto = token.isNotBlank()
+        val bodyText = if (useMobileCrypto) {
+            json.encodeToString(MobileCrypto.encryptJsonObject(body, token))
+        } else {
+            body.toString()
+        }
+        val response = httpClientFactory.controlClientFor(hostBaseUrl, pinnedCertificateSha256).patch(url) {
+            header("X-Nola-Client", "android")
+            if (useMobileCrypto) {
+                mobileAuthHeaders(token, "PATCH", url, body = bodyText).forEach { (k, v) -> header(k, v) }
+                header("X-Nola-Mobile-Crypto", "aes-gcm-v1")
+            }
+            header("Accept", "application/json")
+            setBody(TextContent(bodyText, ContentType.Application.Json))
+        }
+        val text = response.body<String>()
+        if (response.status.value !in 200..299) {
+            val decryptedBody = decryptErrorText(text, token)
+            val canonicalError = CanonicalErrorParser.parseFromJson(decryptedBody, response.status.value)
+            if (canonicalError != null) {
+                throw WebHostStatusException(
+                    statusCode = response.status.value,
+                    errorCode = canonicalError.code,
+                    canonicalError = canonicalError,
+                )
+            }
+            error("WebHost v2 PATCH $path failed (${response.status.value}): $decryptedBody")
+        }
+        return decryptOrParseJsonObject(text, token)
+    }
+
     override suspend fun v2CreateConversation(
         hostBaseUrl: String,
         token: String,
@@ -466,6 +505,47 @@ class WebHostApiServiceImpl @Inject constructor(
         "chat/conversations/$conversationId/workspace-review",
         pinnedCertificateSha256,
     )
+
+    override suspend fun listWorkspaceDirectories(
+        hostBaseUrl: String,
+        token: String,
+        path: String?,
+        pinnedCertificateSha256: String,
+    ): HostWorkspaceDirectoryListing {
+        val queryPath = if (path.isNullOrBlank()) {
+            "workspace/directories"
+        } else {
+            val encoded = java.net.URLEncoder.encode(path, Charsets.UTF_8.name())
+            "workspace/directories?path=$encoded"
+        }
+        val body = getV2Json(
+            hostBaseUrl = hostBaseUrl,
+            token = token,
+            path = queryPath,
+            pinnedCertificateSha256 = pinnedCertificateSha256,
+        )
+        return parseHostWorkspaceDirectoryListing(body)
+    }
+
+    override suspend fun updateConversationWorkspace(
+        hostBaseUrl: String,
+        token: String,
+        conversationId: String,
+        workspaceRoot: String,
+        pinnedCertificateSha256: String,
+    ): Pair<String, Boolean> {
+        val body = patchV2Json(
+            hostBaseUrl = hostBaseUrl,
+            token = token,
+            path = "chat/conversations/$conversationId/workspace",
+            body = buildJsonObject { put("workspace_root", workspaceRoot) },
+            pinnedCertificateSha256 = pinnedCertificateSha256,
+        )
+        val resolvedRoot = body["workspace_root"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: workspaceRoot
+        val isScratch = body["is_scratch_workspace"]?.jsonPrimitive?.booleanOrNull ?: false
+        return resolvedRoot to isScratch
+    }
 
     override suspend fun expertMessageCommand(hostBaseUrl: String, token: String, operation: String, request: JsonObject,
         pinnedCertificateSha256: String): JsonObject {

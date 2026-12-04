@@ -687,6 +687,34 @@ class WebAgentProvider @Inject constructor(
         )
     }
 
+    suspend fun listWorkspaceDirectories(
+        path: String? = null,
+        configuration: Config? = config,
+    ): com.nola.data.remote.api.HostWorkspaceDirectoryListing {
+        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
+        return webHostApi.listWorkspaceDirectories(
+            hostBaseUrl = cfg.hostBaseUrl,
+            token = cfg.token,
+            path = path,
+            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
+        )
+    }
+
+    suspend fun updateConversationWorkspace(
+        conversationId: String,
+        workspaceRoot: String,
+        configuration: Config? = config,
+    ): Pair<String, Boolean> {
+        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
+        return webHostApi.updateConversationWorkspace(
+            hostBaseUrl = cfg.hostBaseUrl,
+            token = cfg.token,
+            conversationId = conversationId,
+            workspaceRoot = workspaceRoot,
+            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
+        )
+    }
+
     suspend fun v2RespondPermission(
         conversationId: String,
         requestId: String,

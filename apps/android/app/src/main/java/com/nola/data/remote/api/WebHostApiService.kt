@@ -5,7 +5,40 @@ import com.nola.data.remote.sse.SseEvent
 import com.nola.core.AgentCoreTaskProjection
 import com.nola.core.AndroidAgentPermissionMode
 import java.util.TimeZone
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+
+@Serializable
+data class HostWorkspaceDirectoryEntry(
+    val name: String = "",
+    val path: String = "",
+    @SerialName("is_root") val isRoot: Boolean = false,
+)
+
+@Serializable
+data class HostWorkspaceDirectoryListing(
+    val path: String = "",
+    val parent: String? = null,
+    val entries: List<HostWorkspaceDirectoryEntry> = emptyList(),
+    @SerialName("shared_root_dirs") val sharedRootDirs: List<String> = emptyList(),
+    @SerialName("default_workspace_dir") val defaultWorkspaceDir: String? = null,
+    @SerialName("is_scratch_workspace") val isScratchWorkspace: Boolean = false,
+    @SerialName("recent_workspaces") val recentWorkspaces: List<String> = emptyList(),
+)
+
+private val workspaceListingJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+fun parseHostWorkspaceDirectoryListing(raw: JsonObject): HostWorkspaceDirectoryListing =
+    workspaceListingJson.decodeFromJsonElement(raw)
+
+fun parseHostWorkspaceDirectoryListing(rawJson: String): HostWorkspaceDirectoryListing =
+    workspaceListingJson.decodeFromString(rawJson)
 
 interface WebHostApiService {
     suspend fun expertMessageCommand(hostBaseUrl: String, token: String, operation: String, request: JsonObject,
@@ -242,4 +275,19 @@ interface WebHostApiService {
         conversationId: String,
         pinnedCertificateSha256: String = "",
     ): JsonObject = error("v2 workspace review is unavailable")
+
+    suspend fun listWorkspaceDirectories(
+        hostBaseUrl: String,
+        token: String,
+        path: String? = null,
+        pinnedCertificateSha256: String = "",
+    ): HostWorkspaceDirectoryListing = error("Host workspace directory listing is unavailable")
+
+    suspend fun updateConversationWorkspace(
+        hostBaseUrl: String,
+        token: String,
+        conversationId: String,
+        workspaceRoot: String,
+        pinnedCertificateSha256: String = "",
+    ): Pair<String, Boolean> = error("Host conversation workspace update is unavailable")
 }

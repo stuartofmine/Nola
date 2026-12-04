@@ -47,3 +47,10 @@ Web 下拉、提示和对话框使用现有统一 overlay/portal 层级：不被
 四端使用同一份表单、列表重排、详情与任务卡夹具验证语义；无需追求像素相同，但数据、状态、可用动作必须一致。截图只证明外观，不能证明动作接通。
 
 必须现场操作：真实模型生成 → 输入（含 IME）→ 提交 → 权限批准或拒绝 → 业务结果更新 → 切换会话 → 返回 → 重启恢复。另覆盖两 Agent 同名卡片、长任务取消、离线后回执查询、旧卡片按钮、Web 层级遮挡及移动返回手势。证据记录版本、平台、截图/录像和动作回执；未运行场景标为未验证。
+
+## 单一内联渲染路径与弱模型容错（2026-12）
+
+- **唯一内联渲染入口**：Web / Windows（`ChatMessageItem.svelte`）、macOS（`MacMessageReferencedSurface`）、iOS（`IOSCanonicalMessageSurface`）和 Android（`CanonicalUiReference`）四端均已收敛为**消息流内联唯一渲染路径**，不再存在底部输入框 Dock / Banner 的第二套重复渲染器，彻底消除同一卡片同时出现在消息气泡和底部的重叠问题。
+- **非图形端剔除**：CLI / TUI 及子 Agent 自动剥离 `render_ui_surface` / `delete_ui_surface` 工具，终端场景统一改用 `request_user_input` 或简洁编号文本选项。
+- **弱模型参数容错（Rust Core `a2ui.rs`）**：自动为遗漏 `binding` 的输入组件补全绑定、将纯字符串数组的 `ChoicePicker.options` 归一化为 `{label, value}`、将标量 `ChoicePicker` 值包装为数组、为缺少 `action` 的 `Button` 合成默认提交动作。
+- **原生控件可读性**：Apple 与 Android 均实时展示 `Slider` 当前数值，强化主按钮与 `ChoicePicker` 选中态高对比度边框与整行点击区域，Android 卡片提供独立关闭按钮。

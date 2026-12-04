@@ -1557,4 +1557,28 @@
     <string name="software_update_error_missing_store_url">更新元数据缺少应用商店链接</string>
     <string name="software_update_error_missing_release_id">更新元数据缺少发布 ID</string>
     <string name="software_update_error_unsupported_url_scheme">不支持的 URL 协议</string>
+    <!-- Multi-Host Roster & Workspace Directory -->
+    <string name="host_roster_title">已配对与最近主机</string>
+    <string name="host_roster_active_badge">当前</string>
+    <string name="host_roster_switch">切换</string>
+    <string name="host_roster_remove">移除</string>
+    <string name="host_roster_switched">已切换当前主机为 %1$s</string>
+    <string name="host_roster_removed">已从列表移除主机</string>
+    <string name="host_roster_switch_failed">无法切换主机</string>
+    <string name="host_overview_title">当前主机概览</string>
+    <string name="host_overview_models">主机模型</string>
+    <string name="host_overview_no_models">主机暂未报告可用模型</string>
+    <string name="host_overview_workspace">工作目录</string>
+    <string name="host_workspace_sandbox_badge">沙盒</string>
+    <string name="host_workspace_pill_default">工作区</string>
+    <string name="host_workspace_sheet_title">主机工作目录</string>
+    <string name="host_workspace_shared_roots">共享目录</string>
+    <string name="host_workspace_recent">最近使用</string>
+    <string name="host_workspace_browse">浏览文件夹</string>
+    <string name="host_workspace_parent">返回上一级</string>
+    <string name="host_workspace_use_current">使用此文件夹</string>
+    <string name="host_workspace_use_default">使用默认 / 沙盒</string>
+    <string name="host_workspace_empty">无子目录</string>
+    <string name="host_workspace_load_failed">无法加载主机目录</string>
+    <string name="host_workspace_switch_failed">无法切换主机工作目录</string>
 </resources>

@@ -187,3 +187,10 @@ Web / mobile Host 的既有 `Submission` 精确读取与 `Submissions` 列表读
 当前专家 manifest 的可读授权仍须完整可信 template-capture witness。缺该事实的测试/不匹配 Store 明确拒绝，不因已有文本或 sealed Run 补写见证，也不放松到无授权历史查询。客户端终态后需要的 canonical revision 必须取自当前公开读；不得用准入声明的序号或本地计数伪造编辑/分支见证。
 
 Web `TimelineMessage.canonicalSnapshot` 将 canonical Message 与返回它的真实 source Host、会话及会话 revision 配对。历史读取安装同一响应的配对信息；编辑和专家来源均从该消息读取，不借用另一个分页窗口的 revision。终态后缺少该信息时，既有消息窗口 GET 可独立补读：只对完整已验证 seal 所声明的确切用户行安装 metadata，不替换可见 Parts、已加载范围、分页游标、journal 或 Run 状态。补读等待在飞历史请求，按 owner/激活票据、Run/seal、timeline version 作 CAS；切走、新 Run 或新历史读取使旧票据失效。缺失、不匹配或读取失败保留编辑不可用，不撤销终态、不重发模型。该客户端缓存附带读取来源，不新增协议或服务端状态机。
+
+## 宿主机可共享根目录与会话工作区切换
+
+- `GET /api/agent/settings`（及 `/api/mobile/agent/settings`）除原有 `allowed_dirs` / `model_profiles` / `default_chat_model_resolution` 外，增量返回 `shared_root_dirs`、`default_workspace_dir`、`workspace_root`、`is_scratch_workspace` 与 `recent_workspaces`。未配置 `default_workspace_dir` 时默认使用宿主机沙盒目录（`Workspaces/Default`）。
+- `POST /api/agent/settings` 校验 `shared_root_dirs` 与 `default_workspace_dir`：拒绝不存在路径、非目录路径及敏感目录（`.ssh`、`.nola`、`.aws`、`.gnupg`、`.env`、`Application Support/Nola/State` 等），并保持 `shared_root_dirs` 与 `allowed_dirs` 同步。
+- `GET /api/workspace/directories?path=<optional>`（及 `/api/mobile/workspace/directories`）：只读浏览宿主机允许共享的目录。`path` 省略时返回 `shared_root_dirs` 根列表与 `recent_workspaces`；传入 `path` 时经规范化校验必须位于 `shared_root_dirs` 内且非敏感目录，返回直接子目录列表（排除隐藏目录与敏感目录）与白名单内父目录。
+- `PATCH /api/chat/conversations/{id}/workspace`（及 `/api/mobile/chat/conversations/{id}/workspace`）：按会话更新 `sessions.workspace_root`。传入 `"default"` 或空串重置为 `default_workspace_dir`；传入具体路径必须通过 `validate_host_workspace_directory` 白名单与敏感路径校验，仅影响目标会话，不修改其他会话。

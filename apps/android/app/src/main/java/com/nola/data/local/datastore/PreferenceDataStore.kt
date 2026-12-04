@@ -45,6 +45,8 @@ class PreferenceDataStore @Inject constructor(
         private val KEY_WEB_HOST_BASE_URL = stringPreferencesKey("web_host_base_url")
         private val KEY_WEB_HOST_ID = stringPreferencesKey("web_host_id")
         private val KEY_WEB_HOST_CERTIFICATE_SHA256 = stringPreferencesKey("web_host_certificate_sha256")
+        private val KEY_WEB_HOST_ROSTER = stringPreferencesKey("web_host_roster")
+        private val KEY_ACTIVE_WEB_HOST_ID = stringPreferencesKey("active_web_host_id")
         private val KEY_DEFAULT_MODEL_SELECTION = stringPreferencesKey("default_model_selection")
         private val KEY_CLIENT_UUID = stringPreferencesKey("client_uuid")
         private val KEY_AGENT_MODE_ENABLED = booleanPreferencesKey("agent_mode_enabled")
@@ -202,13 +204,208 @@ class PreferenceDataStore @Inject constructor(
     internal class WebHostConfiguration(val address: String, val identity: String, val pin: String, val token: String)
     internal suspend fun pairedWebHost(): WebHostConfiguration? = webHostConfiguration()?.takeIf { it.identity.isNotBlank() }
 
+    private suspend fun readAndMigrateRosterLocked(): WebHostRosterState {
+        val snapshot = context.preferenceDataStore.data.first()
+        val rawRoster = snapshot[KEY_WEB_HOST_ROSTER]
+        val existingHosts = decodeWebHostRoster(rawRoster)
+        val activeId = snapshot[KEY_ACTIVE_WEB_HOST_ID]?.takeIf { it.isNotBlank() }
+        if (rawRoster != null) {
+            return WebHostRosterState(hosts = existingHosts, activeHostId = activeId)
+        }
+        val legacyAddress = snapshot[KEY_WEB_HOST_BASE_URL].orEmpty()
+        val legacyIdentity = snapshot[KEY_WEB_HOST_ID].orEmpty()
+        val legacyPin = snapshot[KEY_WEB_HOST_CERTIFICATE_SHA256].orEmpty()
+        val legacyToken = secureTokenStore.readWebHostToken().orEmpty()
+        val migrated = if (legacyAddress.isNotBlank() && legacyToken.isNotBlank()) {
+            migrateLegacyWebHostProfile(
+                address = legacyAddress,
+                identity = legacyIdentity,
+                pin = legacyPin,
+            )
+        } else null
+        if (migrated == null) {
+            return WebHostRosterState(hosts = emptyList(), activeHostId = null)
+        }
+        secureTokenStore.saveWebHostTokenForHost(migrated.id, legacyToken)
+        val state = WebHostRosterState(hosts = listOf(migrated), activeHostId = migrated.id)
+        context.preferenceDataStore.edit {
+            it[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(state.hosts)
+            it[KEY_ACTIVE_WEB_HOST_ID] = migrated.id
+        }
+        return state
+    }
+
+    private fun applyActiveHostToLegacyKeys(
+        preferences: androidx.datastore.preferences.core.MutablePreferences,
+        host: SavedWebHostProfile?,
+    ) {
+        if (host == null) {
+            preferences.remove(KEY_ACTIVE_WEB_HOST_ID)
+            preferences.remove(KEY_WEB_HOST_BASE_URL)
+            preferences.remove(KEY_WEB_HOST_ID)
+            preferences.remove(KEY_WEB_HOST_CERTIFICATE_SHA256)
+            return
+        }
+        preferences[KEY_ACTIVE_WEB_HOST_ID] = host.id
+        preferences[KEY_WEB_HOST_BASE_URL] = host.address
+        if (host.identity.isNotBlank()) {
+            preferences[KEY_WEB_HOST_ID] = host.identity
+        } else {
+            preferences.remove(KEY_WEB_HOST_ID)
+        }
+        if (host.pin.isNotBlank()) {
+            preferences[KEY_WEB_HOST_CERTIFICATE_SHA256] = host.pin
+        } else {
+            preferences.remove(KEY_WEB_HOST_CERTIFICATE_SHA256)
+        }
+    }
+
     internal suspend fun webHostConfiguration(): WebHostConfiguration? = hostConfigurationMutex.withLock {
+        val state = readAndMigrateRosterLocked()
+        val active = state.activeHost
+        if (active != null) {
+            val token = secureTokenStore.readWebHostTokenForHost(active.id)
+                ?: secureTokenStore.readWebHostToken()
+                ?: ""
+            if (active.address.isNotBlank() && token.isNotBlank()) {
+                return@withLock WebHostConfiguration(active.address, active.identity, active.pin, token)
+            }
+        }
         val snapshot = context.preferenceDataStore.data.first()
         val address = snapshot[KEY_WEB_HOST_BASE_URL].orEmpty()
         val identity = snapshot[KEY_WEB_HOST_ID].orEmpty()
         val token = secureTokenStore.readWebHostToken().orEmpty()
         if (address.isBlank() || token.isBlank()) null
         else WebHostConfiguration(address, identity, snapshot[KEY_WEB_HOST_CERTIFICATE_SHA256].orEmpty(), token)
+    }
+
+    suspend fun listSavedWebHosts(): List<SavedWebHostProfile> = hostConfigurationMutex.withLock {
+        readAndMigrateRosterLocked().hosts
+    }
+
+    suspend fun activeWebHostProfileId(): String? = hostConfigurationMutex.withLock {
+        readAndMigrateRosterLocked().activeHostId
+    }
+
+    suspend fun upsertWebHost(
+        profile: SavedWebHostProfile,
+        token: String,
+        makeActive: Boolean = true,
+    ): SavedWebHostProfile = hostConfigurationMutex.withLock {
+        val normalized = normalizeWebHostBaseUrl(profile.address)
+        val normalizedToken = token.trim()
+        val normalizedCertificate = normalizeCertificateSha256(profile.pin)
+            ?: throw IllegalArgumentException("Invalid SHA-256 certificate fingerprint")
+        require(normalizedToken.isNotEmpty()) { "Web Host token is required" }
+        require(isAllowedWebHostTransport(normalized)) { "Public Web Host addresses require HTTPS" }
+        require(normalizedCertificate.isEmpty() || normalized.startsWith("https://", ignoreCase = true)) {
+            "Certificate pinning requires HTTPS"
+        }
+        val current = readAndMigrateRosterLocked()
+        val (nextState, saved) = upsertWebHostInRoster(
+            state = current,
+            profile = profile.copy(
+                address = normalized,
+                pin = normalizedCertificate,
+                lastConnectedAtMs = if (profile.lastConnectedAtMs > 0L) profile.lastConnectedAtMs else System.currentTimeMillis(),
+            ),
+            makeActive = makeActive,
+        )
+        check(secureTokenStore.saveWebHostTokenForHost(saved.id, normalizedToken)) {
+            "Unable to store Web Host token in Android Keystore"
+        }
+        if (makeActive) {
+            check(secureTokenStore.saveWebHostToken(normalizedToken)) {
+                "Unable to store active Web Host token in Android Keystore"
+            }
+        }
+        context.preferenceDataStore.edit { prefs ->
+            prefs[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(nextState.hosts)
+            if (makeActive) {
+                if (prefs[KEY_WEB_HOST_BASE_URL] != saved.address || prefs[KEY_WEB_HOST_CERTIFICATE_SHA256].orEmpty() != saved.pin) {
+                    clearHostGrantsAndDefault(prefs)
+                }
+                applyActiveHostToLegacyKeys(prefs, saved)
+            }
+        }
+        saved
+    }
+
+    internal suspend fun selectActiveWebHost(id: String): WebHostConfiguration? = hostConfigurationMutex.withLock {
+        val current = readAndMigrateRosterLocked()
+        val target = current.hosts.firstOrNull { it.id == id } ?: return@withLock null
+        val token = secureTokenStore.readWebHostTokenForHost(target.id)
+            ?: (if (current.activeHostId == target.id) secureTokenStore.readWebHostToken() else null)
+            ?: return@withLock null
+        check(secureTokenStore.saveWebHostToken(token)) {
+            "Unable to activate Web Host token in Android Keystore"
+        }
+        val nextState = selectWebHostInRoster(current, target.id)
+        context.preferenceDataStore.edit { prefs ->
+            prefs[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(nextState.hosts)
+            if (prefs[KEY_WEB_HOST_BASE_URL] != target.address || prefs[KEY_WEB_HOST_CERTIFICATE_SHA256].orEmpty() != target.pin) {
+                clearHostGrantsAndDefault(prefs)
+            }
+            applyActiveHostToLegacyKeys(prefs, nextState.activeHost)
+        }
+        WebHostConfiguration(target.address, target.identity, target.pin, token)
+    }
+
+    suspend fun removeWebHost(id: String) {
+        hostConfigurationMutex.withLock {
+            val current = readAndMigrateRosterLocked()
+            val wasActive = current.activeHostId == id
+            val nextState = removeWebHostFromRoster(current, id)
+            secureTokenStore.deleteWebHostTokenForHost(id)
+            context.preferenceDataStore.edit { prefs ->
+                prefs[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(nextState.hosts)
+                if (wasActive) {
+                    applyActiveHostToLegacyKeys(prefs, null)
+                    clearHostGrantsAndDefault(prefs)
+                }
+            }
+            if (wasActive) {
+                secureTokenStore.deleteWebHostToken()
+            }
+        }
+    }
+
+    suspend fun renameWebHost(id: String, name: String): SavedWebHostProfile? = hostConfigurationMutex.withLock {
+        val current = readAndMigrateRosterLocked()
+        val (nextState, renamed) = renameWebHostInRoster(current, id, name)
+        if (renamed == null) return@withLock null
+        context.preferenceDataStore.edit { prefs ->
+            prefs[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(nextState.hosts)
+        }
+        renamed
+    }
+
+    suspend fun updateWebHostMetadata(
+        id: String,
+        workspaceRoot: String? = null,
+        modelNames: List<String>? = null,
+        lastConnectedAtMs: Long? = null,
+    ) {
+        hostConfigurationMutex.withLock {
+            val current = readAndMigrateRosterLocked()
+            var changed = false
+            val updated = current.hosts.map { host ->
+                if (host.id != id) host
+                else {
+                    val next = host.copy(
+                        lastWorkspaceRoot = workspaceRoot ?: host.lastWorkspaceRoot,
+                        lastModelNames = modelNames ?: host.lastModelNames,
+                        lastConnectedAtMs = lastConnectedAtMs ?: host.lastConnectedAtMs,
+                    )
+                    if (next != host) changed = true
+                    next
+                }
+            }
+            if (!changed) return@withLock
+            context.preferenceDataStore.edit { prefs ->
+                prefs[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(updated)
+            }
+        }
     }
 
     suspend fun saveWebHostConfig(baseUrl: String, token: String, certificateSha256: String = "", verifiedHostId: String? = null) {
@@ -227,8 +424,10 @@ class PreferenceDataStore @Inject constructor(
             require(verifiedHostId == null || (verifiedHostId.length in 16..128 && verifiedHostId.all { it.isLetterOrDigit() || it == '-' || it == '_' })) {
                 "Invalid verified Web Host identity"
             }
+            val currentRoster = readAndMigrateRosterLocked()
             var previousToken: String? = null
             var tokenWritten = false
+            var savedHostId: String? = null
             try { context.preferenceDataStore.edit {
                 if (verifiedHostId != null && it[KEY_WEB_HOST_BASE_URL] == normalized) {
                     val existing = it[KEY_WEB_HOST_ID].orEmpty()
@@ -248,7 +447,24 @@ class PreferenceDataStore @Inject constructor(
                 } else {
                     it[KEY_WEB_HOST_CERTIFICATE_SHA256] = normalizedCertificate
                 }
-            } } catch (error: Exception) {
+                val identity = verifiedHostId ?: it[KEY_WEB_HOST_ID].orEmpty()
+                val profile = SavedWebHostProfile(
+                    id = canonicalWebHostProfileId(identity, normalized),
+                    identity = identity,
+                    displayName = defaultWebHostDisplayName(normalized),
+                    address = normalized,
+                    pin = normalizedCertificate,
+                    lastConnectedAtMs = System.currentTimeMillis(),
+                )
+                val (nextRoster, savedProfile) = upsertWebHostInRoster(currentRoster, profile, makeActive = true)
+                savedHostId = savedProfile.id
+                it[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(nextRoster.hosts)
+                it[KEY_ACTIVE_WEB_HOST_ID] = savedProfile.id
+            }
+            savedHostId?.let { hostId ->
+                secureTokenStore.saveWebHostTokenForHost(hostId, normalizedToken)
+            }
+            } catch (error: Exception) {
                 if (tokenWritten) {
                     val previous = previousToken
                     if (previous == null) secureTokenStore.deleteWebHostToken()
@@ -267,11 +483,20 @@ class PreferenceDataStore @Inject constructor(
         }
         return hostConfigurationMutex.withLock {
             var trusted = false
+            val currentRoster = readAndMigrateRosterLocked()
             context.preferenceDataStore.edit { preferences ->
                 if (preferences[KEY_WEB_HOST_BASE_URL] != normalizedUrl) return@edit
                 val existing = preferences[KEY_WEB_HOST_ID].orEmpty()
                 trusted = existing.isEmpty() || existing == identity
-                if (trusted && existing.isEmpty()) preferences[KEY_WEB_HOST_ID] = identity
+                if (trusted && existing.isEmpty()) {
+                    preferences[KEY_WEB_HOST_ID] = identity
+                    val updatedHosts = currentRoster.hosts.map { host ->
+                        if (host.address.equals(normalizedUrl, ignoreCase = true) && host.identity.isBlank()) {
+                            host.copy(identity = identity)
+                        } else host
+                    }
+                    preferences[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(updatedHosts)
+                }
             }
             trusted
         }
@@ -288,10 +513,15 @@ class PreferenceDataStore @Inject constructor(
 
     suspend fun clearWebHostConfig() {
         hostConfigurationMutex.withLock {
+            val currentRoster = readAndMigrateRosterLocked()
+            val activeId = currentRoster.activeHostId
+            val nextRoster = if (activeId != null) removeWebHostFromRoster(currentRoster, activeId) else currentRoster
+            if (activeId != null) {
+                secureTokenStore.deleteWebHostTokenForHost(activeId)
+            }
             context.preferenceDataStore.edit {
-                it.remove(KEY_WEB_HOST_BASE_URL)
-                it.remove(KEY_WEB_HOST_ID)
-                it.remove(KEY_WEB_HOST_CERTIFICATE_SHA256)
+                it[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(nextRoster.hosts)
+                applyActiveHostToLegacyKeys(it, null)
                 clearHostGrantsAndDefault(it)
             }
             secureTokenStore.deleteWebHostToken()

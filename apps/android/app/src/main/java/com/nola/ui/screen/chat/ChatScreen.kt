@@ -126,7 +126,12 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -383,6 +388,7 @@ internal fun ChatScreen(
     var v2EditDraft by rememberSaveable(state.conversationId) { mutableStateOf("") }
     val v2EditTarget = v2EditTargetId?.let { id -> state.messages.firstOrNull { it.id == id } }
     var showExecutionBackendMenu by remember { mutableStateOf(false) }
+    var showHostWorkspaceSheet by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     // Opening an inspector is navigation within this conversation. Its panel reloads
     // the authoritative content when the asynchronous Host binding becomes available.
     var inspector by rememberSaveable(state.conversationId) { mutableStateOf<ConversationInspector?>(null) }
@@ -1439,6 +1445,17 @@ internal fun ChatScreen(
                     }
                 }
 
+                if (isWebHostModel) {
+                    HostWorkspacePill(
+                        workspaceRoot = state.hostWorkspaceRoot,
+                        isScratchWorkspace = state.hostWorkspaceIsScratch,
+                        onClick = {
+                            showHostWorkspaceSheet = true
+                            viewModel.browseHostWorkspaceDirectories(null)
+                        },
+                    )
+                }
+
                 if (isWebHostModel && state.executionBackends.isNotEmpty()) {
                     ExecutionBackendSelector(
                         backends = state.executionBackends,
@@ -1453,6 +1470,27 @@ internal fun ChatScreen(
                 }
 
             }
+        }
+
+        if (showHostWorkspaceSheet && isWebHostModel) {
+            HostWorkspaceDirectorySheet(
+                currentWorkspaceRoot = state.hostWorkspaceRoot,
+                isScratchWorkspace = state.hostWorkspaceIsScratch,
+                listing = state.hostWorkspaceListing,
+                loading = state.hostWorkspaceLoading,
+                switching = state.hostWorkspaceSwitching,
+                error = state.hostWorkspaceError,
+                onBrowse = { path -> viewModel.browseHostWorkspaceDirectories(path) },
+                onSelectWorkspace = { workspacePath ->
+                    viewModel.switchConversationHostWorkspace(workspacePath) {
+                        showHostWorkspaceSheet = false
+                    }
+                },
+                onDismiss = {
+                    showHostWorkspaceSheet = false
+                    viewModel.clearHostWorkspaceError()
+                },
+            )
         }
 
         if (!presentationReady && state.processingState == ProcessingState.BuildingContext) {
@@ -5714,6 +5752,296 @@ private fun ConversationBackGestureHandler(
                 if (reduceMotion) navigationState.snapTo(false) else navigationState.animateTo(false)
             }
             throw cancelled
+        }
+    }
+}
+
+private fun hostWorkspaceFolderLabel(workspaceRoot: String?, fallback: String): String {
+    val trimmed = workspaceRoot?.trim()?.trimEnd('/', '\\').orEmpty()
+    if (trimmed.isEmpty()) return fallback
+    val last = trimmed.substringAfterLast('/').substringAfterLast('\\')
+    return last.ifBlank { trimmed }
+}
+
+@Composable
+private fun HostWorkspacePill(
+    workspaceRoot: String?,
+    isScratchWorkspace: Boolean,
+    onClick: () -> Unit,
+) {
+    val fallback = stringResource(
+        if (isScratchWorkspace) R.string.host_workspace_sandbox_badge else R.string.host_workspace_pill_default
+    )
+    val label = hostWorkspaceFolderLabel(workspaceRoot, fallback)
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.testTag("chat.host.workspace.pill"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = "📁",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 120.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun HostWorkspaceDirectorySheet(
+    currentWorkspaceRoot: String?,
+    isScratchWorkspace: Boolean,
+    listing: com.nola.data.remote.api.HostWorkspaceDirectoryListing?,
+    loading: Boolean,
+    switching: Boolean,
+    error: String?,
+    onBrowse: (String?) -> Unit,
+    onSelectWorkspace: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .verticalScroll(rememberScrollState())
+                .testTag("chat.host.workspace.sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.host_workspace_sheet_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (isScratchWorkspace) {
+                    NolaBadge(
+                        text = stringResource(R.string.host_workspace_sandbox_badge),
+                        tint = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+            }
+
+            currentWorkspaceRoot?.takeIf { it.isNotBlank() }?.let { root ->
+                Text(
+                    text = root,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            error?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            OutlinedButton(
+                onClick = { onSelectWorkspace("default") },
+                enabled = !switching,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.host_workspace_use_default))
+            }
+
+            if (loading && listing == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                }
+            }
+
+            listing?.let { dir ->
+                if (dir.sharedRootDirs.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.host_workspace_shared_roots),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        dir.sharedRootDirs.forEach { rootDir ->
+                            FilterChip(
+                                selected = dir.path == rootDir,
+                                onClick = { onBrowse(rootDir) },
+                                enabled = !loading && !switching,
+                                label = {
+                                    Text(
+                                        text = hostWorkspaceFolderLabel(rootDir, rootDir),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+
+                if (dir.recentWorkspaces.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.host_workspace_recent),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        dir.recentWorkspaces.forEach { recent ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !switching) { onSelectWorkspace(recent) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(text = "📁", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = recent,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = NolaColors.hairlineBorder)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.host_workspace_browse),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (loading || switching) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    }
+                }
+
+                if (dir.path.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = dir.path,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { onSelectWorkspace(dir.path) },
+                            enabled = !switching,
+                            modifier = Modifier.heightIn(min = 36.dp),
+                        ) {
+                            Text(stringResource(R.string.host_workspace_use_current))
+                        }
+                    }
+                }
+
+                dir.parent?.takeIf { it.isNotBlank() }?.let { parentPath ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = !loading && !switching) { onBrowse(parentPath) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(text = "⬆️", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = stringResource(R.string.host_workspace_parent),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+
+                if (dir.entries.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.host_workspace_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 6.dp),
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        dir.entries.forEach { entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !loading && !switching) { onBrowse(entry.path) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(text = "📁", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = entry.name.ifBlank { hostWorkspaceFolderLabel(entry.path, entry.path) },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { onSelectWorkspace(entry.path) },
+                                    enabled = !switching,
+                                ) {
+                                    Text(stringResource(R.string.host_roster_switch))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 }

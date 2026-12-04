@@ -5,6 +5,7 @@ export type AgentAccessSnapshot = {
     enable_local_dev_tools: boolean;
     allowed_dirs: string[];
     bash_prefixes: string[];
+    default_workspace_dir?: string;
 };
 export type AgentAccessDraft = {
     permissionProfile: string;
@@ -12,6 +13,7 @@ export type AgentAccessDraft = {
     enableLocalDevTools: boolean;
     allowedDirs: string;
     bashPrefixes: string;
+    defaultWorkspaceDir: string;
 };
 export function knownPermissionProfile(value: string): boolean {
     return permissionProfiles.some(profile => profile === value);
@@ -26,13 +28,16 @@ export function agentAccessSnapshot(value: unknown): AgentAccessSnapshot {
         throw new Error('agentAccess.invalidSnapshot');
     }
     // Unknown permission modes remain visible; they never acquire a permissive default.
-    return { permission_profile: data.permission_profile, custom_system_prompt: data.custom_system_prompt,
+    const base: AgentAccessSnapshot = { permission_profile: data.permission_profile, custom_system_prompt: data.custom_system_prompt,
         enable_local_dev_tools: data.enable_local_dev_tools, allowed_dirs: [...data.allowed_dirs], bash_prefixes: [...prefixes] };
+    if (typeof data.default_workspace_dir === 'string') base.default_workspace_dir = data.default_workspace_dir;
+    return base;
 }
 export function agentAccessDraft(snapshot: AgentAccessSnapshot): AgentAccessDraft {
     return { permissionProfile: snapshot.permission_profile, customSystemPrompt: snapshot.custom_system_prompt,
         enableLocalDevTools: snapshot.enable_local_dev_tools, allowedDirs: snapshot.allowed_dirs.join('\n'),
-        bashPrefixes: snapshot.bash_prefixes.join('\n') };
+        bashPrefixes: snapshot.bash_prefixes.join('\n'),
+        defaultWorkspaceDir: snapshot.default_workspace_dir ?? '' };
 }
 export function agentAccessDirty(snapshot: AgentAccessSnapshot, draft: AgentAccessDraft): boolean {
     return JSON.stringify(agentAccessDraft(snapshot)) !== JSON.stringify(draft);
@@ -47,6 +52,7 @@ export function agentAccessPatch(snapshot: AgentAccessSnapshot, draft: AgentAcce
     if (baseline.enableLocalDevTools !== draft.enableLocalDevTools) result.enable_local_dev_tools = draft.enableLocalDevTools;
     if (baseline.allowedDirs !== draft.allowedDirs) result.allowed_dirs = lines(draft.allowedDirs);
     if (baseline.bashPrefixes !== draft.bashPrefixes) result.bash_prefixes = lines(draft.bashPrefixes);
+    if (baseline.defaultWorkspaceDir !== draft.defaultWorkspaceDir) result.default_workspace_dir = draft.defaultWorkspaceDir.trim();
     return result;
 }
 export function requiresAllowAllConfirmation(snapshot: AgentAccessSnapshot, draft: AgentAccessDraft): boolean {

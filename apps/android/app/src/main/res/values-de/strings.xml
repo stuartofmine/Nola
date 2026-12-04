@@ -1557,4 +1557,28 @@
     <string name="software_update_error_missing_store_url">Update-Metadaten enthalten keine Store-URL</string>
     <string name="software_update_error_missing_release_id">Update-Metadaten enthalten keine Release-ID</string>
     <string name="software_update_error_unsupported_url_scheme">Nicht unterstütztes URL-Schema</string>
+    <!-- Multi-Host Roster & Workspace Directory -->
+    <string name="host_roster_title">Gekoppelte &amp; letzte Hosts</string>
+    <string name="host_roster_active_badge">Aktiv</string>
+    <string name="host_roster_switch">Wechseln</string>
+    <string name="host_roster_remove">Entfernen</string>
+    <string name="host_roster_switched">Aktiver Host auf %1$s gewechselt</string>
+    <string name="host_roster_removed">Host aus Liste entfernt</string>
+    <string name="host_roster_switch_failed">Host konnte nicht gewechselt werden</string>
+    <string name="host_overview_title">Aktive Host-Übersicht</string>
+    <string name="host_overview_models">Host-Modelle</string>
+    <string name="host_overview_no_models">Keine Modelle vom Host gemeldet</string>
+    <string name="host_overview_workspace">Arbeitsverzeichnis</string>
+    <string name="host_workspace_sandbox_badge">Sandbox</string>
+    <string name="host_workspace_pill_default">Arbeitsbereich</string>
+    <string name="host_workspace_sheet_title">Host-Arbeitsverzeichnis</string>
+    <string name="host_workspace_shared_roots">Freigegebene Verzeichnisse</string>
+    <string name="host_workspace_recent">Zuletzt verwendet</string>
+    <string name="host_workspace_browse">Ordner durchsuchen</string>
+    <string name="host_workspace_parent">Eine Ebene hoch</string>
+    <string name="host_workspace_use_current">Diesen Ordner verwenden</string>
+    <string name="host_workspace_use_default">Standard / Sandbox verwenden</string>
+    <string name="host_workspace_empty">Keine Unterverzeichnisse</string>
+    <string name="host_workspace_load_failed">Host-Verzeichnisse konnten nicht geladen werden</string>
+    <string name="host_workspace_switch_failed">Host-Arbeitsbereich konnte nicht gewechselt werden</string>
 </resources>

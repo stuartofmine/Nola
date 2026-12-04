@@ -1559,4 +1559,28 @@
     <string name="software_update_error_missing_store_url">更新メタデータにストア URL がありません</string>
     <string name="software_update_error_missing_release_id">更新メタデータにリリース ID がありません</string>
     <string name="software_update_error_unsupported_url_scheme">サポートされていない URL スキーム</string>
+    <!-- Multi-Host Roster & Workspace Directory -->
+    <string name="host_roster_title">ペアリング済み・最近のホスト</string>
+    <string name="host_roster_active_badge">有効</string>
+    <string name="host_roster_switch">切替</string>
+    <string name="host_roster_remove">削除</string>
+    <string name="host_roster_switched">アクティブホストを %1$s に切り替えました</string>
+    <string name="host_roster_removed">ホストをリストから削除しました</string>
+    <string name="host_roster_switch_failed">ホストを切り替えられません</string>
+    <string name="host_overview_title">アクティブホスト概要</string>
+    <string name="host_overview_models">ホストモデル</string>
+    <string name="host_overview_no_models">ホストからモデルが報告されていません</string>
+    <string name="host_overview_workspace">ワークスペースディレクトリ</string>
+    <string name="host_workspace_sandbox_badge">サンドボックス</string>
+    <string name="host_workspace_pill_default">ワークスペース</string>
+    <string name="host_workspace_sheet_title">ホストワークスペースディレクトリ</string>
+    <string name="host_workspace_shared_roots">共有ディレクトリ</string>
+    <string name="host_workspace_recent">最近のワークスペース</string>
+    <string name="host_workspace_browse">フォルダを参照</string>
+    <string name="host_workspace_parent">上の階層へ</string>
+    <string name="host_workspace_use_current">このフォルダを使用</string>
+    <string name="host_workspace_use_default">デフォルト / サンドボックスを使用</string>
+    <string name="host_workspace_empty">サブディレクトリなし</string>
+    <string name="host_workspace_load_failed">ホストディレクトリを読み込めません</string>
+    <string name="host_workspace_switch_failed">ホストワークスペースを切り替えられません</string>
 </resources>
