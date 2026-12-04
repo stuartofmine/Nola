@@ -613,6 +613,7 @@ struct ChatView: View {
         case skills
         case moreSettings
         case access(UUID)
+        case hostWorkspacePicker
 
         var id: String {
             switch self {
@@ -626,6 +627,7 @@ struct ChatView: View {
             case .skills: return "skills"
             case .access(let owner): return "access:\(owner)"
             case .moreSettings: return "moreSettings"
+            case .hostWorkspacePicker: return "hostWorkspacePicker"
             }
         }
     }
@@ -812,6 +814,9 @@ struct ChatView: View {
     @State private var currentHostComputerUseStatus: WebAgentProvider.HostComputerUseStatus?
     @State private var currentHostNativeBrowserStatus: WebAgentProvider.HostNativeBrowserStatus?
     @State private var currentHostExecutionBackends: [WebAgentProvider.HostAgentSettings.ExecutionBackend] = []
+    @State private var currentHostSettings: WebAgentProvider.HostAgentSettings?
+    @State private var currentHostWorkspaceRoot: String?
+    @State private var currentHostWorkspaceIsScratch = false
     @State private var currentExecutionBackend: String = "nola"
     @State private var hostSkillIDsByName: [String: UUID] = [:]
     @State private var hostDocumentIDsByName: [String: UUID] = [:]
@@ -1888,7 +1893,7 @@ struct ChatView: View {
             imSearch = ""
         case .workTools, .context, .skills, .access, .moreSettings:
             loadConversationState(for: container.chatManager.currentConversationId)
-        case .localExpertManagement, .expertPicker, .mentionHistory:
+        case .localExpertManagement, .expertPicker, .mentionHistory, .hostWorkspacePicker:
             break
         }
     }
@@ -1966,6 +1971,36 @@ struct ChatView: View {
             conversationAccessSheet(for: owner)
         case .moreSettings:
             conversationSettingsSheet.toggleStyle(NolaSwitchToggleStyle())
+        case .hostWorkspacePicker:
+            if let model = selectedModel,
+               let connection = model.pairedHostConnection {
+                let convID = (container.chatManager.currentConversationId ?? container.chatManager.ensureCurrentConversation())?.uuidString ?? ""
+                let hostName = IOSPairedHostRoster.profile(forBaseURL: connection.baseURL.absoluteString)?.displayName
+                    ?? currentHostSettings?.host_identity?.effectiveDisplayName
+                    ?? connection.baseURL.host
+                    ?? connection.baseURL.absoluteString
+                IOSHostWorkspacePickerSheet(
+                    hostDisplayName: hostName,
+                    baseURL: connection.baseURL,
+                    token: connection.token,
+                    pinnedCertificateSHA256: model.tlsCertificateSHA256,
+                    conversationId: convID,
+                    currentWorkspaceRoot: currentHostWorkspaceRoot ?? currentHostSettings?.effectiveWorkspaceRoot,
+                    isScratchWorkspace: currentHostWorkspaceIsScratch,
+                    hostModels: currentHostSettings?.model_profiles.filter(\.enabled) ?? [],
+                    defaultModelProfileID: currentHostSettings?.defaultModelProfileID,
+                    defaultModelID: currentHostSettings?.defaultModelID,
+                    onWorkspaceUpdated: { newPath, isScratch in
+                        currentHostWorkspaceRoot = newPath
+                        currentHostWorkspaceIsScratch = isScratch
+                        IOSPairedHostRoster.updateMetadata(
+                            hostID: connection.hostID,
+                            baseURLString: connection.baseURL.absoluteString,
+                            workspaceRoot: newPath
+                        )
+                    }
+                )
+            }
         }
     }
 
@@ -1978,6 +2013,11 @@ struct ChatView: View {
         let permissionDecision = execution?.permissionDecisionHandler(
             localRequest: localPermission, hostRequest: hostPermission)
         return VStack(spacing: 0) {
+            if let model = selectedModel,
+               model.isWebBackend,
+               let connection = model.pairedHostConnection {
+                hostWorkspacePillBar(connection: connection)
+            }
             if let expertSendError {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(expertSendError).font(.callout).foregroundStyle(.red)
@@ -2087,6 +2127,87 @@ struct ChatView: View {
 
     private var chatBackground: some View {
         DesignTokens.chatBackgroundColor
+    }
+
+    @ViewBuilder
+    private func hostWorkspacePillBar(connection: (baseURL: URL, token: String, hostID: String)) -> some View {
+        let hostName = IOSPairedHostRoster.profile(forBaseURL: connection.baseURL.absoluteString)?.displayName
+            ?? currentHostSettings?.host_identity?.effectiveDisplayName
+            ?? connection.baseURL.host
+            ?? connection.baseURL.absoluteString
+        let effectivePath = currentHostWorkspaceRoot ?? currentHostSettings?.effectiveWorkspaceRoot
+        let folderLabel: String = {
+            if let effectivePath, !effectivePath.isEmpty {
+                let last = URL(fileURLWithPath: effectivePath).lastPathComponent
+                return last.isEmpty ? effectivePath : last
+            }
+            return NSLocalizedString("chat.host_workspace.default_label", value: "Workspace", comment: "Default host workspace pill label")
+        }()
+        let defaultHostModelName: String? = {
+            guard let settings = currentHostSettings else { return nil }
+            let enabled = settings.model_profiles.filter(\.enabled)
+            return enabled.first(where: { settings.isDefaultModel($0) })?.displayName ?? enabled.first?.displayName
+        }()
+
+        HStack(spacing: 8) {
+            Button {
+                composerFocused = false
+                activeSheet = .hostWorkspacePicker
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "folder.fill")
+                        .font(.caption2)
+                        .foregroundStyle(DesignTokens.primaryColor)
+                    Text(folderLabel)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if currentHostWorkspaceIsScratch {
+                        Text(NSLocalizedString("model.host.workspace.sandbox", value: "Sandbox", comment: "Sandbox workspace badge"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(DesignTokens.warningColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(DesignTokens.warningColor.opacity(0.14), in: Capsule())
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(DesignTokens.rowFillColor, in: Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.host_workspace.pill")
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 4) {
+                Text(hostName)
+                    .lineLimit(1)
+                if let defaultHostModelName, !defaultHostModelName.isEmpty {
+                    Text("·")
+                    Text(defaultHostModelName)
+                        .lineLimit(1)
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .truncationMode(.tail)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
+                .frame(height: 0.5)
+        }
     }
 
     private func chatTopBar(showsHistoryToggle: Bool, presentation: ChatTopBar.Presentation = .full) -> ChatTopBar {
@@ -3842,6 +3963,9 @@ struct ChatView: View {
         currentHostComputerUseStatus = nil
         currentHostNativeBrowserStatus = nil
         currentHostExecutionBackends = []
+        currentHostSettings = nil
+        currentHostWorkspaceRoot = nil
+        currentHostWorkspaceIsScratch = false
         hostSkillIDsByName = [:]
         hostDocumentIDsByName = [:]
         hostMCPServerIDsByIdentity = [:]
@@ -3915,6 +4039,18 @@ struct ChatView: View {
                 currentHostComputerUseStatus = settings.computer_use
                 currentHostNativeBrowserStatus = settings.native_browser
                 currentHostExecutionBackends = settings.execution_backends
+                currentHostSettings = settings
+                if currentHostWorkspaceRoot == nil {
+                    currentHostWorkspaceRoot = settings.effectiveWorkspaceRoot
+                    currentHostWorkspaceIsScratch = settings.is_scratch_workspace ?? false
+                }
+                IOSPairedHostRoster.updateMetadata(
+                    hostID: expectedHostID,
+                    baseURLString: baseURL.absoluteString,
+                    hostDisplayName: settings.host_identity?.effectiveDisplayName,
+                    workspaceRoot: settings.effectiveWorkspaceRoot,
+                    modelNames: settings.model_profiles.filter(\.enabled).map(\.displayName)
+                )
                 let availableBackendIDs = settings.execution_backends
                     .filter { $0.availabilityState == .available }
                     .map(\.id)
@@ -4315,6 +4451,338 @@ private struct IOSAccessRowToggleStyle: ToggleStyle {
         .buttonStyle(.plain)
         .accessibilityRepresentation {
             Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
+        }
+    }
+}
+
+struct IOSHostWorkspacePickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let hostDisplayName: String
+    let baseURL: URL
+    let token: String
+    let pinnedCertificateSHA256: String?
+    let conversationId: String
+    let currentWorkspaceRoot: String?
+    let isScratchWorkspace: Bool
+    let hostModels: [WebAgentProvider.HostAgentSettings.HostModelProfile]
+    let defaultModelProfileID: String?
+    let defaultModelID: String?
+    let onWorkspaceUpdated: (String, Bool) -> Void
+
+    @State private var listing: IOSHostWorkspaceDirectoryListing?
+    @State private var activeWorkspacePath: String?
+    @State private var activeIsScratch: Bool
+    @State private var isLoading = false
+    @State private var isUpdating = false
+    @State private var errorMessage: String?
+
+    init(
+        hostDisplayName: String,
+        baseURL: URL,
+        token: String,
+        pinnedCertificateSHA256: String?,
+        conversationId: String,
+        currentWorkspaceRoot: String?,
+        isScratchWorkspace: Bool,
+        hostModels: [WebAgentProvider.HostAgentSettings.HostModelProfile],
+        defaultModelProfileID: String?,
+        defaultModelID: String?,
+        onWorkspaceUpdated: @escaping (String, Bool) -> Void
+    ) {
+        self.hostDisplayName = hostDisplayName
+        self.baseURL = baseURL
+        self.token = token
+        self.pinnedCertificateSHA256 = pinnedCertificateSHA256
+        self.conversationId = conversationId
+        self.currentWorkspaceRoot = currentWorkspaceRoot
+        self.isScratchWorkspace = isScratchWorkspace
+        self.hostModels = hostModels
+        self.defaultModelProfileID = defaultModelProfileID
+        self.defaultModelID = defaultModelID
+        self.onWorkspaceUpdated = onWorkspaceUpdated
+        _activeWorkspacePath = State(initialValue: currentWorkspaceRoot)
+        _activeIsScratch = State(initialValue: isScratchWorkspace)
+    }
+
+    private func isDefaultModel(_ profile: WebAgentProvider.HostAgentSettings.HostModelProfile) -> Bool {
+        if let defaultModelProfileID, !defaultModelProfileID.isEmpty, profile.id == defaultModelProfileID {
+            return true
+        }
+        if let defaultModelID, !defaultModelID.isEmpty, profile.modelName == defaultModelID {
+            return true
+        }
+        return false
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let errorMessage, !errorMessage.isEmpty {
+                    Section {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Label(hostDisplayName, systemImage: "desktopcomputer")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer(minLength: 4)
+                            if activeIsScratch {
+                                Text(NSLocalizedString("model.host.workspace.sandbox", value: "Sandbox", comment: "Sandbox workspace badge"))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(DesignTokens.warningColor)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(DesignTokens.warningColor.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Text(activeWorkspacePath ?? listing?.default_workspace_dir ?? baseURL.absoluteString)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .lineLimit(3)
+                            .truncationMode(.middle)
+                    }
+                    .padding(.vertical, 2)
+
+                    Button {
+                        Task { await applyWorkspace("default") }
+                    } label: {
+                        Label(
+                            NSLocalizedString("chat.host_workspace.reset_default", value: "Reset to default", comment: "Reset host workspace to default"),
+                            systemImage: "arrow.counterclockwise"
+                        )
+                    }
+                    .disabled(isUpdating)
+                    .accessibilityIdentifier("chat.host_workspace.reset_default")
+                } header: {
+                    Text(NSLocalizedString("chat.host_workspace.current_section", value: "Current Host & Workspace", comment: "Current host and workspace section"))
+                }
+
+                if !hostModels.isEmpty {
+                    Section {
+                        ForEach(hostModels) { profile in
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(profile.displayName)
+                                        .font(.subheadline)
+                                        .lineLimit(1)
+                                    if let provider = profile.provider, !provider.isEmpty {
+                                        Text(provider)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                if isDefaultModel(profile) {
+                                    Text(NSLocalizedString("model.host.models.default_badge", value: "Default", comment: "Default host model badge"))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(DesignTokens.primaryColor)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(DesignTokens.primaryColor.opacity(0.12), in: Capsule())
+                                }
+                            }
+                        }
+                    } header: {
+                        Text(NSLocalizedString("chat.host_workspace.models_section", value: "Host Models", comment: "Host models section in workspace picker"))
+                    }
+                }
+
+                if let recent = listing?.recent_workspaces, !recent.isEmpty {
+                    Section {
+                        ForEach(recent, id: \.self) { path in
+                            Button {
+                                Task { await applyWorkspace(path) }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "clock")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(URL(fileURLWithPath: path).lastPathComponent.isEmpty ? path : URL(fileURLWithPath: path).lastPathComponent)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text(path)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    Spacer(minLength: 4)
+                                    if activeWorkspacePath == path {
+                                        Image(systemName: "checkmark")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(DesignTokens.primaryColor)
+                                    }
+                                }
+                            }
+                            .disabled(isUpdating)
+                        }
+                    } header: {
+                        Text(NSLocalizedString("chat.host_workspace.recent_section", value: "Recent Directories", comment: "Recent host directories section"))
+                    }
+                }
+
+                Section {
+                    if let currentPath = listing?.path, !currentPath.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(currentPath)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                            HStack(spacing: 10) {
+                                Button {
+                                    Task { await loadDirectories(path: listing?.parent) }
+                                } label: {
+                                    Label(
+                                        NSLocalizedString("chat.host_workspace.up", value: "Up", comment: "Go up one directory"),
+                                        systemImage: "arrow.up.left"
+                                    )
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(isLoading || isUpdating)
+
+                                Spacer(minLength: 4)
+
+                                Button {
+                                    Task { await applyWorkspace(currentPath) }
+                                } label: {
+                                    Text(NSLocalizedString("chat.host_workspace.use_this", value: "Use this directory", comment: "Use current browsed directory"))
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(isUpdating)
+                                .accessibilityIdentifier("chat.host_workspace.use_this")
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    if isLoading {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(NSLocalizedString("chat.host_workspace.loading", value: "Loading directories…", comment: "Loading host directories"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let entries = listing?.entries, !entries.isEmpty {
+                        ForEach(entries) { entry in
+                            HStack(spacing: 8) {
+                                Button {
+                                    Task { await loadDirectories(path: entry.path) }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: entry.is_root ? "externaldrive.fill" : "folder.fill")
+                                            .foregroundStyle(DesignTokens.primaryColor)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(entry.name)
+                                                .font(.subheadline)
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            if entry.is_root {
+                                                Text(entry.path)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.middle)
+                                            }
+                                        }
+                                        Spacer(minLength: 4)
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isLoading || isUpdating)
+
+                                Button {
+                                    Task { await applyWorkspace(entry.path) }
+                                } label: {
+                                    Text(NSLocalizedString("chat.host_workspace.select", value: "Use", comment: "Select workspace directory"))
+                                        .font(.caption.weight(.medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(isUpdating)
+                            }
+                        }
+                    } else {
+                        Text(NSLocalizedString("chat.host_workspace.empty_dirs", value: "No shareable directories available. Configure shared root directories on your Host.", comment: "No shareable directories available"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text(NSLocalizedString("chat.host_workspace.browse_section", value: "Shareable Directories", comment: "Shareable host directories section"))
+                }
+            }
+            .navigationTitle(NSLocalizedString("chat.host_workspace.title", value: "Host Workspace", comment: "Host workspace picker title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.close) { dismiss() }
+                }
+            }
+            .task {
+                await loadDirectories(path: nil)
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    @MainActor
+    private func loadDirectories(path: String?) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let result = try await WebAgentProvider.fetchWorkspaceDirectories(
+                baseURL: baseURL,
+                token: token,
+                path: path,
+                pinnedCertificateSHA256: pinnedCertificateSHA256
+            )
+            listing = result
+            if activeWorkspacePath == nil, let def = result.default_workspace_dir {
+                activeWorkspacePath = def
+                activeIsScratch = result.is_scratch_workspace
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func applyWorkspace(_ targetPath: String) async {
+        isUpdating = true
+        errorMessage = nil
+        defer { isUpdating = false }
+        do {
+            let updated = try await WebAgentProvider.updateConversationWorkspace(
+                baseURL: baseURL,
+                token: token,
+                conversationId: conversationId,
+                workspaceRoot: targetPath,
+                pinnedCertificateSHA256: pinnedCertificateSHA256
+            )
+            activeWorkspacePath = updated.workspaceRoot
+            activeIsScratch = updated.isScratch
+            onWorkspaceUpdated(updated.workspaceRoot, updated.isScratch)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

@@ -869,6 +869,21 @@ struct MacSettingsView: View {
     @State private var hostExpectedID = ""
     @State private var importedHostOrigin: URL?
     @State private var hostConnectionState = MacRemoteHostConnectionState.notConfigured
+    @State private var savedHosts: [MacSavedRemoteHost] = []
+    @State private var activeSavedHostID: String?
+    @State private var isAddingNewHost = false
+    @State private var newHostDisplayName = ""
+    @State private var renamingHost: MacSavedRemoteHost?
+    @State private var renameHostDraft = ""
+    @State private var hostPendingRemoval: MacSavedRemoteHost?
+    @State private var remoteModelCatalog: MacRemoteModelCatalogSnapshot?
+    @State private var remoteModelCatalogError: String?
+    @State private var isLoadingRemoteModels = false
+    @State private var activeWorkspaceRoot: String?
+    @State private var activeWorkspaceIsScratch = false
+    @State private var activeSharedRootDirs: [String] = []
+    @State private var showsWorkspaceBrowserSheet = false
+    @State private var workspaceSwitchFeedback: String?
     @State private var managedServer: MacManagedNolaServer
     private let connectionPasteboard: NSPasteboard
     private let hostConfigurationStore: MacRemoteHostConfigurationStore
@@ -1030,6 +1045,61 @@ struct MacSettingsView: View {
                 "mac.settings.host.remove.confirm.message",
                 "This removes the saved address and access token from this Mac."
             ), savedHostURL?.absoluteString].compactMap { $0 }.joined(separator: "\n"))
+        }
+        .confirmationDialog(
+            String(localized: "Remove saved Host?"),
+            isPresented: Binding(
+                get: { hostPendingRemoval != nil },
+                set: { if !$0 { hostPendingRemoval = nil } }
+            ),
+            presenting: hostPendingRemoval
+        ) { host in
+            Button(String(localized: "Remove Host"), role: .destructive) {
+                removeSavedHost(host)
+                hostPendingRemoval = nil
+            }
+            Button(macSettingsText("mac.settings.action.cancel", "Cancel"), role: .cancel) {
+                hostPendingRemoval = nil
+            }
+        } message: { host in
+            Text("\(host.displayName)\n\(host.baseURLString)")
+        }
+        .alert(
+            String(localized: "Rename Host"),
+            isPresented: Binding(
+                get: { renamingHost != nil },
+                set: { if !$0 { renamingHost = nil } }
+            )
+        ) {
+            TextField(String(localized: "Host name"), text: $renameHostDraft)
+            Button(String(localized: "Save")) {
+                commitRenameHost()
+            }
+            Button(macSettingsText("mac.settings.action.cancel", "Cancel"), role: .cancel) {
+                renamingHost = nil
+            }
+        } message: {
+            Text(String(localized: "Enter a display name for this saved Nola Server."))
+        }
+        .sheet(isPresented: $showsWorkspaceBrowserSheet) {
+            if let activeConfig = hostConfigurationStore.load() {
+                MacRemoteWorkspaceBrowserSheet(
+                    configuration: activeConfig,
+                    initialWorkspaceRoot: activeWorkspaceRoot
+                ) { updatedPath, isScratch in
+                    activeWorkspaceRoot = updatedPath
+                    activeWorkspaceIsScratch = isScratch
+                    workspaceSwitchFeedback = String(localized: "Switched Host workspace directory.")
+                    if let activeID = activeSavedHostID {
+                        hostConfigurationStore.updateHostMetadata(
+                            id: activeID,
+                            workspaceRoot: updatedPath,
+                            modelCount: nil
+                        )
+                        reloadSavedHostRoster()
+                    }
+                }
+            }
         }
     }
 
@@ -1624,6 +1694,272 @@ struct MacSettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private var savedHostsRosterCard: some View {
+        if savedHosts.isEmpty {
+            Text(String(localized: "No saved Hosts yet. Connect to a Nola Server below to add it to your roster."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(savedHosts) { host in
+                    let isActive = host.id == activeSavedHostID
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: isActive ? "checkmark.circle.fill" : "server.rack")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(isActive ? Color.green : Color.secondary)
+                            .frame(width: 26, height: 26)
+                            .background(
+                                (isActive ? Color.green : Color.secondary).opacity(0.10),
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(host.displayName)
+                                    .font(.callout.weight(.semibold))
+                                    .lineLimit(1)
+                                if isActive {
+                                    Text(String(localized: "Active"))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Color.green)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Color.green.opacity(0.12), in: Capsule())
+                                }
+                            }
+                            Text(host.baseURLString)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if host.lastModelCount != nil || host.lastWorkspaceRoot != nil {
+                                HStack(spacing: 8) {
+                                    if let modelCount = host.lastModelCount {
+                                        Label(
+                                            String(format: String(localized: "%lld models"), Int64(modelCount)),
+                                            systemImage: "cpu"
+                                        )
+                                    }
+                                    if let ws = host.lastWorkspaceRoot, !ws.isEmpty {
+                                        Label(
+                                            URL(fileURLWithPath: ws).lastPathComponent.isEmpty
+                                                ? ws
+                                                : URL(fileURLWithPath: ws).lastPathComponent,
+                                            systemImage: "folder"
+                                        )
+                                    }
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        if !isActive {
+                            Button(String(localized: "Switch")) {
+                                switchToSavedHost(host)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(checkingHost)
+                        }
+                        Menu {
+                            Button(String(localized: "Rename")) {
+                                renameHostDraft = host.displayName
+                                renamingHost = host
+                            }
+                            Divider()
+                            Button(String(localized: "Remove"), role: .destructive) {
+                                hostPendingRemoval = host
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .disabled(checkingHost)
+                    }
+                    .padding(10)
+                    .background(MacDesignColor.chrome.opacity(0.66), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(
+                                isActive ? Color.green.opacity(0.28) : MacDesignColor.borderSubtle,
+                                lineWidth: 0.75
+                            )
+                    }
+                }
+            }
+        }
+    }
+
+    private func hostModelsCard(_ report: MacRemoteHostConnectionReport) -> some View {
+        let profiles = remoteModelCatalog?.profiles ?? []
+        let defaultProfileID = remoteModelCatalog?.defaultResolution.profileID
+        let displayedCount = remoteModelCatalog?.profiles.count ?? report.modelCount
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "cpu")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(MacDesignColor.brand)
+                    .frame(width: 28, height: 28)
+                    .background(MacDesignColor.brand.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(String(localized: "Host Models"))
+                            .font(.callout.weight(.semibold))
+                        Text(verbatim: "\(displayedCount)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(MacDesignColor.subtleFill, in: Capsule())
+                    }
+                    Text(String(localized: "Models available on the connected Nola Server"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if isLoadingRemoteModels {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button {
+                        guard let config = hostConfigurationStore.load() else { return }
+                        let revision = hostVerificationRevision
+                        let rosterID = activeSavedHostID
+                        Task {
+                            await refreshRemoteModelCatalog(
+                                configuration: config,
+                                revision: revision,
+                                rosterHostID: rosterID
+                            )
+                        }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(String(localized: "Refresh Host Models"))
+                }
+            }
+
+            if let error = remoteModelCatalogError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            } else if !profiles.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(profiles, id: \.profileID) { profile in
+                        HStack(spacing: 6) {
+                            Text(profile.displayName)
+                                .font(.caption.weight(.medium))
+                            if profile.modelName != profile.displayName {
+                                Text(profile.modelName)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            if defaultProfileID == profile.profileID {
+                                Text(String(localized: "Default"))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(MacDesignColor.brand)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(MacDesignColor.brand.opacity(0.12), in: Capsule())
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            } else if !isLoadingRemoteModels {
+                Text(String(localized: "No models configured on this Host."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(MacDesignColor.chrome.opacity(0.66), in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(MacDesignColor.borderSubtle, lineWidth: 0.5)
+        }
+    }
+
+    private func hostWorkspaceCard(_ report: MacRemoteHostConnectionReport) -> some View {
+        let resolvedWorkspace = activeWorkspaceRoot ?? report.workspaceRoot ?? report.defaultWorkspaceDir ?? ""
+        let isScratch = activeWorkspaceRoot != nil ? activeWorkspaceIsScratch : report.isScratchWorkspace
+        let sharedRoots = activeSharedRootDirs.isEmpty ? report.sharedRootDirs : activeSharedRootDirs
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "folder")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isScratch ? Color.orange : MacDesignColor.brand)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        (isScratch ? Color.orange : MacDesignColor.brand).opacity(0.10),
+                        in: RoundedRectangle(cornerRadius: 8)
+                    )
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(String(localized: "Host Workspace Directory"))
+                            .font(.callout.weight(.semibold))
+                        if isScratch {
+                            Text(String(localized: "Sandbox"))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.orange.opacity(0.12), in: Capsule())
+                        }
+                    }
+                    Text(resolvedWorkspace.isEmpty
+                        ? String(localized: "Default Host workspace")
+                        : resolvedWorkspace)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                Button(String(localized: "Browse / Switch Directory")) {
+                    showsWorkspaceBrowserSheet = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityIdentifier("mac.host.browseWorkspace")
+            }
+
+            if let feedback = workspaceSwitchFeedback {
+                Label(feedback, systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            }
+
+            if !sharedRoots.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(String(localized: "Shared Root Directories"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(sharedRoots, id: \.self) { root in
+                        Text(root)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(12)
+        .background(MacDesignColor.chrome.opacity(0.66), in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(MacDesignColor.borderSubtle, lineWidth: 0.5)
+        }
+    }
+
     private func messagingChannelStatusCard(_ report: MacRemoteHostConnectionReport) -> some View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: "message.badge.waveform")
@@ -1733,6 +2069,113 @@ struct MacSettingsView: View {
         hostConnectionState = hasValues ? .unverified : .notConfigured
     }
 
+    private func reloadSavedHostRoster() {
+        savedHosts = hostConfigurationStore.listSavedHosts()
+        activeSavedHostID = hostConfigurationStore.activeHostID()
+    }
+
+    private func beginAddingNewHost() {
+        isAddingNewHost = true
+        newHostDisplayName = ""
+        hostURL = ""
+        hostToken = ""
+        hostExpectedID = ""
+        importedHostOrigin = nil
+        remoteModelCatalog = nil
+        remoteModelCatalogError = nil
+        workspaceSwitchFeedback = nil
+        markHostConfigurationEdited()
+    }
+
+    private func cancelAddingNewHost() {
+        isAddingNewHost = false
+        newHostDisplayName = ""
+        startHostVerification(saved: true)
+    }
+
+    private func switchToSavedHost(_ host: MacSavedRemoteHost) {
+        isAddingNewHost = false
+        newHostDisplayName = ""
+        guard hostConfigurationStore.selectActiveHost(id: host.id) else { return }
+        reloadSavedHostRoster()
+        remoteModelCatalog = nil
+        remoteModelCatalogError = nil
+        activeWorkspaceRoot = host.lastWorkspaceRoot
+        activeWorkspaceIsScratch = false
+        activeSharedRootDirs = []
+        workspaceSwitchFeedback = nil
+        startHostVerification(saved: true)
+    }
+
+    private func commitRenameHost() {
+        guard let host = renamingHost else { return }
+        if hostConfigurationStore.renameHost(id: host.id, name: renameHostDraft) {
+            reloadSavedHostRoster()
+        }
+        renamingHost = nil
+        renameHostDraft = ""
+    }
+
+    private func removeSavedHost(_ host: MacSavedRemoteHost) {
+        hostVerificationRevision &+= 1
+        let wasActive = host.id == activeSavedHostID
+        _ = hostConfigurationStore.removeHost(id: host.id)
+        reloadSavedHostRoster()
+        if wasActive {
+            if activeSavedHostID != nil {
+                startHostVerification(saved: true)
+            } else {
+                hostURL = ""
+                hostToken = ""
+                savedHostURL = nil
+                hasSavedHostToken = false
+                hostExpectedID = ""
+                importedHostOrigin = nil
+                remoteModelCatalog = nil
+                remoteModelCatalogError = nil
+                activeWorkspaceRoot = nil
+                activeWorkspaceIsScratch = false
+                activeSharedRootDirs = []
+                workspaceSwitchFeedback = nil
+                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.reveal) {
+                    hostConnectionState = .notConfigured
+                }
+            }
+        }
+    }
+
+    private func refreshRemoteModelCatalog(
+        configuration: MacRemoteHostConfiguration,
+        revision: Int,
+        rosterHostID: String?
+    ) async {
+        isLoadingRemoteModels = true
+        remoteModelCatalogError = nil
+        defer {
+            if revision == hostVerificationRevision {
+                isLoadingRemoteModels = false
+            }
+        }
+        do {
+            let catalog = try await MacRemoteHostService.shared.fetchRemoteModelCatalog(
+                configuration: configuration
+            )
+            guard !Task.isCancelled, revision == hostVerificationRevision else { return }
+            remoteModelCatalog = catalog
+            if let rosterHostID {
+                hostConfigurationStore.updateHostMetadata(
+                    id: rosterHostID,
+                    workspaceRoot: nil,
+                    modelCount: catalog.profiles.count
+                )
+                reloadSavedHostRoster()
+            }
+        } catch {
+            guard !Task.isCancelled, revision == hostVerificationRevision else { return }
+            remoteModelCatalogError = macRemoteHostUserFacingError(error)
+        }
+    }
+
     private func verifySavedHostConnection() async {
         hostVerificationRevision &+= 1
         let revision = hostVerificationRevision
@@ -1744,24 +2187,57 @@ struct MacSettingsView: View {
         }
         // Loading the credential and saved address may involve Keychain and
         // the local service. Only the Connections page needs either of them.
-        let saved = await Task.detached(priority: .userInitiated) { [hostConfigurationStore] in
-            hostConfigurationStore.displayValues()
+        let loaded = await Task.detached(priority: .userInitiated) { [hostConfigurationStore] in
+            (
+                display: hostConfigurationStore.displayValues(),
+                hosts: hostConfigurationStore.listSavedHosts(),
+                activeID: hostConfigurationStore.activeHostID()
+            )
         }.value
         guard !Task.isCancelled, revision == hostVerificationRevision else { return }
-        hostURL = saved.url
-        savedHostURL = saved.url.isEmpty ? nil : URL(string: saved.url)
-        hasSavedHostToken = !saved.token.isEmpty
-        hostExpectedID = saved.hostID
+        savedHosts = loaded.hosts
+        activeSavedHostID = loaded.activeID
+        hostURL = loaded.display.url
+        savedHostURL = loaded.display.url.isEmpty ? nil : URL(string: loaded.display.url)
+        hasSavedHostToken = !loaded.display.token.isEmpty
+        hostExpectedID = loaded.display.hostID
         guard let url = savedHostURL, hasSavedHostToken else {
+            remoteModelCatalog = nil
+            activeWorkspaceRoot = nil
+            activeSharedRootDirs = []
             hostConnectionState = .notConfigured
             return
         }
         hostConnectionState = .checking
+        let configuration = MacRemoteHostConfiguration(
+            baseURL: url,
+            token: loaded.display.token,
+            expectedHostID: loaded.display.hostID
+        )
         do {
-            let report = try await MacRemoteHostService.shared.testConnection(configuration: .init(
-                baseURL: url, token: saved.token, expectedHostID: saved.hostID))
+            let report = try await MacRemoteHostService.shared.testConnection(configuration: configuration)
             guard !Task.isCancelled, revision == hostVerificationRevision else { return }
+            activeWorkspaceRoot = report.workspaceRoot ?? report.defaultWorkspaceDir
+            activeWorkspaceIsScratch = report.isScratchWorkspace
+            activeSharedRootDirs = report.sharedRootDirs
+            if let activeID = activeSavedHostID {
+                hostConfigurationStore.updateHostMetadata(
+                    id: activeID,
+                    workspaceRoot: activeWorkspaceRoot,
+                    modelCount: report.modelCount
+                )
+                reloadSavedHostRoster()
+            }
             hostConnectionState = .connected(report)
+            await refreshRemoteModelCatalog(
+                configuration: MacRemoteHostConfiguration(
+                    baseURL: url,
+                    token: loaded.display.token,
+                    expectedHostID: report.hostID
+                ),
+                revision: revision,
+                rosterHostID: activeSavedHostID
+            )
         } catch {
             guard !Task.isCancelled, revision == hostVerificationRevision else { return }
             hostConnectionState = .failed(macRemoteHostUserFacingError(error))
@@ -1795,20 +2271,44 @@ struct MacSettingsView: View {
             }
             let report = try await MacRemoteHostService.shared.testConnection(configuration: draft)
             guard !Task.isCancelled, revision == hostVerificationRevision else { return }
-            try hostConfigurationStore.save(
-                url: normalizedURL,
+            let trimmedCustomName = newHostDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedDisplayName = trimmedCustomName.isEmpty ? report.displayName : trimmedCustomName
+            let verifiedConfig = MacRemoteHostConfiguration(
+                baseURL: url,
                 token: draft.token,
-                hostID: report.hostID
+                expectedHostID: report.hostID
             )
+            let savedEntry = try hostConfigurationStore.upsertHost(
+                verifiedConfig,
+                displayName: resolvedDisplayName,
+                makeActive: true
+            )
+            hostConfigurationStore.updateHostMetadata(
+                id: savedEntry.id,
+                workspaceRoot: report.workspaceRoot ?? report.defaultWorkspaceDir,
+                modelCount: report.modelCount
+            )
+            reloadSavedHostRoster()
+            isAddingNewHost = false
+            newHostDisplayName = ""
             hostURL = normalizedURL
             hostToken = ""
             savedHostURL = url
             hasSavedHostToken = true
             importedHostOrigin = nil
             hostExpectedID = report.hostID
+            activeWorkspaceRoot = report.workspaceRoot ?? report.defaultWorkspaceDir
+            activeWorkspaceIsScratch = report.isScratchWorkspace
+            activeSharedRootDirs = report.sharedRootDirs
+            workspaceSwitchFeedback = nil
             withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.reveal) {
                 hostConnectionState = .connected(report)
             }
+            await refreshRemoteModelCatalog(
+                configuration: verifiedConfig,
+                revision: revision,
+                rosterHostID: savedEntry.id
+            )
         } catch {
             guard !Task.isCancelled, revision == hostVerificationRevision else { return }
             hostConnectionState = .failed(macRemoteHostUserFacingError(error))
@@ -1816,6 +2316,11 @@ struct MacSettingsView: View {
     }
 
     private func removeHostConnection() {
+        if let activeID = activeSavedHostID,
+           let activeHost = savedHosts.first(where: { $0.id == activeID }) {
+            removeSavedHost(activeHost)
+            return
+        }
         hostVerificationRevision &+= 1
         do {
             try hostConfigurationStore.save(url: "", token: "", hostID: nil)
@@ -1823,12 +2328,17 @@ struct MacSettingsView: View {
             hostConnectionState = .failed(error.localizedDescription)
             return
         }
+        reloadSavedHostRoster()
         hostURL = ""
         hostToken = ""
         savedHostURL = nil
         hasSavedHostToken = false
         hostExpectedID = ""
         importedHostOrigin = nil
+        remoteModelCatalog = nil
+        activeWorkspaceRoot = nil
+        activeWorkspaceIsScratch = false
+        activeSharedRootDirs = []
         withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.reveal) {
             hostConnectionState = .notConfigured
         }
@@ -2088,7 +2598,37 @@ struct MacSettingsView: View {
             Section(macSettingsText("mac.settings.server.section", "Share This Mac")) {
                 managedServerControlCard
             }
-            Section(macSettingsText("mac.settings.section.connected_host", "Connect to a Nola Server")) {
+            Section {
+                savedHostsRosterCard
+            } header: {
+                HStack {
+                    Text(String(localized: "Saved Hosts"))
+                    Spacer()
+                    if isAddingNewHost {
+                        Button(String(localized: "Cancel")) {
+                            cancelAddingNewHost()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(checkingHost)
+                    } else {
+                        Button {
+                            beginAddingNewHost()
+                        } label: {
+                            Label(String(localized: "Add Host"), systemImage: "plus")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(checkingHost)
+                        .accessibilityIdentifier("mac.host.addToRoster")
+                    }
+                }
+            }
+            Section(
+                isAddingNewHost
+                    ? String(localized: "Add Nola Server")
+                    : macSettingsText("mac.settings.section.connected_host", "Connect to a Nola Server")
+            ) {
                 hostConnectionStatusCard
                 Button {
                     importHostConnectionSetupFromPasteboard()
@@ -2101,6 +2641,22 @@ struct MacSettingsView: View {
                 .buttonStyle(.bordered)
                 .disabled(checkingHost)
                 .accessibilityIdentifier("mac.host.pasteSetup")
+                if isAddingNewHost {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(String(localized: "Display name (optional)"))
+                            .font(.callout.weight(.semibold))
+                        TextField(
+                            String(localized: "Display name (optional)"),
+                            text: $newHostDisplayName,
+                            prompt: Text(String(localized: "e.g. Studio Mac"))
+                        )
+                        .labelsHidden()
+                        .disabled(checkingHost)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: .infinity)
+                        .controlSize(.large)
+                    }
+                }
                 VStack(alignment: .leading, spacing: 7) {
                     Text(macSettingsText("mac.settings.host.url", "Nola Server URL"))
                         .font(.callout.weight(.semibold))
@@ -2151,7 +2707,7 @@ struct MacSettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
-                    if savedHostURL != nil {
+                    if savedHostURL != nil, !isAddingNewHost {
                         Button(role: .destructive) {
                             showsRemoveHostConfirmation = true
                         } label: {
@@ -2188,6 +2744,8 @@ struct MacSettingsView: View {
                     .accessibilityIdentifier("mac.host.verify")
                 }
                 if case .connected(let report) = hostConnectionState {
+                    hostModelsCard(report)
+                    hostWorkspaceCard(report)
                     messagingChannelStatusCard(report)
                 }
                 DisclosureGroup {
@@ -2798,5 +3356,224 @@ struct MacApplicationStartupGate<Content: View>: View {
     private var recoveryArchiveRoot: URL {
         applicationPort.databaseURL.deletingLastPathComponent()
             .appendingPathComponent("Recovered Stores", isDirectory: true)
+    }
+}
+
+private struct MacRemoteWorkspaceBrowserSheet: View {
+    let configuration: MacRemoteHostConfiguration
+    let initialWorkspaceRoot: String?
+    let onSwitched: (String, Bool) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var listing: MacRemoteWorkspaceDirectoryListing?
+    @State private var isLoading = false
+    @State private var isSwitching = false
+    @State private var errorMessage: String?
+    @State private var conversations: [MacCanonicalConversationSummary] = []
+    @State private var selectedConversationID: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "folder.badge.gearshape")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(MacDesignColor.brand)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "Browse Host Workspace Directories"))
+                        .font(.headline)
+                    Text(listing?.path ?? initialWorkspaceRoot ?? String(localized: "Shared Root Directories"))
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button(String(localized: "Close")) {
+                    dismiss()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            if !conversations.isEmpty {
+                Picker(String(localized: "Conversation"), selection: $selectedConversationID) {
+                    ForEach(conversations, id: \.id) { conv in
+                        Text(conv.title.isEmpty ? conv.id : conv.title)
+                            .tag(conv.id)
+                    }
+                }
+                .pickerStyle(.menu)
+            } else {
+                Text(String(localized: "Start a conversation to switch its Host workspace directory. You can still browse shared directories below."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                if let listing, listing.path != nil {
+                    Button {
+                        Task { await loadDirectory(path: listing.parent) }
+                    } label: {
+                        Label(
+                            listing.parent == nil
+                                ? String(localized: "Shared Roots")
+                                : String(localized: "Up"),
+                            systemImage: "arrow.up.left"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isLoading || isSwitching)
+                }
+
+                if let currentPath = listing?.path, !selectedConversationID.isEmpty {
+                    Button {
+                        Task { await switchWorkspace(to: currentPath) }
+                    } label: {
+                        Label(String(localized: "Use Current Directory"), systemImage: "checkmark.circle")
+                    }
+                    .buttonStyle(.nolaProminent)
+                    .tint(MacDesignColor.brand)
+                    .controlSize(.small)
+                    .disabled(isLoading || isSwitching)
+                }
+
+                Spacer()
+
+                if !selectedConversationID.isEmpty {
+                    Button(String(localized: "Use Default Workspace")) {
+                        Task { await switchWorkspace(to: "default") }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isLoading || isSwitching)
+                }
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            Group {
+                if isLoading && listing == nil {
+                    VStack {
+                        Spacer()
+                        ProgressView(String(localized: "Loading Host directories…"))
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity)
+                } else if let entries = listing?.entries, !entries.isEmpty {
+                    List(entries) { entry in
+                        HStack(spacing: 10) {
+                            Image(systemName: entry.isRoot ? "externaldrive" : "folder")
+                                .foregroundStyle(entry.isRoot ? MacDesignColor.brand : .secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.name)
+                                    .font(.callout.weight(.medium))
+                                Text(entry.path)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button(String(localized: "Open")) {
+                                Task { await loadDirectory(path: entry.path) }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(isLoading || isSwitching)
+                            if !selectedConversationID.isEmpty {
+                                Button(String(localized: "Select")) {
+                                    Task { await switchWorkspace(to: entry.path) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(isLoading || isSwitching)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .listStyle(.inset)
+                } else {
+                    VStack(spacing: 6) {
+                        Spacer()
+                        Text(String(localized: "No subdirectories available in this location."))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .frame(minHeight: 240, maxHeight: 340)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(MacDesignColor.borderSubtle, lineWidth: 0.75)
+            }
+
+            if let defaultDir = listing?.defaultWorkspaceDir, !defaultDir.isEmpty {
+                HStack(spacing: 6) {
+                    Text(String(localized: "Default workspace:"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(defaultDir)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if listing?.isScratchWorkspace == true {
+                        Text(String(localized: "Sandbox"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 580)
+        .task {
+            let loadedConversations = await Task.detached(priority: .userInitiated) {
+                ((try? MacApplicationPort.shared.listConversations()) ?? [])
+                    .sorted { $0.updatedAtMs > $1.updatedAtMs }
+            }.value
+            conversations = loadedConversations
+            if selectedConversationID.isEmpty, let first = loadedConversations.first {
+                selectedConversationID = first.id
+            }
+            await loadDirectory(path: nil)
+        }
+    }
+
+    private func loadDirectory(path: String?) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            listing = try await MacRemoteHostService.shared.fetchRemoteWorkspaceDirectories(
+                path: path,
+                configuration: configuration
+            )
+        } catch {
+            errorMessage = macRemoteHostUserFacingError(error)
+        }
+    }
+
+    private func switchWorkspace(to workspaceRoot: String) async {
+        guard !selectedConversationID.isEmpty else { return }
+        isSwitching = true
+        errorMessage = nil
+        defer { isSwitching = false }
+        do {
+            let result = try await MacRemoteHostService.shared.updateRemoteConversationWorkspace(
+                conversationId: selectedConversationID,
+                workspaceRoot: workspaceRoot,
+                configuration: configuration
+            )
+            onSwitched(result.workspaceRoot, result.isScratch)
+            dismiss()
+        } catch {
+            errorMessage = macRemoteHostUserFacingError(error)
+        }
     }
 }

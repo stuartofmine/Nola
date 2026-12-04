@@ -869,22 +869,12 @@ impl ToolHandler for LspDiagnosticsTool {
             );
         }
         if action != "workspace_symbols" {
-            match std::fs::symlink_metadata(&path) {
-                Ok(meta) if meta.file_type().is_file() => {}
-                Ok(_) => {
-                    return ToolExecutionResult::err_structured(
-                        "invalid_file_type",
-                        format!("refusing to inspect non-regular file '{}'", path.display()),
-                        None,
-                    );
-                }
-                Err(e) => {
-                    return ToolExecutionResult::err_structured(
-                        "io_error",
-                        format!("cannot stat '{}': {e}", path.display()),
-                        None,
-                    );
-                }
+            if let Err(reason) = crate::file_pipeline::ensure_regular_file(&path) {
+                return ToolExecutionResult::err_structured(
+                    "invalid_file_type",
+                    reason,
+                    None,
+                );
             }
         }
 

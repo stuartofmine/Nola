@@ -202,6 +202,12 @@ data class ChatUiState(
     val v2SessionId: String? = null,
     val v2CompactionSummary: String? = null,
     val v2WorkspaceReview: V2WorkspaceReviewState? = null,
+    val hostWorkspaceRoot: String? = null,
+    val hostWorkspaceIsScratch: Boolean = false,
+    val hostWorkspaceListing: com.nola.data.remote.api.HostWorkspaceDirectoryListing? = null,
+    val hostWorkspaceLoading: Boolean = false,
+    val hostWorkspaceSwitching: Boolean = false,
+    val hostWorkspaceError: String? = null,
 ) {
     // Updated only at admission/observation/save boundaries, never by a render-time query.
     val permissionApplicationStatus: String get() {

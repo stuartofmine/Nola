@@ -81,3 +81,14 @@ Window-level conversation acceptance follows VISUAL_ACCEPTANCE_CONTRACT.md.
 ## 历史证据
 
 此前日期化进度、旧模板运行时差距和验证流水已移入历史证据（本地工作记录，不随仓库分发）。不再把其中“下一步”当作现行待办。
+
+## 跨平台一致性补齐（2026-12）
+
+| 能力维度 | Web / Windows | macOS | iOS | Android |
+|---|---|---|---|---|
+| **多宿主机名录** | Web 访问单/多宿主机独立会话 | `MacRemoteHostConfigurationStore` 多宿主机切换/重命名/移除 + 独立 Keychain | `IOSPairedHostRoster` 多宿主机切换/重命名/移除 + 独立 Keychain | `WebHostRoster` 多宿主机切换/移除 + 独立 Keystore |
+| **宿主机模型与目录可见** | 聊天目录胶囊 + 目录浏览器 + 设置页配置默认/共享根目录 | 连接设置展示宿主机模型/目录 + 目录浏览切换弹窗 | 模型页展示宿主机模型/目录 + 聊天栏目录胶囊与底部选择弹窗 | 模型页展示宿主机模型/目录 + 聊天栏目录胶囊与底部选择弹窗 |
+| **A2UI 渲染入口** | 仅消息内联（`ChatMessageItem`） | 仅消息内联（`MacMessageReferencedSurface`） | 仅消息内联（`IOSCanonicalMessageSurface`） | 仅消息内联（`CanonicalUiReference`） |
+| **文档附件解析** | PDF / DOCX / PPTX / XLSX / XLS / ODS / ODT / RTF / DOC | 本地 PDF(+OCR) / DOCX / PPTX / XLSX / RTF / ODT / DOC | 本地 PDF(+OCR) / DOCX / PPTX / XLSX + Host 兜底 | 本地 PDF / DOCX / PPTX / XLSX + SAF 魔数识别 + Host 兜底 |
+| **布局与交互打磨** | 移除 `content-visibility: auto` 裁切用户悬浮操作；错误条自动换行 | 主按钮与权限卡高对比度；分栏工具栏防挤压；移除嵌套滚动 | 移除 3 处贪婪嵌套 `ScrollView`；QuickLook 关闭按钮；双行恢复条 | 对话框 `.imePadding()`；Slider 权重与关闭按钮 |
+| **9 语言覆盖** | 9 语种自动单测全覆盖 | 9 语种 `Localizable.xcstrings` | 9 语种 `.lproj/Localizable.strings`（`plutil -lint` 通过） | 9 语种 `values-*/strings.xml` |

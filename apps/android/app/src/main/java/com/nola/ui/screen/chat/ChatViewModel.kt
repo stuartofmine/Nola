@@ -3619,6 +3619,14 @@ class ChatViewModel @Inject constructor(
                     hostComputerUseStatus = computerUse,
                     hostNativeBrowserStatus = nativeBrowser,
                     executionBackends = settings.executionBackends,
+                    hostWorkspaceRoot = it.hostWorkspaceRoot?.takeIf { root -> root.isNotBlank() }
+                        ?: settings.workspaceRoot?.takeIf { root -> root.isNotBlank() }
+                        ?: settings.defaultWorkspaceDir,
+                    hostWorkspaceIsScratch = if (it.hostWorkspaceRoot.isNullOrBlank()) {
+                        settings.isScratchWorkspace
+                    } else {
+                        it.hostWorkspaceIsScratch
+                    },
                     dataSources = buildDataSources(
                         uploadedDocuments = it.uploadedDocuments,
                         hostUploadedDocuments = hostDocuments,
@@ -3966,6 +3974,111 @@ class ChatViewModel @Inject constructor(
 
     fun dismissWorkspaceReview() {
         _uiState.update { it.copy(v2WorkspaceReview = null) }
+    }
+
+    fun browseHostWorkspaceDirectories(path: String? = null) {
+        val state = _uiState.value
+        _uiState.update { it.copy(hostWorkspaceLoading = true, hostWorkspaceError = null) }
+        viewModelScope.launch {
+            try {
+                val cfg = withContext(Dispatchers.IO) {
+                    state.executionHostBinding?.let { resolveBoundHost(it) }
+                        ?: remoteObservationConfiguration
+                        ?: webAgentProvider.config
+                }
+                if (cfg == null) {
+                    _uiState.update {
+                        it.copy(
+                            hostWorkspaceLoading = false,
+                            hostWorkspaceError = context.getString(R.string.chat_v2_workspace_review_host_required),
+                        )
+                    }
+                    return@launch
+                }
+                val listing = withContext(Dispatchers.IO) {
+                    webAgentProvider.listWorkspaceDirectories(path = path, configuration = cfg)
+                }
+                _uiState.update {
+                    it.copy(
+                        hostWorkspaceListing = listing,
+                        hostWorkspaceLoading = false,
+                        hostWorkspaceError = null,
+                        hostWorkspaceRoot = it.hostWorkspaceRoot?.takeIf { root -> root.isNotBlank() }
+                            ?: listing.defaultWorkspaceDir?.takeIf { root -> root.isNotBlank() }
+                            ?: listing.path.takeIf { root -> root.isNotBlank() },
+                        hostWorkspaceIsScratch = if (it.hostWorkspaceRoot.isNullOrBlank()) {
+                            listing.isScratchWorkspace
+                        } else {
+                            it.hostWorkspaceIsScratch
+                        },
+                    )
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(
+                        hostWorkspaceLoading = false,
+                        hostWorkspaceError = error.localizedMessage ?: error.message
+                            ?: context.getString(R.string.host_workspace_load_failed),
+                    )
+                }
+            }
+        }
+    }
+
+    fun switchConversationHostWorkspace(workspaceRoot: String, onSuccess: () -> Unit = {}) {
+        val state = _uiState.value
+        val convId = state.v2SessionId?.takeIf { it.isNotBlank() } ?: state.conversationId ?: return
+        _uiState.update { it.copy(hostWorkspaceSwitching = true, hostWorkspaceError = null) }
+        viewModelScope.launch {
+            try {
+                val cfg = withContext(Dispatchers.IO) {
+                    state.executionHostBinding?.let { resolveBoundHost(it) }
+                        ?: remoteObservationConfiguration
+                        ?: webAgentProvider.config
+                }
+                if (cfg == null) {
+                    _uiState.update {
+                        it.copy(
+                            hostWorkspaceSwitching = false,
+                            hostWorkspaceError = context.getString(R.string.chat_v2_workspace_review_host_required),
+                        )
+                    }
+                    return@launch
+                }
+                val (resolvedRoot, isScratch) = withContext(Dispatchers.IO) {
+                    webAgentProvider.updateConversationWorkspace(
+                        conversationId = convId,
+                        workspaceRoot = workspaceRoot,
+                        configuration = cfg,
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        hostWorkspaceRoot = resolvedRoot,
+                        hostWorkspaceIsScratch = isScratch,
+                        hostWorkspaceSwitching = false,
+                        hostWorkspaceError = null,
+                    )
+                }
+                onSuccess()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(
+                        hostWorkspaceSwitching = false,
+                        hostWorkspaceError = error.localizedMessage ?: error.message
+                            ?: context.getString(R.string.host_workspace_switch_failed),
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearHostWorkspaceError() {
+        _uiState.update { it.copy(hostWorkspaceError = null) }
     }
 
     suspend fun truncateAndResendV2Message(message: ConversationMessage, editedText: String): Boolean {

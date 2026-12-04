@@ -57,9 +57,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -750,6 +752,11 @@ fun ModelsScreen(
                     onSelect = { viewModel.selectModel(it) },
                     onParams = { viewModel.openParameters(it) }
                 )
+                ActiveHostOverviewCard(
+                    workspaceRoot = state.hostWorkspaceRoot,
+                    isScratchWorkspace = state.hostIsScratchWorkspace,
+                    modelNames = state.hostModelNames,
+                )
                 TextButton(enabled = !state.openingHostManagement, onClick = manageHostModels,
                     modifier = Modifier.fillMaxWidth().testTag("models.web_host.manage")) {
                     Text(stringResource(R.string.model_connections_host_manage))
@@ -764,6 +771,15 @@ fun ModelsScreen(
                     )
                 }
             }
+            if (state.savedWebHosts.isNotEmpty()) {
+                SavedWebHostsCard(
+                    hosts = state.savedWebHosts,
+                    activeHostId = state.activeWebHostId,
+                    switchingHostId = state.switchingWebHostId,
+                    onSwitch = { viewModel.switchWebHost(it) },
+                    onRemove = { viewModel.removeSavedWebHost(it) },
+                )
+            }
 
         }
             }
@@ -771,6 +787,179 @@ fun ModelsScreen(
 
         }
     }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActiveHostOverviewCard(
+    workspaceRoot: String?,
+    isScratchWorkspace: Boolean,
+    modelNames: List<String>,
+) {
+    NolaCard(modifier = Modifier.testTag("models.host.overview")) {
+        NolaSectionTitle(
+            icon = Icons.Filled.Computer,
+            title = stringResource(R.string.host_overview_title),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Folder,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = stringResource(R.string.host_overview_workspace),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (isScratchWorkspace) {
+                        NolaBadge(
+                            text = stringResource(R.string.host_workspace_sandbox_badge),
+                            tint = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+                }
+                Text(
+                    text = workspaceRoot?.takeIf { it.isNotBlank() }
+                        ?: stringResource(R.string.host_workspace_sandbox_badge),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            HorizontalDivider(color = NolaColors.hairlineBorder)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.host_overview_models),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (modelNames.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.host_overview_no_models),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        modelNames.forEach { name ->
+                            NolaBadge(
+                                text = name,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedWebHostsCard(
+    hosts: List<com.nola.data.local.datastore.SavedWebHostProfile>,
+    activeHostId: String?,
+    switchingHostId: String?,
+    onSwitch: (String) -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    NolaCard(modifier = Modifier.testTag("models.host.roster")) {
+        NolaSectionTitle(
+            icon = Icons.AutoMirrored.Filled.List,
+            title = stringResource(R.string.host_roster_title),
+        )
+        hosts.forEachIndexed { index, host ->
+            val isActive = host.id == activeHostId
+            val isSwitching = host.id == switchingHostId
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+                    .testTag("models.host.roster.item.${host.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = host.displayName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isActive) {
+                            NolaBadge(
+                                text = stringResource(R.string.host_roster_active_badge),
+                                icon = Icons.Filled.Check,
+                            )
+                        }
+                    }
+                    Text(
+                        text = host.address,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    host.lastWorkspaceRoot?.takeIf { it.isNotBlank() }?.let { root ->
+                        Text(
+                            text = root,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (!isActive) {
+                    OutlinedButton(
+                        onClick = { onSwitch(host.id) },
+                        enabled = switchingHostId == null,
+                        modifier = Modifier.heightIn(min = 36.dp),
+                    ) {
+                        if (isSwitching) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text(stringResource(R.string.host_roster_switch))
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = { onRemove(host.id) },
+                    enabled = switchingHostId == null,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = stringResource(R.string.host_roster_remove),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            if (index != hosts.lastIndex) {
+                HorizontalDivider(color = NolaColors.hairlineBorder)
+            }
+        }
+    }
+}
 
 @Composable
 fun ModelListCard(

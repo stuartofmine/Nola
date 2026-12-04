@@ -2,7 +2,7 @@
 //! Clean v2 WebHost JSON projections and workspace/CRUD helpers shared across Web & Windows clients.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -922,6 +922,276 @@ pub fn host_skills(store: &Store, suite: &ModulesSuite) -> Vec<Value> {
     .collect()
 }
 
+pub fn is_scratch_workspace_path(path: &Path) -> bool {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    normalized.ends_with("/Workspaces/Default")
+        || normalized.contains("/Workspaces/Sessions/")
+}
+
+fn expand_tilde_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" || trimmed.starts_with("~/") {
+        let home = std::env::var("NOLA_EXTERNAL_EXECUTION_HOME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.trim().is_empty()));
+        if let Some(home) = home {
+            if trimmed == "~" {
+                return PathBuf::from(home);
+            }
+            return PathBuf::from(home).join(trimmed.trim_start_matches("~/"));
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+fn is_sensitive_workspace_dir(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    nola_engine::is_sensitive_path(&s).is_some()
+        || nola_modules::data_sources::is_sensitive_local_path(path)
+}
+
+pub fn validate_host_shared_root_candidate(candidate: &str) -> Result<PathBuf, (&'static str, String)> {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return Err(("invalid_workspace_path", "Workspace path cannot be empty.".into()));
+    }
+    let expanded = expand_tilde_path(trimmed);
+    let canon = std::fs::canonicalize(&expanded).map_err(|_| {
+        (
+            "workspace_not_found",
+            format!("Directory does not exist: {trimmed}"),
+        )
+    })?;
+    if !canon.is_dir() {
+        return Err((
+            "invalid_workspace_path",
+            format!("Path is not a directory: {}", canon.display()),
+        ));
+    }
+    if is_sensitive_workspace_dir(&canon) {
+        return Err((
+            "sensitive_workspace_path",
+            "Sensitive or internal Nola directories cannot be shared.".into(),
+        ));
+    }
+    Ok(canon)
+}
+
+pub fn host_effective_default_workspace(store: &Store, suite: &ModulesSuite) -> PathBuf {
+    let saved = store
+        .get_kv("agent_settings")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({}));
+    if let Some(raw) = saved
+        .get("default_workspace_dir")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let candidate = expand_tilde_path(raw);
+        if let Ok(canon) = std::fs::canonicalize(&candidate) {
+            if canon.is_dir() && !is_sensitive_workspace_dir(&canon) {
+                return canon;
+            }
+        }
+    }
+    std::fs::canonicalize(&suite.workspace_root).unwrap_or_else(|_| suite.workspace_root.clone())
+}
+
+pub fn host_shared_root_dirs(store: &Store, suite: &ModulesSuite) -> Vec<PathBuf> {
+    let saved = store
+        .get_kv("agent_settings")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({}));
+    let raw_list = saved
+        .get("shared_root_dirs")
+        .and_then(|v| v.as_array())
+        .or_else(|| saved.get("allowed_dirs").and_then(|v| v.as_array()));
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut push_valid = |p: PathBuf| {
+        if let Ok(canon) = std::fs::canonicalize(&p) {
+            if canon.is_dir() && !is_sensitive_workspace_dir(&canon) && seen.insert(canon.clone()) {
+                roots.push(canon);
+            }
+        }
+    };
+
+    if let Some(arr) = raw_list {
+        for item in arr {
+            if let Some(raw) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                push_valid(expand_tilde_path(raw));
+            }
+        }
+    }
+
+    let default_ws = host_effective_default_workspace(store, suite);
+    push_valid(default_ws);
+    drop(push_valid);
+    if roots.is_empty() {
+        if let Ok(canon) = std::fs::canonicalize(&suite.workspace_root) {
+            if canon.is_dir() && !is_sensitive_workspace_dir(&canon) {
+                roots.push(canon);
+            }
+        }
+    }
+    roots
+}
+
+pub fn validate_host_workspace_directory(
+    store: &Store,
+    suite: &ModulesSuite,
+    candidate: &str,
+) -> Result<PathBuf, (&'static str, String)> {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return Err(("invalid_workspace_path", "Workspace path cannot be empty.".into()));
+    }
+    let expanded = expand_tilde_path(trimmed);
+    let canon = std::fs::canonicalize(&expanded).map_err(|_| {
+        (
+            "workspace_not_found",
+            format!("Directory does not exist: {trimmed}"),
+        )
+    })?;
+    if !canon.is_dir() {
+        return Err((
+            "invalid_workspace_path",
+            format!("Path is not a directory: {}", canon.display()),
+        ));
+    }
+    if is_sensitive_workspace_dir(&canon) {
+        return Err((
+            "sensitive_workspace_path",
+            "Access to sensitive or internal Nola system directories is blocked.".into(),
+        ));
+    }
+    let shared_roots = host_shared_root_dirs(store, suite);
+    if !shared_roots.iter().any(|root| canon.starts_with(root)) {
+        return Err((
+            "workspace_outside_shared_roots",
+            "Directory is outside the host's configured shareable root directories.".into(),
+        ));
+    }
+    Ok(canon)
+}
+
+pub fn host_recent_workspaces(store: &Store, suite: &ModulesSuite) -> Vec<String> {
+    let shared_roots = host_shared_root_dirs(store, suite);
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for sess in store.list_root_sessions(24).unwrap_or_default() {
+        let raw = sess.workspace_root.trim();
+        if raw.is_empty() || raw == "/" {
+            continue;
+        }
+        if let Ok(canon) = std::fs::canonicalize(raw) {
+            if canon.is_dir()
+                && !is_sensitive_workspace_dir(&canon)
+                && shared_roots.iter().any(|r| canon.starts_with(r))
+            {
+                let s = canon.display().to_string();
+                if seen.insert(s.clone()) {
+                    out.push(s);
+                    if out.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn list_host_workspace_directories(
+    store: &Store,
+    suite: &ModulesSuite,
+    requested_path: Option<&str>,
+) -> Result<Value, (&'static str, String)> {
+    let default_ws = host_effective_default_workspace(store, suite);
+    let shared_roots = host_shared_root_dirs(store, suite);
+    let shared_root_strings: Vec<String> = shared_roots
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let recent = host_recent_workspaces(store, suite);
+    let is_scratch = is_scratch_workspace_path(&default_ws);
+
+    let trimmed_req = requested_path.map(str::trim).filter(|s| !s.is_empty());
+    let Some(req_path) = trimmed_req else {
+        let entries: Vec<Value> = shared_roots
+            .iter()
+            .map(|p| {
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| p.display().to_string());
+                json!({
+                    "name": name,
+                    "path": p.display().to_string(),
+                    "is_root": true
+                })
+            })
+            .collect();
+        return Ok(json!({
+            "path": Value::Null,
+            "parent": Value::Null,
+            "entries": entries,
+            "shared_root_dirs": shared_root_strings,
+            "default_workspace_dir": default_ws.display().to_string(),
+            "is_scratch_workspace": is_scratch,
+            "recent_workspaces": recent
+        }));
+    };
+
+    let current = validate_host_workspace_directory(store, suite, req_path)?;
+    let parent = current
+        .parent()
+        .filter(|p| shared_roots.iter().any(|root| p.starts_with(root)))
+        .map(|p| p.display().to_string());
+
+    let mut children: Vec<(String, String)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&current) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let child_path = entry.path();
+            if let Ok(canon) = std::fs::canonicalize(&child_path) {
+                if canon.is_dir()
+                    && !is_sensitive_workspace_dir(&canon)
+                    && shared_roots.iter().any(|root| canon.starts_with(root))
+                {
+                    children.push((name, canon.display().to_string()));
+                }
+            }
+        }
+    }
+    children.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    children.truncate(200);
+    let entries: Vec<Value> = children
+        .into_iter()
+        .map(|(name, path)| json!({ "name": name, "path": path, "is_root": false }))
+        .collect();
+
+    Ok(json!({
+        "path": current.display().to_string(),
+        "parent": parent,
+        "entries": entries,
+        "shared_root_dirs": shared_root_strings,
+        "default_workspace_dir": default_ws.display().to_string(),
+        "is_scratch_workspace": is_scratch,
+        "recent_workspaces": recent
+    }))
+}
+
 pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Value {
     let saved = store
         .get_kv("agent_settings")
@@ -1118,6 +1388,14 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
             .and_then(|v| v.as_str().map(|s| !s.trim().is_empty()))
             .unwrap_or(false);
 
+    let default_workspace_dir = host_effective_default_workspace(store, suite);
+    let shared_root_dirs: Vec<String> = host_shared_root_dirs(store, suite)
+        .into_iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let is_scratch_workspace = is_scratch_workspace_path(&default_workspace_dir);
+    let recent_workspaces = host_recent_workspaces(store, suite);
+
     json!({
         "source_store_epoch": source_store_epoch,
         "host_identity": {
@@ -1131,6 +1409,12 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         "custom_system_prompt": custom_system_prompt,
         "enable_local_dev_tools": enable_local_dev_tools,
         "allowed_dirs": allowed_dirs,
+        "shared_root_dirs": shared_root_dirs,
+        "default_workspace_dir": default_workspace_dir.display().to_string(),
+        "workspace_root": default_workspace_dir.display().to_string(),
+        "workspaceRoot": default_workspace_dir.display().to_string(),
+        "is_scratch_workspace": is_scratch_workspace,
+        "recent_workspaces": recent_workspaces,
         "bash_prefixes": bash_prefixes,
         "auto_recall_memory": auto_recall_memory,
         "skills": skills,
@@ -3192,5 +3476,76 @@ mod tests {
             msgs_gen2[0]["uiSurfaces"][0]["identity"]["generation"],
             json!(1)
         );
+    }
+
+    #[test]
+    fn host_workspace_shared_roots_and_sensitive_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sandbox = tmp.path().join("Workspaces/Default");
+        let shared = tmp.path().join("Projects");
+        let child_repo = shared.join("alpha");
+        let outside = tmp.path().join("OutsideSecret");
+        let sensitive_ssh = shared.join(".ssh");
+        std::fs::create_dir_all(&sandbox).unwrap();
+        std::fs::create_dir_all(&child_repo).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&sensitive_ssh).unwrap();
+
+        let store = Store::open_in_memory().unwrap();
+        let suite = ModulesSuite::new(store.clone(), sandbox.clone(), Some(tmp.path().to_path_buf()));
+
+        // Default is sandbox workspace when unconfigured.
+        let default_ws = host_effective_default_workspace(&store, &suite);
+        assert_eq!(default_ws, std::fs::canonicalize(&sandbox).unwrap());
+        assert!(is_scratch_workspace_path(&default_ws));
+
+        // Configure shared_root_dirs = [shared] and keep default sandbox.
+        store
+            .set_kv("agent_settings", &json!({ "shared_root_dirs": [shared.display().to_string()] }))
+            .unwrap();
+
+        // Inside shared root -> allowed.
+        let ok = validate_host_workspace_directory(&store, &suite, &child_repo.display().to_string())
+            .expect("child inside shared root should be allowed");
+        assert_eq!(ok, std::fs::canonicalize(&child_repo).unwrap());
+
+        // Outside shared root -> rejected with workspace_outside_shared_roots.
+        let err_out = validate_host_workspace_directory(&store, &suite, &outside.display().to_string())
+            .unwrap_err();
+        assert_eq!(err_out.0, "workspace_outside_shared_roots");
+
+        // Sensitive dir even inside shared root -> rejected with sensitive_workspace_path.
+        let err_sens = validate_host_workspace_directory(&store, &suite, &sensitive_ssh.display().to_string())
+            .unwrap_err();
+        assert_eq!(err_sens.0, "sensitive_workspace_path");
+
+        // Directory listing at root returns shared roots; inside shared returns only non-hidden non-sensitive dirs.
+        let root_listing = list_host_workspace_directories(&store, &suite, None).unwrap();
+        assert_eq!(root_listing["is_scratch_workspace"], json!(true));
+        let sub_listing =
+            list_host_workspace_directories(&store, &suite, Some(&shared.display().to_string()))
+                .unwrap();
+        let names: Vec<&str> = sub_listing["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["alpha"]);
+        assert_eq!(sub_listing["parent"], Value::Null);
+
+        // Configuring custom default_workspace_dir updates default away from scratch sandbox.
+        store
+            .set_kv(
+                "agent_settings",
+                &json!({
+                    "shared_root_dirs": [shared.display().to_string()],
+                    "default_workspace_dir": child_repo.display().to_string()
+                }),
+            )
+            .unwrap();
+        let custom_default = host_effective_default_workspace(&store, &suite);
+        assert_eq!(custom_default, std::fs::canonicalize(&child_repo).unwrap());
+        assert!(!is_scratch_workspace_path(&custom_default));
     }
 }

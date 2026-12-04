@@ -93,7 +93,9 @@
                 <h3>{t($locale, 'agentAccess.devTools')}</h3>
                 <label class="toggle"><input type="checkbox" role="switch" bind:checked={draft.enableLocalDevTools} />{t($locale, 'agentAccess.enableDevTools')}</label>
                 <p class="muted">{t($locale, 'agentAccess.devHint')}</p>
+                <label>{t($locale, 'agentAccess.defaultWorkspaceDir')}<input type="text" bind:value={draft.defaultWorkspaceDir} placeholder={t($locale, 'agentAccess.defaultWorkspacePlaceholder')} spellcheck="false" /></label>
                 <label>{t($locale, 'agentAccess.directories')}<textarea rows="3" bind:value={draft.allowedDirs} spellcheck="false"></textarea></label>
+                <p class="muted">{t($locale, 'agentAccess.directoriesHint')}</p>
                 <label>{t($locale, 'agentAccess.prefixes')}<textarea rows="3" bind:value={draft.bashPrefixes} spellcheck="false"></textarea></label>
                 <p class="muted">{t($locale, 'agentAccess.prefixHint')}</p>
             </fieldset>
