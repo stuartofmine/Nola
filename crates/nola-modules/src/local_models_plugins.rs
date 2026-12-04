@@ -1014,6 +1014,161 @@ fn is_loopback_parsed_url(parsed: &Url) -> bool {
     }
 }
 
+fn hub_metadata_client(url: &Url) -> Option<reqwest::blocking::Client> {
+    let builder = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("Nola/2.0");
+    if is_loopback_parsed_url(url) {
+        builder.no_proxy().build().ok()
+    } else {
+        let (_, host, addrs) =
+            nola_tools::web::resolve_and_validate_public_url(url.as_str()).ok()?;
+        builder.resolve_to_addrs(&host, &addrs).build().ok()
+    }
+}
+
+fn standalone_gguf_variant(metadata: &Value, preferred: Option<&str>) -> Option<(String, u64)> {
+    metadata
+        .get("siblings")?
+        .as_array()?
+        .iter()
+        .filter_map(|entry| {
+            let path = entry.get("rfilename")?.as_str()?;
+            let file = path.rsplit('/').next()?.to_ascii_lowercase();
+            let parts: Vec<_> = file.trim_end_matches(".gguf").split('-').collect();
+            let sharded = parts.windows(3).any(|s| {
+                s[1] == "of"
+                    && s[0].bytes().all(|c| c.is_ascii_digit())
+                    && s[2].bytes().all(|c| c.is_ascii_digit())
+            });
+            if !file.ends_with(".gguf")
+                || sharded
+                || path.split('/').any(|s| {
+                    s.is_empty()
+                        || s == "."
+                        || s == ".."
+                        || s.contains(['\\', '?', '#'])
+                        || s.chars().any(char::is_control)
+                })
+                || ["mmproj", "imatrix", "mtp", "projector", "adapter", "draft"]
+                    .iter()
+                    .any(|s| file.contains(s))
+            {
+                return None;
+            }
+            let bytes = entry
+                .pointer("/lfs/size")
+                .or_else(|| entry.get("size"))?
+                .as_u64()?;
+            if bytes == 0 {
+                return None;
+            }
+            let rank = if preferred.is_some_and(|name| name.eq_ignore_ascii_case(path)) {
+                0
+            } else if file.contains("ud-q4_k_xl") {
+                1
+            } else if file.contains("q4_k_m") {
+                2
+            } else {
+                3
+            };
+            Some((rank, bytes, path.to_owned()))
+        })
+        .min()
+        .map(|(_, bytes, path)| (path, bytes))
+}
+
+/// Resolve model weights from the same hub as the search. Results without complete
+/// metadata, including unreachable offline recommendations, have no download plan.
+pub fn resolve_hub_gguf_candidates(candidates: &[Value]) -> Vec<Value> {
+    let base = std::env::var("NOLA_HF_MIRROR").unwrap_or_else(|_| "https://huggingface.co".into());
+    let Ok(base) = Url::parse(base.trim()) else {
+        return vec![];
+    };
+    let Some(client) = hub_metadata_client(&base) else {
+        return vec![];
+    };
+    let resolve = |item: &Value| -> Option<Value> {
+        if item.get("offlineFallback").and_then(Value::as_bool) == Some(true) {
+            return None;
+        }
+        let repo = item.get("repository")?.as_str()?;
+        let (owner, name) = repo.split_once('/')?;
+        if [owner, name]
+            .iter()
+            .any(|s| s.is_empty() || *s == "." || *s == ".." || s.contains('/'))
+        {
+            return None;
+        }
+        let mut url = base.clone();
+        url.path_segments_mut()
+            .ok()?
+            .pop_if_empty()
+            .extend(["api", "models", owner, name, "revision", "main"]);
+        url.query_pairs_mut().append_pair("blobs", "true");
+        let response = client.get(url).send().ok()?.error_for_status().ok()?;
+        let mut buf = Vec::new();
+        response
+            .take(MAX_PROBE_BODY_BYTES + 1)
+            .read_to_end(&mut buf)
+            .ok()?;
+        if buf.len() > MAX_PROBE_BODY_BYTES as usize {
+            return None;
+        }
+        let metadata: Value = serde_json::from_slice(&buf).ok()?;
+        if metadata.get("private").and_then(Value::as_bool) == Some(true)
+            || metadata
+                .get("gated")
+                .is_some_and(|v| !v.is_null() && v != &json!(false))
+            || metadata
+                .get("pipeline_tag")
+                .and_then(Value::as_str)
+                .is_some_and(|t| {
+                    !matches!(
+                        t,
+                        "text-generation"
+                            | "text2text-generation"
+                            | "image-text-to-text"
+                            | "any-to-any"
+                    )
+                })
+        {
+            return None;
+        }
+        let revision = metadata.get("sha")?.as_str()?;
+        if revision.len() != 40 || !revision.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let (path, bytes) =
+            standalone_gguf_variant(&metadata, item.get("variant").and_then(Value::as_str))?;
+        let mut download = base.clone();
+        download
+            .path_segments_mut()
+            .ok()?
+            .pop_if_empty()
+            .extend([owner, name, "resolve", revision])
+            .extend(path.split('/'));
+        let mut candidate = item.clone();
+        candidate["revision"] = json!(revision);
+        candidate["variant"] = json!(path);
+        candidate["downloadBytes"] = json!(bytes);
+        candidate["plan"] = json!({"url":download.as_str(), "expectedBytes":bytes,"files":[{"path":path,"bytes":bytes}]});
+        Some(candidate)
+    };
+    let mut verified = Vec::new();
+    for group in candidates.chunks(4) {
+        std::thread::scope(|scope| {
+            let requests: Vec<_> = group
+                .iter()
+                .map(|item| scope.spawn(|| resolve(item)))
+                .collect();
+            verified.extend(requests.into_iter().filter_map(|r| r.join().ok().flatten()));
+        });
+    }
+    verified
+}
+
 /// Real HuggingFace / HF-mirror model search (`/api/models?search=...&limit=10`) with
 /// graceful offline fallback to hardware-curated recommendations.
 pub fn search_hub_models(
@@ -1051,27 +1206,12 @@ pub fn search_hub_models(
         .append_pair("search", effective_query)
         .append_pair("limit", "10");
 
+    if matches!(eng_norm.as_str(), "llama.cpp" | "llama" | "lmstudio") {
+        api_url.query_pairs_mut().append_pair("filter", "gguf");
+    }
+
     let live_res: Option<Vec<Value>> = (|| {
-        let is_loopback = is_loopback_parsed_url(&api_url);
-        let client = if is_loopback {
-            reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(5))
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent("Nola/2.0")
-                .build()
-                .ok()?
-        } else {
-            let (_parsed, host, addrs) =
-                nola_tools::web::resolve_and_validate_public_url(api_url.as_str()).ok()?;
-            reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(6))
-                .redirect(reqwest::redirect::Policy::none())
-                .resolve_to_addrs(&host, &addrs)
-                .user_agent("Nola/2.0")
-                .build()
-                .ok()?
-        };
+        let client = hub_metadata_client(&api_url)?;
         let resp = client.get(api_url.clone()).send().ok()?;
         if !resp.status().is_success() {
             return None;
@@ -1219,6 +1359,22 @@ fn derive_download_repo_and_source(parsed: &Url, fallback_name: &str) -> (String
     (repo, "huggingface".into())
 }
 
+/// Catalog and artifacts used by the desktop acquisition flow.
+pub fn acquisition_models_root(home: &Path) -> PathBuf {
+    for key in ["NOLA_MODELS_ROOT", "NOLA_MODELS_DIR"] {
+        if let Ok(value) = std::env::var(key) {
+            if !value.trim().is_empty() {
+                return PathBuf::from(value.trim());
+            }
+        }
+    }
+    if cfg!(target_os = "macos") {
+        home.join("Library/Caches/models")
+    } else {
+        home.join(".nola/models")
+    }
+}
+
 fn default_models_dir() -> PathBuf {
     for key in ["NOLA_MODELS_ROOT", "NOLA_MODELS_DIR"] {
         if let Ok(val) = std::env::var(key) {
@@ -1246,6 +1402,11 @@ fn default_models_dir() -> PathBuf {
 
 fn allowed_model_base_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
+    if let Some(home) = ["NOLA_HOME", "HOME", "USERPROFILE"].iter()
+        .filter_map(|key| std::env::var(key).ok()).find(|path| !path.trim().is_empty())
+    {
+        dirs.push(acquisition_models_root(Path::new(home.trim())));
+    }
     for key in ["NOLA_MODELS_ROOT", "NOLA_MODELS_DIR"] {
         if let Ok(val) = std::env::var(key) {
             let trimmed = val.trim();
@@ -3664,6 +3825,21 @@ mod tests {
             search_hub_models("qwen", "llama.cpp", Some("http://127.0.0.1:1")).unwrap();
         assert!(!hub_results.is_empty());
         assert_eq!(hub_results[0]["offlineFallback"], true);
+
+        let files = json!({"siblings": [
+            {"rfilename":"large-Q4_K_M-00001-of-00003.gguf","size":10},
+            {"rfilename":"gguf/mmproj-f16.gguf","size":10},
+            {"rfilename":"../weights.gguf","size":10},
+            {"rfilename":"missing-size.gguf"},
+            {"rfilename":"weights.safetensors","size":200}
+        ]});
+        assert!(standalone_gguf_variant(&files, None).is_none());
+        let mut files = files;
+        let entries = files["siblings"].as_array_mut().unwrap();
+        entries.push(json!({"rfilename":"weights-Q4_K_M.gguf","size":120}));
+        entries.push(json!({"rfilename":"quants/weights-UD-Q4_K_XL.gguf","lfs":{"size":135}}));
+        assert_eq!(standalone_gguf_variant(&files, None), Some(("quants/weights-UD-Q4_K_XL.gguf".into(), 135)));
+        assert_eq!(standalone_gguf_variant(&files, Some("weights-Q4_K_M.gguf")), Some(("weights-Q4_K_M.gguf".into(), 120)));
 
         // 3. Real resumable background ModelDownloadManager with Range + SHA-256 verification
         let payload = b"GGUF_FAKE_MODEL_HEADER_0123456789_PAYLOAD_END".to_vec();

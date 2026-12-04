@@ -1637,7 +1637,7 @@
     <!-- GitHub Skill Search & Install -->
     <string name="skill_github_install_button">Install from GitHub</string>
     <string name="skill_github_sheet_title">Install from GitHub</string>
-    <string name="skill_github_sheet_subtitle">Search GitHub repositories or enter an owner/repo or GitHub URL to install a skill on your Nola Host.</string>
+    <string name="skill_github_sheet_subtitle">Search GitHub or enter a repository URL. Skills install on the connected Host, or on this device when no Host is connected.</string>
     <string name="skill_github_search_section">Search GitHub</string>
     <string name="skill_github_search_placeholder">Search skills on GitHub…</string>
     <string name="skill_github_search_action">Search</string>

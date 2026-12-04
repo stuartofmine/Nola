@@ -4,6 +4,7 @@
 pub mod cli;
 pub mod config;
 pub mod daemon;
+mod execution_backends;
 pub mod ffi;
 pub mod lan_discovery;
 pub mod runtime_state;

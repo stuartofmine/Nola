@@ -303,6 +303,10 @@ fn delete_paired_journals(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()
             }
         }
     }
+    for namespace in ["received_run_owner", "received_message_owner", "received_journal_owner", "journal_stage"] {
+        let prefix = format!("{namespace}:{id}");
+        tx.execute("DELETE FROM kv WHERE key>=?1 AND key<?2", params![format!("{prefix}:"),format!("{prefix};")])?;
+    }
     for run in runs {
         for namespace in [
             "source_submission_by_run",
@@ -353,6 +357,21 @@ fn read_mcp_rows(conn: &rusqlite::Connection) -> Result<Vec<(McpServerConfig, i6
 }
 
 impl StoreTx<'_> {
+    /// An older binding may point to a pre-existing standalone goal, so detach it without removing that record.
+    pub fn clear_conversation_goal(&self, conversation_id: &str) -> Result<(), StoreError> {
+        let key = format!("conv_goal:{conversation_id}");
+        if let Some(binding) = self.get_kv(&key)? {
+            if binding["owns_record"] == true && binding["conversation_id"] == conversation_id {
+                if let Some(id) = binding["id"].as_str() {
+                    self.delete_module_record("goal", id)?;
+                }
+            }
+        }
+        self.delete_kv(&key)?;
+        self.delete_kv(&format!("conv_goal_ops:{conversation_id}"))?;
+        Ok(())
+    }
+
     pub fn append_event(
         &self,
         scope: &str,
@@ -1101,6 +1120,7 @@ impl Store {
         // New conversations may have a draft before their first persisted message.
         // Record explicit deletion so a delayed control patch cannot revive that draft.
         StoreTx { tx }.set_kv(&format!("conversation_tombstone:{id}"), &Value::from(ts))?;
+        StoreTx { tx }.clear_conversation_goal(id)?;
         delete_paired_journals(tx, id)?;
         tx.execute(
             "DELETE FROM events WHERE scope IN (?1, ?2)",

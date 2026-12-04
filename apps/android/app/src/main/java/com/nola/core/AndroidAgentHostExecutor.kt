@@ -255,23 +255,6 @@ class AndroidAgentHostExecutor(
         }
     }
 
-    private suspend fun packageRequest(operation: String, vararg arguments: Pair<String, String>): JsonObject =
-        withContext(Dispatchers.IO) {
-            val body = buildJsonObject {
-                put("operation", operation)
-                arguments.forEach { (key, value) -> put(key, value) }
-            }
-            val result = requireNotNull(AgentCoreNative.nativeGithubSkillPackage(
-                memoryProfileDataStore.githubSkillPackages.absolutePath.encodeToByteArray(),
-                body.toString().encodeToByteArray(),
-            )) { "The GitHub Skill package service is unavailable" }
-            val response = Json.parseToJsonElement(result.decodeToString()).jsonObject
-            check(response["ok"]?.jsonPrimitive?.content == "true") {
-                response["error"]?.jsonPrimitive?.contentOrNull ?: "GitHub Skill package request failed"
-            }
-            response.getValue("value").jsonObject
-        }
-
     private suspend fun enabledSkill(id: String): com.nola.domain.model.UploadedContent {
         val principal = memoryProfileDataStore.getOrCreateResourcePrincipalId()
         val skills = memoryProfileDataStore.skills().filter {
@@ -289,9 +272,9 @@ class AndroidAgentHostExecutor(
             "Missing $key"
         }
         val result = when (request.toolName) {
-            "device_github_skill_find" -> packageRequest("find", "query" to arg("query"))
+            "device_github_skill_find" -> memoryProfileDataStore.githubSkillPackage("find", "query" to arg("query"))
             "device_github_skill_install" -> {
-                val prepared = packageRequest("prepare", "url" to arg("url"))
+                val prepared = memoryProfileDataStore.githubSkillPackage("prepare", "url" to arg("url"))
                 if (prepared["status"]?.jsonPrimitive?.content == "prepared") {
                     memoryProfileDataStore.registerGithubSkill(prepared)
                     buildJsonObject {
@@ -307,7 +290,7 @@ class AndroidAgentHostExecutor(
                 val reference = requireNotNull(skill.canonicalSkillRecord?.get("instructions_ref")?.jsonPrimitive?.content)
                 require(reference.startsWith("nola://github-skills/")) { "This Skill has no installed GitHub package" }
                 require(reference in activatedPackageRefs) { "Invoke this Skill before reading its files" }
-                val result = packageRequest("read", "instructions_ref" to reference, "path" to arg("path"))
+                val result = memoryProfileDataStore.githubSkillPackage("read", "instructions_ref" to reference, "path" to arg("path"))
                 require(enabledSkill(arg("skill")).canonicalSkillRecord?.get("instructions_ref") == JsonPrimitive(reference)) {
                     "Skill changed while reading the package"
                 }
@@ -326,7 +309,7 @@ class AndroidAgentHostExecutor(
         val matched = enabledSkill(skillId)
         val reference = matched.canonicalSkillRecord?.get("instructions_ref")?.jsonPrimitive?.contentOrNull
         val packageInfo = reference?.takeIf { it.startsWith("nola://github-skills/") }?.let {
-            packageRequest("resolve", "instructions_ref" to it)
+            memoryProfileDataStore.githubSkillPackage("resolve", "instructions_ref" to it)
         }
         val instructions = matched.content
         val bytes = instructions.encodeToByteArray()

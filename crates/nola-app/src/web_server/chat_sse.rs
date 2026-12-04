@@ -187,6 +187,20 @@ pub(super) fn handle_sse_chat_turn(
             }
         }
     }
+    if let Some(id) = body["queued_user_command_id"].as_str() {
+        let text = body["client_id"].as_str().filter(|client| !client.is_empty()
+            && body["submission_id"] == id && body["request_digest"].is_string())
+            .ok_or_else(|| "queued action identity mismatch".to_owned())
+            .and_then(|client| nola_modules::a2ui::queued_ui_action_text(
+                &store, &super::paired_ui_queue_key(&conversation_id, client), id));
+        match text {
+            Ok(text) => raw_prompt = text,
+            Err(error) => {
+                let _ = respond_api_json(req, 409, &json!({"error":error}), crypto_tok.as_deref());
+                return;
+            }
+        }
+    }
     let attachments = body
         .get("attachments")
         .and_then(|v| v.as_array())

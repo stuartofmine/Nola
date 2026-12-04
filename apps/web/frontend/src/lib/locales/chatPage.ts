@@ -2,6 +2,7 @@ import type { Locale } from '../i18n';
 
 const languages: Locale[] = ['zh-Hans', 'en', 'de', 'es', 'fr', 'ja', 'ru', 'zh-Hant', 'ko'];
 const entries: Record<string, readonly [string, string, string, string, string, string, string, string, string]> = {
+    surfaceBusy: ['当前操作完成后可再次提交。', 'Try submitting again when the current operation finishes.', 'Nach Abschluss des aktuellen Vorgangs erneut absenden.', 'Vuelve a enviar cuando termine la operación actual.', 'Réessayez une fois l’opération en cours terminée.', '現在の処理が完了してから再度送信してください。', 'Повторите отправку после завершения текущей операции.', '目前操作完成後可再次提交。', '현재 작업이 끝난 후 다시 제출해 주세요.'],
     processing: ["正在处理中", "Processing", "Wird verarbeitet", "Procesando", "Traitement en cours", "処理中", "Обработка", "處理中", "처리 중"],
     sourcesTitle: ["来源", "Sources", "Quellen", "Fuentes", "Sources", "出典", "Источники", "來源", "출처"],
     allSources: ["展开全部来源", "Show all sources", "Alle Quellen anzeigen", "Mostrar todas las fuentes", "Afficher toutes les sources", "すべての出典を表示", "Все источники", "顯示全部來源", "모든 출처 보기"],

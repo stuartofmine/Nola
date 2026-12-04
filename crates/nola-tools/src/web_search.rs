@@ -19,7 +19,7 @@ impl ToolHandler for WebSearchTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "web_search".into(),
-                description: "Search the public web and return ranked titles, URLs, and snippets."
+                description: "Search the public web for ranked titles, URLs, and snippets. For time-sensitive questions, use the requested period and verify the source date. Link specific claims to supporting pages; a search result or a successful HTTP response alone does not verify the claim."
                     .into(),
                 parameters: json!({
                     "type": "object",

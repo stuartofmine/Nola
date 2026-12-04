@@ -1556,6 +1556,25 @@ final class MacCoreContractsTests: XCTestCase {
 
     // MARK: - Wave 2 macOS P1 Bug Fix Contract Tests (#8–#20)
 
+    @MainActor
+    func testTerminalRevealPreservesQueuedMarkdownInThreeFrames() throws {
+        let session = MacAssistantPresentationSession(identitySeed: "long-answer")
+        let body = (1...180).map { "第 \($0) 段。Here is the next sentence.\n\n" }.joined()
+        _ = session.accept(authoritative: body)
+        session.flushPending()
+        let oldLease = session.beginReveal()
+        XCTAssertNotNil(session.nextFrame(lease: oldLease))
+        let lease = session.beginReveal()
+        XCTAssertNil(session.nextFrame(lease: oldLease))
+        XCTAssertGreaterThan(session.pendingSegmentCount, 3)
+        let batch = session.terminalBatchSize
+        var frames = 0
+        while session.nextFrame(lease: lease, segmentLimit: batch) != nil { frames += 1 }
+        XCTAssertLessThanOrEqual(frames, 3)
+        XCTAssertEqual(session.visibleText, body)
+        XCTAssertTrue(try XCTUnwrap(session.finishFrame(lease: lease)).isComplete)
+    }
+
     func testScrollControllerRespectsScrollbarThumbDragAndPageUpDuringStreaming() {
         final class FlippedDocumentView: NSView {
             override var isFlipped: Bool { true }
@@ -1821,6 +1840,28 @@ final class MacCoreContractsTests: XCTestCase {
         XCTAssertEqual(wm.selectedConversation?.isPersisted, false)
         XCTAssertFalse(wm.selectedDraftPersistenceFailed)
         XCTAssertTrue(try port.listConversations().isEmpty)
+    }
+
+    func testHostTaskListSubscriptionPreservesDisplayOnlyRowsAndDeletion() throws {
+        let rows = [["id": "worker", "kind": "subagent", "title": "Review", "status": "completed"],
+                    ["id": "step", "kind": "todo", "title": "Verify", "status": "pending"]]
+        var frame: [String: Any] = ["type": "task_projection", "conversationId": "parent", "cursor": 4,
+                                     "taskProjection": ["session_id": "parent", "tasks": rows]]
+        func decode() throws -> MacRemoteTaskProjectionEvent? {
+            try MacRemoteTaskProjectionEvent.decode(frame, expectedConversationID: "parent")
+        }
+        let oldHost = try XCTUnwrap(decode())
+        XCTAssertNil(oldHost.projection)
+        XCTAssertEqual(oldHost.items?.map(\.id), ["worker", "step"])
+        frame["taskProjection"] = ["session_id": "parent", "format": "task_list_v1", "tasks": rows]
+        XCTAssertEqual(try decode()?.items, oldHost.items)
+        frame["conversationId"] = "foreign"
+        XCTAssertThrowsError(try decode())
+        frame["conversationId"] = "parent"
+        frame["type"] = "conversation_removed"
+        XCTAssertThrowsError(try decode()) { error in
+            guard case MacRemoteHostError.http(404, _) = error else { return XCTFail("Unexpected error: \(error)") }
+        }
     }
 
     func testHostURLEditPreservesUserEnteredTokenAndClearsHostPin() {

@@ -1617,7 +1617,7 @@
     <!-- GitHub Skill Search & Install -->
     <string name="skill_github_install_button">GitHub에서 설치</string>
     <string name="skill_github_sheet_title">GitHub에서 설치</string>
-    <string name="skill_github_sheet_subtitle">GitHub 저장소를 검색하거나 owner/repo 또는 GitHub URL을 입력해 Nola 호스트에 스킬을 설치하세요.</string>
+    <string name="skill_github_sheet_subtitle">GitHub를 검색하거나 저장소 URL을 입력하세요. 연결된 호스트가 있으면 호스트에, 없으면 이 기기에 설치합니다.</string>
     <string name="skill_github_search_section">GitHub 검색</string>
     <string name="skill_github_search_placeholder">GitHub에서 스킬 검색…</string>
     <string name="skill_github_search_action">검색</string>

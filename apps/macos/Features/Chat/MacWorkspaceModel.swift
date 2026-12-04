@@ -268,7 +268,7 @@ final class MacWorkspaceModel {
             if let commandID = receipt.queued_submission_id,
                selectedConversationID == input.interaction.identity.owner.conversation_id,
                executionHost != .remote, executionBackend.id == "nola" {
-                send(preassignedSubmissionID: commandID, queuedUserCommandID: commandID)
+                send(preassignedSubmissionID: commandID, queuedUserCommandID: commandID, preassignedText: receipt.submission_text)
             }
             return .committed(receipt)
         } catch MacApplicationServiceError.rejected(let message) { return localCommandStarted ? .rejected(message) : .unknown(message) }
@@ -380,7 +380,7 @@ final class MacWorkspaceModel {
                         try await Task.sleep(for: .milliseconds(min(30_000, max(250, until - Int64(Date().timeIntervalSince1970 * 1000)))))
                         continue
                     }
-                    self.send(preassignedSubmissionID: head.command_id, queuedUserCommandID: head.command_id)
+                    self.send(preassignedSubmissionID: head.command_id, queuedUserCommandID: head.command_id, preassignedText: head.submission_text)
                     return
                 }
             } catch is CancellationError { }
@@ -402,13 +402,13 @@ final class MacWorkspaceModel {
               localRunRecovery == nil, remoteRunRecovery == nil,
               let databaseURL = canonicalRepository?.databaseURL else { return }
         do {
-            let commandID = try await Task.detached {
+            let head = try await Task.detached {
                 try MacApplicationPort.pooled(databaseURL: databaseURL).idleQueuedUserCommand(
                     conversationID: conversationID, nowMS: Int64(Date().timeIntervalSince1970 * 1000))
             }.value
-            guard let commandID, completedGeneration == activeGenerationID,
+            guard let head, completedGeneration == activeGenerationID,
                   selectedConversationID == conversationID, !isRunning else { return }
-            send(preassignedSubmissionID: commandID, queuedUserCommandID: commandID)
+            send(preassignedSubmissionID: head.command_id, queuedUserCommandID: head.command_id, preassignedText: head.submission_text)
         } catch {
             submissionResourceWaits[conversationID] = error.localizedDescription
         }
@@ -4447,7 +4447,7 @@ final class MacWorkspaceModel {
         }
         let submittedMentions = preassignedText == nil && queuedUserCommandID == nil ? (selectedConversationID.map(draftMentions) ?? []) : []
         let mentionSegments = editedMentions ?? AppleDraftMention.segments(submittedMentions, in: submittedDraft)
-        let text = exactResendText ?? preassignedText ?? (queuedUserCommandID == nil ? (mentionSegments == nil ? submittedDraft.trimmingCharacters(in: .whitespacesAndNewlines) : submittedDraft) : "表单操作")
+        let text = exactResendText ?? preassignedText ?? (queuedUserCommandID == nil ? (mentionSegments == nil ? submittedDraft.trimmingCharacters(in: .whitespacesAndNewlines) : submittedDraft) : String(localized: "Submit"))
         let submitsComposerAttachments = exactResendText == nil && queuedUserCommandID == nil && preassignedText == nil
         guard !isRunning,
               (!text.isEmpty || !attachments.isEmpty),
@@ -5769,10 +5769,12 @@ final class MacWorkspaceModel {
         conversationID: String,
         taskID: String
     ) {
-        guard let messageID = renderedMessages(conversationID: conversationID)
-            .last(where: { message in
-            message.presentation?.renderedTaskHandles.contains(where: { $0.id == taskID }) == true
-        })?.id else { return }
+        guard let update = projection.tasks[taskID],
+              let messageID = renderedMessages(conversationID: conversationID).last(where: { message in
+                  message.presentation?.renderedTaskHandles.contains { prior in
+                      prior.id == taskID && prior.ownerSessionID == update.ownerSessionID && prior.ownerTurnID == update.ownerTurnID
+                  } == true
+              })?.id else { return }
         guard mutateRenderedMessage(
             conversationID: conversationID,
             messageID: messageID,
@@ -5804,6 +5806,17 @@ final class MacWorkspaceModel {
                     conversationID: conversationID,
                     taskID: taskID
                 )
+            case let .summary(conversationID, item):
+                guard selectedConversationID == conversationID else { return }
+                let status: (MacAgentActivity.State, String) = switch item.status {
+                case "running": (.running, String(localized: "Running"))
+                case "failed", "interrupted": (.failed, String(localized: "Failed"))
+                case "completed": (.completed, String(localized: "Completed"))
+                case "stopped": (.completed, String(localized: "Cancelled"))
+                default: (.pending, item.status)
+                }
+                let detail = [status.1, item.summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                updateActivity(title: item.title, detail: detail, state: status.0)
             case let .failure(_, _, detail):
                 updateActivity(
                     title: String(localized: "Couldn’t load remote task updates", table: "Chat"),
@@ -8415,7 +8428,7 @@ final class MacWorkspaceModel {
             response: &response,
             assembler: &assembler,
             conversationID: conversationID,
-            messageID: messageID
+            messageID: messageID, finishing: true
         )
     }
 
@@ -8424,15 +8437,20 @@ final class MacWorkspaceModel {
         response: inout String,
         assembler: inout MacSemanticStreamAssembler,
         conversationID: String,
-        messageID: UUID
+        messageID: UUID,
+        finishing: Bool = false
     ) async {
         let lease = session.beginReveal()
+        // A cumulative snapshot can arrive with an entire document. Bound replay
+        // even when the observer receives the text before the terminal signal.
+        let batch = finishing ? session.terminalBatchSize : max(1, (session.pendingSegmentCount + 11) / 12)
         while !Task.isCancelled, isPresentationAttached,
               assistantPresentationSessions[messageID] === session,
-              let frame = session.nextFrame(lease: lease) {
+              let frame = session.nextFrame(lease: lease, segmentLimit: batch) {
             commitPresentationFrame(frame, conversationID: conversationID, messageID: messageID)
             response = session.visibleText
             assembler = session.assembler
+            guard session.pendingSegmentCount > 0 else { break }
             try? await Task.sleep(
                 for: .milliseconds(
                     MacStreamingPresentationTiming.stepMilliseconds(queuedSegments: session.pendingSegmentCount)
@@ -8514,7 +8532,7 @@ final class MacWorkspaceModel {
             await applyCanonicalConversationProjection(
                 finalProjection,
                 conversationID: conversationID,
-                messageID: messageID
+                messageID: messageID, finishing: true
             )
             guard finishingGeneration == activeGenerationID else { return .stale }
             if !isPresentationAttached {
@@ -8549,8 +8567,7 @@ final class MacWorkspaceModel {
             activeAssistantMessageID = nil
         }
         assistantPresentationSessions[messageID] = nil
-        finalizeContextSnapshotAfterRun(conversationID: conversationID)
-        await refreshAuthoritativeContextSnapshotAfterRun(conversationID: conversationID)
+        finalizeContextSnapshotAfterRun(conversationID: conversationID, usage: finalProjection?.contextUsage)
         guard finishingGeneration == activeGenerationID else { return .stale }
         if !isPresentationAttached {
             let result = finishDetachedRun(conversationID: conversationID, messageID: messageID, generationID: finishingGeneration)
@@ -8687,7 +8704,7 @@ final class MacWorkspaceModel {
         }
     }
 
-    func finalizeContextSnapshotAfterRun(conversationID: String) {
+    func finalizeContextSnapshotAfterRun(conversationID: String, usage: MacCanonicalConversationProjectionV1.ContextUsage? = nil) {
         if let latest = latestContextSnapshotsByConversation[conversationID] {
             // Live usage is intentionally kept outside the archived
             // conversation to avoid invalidating the entire transcript on
@@ -8697,17 +8714,11 @@ final class MacWorkspaceModel {
             // write. Commit it explicitly before the terminal archive save.
             contextSnapshotsByConversation[conversationID] = latest
         }
-        refreshEstimatedContextSnapshot(conversationID: conversationID)
-    }
-
-    private func refreshAuthoritativeContextSnapshotAfterRun(conversationID: String) async {
-        guard let usage = try? canonicalRepository?.conversationContextUsage(
-                  conversationID: conversationID
-              ) else { return }
-        applyContextSnapshot(
-            ContextDisplaySnapshot(canonical: usage),
-            conversationID: conversationID
-        )
+        if let usage {
+            applyContextSnapshot(ContextDisplaySnapshot(canonical: usage), conversationID: conversationID)
+        } else if latestContextSnapshotsByConversation[conversationID] == nil {
+            refreshEstimatedContextSnapshot(conversationID: conversationID)
+        }
     }
 
     private func updateThinkingActivity(
@@ -9525,7 +9536,8 @@ final class MacWorkspaceModel {
     private func applyCanonicalConversationProjection(
         _ projection: MacCanonicalConversationProjectionV1,
         conversationID: String,
-        messageID: UUID
+        messageID: UUID,
+        finishing: Bool = false
     ) async {
         guard let canonical = projection.messages.first(where: {
             MacCanonicalMessageIdentity.stableID($0.messageID) == messageID
@@ -9571,7 +9583,7 @@ final class MacWorkspaceModel {
         // after detachment or a cancelled observer; always resume that queue.
         session.flushPending()
         await revealAssistantSegments(session, response: &response, assembler: &assembler,
-            conversationID: conversationID, messageID: messageID)
+            conversationID: conversationID, messageID: messageID, finishing: finishing)
     }
 
     private func startProjectionObservation(

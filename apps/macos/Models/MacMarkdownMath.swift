@@ -58,6 +58,7 @@ nonisolated enum MacMarkdownMath {
     /// Interpret only HTML line breaks, never arbitrary HTML. Backtick spans
     /// remain literal, including examples demonstrating HTML syntax.
     static func lineBreaks(_ source: String) -> String {
+        guard source.contains("<") else { return source }
         var result = ""
         var index = source.startIndex
         var codeFence = 0
@@ -71,7 +72,7 @@ nonisolated enum MacMarkdownMath {
                 index = source.index(index, offsetBy: run.count)
                 continue
             }
-            if codeFence == 0, let match = tail.range(of: #"^<br\s*/?>"#, options: [.regularExpression, .caseInsensitive]) {
+            if codeFence == 0, tail.first == "<", let match = tail.range(of: #"^<br\s*/?>"#, options: [.regularExpression, .caseInsensitive]) {
                 result += "\n"
                 index = match.upperBound
             } else {

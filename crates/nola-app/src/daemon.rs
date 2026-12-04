@@ -13,13 +13,13 @@ use chrono::{Datelike, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use nola_engine::{compact_session_now, load_session_plan, load_session_todos, load_session_usage};
 use nola_llm::LlmClient;
 use nola_modules::a2ui::{
-    apply_a2ui_messages, build_nodes_from_spec, catalog_digest, commit_ui_interaction,
+    apply_a2ui_messages, build_nodes_from_spec, catalog_digest, commit_ui_submission,
     delete_ui_surface, list_conversation_surfaces, preview_ui_surface, read_ui_surface_changes,
     read_ui_surface_revision, upsert_ui_surface_with_options, UiDraftPreviewInput, UiInteraction,
     UiSurfaceIdentity, UiSurfaceOwner, UiSurfaceRevisionRef, DEFAULT_CATALOG_ID,
     MAX_ACTIVE_SURFACES_PER_CONVERSATION,
 };
-use nola_modules::scheduler::{spawn_background_scheduler_dynamic, SchedulerRouteResolver};
+use nola_modules::scheduler::{spawn_host_scheduler, SchedulerRouteResolver};
 use nola_modules::{effective_mcp_servers, ModulesSuite};
 use nola_store::{
     default_socket_path, EventPage, HistoryBoundary, ServiceLock, Store, SyncChangeRecord,
@@ -163,6 +163,7 @@ pub fn reconcile_orphaned_runs_on_startup(store: &Store) -> (usize, usize) {
     let mut affected_conversations: std::collections::BTreeSet<String> =
         std::collections::BTreeSet::new();
     let now = now_ms();
+    let mut pending_model_decisions = HashSet::new();
 
     // 1. Reconcile stale `current_run:<conv_id>` KV entries from prior crashed processes.
     if let Ok(entries) = store.list_kv_prefix("current_run:") {
@@ -198,6 +199,16 @@ pub fn reconcile_orphaned_runs_on_startup(store: &Store) -> (usize, usize) {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
+            if let Some(rid) = &run_id {
+                match run_journal::retain_unknown_model_on_restart(store, conv_id, rid, now) {
+                    Ok(false) => {}
+                    // Keep ownership on storage error so a later startup can recover.
+                    Ok(true) | Err(_) => {
+                        pending_model_decisions.insert((conv_id.to_owned(), rid.clone()));
+                        continue;
+                    }
+                }
+            }
             clear_active_run(store, conv_id);
             if let Some(ref rid) = run_id {
                 let inv_key = format!("exact_run_invocation:{conv_id}:{rid}");
@@ -240,6 +251,11 @@ pub fn reconcile_orphaned_runs_on_startup(store: &Store) -> (usize, usize) {
                 continue;
             }
             if let Some(cid) = inv["conversation_id"].as_str() {
+                if inv["run_id"].as_str().is_some_and(|run| {
+                    pending_model_decisions.contains(&(cid.to_owned(), run.to_owned()))
+                }) {
+                    continue;
+                }
                 if store.get_kv(&format!("current_run:{cid}")).ok().flatten()
                     .is_some_and(|owner| owner["run_id"] == inv["run_id"] && host_worker_alive(&owner) == Some(true)) {
                     continue;
@@ -723,9 +739,8 @@ pub fn run_daemon(
         let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&shutdown));
 
         let llm = LlmClient::new(120).ok().map(Arc::new);
-        let scheduler_stop = spawn_background_scheduler_dynamic(
-            store.clone(),
-            suite.workspace_root.clone(),
+        let scheduler_stop = spawn_host_scheduler(
+            Arc::clone(&suite),
             llm,
             scheduler_route_resolver(store.clone()),
         );
@@ -4117,10 +4132,14 @@ pub fn dispatch_command(
                 .map(ToString::to_string);
             let interaction: UiInteraction = serde_json::from_value(raw_interaction)
                 .map_err(|e| ("invalid_argument", format!("invalid UI interaction: {e}")))?;
-            let committed = commit_ui_interaction(store, &interaction)
+            let queue_key = format!("agent_cmd_queue:{}", interaction.identity.owner.conversation_id);
+            let queue = submission_id.as_deref()
+                .map(|id| (queue_key.as_str(), id));
+            let committed = commit_ui_submission(store, &interaction, queue)
                 .map_err(|e| ("ui_interaction_rejected", e))?;
             let mut out = json!({
                 "snapshot": committed.snapshot,
+                "submission_text": committed.submission_text,
                 "queued_submission_id": if committed.action_id.is_some() { submission_id } else { None },
                 "action_id": committed.action_id,
                 "summary": committed.summary,
@@ -5948,9 +5967,40 @@ pub fn dispatch_command(
                 "created_at_ms": input.get("created_at_ms").and_then(|v| v.as_i64()).unwrap_or_else(now_ms)
             });
             store
-                .set_kv(&format!("remote_sub_intent:{conv_id}"), &intent)
-                .map_err(|e| ("storage_error", e.to_string()))?;
-            Ok(intent)
+                .with_write_tx(|tx| {
+                    let intent_key = format!("remote_sub_intent:{conv_id}");
+                    if let Some(existing) = tx.get_kv(&intent_key)? {
+                        if existing["identity"] == identity {
+                            return Ok(existing);
+                        }
+                    }
+                    if let Some(text) = input["user_text"].as_str() {
+                        let admission = format!("msg_admission:{conv_id}:{user_message_id}");
+                        if tx.get_kv(&admission)?.is_none() {
+                            let metadata = input["user_content_json"].as_str()
+                                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                                .unwrap_or_default();
+                            let attachments = metadata["nola.attachments"].as_str()
+                                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                                .and_then(|payload| payload.get("items").cloned())
+                                .unwrap_or_else(|| json!([]));
+                            let event = tx.append_event(conv_id, "user_message", json!({
+                                "id": user_message_id, "message_id": user_message_id,
+                                "run_id": sub_id, "role": "user",
+                                "content": metadata["displayText"].as_str().unwrap_or(text),
+                                "attachments": attachments, "created_at_ms": intent["created_at_ms"]
+                            }), 50_000)?;
+                            tx.set_kv(&admission, &json!({
+                                "ok": true, "admitted": true, "conversation_id": conv_id,
+                                "message_id": user_message_id, "seq": event.seq,
+                                "created_at_ms": intent["created_at_ms"]
+                            }))?;
+                        }
+                    }
+                    tx.set_kv(&intent_key, &intent)?;
+                    Ok(intent)
+                })
+                .map_err(|e| ("storage_error", e.to_string()))
         }
         "bind_remote_submission_request" => {
             let input = args.get("input").unwrap_or(args);
@@ -8716,24 +8766,28 @@ pub fn dispatch_command(
                 "checkpoint_sha256": sha256_hex(format!("checkpoint:{conv_id}:{run_id}").as_bytes()),
                 "remote_tool_plan": Value::Null
             });
-            store
-                .set_kv(
-                    &format!("exact_run_invocation:{conv_id}:{run_id}"),
-                    &exact_invocation,
-                )
-                .map_err(|e| ("storage_error", e.to_string()))?;
-            register_active_run(
-                store,
-                conv_id,
-                json!({
-                    "conversation_id": conv_id,
-                    "run_id": run_id,
-                    "assistant_message_id": assistant_message_id,
-                    "invocation_config_digest": digest,
-                    "status": "running",
-                    "started_at_ms": ts
-                }),
-            );
+            let active = json!({
+                "conversation_id":conv_id,"run_id":run_id,"assistant_message_id":assistant_message_id,
+                "invocation_config_digest":digest,"status":"running","started_at_ms":ts
+            });
+            store.with_write_tx(|tx| {
+                if let Some(owner) = input["lease_owner"].as_str() {
+                    if tx.get_kv(&format!("current_run:{conv_id}"))?.is_some_and(|value| !value.is_null()) {
+                        return Err(nola_store::StoreError::Other("conversation_busy".into()));
+                    }
+                    let attempt = input["delivery_attempt"].as_i64().unwrap_or(0);
+                    nola_modules::a2ui::consume_ui_action(tx, &format!("agent_cmd_queue:{conv_id}"),
+                        &run_id, None, Some((owner, attempt)))?;
+                }
+                tx.set_kv(&format!("exact_run_invocation:{conv_id}:{run_id}"), &exact_invocation)?;
+                tx.set_kv(&format!("current_run:{conv_id}"), &active)
+            }).map_err(|e| match &e {
+                nola_store::StoreError::Other(code) if code == "conversation_busy" => ("conversation_busy", code.clone()),
+                _ => ("storage_error", e.to_string()),
+            })?;
+            if let Ok(mut map) = active_runs_map().lock() {
+                map.insert(conv_id.to_string(), active);
+            }
             Ok(json!({
                 "conversation_id": conv_id,
                 "run_id": run_id,
@@ -8900,6 +8954,9 @@ pub fn dispatch_command(
         }
         "stage_assistant_journal_content" => {
             let input = args.get("input").unwrap_or(args);
+            if input.pointer("/record/header").is_some() && input.pointer("/content/content_root").is_some() {
+                return run_journal::stage_remote_journal_content(store,input);
+            }
             let part_id = input
                 .get("part_id")
                 .or_else(|| input.get("partID"))

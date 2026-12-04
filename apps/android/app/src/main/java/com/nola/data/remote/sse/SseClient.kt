@@ -40,10 +40,12 @@ sealed class SseEvent {
         val conversationId: String,
         val cursor: Long,
         val projection: com.nola.core.AgentCoreTaskProjection?,
+        val planRows: List<com.nola.data.repository.ConversationProgressItem>? = null,
     ) : SseEvent()
     data class TaskStreamCheckpoint(
         val conversationId: String,
         val cursor: Long,
+        val removed: Boolean = false,
     ) : SseEvent()
     data class PermissionRequest(
         val allowConversation: Boolean,
@@ -270,6 +272,33 @@ internal fun decodeSsePayload(
     }
 }
 
+internal fun decodeHostTaskFrame(owner: String, cursor: Long, value: kotlinx.serialization.json.JsonElement?): SseEvent.TaskProjection {
+    val obj = value as? kotlinx.serialization.json.JsonObject
+    val rows = obj?.get("tasks") as? kotlinx.serialization.json.JsonArray
+    val format = obj?.get("format")?.jsonPrimitive?.contentOrNull
+    if (format != null) check(format == "task_list_v1" && rows != null) { "Unsupported Host task list format" }
+    val isList = rows != null && (format == "task_list_v1" ||
+        ("order" !in obj && rows.all { row ->
+            val item = row as? kotlinx.serialization.json.JsonObject
+            item != null && "title" in item && "status" in item && "owner_turn_id" !in item
+        }))
+    val plan = if (isList) {
+        check(obj?.get("session_id")?.jsonPrimitive?.contentOrNull == owner && owner.isNotEmpty() && cursor >= 0) {
+            "Host task list owner or cursor mismatch"
+        }
+        rows.orEmpty().mapNotNull { row ->
+            val item = row as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            if (item["kind"]?.jsonPrimitive?.contentOrNull != "todo") return@mapNotNull null
+            com.nola.data.repository.ConversationProgressItem(
+                id = item.getValue("id").jsonPrimitive.content,
+                text = item.getValue("title").jsonPrimitive.content,
+                status = item.getValue("status").jsonPrimitive.content,
+            )
+        }
+    } else null
+    return SseEvent.TaskProjection(owner, cursor, com.nola.core.decodeAgentCoreTaskProjection(value, owner), plan)
+}
+
 private fun decodeV2AgentEvent(envelope: kotlinx.serialization.json.JsonObject): SseEvent? {
     val type = envelope["type"]?.jsonPrimitive?.contentOrNull ?: return null
     return when (type) {
@@ -351,13 +380,12 @@ private fun decodeV2AgentEvent(envelope: kotlinx.serialization.json.JsonObject):
             val convId = envelope["conversationId"]?.jsonPrimitive?.contentOrNull
                 ?: envelope["conversation_id"]?.jsonPrimitive?.contentOrNull
                 ?: ""
-            val projectionElement = envelope["taskProjection"] ?: envelope["task_projection"]
-            SseEvent.TaskProjection(
-                conversationId = convId,
-                cursor = envelope["cursor"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
-                projection = com.nola.core.decodeAgentCoreTaskProjection(projectionElement, convId),
-            )
+            decodeHostTaskFrame(convId, envelope["cursor"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0,
+                envelope["taskProjection"] ?: envelope["task_projection"])
         }
+        "conversation_removed" -> SseEvent.TaskStreamCheckpoint(
+            conversationId = envelope["conversationId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            cursor = envelope["cursor"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L, removed = true)
         "turn_completed" -> SseEvent.V2TurnCompleted(
             sessionId = envelope["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             finalText = envelope["final_text"]?.jsonPrimitive?.contentOrNull.orEmpty(),

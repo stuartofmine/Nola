@@ -932,6 +932,8 @@ pub(crate) fn dispatch_agent_room_command(
                     .or_else(|| input.get("agent_id"))
                     .and_then(|v| v.as_str())
                     .ok_or(("invalid_argument", "missing 'participant_id'".into()))?;
+                let expert_id = participants.iter().find(|p| p["id"] == target_id)
+                    .and_then(|p| p["agent_id"].as_str()).unwrap_or(target_id).to_owned();
                 for p in &mut participants {
                     let pid = p.get("id").and_then(|v| v.as_str());
                     let aid = p.get("agent_id").and_then(|v| v.as_str());
@@ -941,7 +943,9 @@ pub(crate) fn dispatch_agent_room_command(
                         }
                     }
                 }
-                room.participant_expert_ids.retain(|x| x != target_id);
+                if !participants.iter().any(|p| p["agent_id"] == expert_id && p["active"] == true) {
+                    room.participant_expert_ids.retain(|x| x != &expert_id);
+                }
                 room.updated_at_ms = ts;
                 suite
                     .upsert_record("agent_room", &room.id, &room)

@@ -489,15 +489,16 @@ final class MacRichRenderingVisualAuditTests: XCTestCase {
         )
 
         // 3b. Measure real NSHostingView fittingSize inside a real NSWindow across 10 -> 200 -> 1500 lines
-        func makeProcessView(text: String) -> AnyView {
+        func makeProcessView(text: String, liveReasoning: Bool = true, delivery: MacChatMessage.DeliveryState? = .running, waiting: Bool = false) -> AnyView {
             AnyView(
                 MacJournalProcessView(
                     partIDs: ["r0", "t0", "r1"],
-                    delivery: .running,
-                    requiresAttention: false,
+                    delivery: delivery,
+                    requiresAttention: waiting,
                     toolCount: 2,
                     attentionState: nil,
                     reasoningOnly: false,
+                    hasLiveReasoning: liveReasoning,
                     hasTasks: false,
                     currentActivityTitle: "Thinking"
                 ) {
@@ -537,6 +538,19 @@ final class MacRichRenderingVisualAuditTests: XCTestCase {
             return hosting.fittingSize.height
         }
 
+        // A quick tool (including a failed attempt followed by a retry) should
+        // occupy the same single row at every publication, even on first layout.
+        var toolHeights: [CGFloat] = []
+        for state: MacChatMessage.DeliveryState? in [.running, nil, .running, nil] {
+            hosting.rootView = makeProcessView(text: reasoning200, liveReasoning: false, delivery: state)
+            hosting.layoutSubtreeIfNeeded()
+            toolHeights.append(hosting.fittingSize.height)
+        }
+        XCTAssertLessThanOrEqual(toolHeights.max()! - toolHeights.min()!, 2)
+        hosting.rootView = makeProcessView(text: reasoning200, liveReasoning: false, waiting: true)
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(hosting.fittingSize.height, toolHeights[0] + 20)
+
         let height10 = try await measureHeight(for: reasoning10)
         let height200 = try await measureHeight(for: reasoning200)
         let height1500 = try await measureHeight(for: reasoning1500)
@@ -560,6 +574,7 @@ final class MacRichRenderingVisualAuditTests: XCTestCase {
             toolCount: 3,
             attentionState: nil,
             reasoningOnly: false,
+            hasLiveReasoning: true,
             hasTasks: false,
             currentActivityTitle: "Thinking"
         ) {

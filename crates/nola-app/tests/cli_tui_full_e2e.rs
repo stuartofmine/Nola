@@ -2439,6 +2439,8 @@ fn cli_help_never_creates_sessions_and_git_add_stage_e2e() {
     // 1. All help invocations must exit 0 without creating any DB sessions!
     for args in [
         &["--help"][..],
+        &["tools", "--help"][..],
+        &["unknown-command", "-h"][..],
         &["ask", "--help"][..],
         &["chat", "--help"][..],
         &["tui", "--help"][..],

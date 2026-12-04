@@ -563,7 +563,8 @@ extension ChatManager {
                     self.remoteQueuedUIIdentity = .init(queuedSubmissionID: head.command_id,
                         userMessageID: "ui:\(head.command_id):user")
                     defer { self.remoteQueuedUIIdentity = nil }
-                    _ = try await self.processMessage("表单操作", inputOrigin: .interactiveUser)
+                    guard let text = head.submission_text, !text.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
+                    _ = try await self.processMessage(text, inputOrigin: .interactiveUser)
                     return
                 }
             } catch is CancellationError { }

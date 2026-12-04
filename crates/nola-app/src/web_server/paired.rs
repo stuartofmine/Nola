@@ -782,6 +782,13 @@ impl PairedTurnJournal {
                 return Err(nola_store::StoreError::Other("submission is already admitted, cancelled, or mismatched".into()));
             }
             let client = identity["client_id"].as_str().unwrap_or_default().to_owned();
+            if let Some(command) = body["queued_user_command_id"].as_str() {
+                let key = super::paired_ui_queue_key(conv, &client);
+                if command != run || identity["user_message_id"] != format!("ui:{run}:user") {
+                    return Err(nola_store::StoreError::Other("queued action identity mismatch".into()));
+                }
+                nola_modules::a2ui::consume_ui_action(tx, &key, command, Some(user_text), None)?;
+            }
             let assistant = &identity["assistant_message_id"];
             let journal = json!({"source_store_epoch":epoch,"conversation_id":conv,"run_id":run,"assistant_message_id":assistant});
             let created_at = now_ms();

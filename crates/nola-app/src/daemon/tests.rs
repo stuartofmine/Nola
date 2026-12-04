@@ -5247,6 +5247,29 @@ fn p0_7_daemon_startup_reconciles_orphaned_runs_durable_tasks_and_emits_projecti
     // Second sweep is idempotent (0 further changes)
     let (runs2, tasks2) = reconcile_orphaned_runs_on_startup(&store);
     assert_eq!((runs2, tasks2), (0, 0));
+    // A model stream which may already have reached its provider stays inspectable
+    // across repeated sweeps, without issuing the effect again to the same worker.
+    let suite = ModulesSuite::new(store.clone(), std::env::temp_dir(), None);
+    let call = |name, args| dispatch_command(&store, &suite, name, &args).unwrap();
+    let conversation = "restart-pending-model";
+    let run = "restart-issued";
+    call("begin_assistant_turn", json!({"conversation_id":conversation,
+        "core_config":{"model":"test"}, "submission":{"type":"user_input","submission_id":run}}));
+    let claim = || call("claim_committed_host_requests", json!({"run_id":run}));
+    assert_eq!(claim()["requests"].as_array().unwrap().len(), 1);
+    let inspect = || call("inspect_unknown_effect_recovery", json!({"conversation_id":conversation,
+        "expected_run_id":run, "assistant_message_id":format!("{run}:assistant")}));
+    reconcile_orphaned_runs_on_startup(&store);
+    let observed = inspect();
+    assert_eq!(observed["retry_allowed"], false);
+    assert_eq!(claim()["requests"], json!([]));
+    reconcile_orphaned_runs_on_startup(&store);
+    assert_eq!(inspect(), observed);
+    let mut decision = observed;
+    decision["choice"] = json!({"kind":"keep_unknown_blocked"});
+    decision["resolution_id"] = json!("keep-unknown");
+    assert_eq!(call("resolve_unknown_effect_recovery", decision)["outcome"], "unknown_preserved_blocked");
+    assert!(inspect().is_null());
     #[cfg(unix)]
     {
         // Restarting a daemon cannot retire an independent Mac worker. Once the

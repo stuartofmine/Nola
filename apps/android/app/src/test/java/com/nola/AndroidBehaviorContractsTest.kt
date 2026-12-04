@@ -1929,7 +1929,7 @@ class AndroidBehaviorContractsTest {
                 clientId = clientId,
                 conversationId = conversationId,
                 submissionId = "sub-live-mm-1",
-                userMessageId = "ui:sub-live-mm-1:user",
+                userMessageId = "sub-live-mm-1",
                 assistantMessageId = "sub-live-mm-1:assistant",
             )
             val messages = ModelInput(
@@ -1955,7 +1955,6 @@ class AndroidBehaviorContractsTest {
                 executionBackend = "nola",
                 externalSessionId = "",
                 submissionId = identity.submissionId,
-                queuedUserCommandId = identity.submissionId,
             )
             val modelIntent = buildJsonObject {
                 put("profile_id", "profile-live-vision")

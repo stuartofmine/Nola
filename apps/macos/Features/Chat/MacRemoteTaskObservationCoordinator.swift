@@ -12,6 +12,7 @@ final class MacRemoteTaskObservationCoordinator {
             taskID: String,
             projection: MacCoreTaskProjection
         )
+        case summary(conversationID: String, item: AppleHostTaskListItem)
         case failure(conversationID: String, taskID: String, detail: String)
     }
 
@@ -81,8 +82,13 @@ final class MacRemoteTaskObservationCoordinator {
                 let stream = await events(conversationID, cursor)
                 for try await event in stream {
                     if Task.isCancelled { return }
+                    guard event.conversationID == conversationID, event.cursor >= cursor else { throw MacRemoteHostError.invalidResponse }
                     if event.cursor > cursor { reconnectDelayNanoseconds = 100_000_000 }
                     cursor = max(cursor, event.cursor)
+                    if let item = event.items?.first(where: { $0.kind == "subagent" && $0.id == taskID }) {
+                        output(.summary(conversationID: conversationID, item: item))
+                        if ["completed", "failed", "stopped", "interrupted"].contains(item.status) { return }
+                    }
                     guard let projection = event.projection, let task = projection.tasks[taskID] else { continue }
                     output(.projection(
                         conversationID: conversationID,
@@ -94,6 +100,9 @@ final class MacRemoteTaskObservationCoordinator {
                     }
                 }
             } catch is CancellationError {
+                return
+            } catch MacRemoteHostError.http(404, _) {
+                // Deleting the observed conversation also ends its read-only task stream.
                 return
             } catch {
                 guard !Task.isCancelled else { return }

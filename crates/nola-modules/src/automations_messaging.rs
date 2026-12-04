@@ -850,8 +850,8 @@ impl ToolHandler for AutomationManageTool {
                         "action": { "type": "string", "enum": ["create", "list", "enable", "disable", "delete"] },
                         "id": { "type": "string" },
                         "name": { "type": "string" },
-                        "schedule": { "type": "string" },
-                        "prompt": { "type": "string" },
+                        "schedule": { "type": "string", "description": "Five-field UTC cron expression: minute hour day-of-month month weekday. For 09:30 UTC daily use 30 9 * * *. Convert the requested time to UTC." },
+                        "prompt": { "type": "string", "description": "Instructions for one execution when the schedule fires. Include the work, destination and success condition. Omit instructions about creating, enabling, deferring or scheduling this automation." },
                         "enabled": { "type": "boolean" }
                     },
                     "required": ["action"]
@@ -923,6 +923,11 @@ impl ToolHandler for AutomationManageTool {
                     last_run_ms: None,
                     updated_at_ms: now_ms(),
                 };
+                if !crate::scheduler::valid_cron_expression(&rec.schedule) {
+                    return ToolExecutionResult::err_structured("invalid_schedule",
+                        "Provide a five-field UTC cron expression (minute hour day-of-month month weekday).",
+                        Some(json!({"schedule": rec.schedule})));
+                }
                 match self.suite.upsert_record(KIND_AUTOMATION, &rec.id, &rec) {
                     Ok(()) => ToolExecutionResult::ok_structured(
                         serde_json::to_value(&rec).unwrap_or(json!({})),
@@ -954,35 +959,23 @@ impl ToolHandler for AutomationManageTool {
                 let Some(id) = id_arg else {
                     return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
                 };
-                let Ok(Some(raw)) = self.suite.get_record::<Value>(KIND_AUTOMATION, id) else {
-                    return ToolExecutionResult::err_structured(
-                        "not_found",
-                        format!("automation '{id}' not found"),
-                        None,
-                    );
-                };
-                let Some(mut rec) =
-                    crate::scheduler::parse_automation_value(&raw, &self.suite.workspace_root)
-                else {
-                    return ToolExecutionResult::err_structured(
-                        "automation_error",
-                        format!("automation '{id}' record is malformed"),
-                        None,
-                    );
-                };
-                rec.enabled = action == "enable";
-                rec.updated_at_ms = now_ms();
-                match self.suite.upsert_record(KIND_AUTOMATION, &rec.id, &rec) {
-                    Ok(()) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&rec).unwrap_or(json!({})),
-                        format!(
-                            "{} automation '{}'",
-                            if rec.enabled { "Enabled" } else { "Disabled" },
-                            rec.name
-                        ),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("automation_error", e.to_string(), None),
-                }
+                self.suite.store.with_write_tx(|tx| {
+                    let Some(mut raw) = tx.get_module_record::<Value>(KIND_AUTOMATION, id)? else {
+                        return Ok(ToolExecutionResult::err_structured("not_found",
+                            format!("automation '{id}' not found"), None));
+                    };
+                    let Some(mut rec) = crate::scheduler::parse_automation_value(&raw, &self.suite.workspace_root) else {
+                        return Ok(ToolExecutionResult::err_structured("automation_error",
+                            format!("automation '{id}' record is malformed"), None));
+                    };
+                    rec.enabled = action == "enable";
+                    rec.updated_at_ms = now_ms();
+                    raw["enabled"] = json!(rec.enabled);
+                    raw["updated_at_ms"] = json!(rec.updated_at_ms);
+                    tx.put_module_record(KIND_AUTOMATION, id, &raw)?;
+                    Ok(ToolExecutionResult::ok_structured(json!(rec),
+                        format!("{} automation '{}'", if rec.enabled { "Enabled" } else { "Disabled" }, rec.name)))
+                }).unwrap_or_else(|e| ToolExecutionResult::err_structured("automation_error", e.to_string(), None))
             }
             "delete" => {
                 let Some(id) = id_arg else {
@@ -1361,6 +1354,13 @@ mod tests {
         register_tools(&suite, &mut reg);
         let ctx = ToolContext::new(dir.path());
 
+        for invalid in ["Every day at 09:25 UTC", "60 9 * * *", "25,invalid 9 * * *"] {
+            let rejected = reg.execute("automation_manage", &ctx, json!({
+                "action":"create", "id":"invalid", "schedule":invalid, "prompt":"task"
+            }));
+            assert!(rejected.is_error);
+            assert!(suite.get_record::<Value>(KIND_AUTOMATION, "invalid").unwrap().is_none());
+        }
         let created = reg.execute(
             "automation_manage",
             &ctx,
@@ -1380,6 +1380,10 @@ mod tests {
         assert_eq!(cv["prompt"], "Run health checks");
         assert_eq!(cv["enabled"], true);
 
+        let mut raw: Value = suite.get_record(KIND_AUTOMATION, "auto-weak-1").unwrap().unwrap();
+        raw["timezone"] = json!("local");
+        raw["latestResult"] = json!({"resultId": "prior-run"});
+        suite.upsert_record(KIND_AUTOMATION, "auto-weak-1", &raw).unwrap();
         let paused = reg.execute(
             "automation_manage",
             &ctx,
@@ -1412,6 +1416,9 @@ mod tests {
         assert!(!enabled.is_error);
         assert_eq!(enabled.payload.to_model_value()["enabled"], true);
 
+        let saved: Value = suite.get_record(KIND_AUTOMATION, "auto-weak-1").unwrap().unwrap();
+        assert_eq!(saved["timezone"], "local");
+        assert_eq!(saved["latestResult"], raw["latestResult"]);
         let removed = reg.execute(
             "automation_manage",
             &ctx,

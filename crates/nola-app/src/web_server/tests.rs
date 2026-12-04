@@ -254,7 +254,7 @@ fn session_scoped_permission_grant_is_narrowly_scoped() {
 
 #[test]
 fn pending_interactions_fifo_and_runtime_snapshot_unblock_on_cancel() {
-    let pending = PendingInteractions::default();
+    let pending = Arc::new(PendingInteractions::default());
     let cancel = Arc::new(AtomicBool::new(false));
     pending.runtime.begin_turn(
         "conv-fifo",
@@ -290,6 +290,32 @@ fn pending_interactions_fifo_and_runtime_snapshot_unblock_on_cancel() {
     let snap = pending.runtime.snapshot("conv-fifo");
     assert_eq!(snap.phase, nola_engine::ConversationPhase::WaitingInteraction);
     assert_eq!(snap.pending_interactions.len(), 2);
+
+    // A waiting second turn must not reuse the previous assistant result in the list or detail.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_owned(), None);
+    let id = "conv-fifo";
+    store.upsert_session(&Session {
+        id: id.into(), title: "Test".into(), workspace_root: dir.path().display().to_string(),
+        model_connection: None, model_id: None, created_at_ms: now_ms(), updated_at_ms: now_ms(),
+    }).unwrap();
+    store.append_event(id, "chat_assistant", json!({"content":"old answer","reasoning":"old reasoning"}), 100).unwrap();
+    let (old_messages, old_events) = reconstruct_v2_messages(&store, id);
+    let historical = json!({"conversation_id":id,"run_id":format!("run-{id}-{}", old_events.last().unwrap()["seq"]),
+        "assistant_message_id":old_messages.last().unwrap()["id"]});
+    store.append_event(id, "chat_user", json!({"content":"new question"}), 100).unwrap();
+    let active = Arc::new(Mutex::new(BTreeMap::from([(id.to_owned(), Arc::clone(&cancel))])));
+    let page = build_activity_page(&store, &suite, &active, &pending, &json!({}));
+    let entry = &page["items"][0];
+    assert_eq!(entry["summary"], "first");
+    let detail = build_activity_detail(&store, &suite, &active, &pending, "host", entry);
+    assert_eq!(detail["result_text"], "first");
+    assert!(detail["explanation"].is_null());
+
+    let earlier = build_activity_detail(&store, &suite, &active, &pending, "host", &historical);
+    assert_eq!(earlier["result_text"], "old answer");
+    assert_eq!(earlier["entry"]["needs_response"], false);
 
     // Requesting cancel atomically sets the cancel flag and unblocks both waiters.
     assert!(pending.runtime.request_cancel("conv-fifo"));
@@ -1257,6 +1283,33 @@ fn documents_search_queries_indexed_doc_chunks_and_goal_plan_recall_oauth_work_e
     );
     assert_eq!(completed["goal"]["controlState"], "completed");
     assert_eq!(completed["goal"]["accepted"], true);
+
+    let gid = created["goal"]["id"].as_str().unwrap();
+    let (foreign_status, _) = handle_conversation_goal_control(
+        &store, &suite, "host-1", "other", &json!({"id": gid, "action": "pause"}),
+    );
+    assert_eq!(foreign_status, 409);
+    let (stale, _) = handle_conversation_goal_control(
+        &store, &suite, "host-1", "conv-g1", &json!({"action":"resume", "expectedRevision": created["goal"]["revision"]}),
+    );
+    assert_eq!(stale, 409);
+    let mut updated = suite.get_record::<nola_modules::ExtendedGoalRecord>("goal", gid).unwrap().unwrap();
+    updated.status = nola_types::GoalStatus::Running;
+    suite.upsert_record("goal", gid, &updated).unwrap();
+    assert_eq!(current_conversation_goal(&store, "conv-g1").unwrap()["controlState"], "running");
+    let mut ambiguous = created["goal"].clone();
+    ambiguous.as_object_mut().unwrap().remove("owns_record");
+    ambiguous["conversation_id"] = json!("historical");
+    store.set_kv("conv_goal:historical", &ambiguous).unwrap();
+    assert!(current_conversation_goal(&store, "historical").unwrap().is_null());
+    clear_conversation_goal(&store, "historical").unwrap();
+    assert!(suite.get_record::<nola_modules::ExtendedGoalRecord>("goal", gid).unwrap().is_some());
+    store.delete_session("conv-g1").unwrap();
+    assert_eq!(
+        handle_conversation_goal_control(&store, &suite, "host-1", "conv-g1", &json!({"action":"create", "title":"late"})).0,
+        410,
+    );
+    assert!(suite.get_record::<nola_modules::ExtendedGoalRecord>("goal", gid).unwrap().is_none());
 
     // 3. Plan Mode toggle & approval
     let (pst, entered) = handle_conversation_plan(&store, "conv-p1", &json!({"enabled": true}));
@@ -3307,6 +3360,13 @@ fn build_conversation_task_projection_items_preserves_durable_subagent_metadata_
     assert_eq!(todo["id"], "todo-1");
     assert_eq!(todo["kind"], "todo");
     assert_eq!(todo["title"], "Review diff");
+    let frame = super::activity::task_list_frame(conv_id, 17, 21, &items, &load_session_todos(&store, conv_id));
+    assert_eq!(frame["cursor"], 17);
+    assert_eq!(frame["taskProjection"]["session_id"], conv_id);
+    assert_eq!(frame["taskProjection"]["format"], "task_list_v1");
+    assert_eq!(frame["taskProjection"]["tasks"], frame["tasks"]);
+    assert_eq!(frame["taskProjection"]["tasks"][0], *sub);
+    assert_eq!(frame["taskProjection"]["tasks"][1], *todo);
     assert_eq!(todo["status"], "pending");
 }
 
@@ -5525,7 +5585,7 @@ fn paired_ui_surface_endpoints_wrap_source_store_epoch_filter_deleted_and_reject
         ))
         .header("Origin", &base)
         .json(&json!({
-            "expected_host_id": host_id,
+            "expected_host_id": host_id, "client_id": "form-client",
             "input": {
                 "submission_id": "sub-action-1",
                 "interaction": {
@@ -5548,6 +5608,39 @@ fn paired_ui_surface_endpoints_wrap_source_store_epoch_filter_deleted_and_reject
         act_json["result"]["a2uiClientDataModel"]["surfaces"]["active_form"]["env"],
         "staging"
     );
+
+    let action = &act_json["result"]["uiAction"];
+    assert_eq!(action["summary"], act_json["result"]["receipt"]["submission_text"]);
+    assert_eq!(action["dataModel"]["env"], "staging");
+    for (client_id, own) in [("other-client", false), ("form-client", true)] {
+        let state: Value = client.post(format!("{base}/api/chat/conversations/{conv_id}/events"))
+            .header("Origin", &base)
+            .json(&json!({"expected_host_id":host_id,"expected_source_store_epoch":epoch,
+                "conversation_id":conv_id,"client_id":client_id}))
+            .send().unwrap().error_for_status().unwrap().json().unwrap();
+        let head = &state["result"]["head"];
+        if own {
+            assert_eq!(head["submission_text"], action["summary"]);
+            assert_eq!(head["command_id"], "sub-action-1");
+        } else {
+            assert!(head.is_null());
+        }
+    }
+
+    let rejected_digest = "a".repeat(64);
+    store.set_kv(&format!("remote_sub_server_receipt:{conv_id}:sub-action-1"), &json!({
+        "identity":{"conversation_id":conv_id,"client_id":"form-client","source_host_id":host_id},
+        "phase":"rejected","request_digest":rejected_digest
+    })).unwrap();
+    for (digest, status) in [("wrong", 409), (rejected_digest.as_str(), 200), (rejected_digest.as_str(), 200)] {
+        let cancelled = client.post(format!("{base}/api/chat/conversations/{conv_id}/cancel"))
+            .header("Origin", &base).json(&json!({"client_id":"form-client","expected_host_id":host_id,
+                "expected_source_store_epoch":epoch,"command_id":"sub-action-1","request_digest":digest}))
+            .send().unwrap();
+        assert_eq!(cancelled.status().as_u16(), status);
+        let queue = store.get_kv(&paired_ui_queue_key(conv_id, "form-client")).unwrap().unwrap();
+        assert_eq!(queue.as_array().unwrap().len(), usize::from(status == 409));
+    }
 
     // 4. Stale revision on paired request returns HTTP 200 with wrapped conflict envelope
     let conflict_paired = client

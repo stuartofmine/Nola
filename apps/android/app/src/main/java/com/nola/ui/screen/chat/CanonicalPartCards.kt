@@ -128,16 +128,9 @@ internal fun CanonicalActivityCards(
         else -> null
     }
     val cardShape = RoundedCornerShape(12.dp)
-    val containerColor = if (isLive) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainer
-    }
-    val borderColor = if (isLive) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
-    } else {
-        NolaColors.hairlineBorder
-    }
+    // Keep the card surface steady as short-lived tools start and finish.
+    val containerColor = MaterialTheme.colorScheme.surfaceContainer
+    val borderColor = NolaColors.hairlineBorder
     Column(Modifier.fillMaxWidth()
         .clip(cardShape)
         .background(containerColor, cardShape)

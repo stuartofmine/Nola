@@ -430,25 +430,28 @@ struct ChatCanonicalExecutionProcess: View {
             }.padding(.top, 8)
         } label: {
             HStack(spacing: 8) {
-                if isLive {
-                    if reduceMotion {
-                        Circle()
-                            .fill(DesignTokens.infoColor)
-                            .frame(width: 7, height: 7)
-                            .accessibilityHidden(true)
+                Group {
+                    if isLive {
+                        if reduceMotion {
+                            Circle()
+                                .fill(DesignTokens.infoColor)
+                                .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
+                        } else {
+                            ProgressView()
+                                .scaleEffect(0.72)
+                                .tint(DesignTokens.infoColor)
+                                .frame(width: 16, height: 16)
+                                .accessibilityHidden(true)
+                        }
                     } else {
-                        ProgressView()
-                            .scaleEffect(0.72)
-                            .tint(DesignTokens.infoColor)
-                            .frame(width: 16, height: 16)
+                        Image(systemName: containsTools ? "list.bullet" : "sparkles")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
                     }
-                } else {
-                    Image(systemName: containsTools ? "list.bullet" : "sparkles")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
                 }
+                .frame(width: 16, height: 16)
                 Text(ChatExecutionProcessPolicy.heading(live: isLive, currentTitle: currentTitle, containsTools: containsTools))
                     .lineLimit(1)
                     .font(.callout.weight(.medium))

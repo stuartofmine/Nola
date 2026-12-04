@@ -201,10 +201,13 @@ internal fun ConversationProgressPanel(
                 Text(stringResource(R.string.inspector_progress_unavailable), color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = { refresh++ }) { Text(stringResource(R.string.common_refresh)) }
             }
-            val activeTasks = state.coreTaskProjection.orderedTasks.filter {
+            val hostList = state.hostTaskList?.takeIf { it.conversationId == owner && (host != null || state.currentModel?.source == com.nola.domain.model.ModelInfo.ModelSource.WebHost) }
+            val displayedProjection = hostList?.projection ?: state.coreTaskProjection
+            val displayedProgress = value?.let { progress -> hostList?.planRows?.let { progress.copy(todos = it) } ?: progress }
+            val activeTasks = displayedProjection.orderedTasks.filter {
                 owner != null && (
                     it.ownerSessionId.isBlank() ||
-                        it.ownerSessionId == state.coreTaskProjection.sessionId ||
+                        it.ownerSessionId == displayedProjection.sessionId ||
                         it.ownerSessionId == owner
                 )
             }
@@ -212,11 +215,11 @@ internal fun ConversationProgressPanel(
                 FocusAndDelegationOverview(
                     mainSessionTitle = state.conversations.firstOrNull { it.id == owner }?.title?.takeIf { it.isNotBlank() } ?: "Nola",
                     isMainRunning = state.processingState != com.nola.domain.model.ProcessingState.Idle || state.activeResponseId != null,
-                    progress = value,
+                    progress = displayedProgress,
                     tasks = activeTasks,
                 )
             }
-            value?.let { progress ->
+            displayedProgress?.let { progress ->
                 if (host != null || state.currentModel?.source != com.nola.domain.model.ModelInfo.ModelSource.WebHost) {
                     controlError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (pending) {

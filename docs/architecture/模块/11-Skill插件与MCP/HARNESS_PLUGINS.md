@@ -6,7 +6,7 @@
 
 ## 桌面 Host 已实现的入口
 
-`nola plugin pi|dsh` 调用 PATH 上已安装的官方运行时，透传原生输出。包名、Git 来源和本地包目录使用所选运行时的格式。管理命令在专用工作目录执行，显式相对目录按调用者当前目录解析。`open` 在 Nola 选中的项目打开该运行时的交互会话。
+`nola plugin pi|dsh` 通过 PATH 上已安装的官方运行时安装和移除包，返回 Nola 中的清单。包名、Git 来源和本地包目录使用所选运行时的格式。管理命令在专用工作目录执行，显式相对目录按调用者当前目录解析。
 
 | 用户操作 | Pi | DeepSeek Harness |
 | --- | --- | --- |
@@ -30,14 +30,7 @@
 
 ## 如何复测首阶段
 
-在 macOS 或 Linux 上将 `nola`、官方 `pi`、`dsh` 及 DSH 所需的包管理器装好，通过以下入口复测。脚本使用临时用户目录、数据库路径和两个本地插件包。它实际打开终端会话，检查扩展入口执行的标记，然后移除插件并重新读取清单。
-
-```sh
-./scripts/test_rust.sh nola_cli harness_plugin
-python3 scripts/test_harness_plugins.py --nola target/debug/nola
-```
-
-macOS 实测使用 Pi 1.5.2 和 DSH 0.2.2-rc.5。两个本地插件都在新的原生会话中执行了加载入口。测试也覆盖运行时缺失、安装来源不存在时返回失败，以及失败后原插件依然可用。另外从公开 npm registry 分别安装、列出并移除了 `pi-statusline@0.0.2` 和 `@deepseek-ai/dsh-experimental-badge-skill-bundle@0.2.2-rc.5`。公开包测试覆盖包管理，原生加载由本地插件用例验证。
+在安装官方运行时的桌面 Host 上使用独立测试数据库和本地样例包。依次安装、启动新 CLI 进程列出、禁用、启用、移除，然后在 Nola 和对应运行时各自的包清单中确认结果。禁用与启用测试应核实 Nola 保存的状态，原生会话加载还需要单独运行验证。DSH 分别测试默认的终端配置及 `--profile web`。命令见 [CLI 插件示例](../../../platforms/cli/README.md)。
 
 [Pi 包文档](https://docs.pi.dev/latest/packages) · [DSH 官方 CLI](https://github.com/deepseek-ai/deepseek-harness/tree/master/apps/cli) · [Nola CLI 用法](../../../platforms/cli/README.md)
 

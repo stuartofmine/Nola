@@ -18,99 +18,15 @@ defaults, isolated persisted state, and observable product output.
 Mocks and deterministic SSE fixtures remain useful contract tests. They must not
 be described as real-provider or full product E2E evidence.
 
-## Unified runner
+## Running the current product clients
 
-List the smoke matrix without executing it:
-
-```bash
-python3 scripts/run_real_system_tests.py --list
-```
-
-Run the real-model smoke matrix for CLI, Web, Mac, iOS, and Android:
+From the repository root, select the platform processes to run and a private evidence directory. Set the provider endpoint, protocol, model and API key as described in the [quality guide](../../../quality/README.md).
 
 ```bash
-python3 scripts/run_real_system_tests.py --suite smoke
+python3 scripts/e2e/run_real_e2e.py --platforms cli,web,macos,ios,android --evidence-dir "$NOLA_E2E_EVIDENCE_DIR"
 ```
 
-Run one platform or one scenario:
-
-```bash
-python3 scripts/run_real_system_tests.py --suite full --platform mac
-python3 scripts/run_real_system_tests.py --suite smoke --scenario cli-multitool-recovery
-python3 scripts/run_real_system_tests.py --scenario android-provider-streaming
-python3 scripts/run_real_system_tests.py --scenario ios-provider-streaming
-```
-
-Passing one or more `--scenario` values without `--suite` runs those scenarios
-directly; it does not silently intersect them with the default smoke suite.
-
-The runner reads `~/.nola/config.json` by default. Use `--config` to select a
-different configuration. Secrets are injected into child processes but are not
-written to the report. Logs and `report.json` are stored under
-`.artifacts/real-e2e/<timestamp>/`.
-
-The iOS product scenario isolates its Host runtime, database, credentials, and
-conversation on every run while reusing only Xcode build products under
-`.artifacts/real-e2e-cache/ios-derived-data`. Set
-`NOLA_IOS_REAL_CLEAN_BUILD=1` for a fully cold build, or set
-`NOLA_IOS_REAL_DERIVED_DATA=/absolute/path` to select a CI cache location.
-
-Passing requires all selected scenarios to execute. A zero exit status that only
-contains skipped tests is rejected. Each scenario has an explicit timeout and
-records its duration, platform coverage, evidence layer, and log path. While a
-scenario is running, the runner prints a heartbeat every 30 seconds with elapsed
-time and its live log path. A timeout terminates the scenario process group, not
-only its wrapper shell, so spawned servers and device helpers cannot remain
-orphaned.
-
-The heartbeat also reports the most recent bracketed phase emitted by the
-scenario, for example `building NolaMac`, `running isolated real-provider tool
-turn`, or `judging answer against real tool evidence`. Scenario scripts must
-emit a phase before every potentially long build, launch, provider, artifact,
-and Judge stage. This keeps cold native compilation distinguishable from an
-Agent or provider stall. Build logs, runtime evidence, and semantic audit remain
-separate artifacts even when the scenario has one outer safety timeout.
-
-A successful process exit is not sufficient evidence. Real tool scenarios must
-assert named runtime invariants, durable state, tool receipts, streaming/render
-projections, and a separately generated semantic verdict. When a runtime
-assertion fails, the log must list its stable assertion name rather than collapse
-the result into a single boolean.
-
-Independent scenario runs can be combined without weakening the evidence gate:
-
-```bash
-python3 scripts/aggregate_real_e2e_reports.py \
-  --suite full \
-  --report .artifacts/real-e2e/cli/report.json \
-  --report .artifacts/real-e2e/web/report.json \
-  --output .artifacts/real-e2e/aggregate.json
-```
-
-The aggregator does not trust the source report's `passed` flag alone. It reloads
-the current matrix, verifies the receipt execution ID, observation hashes,
-required chains, real Provider traffic, persistence artifacts, UI evidence, and
-semantic Judge audit, then calculates coverage from receipt modules rather than
-matrix declarations. Duplicate scenario evidence is rejected instead of silently
-choosing a convenient result.
-
-A failed attempt is retained in `rejectedResults` but contributes no lanes or
-modules. A later independently validated receipt may cover the same scenario
-after a fix; the historical failure remains visible without making the suite
-permanently impossible to complete. An unreadable receipt, an invalid passing
-receipt, or two competing passing receipts remains an aggregation error.
-
-Audit the declared matrix without executing product scenarios:
-
-```bash
-python3 scripts/real_e2e_coverage.py --suite smoke
-python3 scripts/real_e2e_coverage.py --suite full
-```
-
-The coverage command exits non-zero when a required platform lane is absent or
-when fidelity metadata is inconsistent. Filtering the runner by `--scenario` or
-`--platform` evaluates that requested slice without falsely claiming that the
-whole smoke or full suite passed.
+Read `manifest.json` for each selected platform's outcome. An installed Windows Tauri test requires a Windows host. For extended tool, extension and delegation workloads use the individual commands in the quality guide. Preserve failed runs alongside reruns. Report separately which actions were driven by a real provider, a scripted provider or direct user interaction.
 
 ## CI tiers
 
@@ -229,27 +145,7 @@ variables at launch; ordinary interactive runs must not inherit an unbounded or
 
 ## Integrated CLI and Web acceptance
 
-The full matrix contains two complementary production-runtime scenarios:
-
-```bash
-python3 scripts/run_real_system_tests.py \
-  --scenario cli-skill-permission-runtime
-
-python3 scripts/run_real_system_tests.py \
-  --scenario cli-web-integrated-runtime
-```
-
-`cli-skill-permission-runtime` proves the standalone CLI path with a real
-provider, Skill activation, permission suspension and resumption, cancellation,
-failed-turn recovery, persisted session permission, and debug evidence.
-
-`cli-web-integrated-runtime` starts the release CLI/Web product and verifies the
-token session, Core v2 event projection, ordered message persistence, validated
-conversation data sources, recommended write policy, destructive denial,
-cross-conversation memory, built-in data-analysis Skill artifacts, manual and
-automatic compaction, background-task lifecycle, and provider traffic. Set
-`NOLA_REAL_WEB_ONLY=1` only for focused Web failure reproduction; it is not a
-substitute for the matrix scenario.
+Exercise the production CLI and Web UI from the platform runner. The CLI checks isolated persisted state and the Web workflow checks rendered pages, including a Skill invoked from the original conversation and memory retrieved by a new conversation. See the [quality guide](../../../quality/README.md) for the separate long-running real-provider workload.
 
 Core v2 assistant output is a stable Part projection, not an append-only delta
 stream. E2E adapters must fold `core_part_updated` by stable `part_id`, preserve
@@ -266,17 +162,4 @@ newline are not failures unless the product contract explicitly requires exact
 bytes. Trace sequence is checked as strictly ordered and unique within each run;
 filtered internal events may leave valid gaps.
 
-External execution units have a separate real-process contract test:
-
-```bash
-cd apps/cli
-NOLA_RUN_REAL_EXTERNAL_EXECUTOR_E2E=1 \
-NOLA_EXTERNAL_EXECUTOR_BACKENDS=codex,claude_code,opencode \
-NOLA_CODEX_MODEL=gpt-5.6-sol \
-./tests/real_external_executor_e2e.sh
-```
-
-It performs a first turn and a native-session resume for every installed executor.
-The persisted Goal restart scenario is `test_goal_resume` in
-`scripts/test_real_cli_agent.py`; it must use a real provider and a new CLI process,
-not an in-memory runtime reset.
+For external coding agents, verify the installed runtime, the selected model and a persisted child-session result before recording coverage. Verify Goal completion from the worker's stored state and the tool receipts referenced by its acceptance record. The CLI real-provider runner exercises this worker in a new process.

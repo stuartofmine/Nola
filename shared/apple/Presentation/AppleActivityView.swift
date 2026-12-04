@@ -62,6 +62,7 @@ struct AppleActivityView: View {
     let canOpenSource: (String) -> Bool
     @State private var entries: [AppleActivityEntry] = []
     @State private var cursor: AppleActivityCursor?
+    private let initialSource: String
     @State private var source = "all"
     @State private var query = ""
     @State private var attention = false
@@ -90,6 +91,7 @@ struct AppleActivityView: View {
         canOpenSource: @escaping (String) -> Bool = { _ in true }) {
         self.load = load; self.detail = detail; self.openSource = openSource; self.openDetail = openDetail
         self.canOpenSource = canOpenSource
+        initialSource = source
         _source = State(initialValue: source)
     }
     var body: some View {
@@ -218,10 +220,10 @@ struct AppleActivityView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         if !query.isEmpty { ContentUnavailableView.search(text: query) }
                         else if attention { Text("activity.emptyResponse").foregroundStyle(.secondary) }
-                        else if source != "all" { Text("Adjust the filters or search query.").foregroundStyle(.secondary) }
+                        else if source != initialSource { Text("Adjust the filters or search query.").foregroundStyle(.secondary) }
                         else { Text("information.activity.empty").foregroundStyle(.secondary) }
-                        if source != "all" || attention || !query.isEmpty {
-                            Button("Reset Filters") { source = "all"; attention = false; query = "" }
+                        if source != initialSource || attention || !query.isEmpty {
+                            Button("Reset Filters") { source = initialSource; attention = false; query = "" }
                                 .frame(minHeight: actionSize)
                                 .accessibilityIdentifier("activity.resetFilters")
                         }

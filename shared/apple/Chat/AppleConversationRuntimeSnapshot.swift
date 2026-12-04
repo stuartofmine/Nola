@@ -272,3 +272,30 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
         pendingInteractions.filter { $0.kind == "user_question" }
     }
 }
+
+/// Older Hosts publish display rows without a parent turn or a result receipt.
+nonisolated struct AppleHostTaskListItem: Decodable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let kind: String
+    let status: String
+    let role: String?
+    let summary: String?
+    let parent_task_id: String?
+    let child_session_id: String?
+
+    static func decode(_ object: [String: Any], conversationID: String) throws -> [Self]? {
+        guard let rows = object["tasks"] as? [Any] else { return nil }
+        guard object["session_id"] as? String == conversationID,
+              object["format"].map({ $0 as? String == "task_list_v1" }) != false else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        let items = try JSONDecoder().decode([Self].self, from: JSONSerialization.data(withJSONObject: rows))
+        var idsByKind = [String: Set<String>]()
+        for item in items {
+            guard !item.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  idsByKind[item.kind, default: []].insert(item.id).inserted else { throw CocoaError(.coderReadCorrupt) }
+        }
+        return items
+    }
+}

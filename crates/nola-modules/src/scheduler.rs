@@ -61,6 +61,21 @@ pub fn cron_matches(expr: &str, dt: DateTime<Utc>) -> bool {
     cron_matches_tz(expr, dt)
 }
 
+/// Check every comma-separated member with the same grammar used by the scheduler.
+pub(crate) fn valid_cron_expression(expression: &str) -> bool {
+    let mut fields = expression.split_whitespace();
+    for (min, max, weekday) in [(0, 59, false), (0, 23, false), (1, 31, false),
+                               (1, 12, false), (0, 7, true)] {
+        let Some(field) = fields.next() else { return false };
+        if !field.split(',').all(|part| (min..=max).any(|value| {
+            field_matches(part, value, min, max, weekday)
+        })) {
+            return false;
+        }
+    }
+    fields.next().is_none()
+}
+
 fn field_matches(spec: &str, value: u32, min: u32, max: u32, is_dow: bool) -> bool {
     for raw_part in spec.split(',') {
         let raw_part = raw_part.trim();
@@ -355,9 +370,20 @@ pub fn record_automation_run_stats(
     success: bool,
     error: Option<&str>,
 ) -> Result<AutomationRunStats, String> {
-    let mut stats = store
-        .get_module_record::<AutomationRunStats>(KIND_AUTOMATION_STATS, id)
-        .map_err(|e| e.to_string())?
+    store.with_write_tx(|tx| {
+        update_automation_run_stats(tx, id, schedule, run_at, success, error)
+    }).map_err(|e| e.to_string())
+}
+
+fn update_automation_run_stats(
+    tx: &nola_store::StoreTx<'_>,
+    id: &str,
+    schedule: &str,
+    run_at: DateTime<Utc>,
+    success: bool,
+    error: Option<&str>,
+) -> Result<AutomationRunStats, nola_store::StoreError> {
+    let mut stats = tx.get_module_record::<AutomationRunStats>(KIND_AUTOMATION_STATS, id)?
         .unwrap_or_else(|| AutomationRunStats {
             id: id.to_string(),
             last_run_ms: None,
@@ -379,17 +405,12 @@ pub fn record_automation_run_stats(
         stats.failed_count = stats.failed_count.saturating_add(1);
         stats.last_error = error.map(|s| s.chars().take(500).collect());
     }
-    let raw_automation = store
-        .get_module_record::<Value>(KIND_AUTOMATION, id)
-        .ok()
-        .flatten();
+    let raw_automation = tx.get_module_record::<Value>(KIND_AUTOMATION, id)?;
     stats.next_scheduled_at_ms =
         next_scheduled_at_ms_for_raw(schedule, run_at, raw_automation.as_ref());
     stats.updated_at_ms = now_ms();
 
-    store
-        .put_module_record(KIND_AUTOMATION_STATS, id, &stats)
-        .map_err(|e| e.to_string())?;
+    tx.put_module_record(KIND_AUTOMATION_STATS, id, &stats)?;
     Ok(stats)
 }
 
@@ -482,7 +503,10 @@ pub fn scheduler_tick_with_cancel(
         suite,
         caller,
         model_route,
-        EffectivePolicy::default(),
+        // The scheduler has no interactive approver. Use explicit host rules at
+        // execution time, without trusting project files or inheriting a chat grant.
+        EffectivePolicy::load(&suite.workspace_root, suite.user_home.as_deref(), false,
+            Some(nola_types::PermissionProfile::Cautious), true),
         Utc::now(),
         Arc::clone(cancel),
     );
@@ -511,12 +535,23 @@ pub fn spawn_background_scheduler_dynamic(
     llm: Option<Arc<LlmClient>>,
     resolver: SchedulerRouteResolver,
 ) -> Arc<AtomicBool> {
+    spawn_host_scheduler(
+        Arc::new(ModulesSuite::new(store, workspace_root, None)),
+        llm,
+        resolver,
+    )
+}
+
+pub fn spawn_host_scheduler(
+    suite: Arc<ModulesSuite>,
+    llm: Option<Arc<LlmClient>>,
+    resolver: SchedulerRouteResolver,
+) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_worker = Arc::clone(&stop);
     let _ = std::thread::Builder::new()
         .name("nola-automation-scheduler".into())
         .spawn(move || {
-            let suite = Arc::new(ModulesSuite::new(store, workspace_root, None));
             while !stop_worker.load(Ordering::Relaxed) {
                 scheduler_tick_with_cancel(&suite, &llm, &resolver, &stop_worker);
                 // Sleep 30 seconds in 1-second slices so shutdown is responsive.
@@ -583,11 +618,9 @@ pub fn should_use_local_timezone(raw: &Value) -> bool {
 }
 
 fn is_unapproved_script_automation(raw: &Value) -> bool {
-    let is_script = raw
-        .get("actionKind")
-        .or_else(|| raw.get("action_kind"))
-        .and_then(|v| v.as_str())
-        .is_some_and(|k| k.eq_ignore_ascii_case("script"));
+    let is_script = ["format", "actionKind", "action_kind"].iter().any(|key| {
+        raw.get(key).and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case("script"))
+    });
     if !is_script {
         return false;
     }
@@ -673,6 +706,13 @@ fn start_occurrence(
             return Ok(false);
         }
         let at = occurrence.at.timestamp_millis();
+        let session_id = format!("auto_{}", occurrence.id);
+        tx.append_event(
+            &session_id,
+            "chat_user",
+            serde_json::json!({"content": occurrence.definition.prompt, "attachments": []}),
+            nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
+        )?;
         tx.put_module_record(
             "automation_run",
             &occurrence.id,
@@ -682,7 +722,7 @@ fn start_occurrence(
                 "created_at_ms": at, "started_at_ms": now_ms(), "updated_at_ms": now_ms(),
                 "occurrence_key": occurrence.id, "definition": occurrence.definition,
                 "definition_revision": occurrence.definition_revision, "attempt": 1,
-                "session_id": format!("auto_{}", occurrence.id),
+                "session_id": session_id,
             }),
         )?;
         Ok(true)
@@ -952,13 +992,23 @@ fn execute_automation_turn(
         policy.workspace_trusted,
     );
     let occurrence_id = format!("{}:{}", rec.id, at.timestamp_millis().div_euclid(60_000));
+    // A scheduled run has no person available to approve a pending action. Preserve
+    // the model's explanation, but do not publish the run as a completed delivery.
+    let approval_needed = Arc::new(AtomicBool::new(false));
+    let approval_signal = Arc::clone(&approval_needed);
     let cfg = AgentRunConfig {
         session_id: Some(format!("auto_{occurrence_id}")),
         resume: false,
         route: route.clone(),
         frozen_system_blocks: vec![FrozenSystemBlock {
             id: "automation".into(),
-            text: format!("You are executing scheduled automation '{}'.", rec.name),
+            text: format!(
+                "The scheduler has fired an existing automation named '{}'. This is its due execution. \
+                 Carry out the saved work now and report observable results. Scheduling and deferral \
+                 instructions in its original setup request have already been fulfilled. Do not recreate \
+                 or reschedule this automation.",
+                rec.name
+            ),
         }],
         host_capabilities: HostCapabilities {
             interactive_user_input: false,
@@ -966,7 +1016,10 @@ fn execute_automation_turn(
         },
         policy: policy.clone(),
         hooks,
-        approval: None,
+        approval: Some(Arc::new(move |_, _, _| {
+            approval_signal.store(true, Ordering::Relaxed);
+            false
+        })),
         max_steps: 24,
         force_tool_set: ForceToolSet::Auto,
         stream: false,
@@ -981,38 +1034,55 @@ fn execute_automation_turn(
         .and_then(|r| {
             if r.cancelled { return Err("cancelled".to_owned()); }
             if let Some(reason) = r.stop_reason { return Err(reason); }
+            if approval_needed.load(Ordering::Relaxed) {
+                return Err(if r.final_text.trim().is_empty() {
+                    "approval_required".into()
+                } else {
+                    r.final_text
+                });
+            }
             Ok(r.final_text)
         });
-    suite.store.update_module_record("automation_run", &occurrence_id, |r: &mut Value| {
-        if r["status"] != "running" { return false; }
-        r["status"] = Value::from(if outcome.is_ok() { "succeeded" } else { "failed" });
-        r["finished_at_ms"] = Value::from(now_ms());
-        r["updated_at_ms"] = r["finished_at_ms"].clone();
-        true
-    }).map_err(|e| e.to_string())?;
+    suite.store.with_write_tx(|tx| {
+        let Some(mut run) = tx.get_module_record::<Value>("automation_run", &occurrence_id)? else { return Ok(()); };
+        if run["status"] != "running" { return Ok(()); }
+        let finished = Utc::now();
+        let finished_iso = finished.to_rfc3339();
+        let (status, summary) = match &outcome {
+            Ok(text) => ("answered", text.as_str()),
+            Err(reason) => ("failed", reason.as_str()),
+        };
+        run["status"] = Value::from(if outcome.is_ok() { "succeeded" } else { "failed" });
+        run["finished_at_ms"] = Value::from(finished.timestamp_millis());
+        run["updated_at_ms"] = run["finished_at_ms"].clone();
+        tx.put_module_record("automation_run", &occurrence_id, &run)?;
 
-    match &outcome {
-        Ok(_) => {
-            let _ = record_automation_run_stats(
-                &suite.store,
-                &rec.id,
-                &rec.schedule,
-                at,
-                true,
-                None,
-            );
+        let mut definition = tx.get_module_record::<Value>(KIND_AUTOMATION, &rec.id)?;
+        let source = definition.as_ref();
+        let mut result = serde_json::json!({
+            "resultId": occurrence_id, "sourceId": rec.id, "sourceName": rec.name,
+            "sourceUrl": source.and_then(|v| v["url"].as_str()).unwrap_or(""),
+            "sourceFormat": source.and_then(|v| v["format"].as_str()).unwrap_or("agent"),
+            "conversationId": run["session_id"], "runId": occurrence_id,
+            "status": status, "scheduledAt": at.to_rfc3339(), "createdAt": finished_iso,
+            "fetchedAt": finished_iso, "previewText": summary.chars().take(240).collect::<String>(),
+            "llmSummaryText": summary, "ackCount": 0, "expired": false, "events": []
+        });
+        if approval_needed.load(Ordering::Relaxed) {
+            result["failureCode"] = Value::from("approval_required");
         }
-        Err(err) => {
-            let _ = record_automation_run_stats(
-                &suite.store,
-                &rec.id,
-                &rec.schedule,
-                at,
-                false,
-                Some(err),
-            );
+        if outcome.is_err() { result["failureReason"] = Value::from(summary); }
+        tx.put_module_record("automation_result", &occurrence_id, &result)?;
+        if let Some(ref mut definition) = definition {
+            definition["latestResult"] = serde_json::json!({
+                "resultId": occurrence_id, "status": status, "createdAt": finished_iso
+            });
+            tx.put_module_record(KIND_AUTOMATION, &rec.id, definition)?;
         }
-    }
+        update_automation_run_stats(tx, &rec.id, &rec.schedule, at, outcome.is_ok(),
+                                    outcome.as_ref().err().map(String::as_str))?;
+        Ok(())
+    }).map_err(|e| e.to_string())?;
 
     outcome
 }
@@ -1219,7 +1289,7 @@ mod tests {
                 &json!({
                     "id": "web-script-unapproved",
                     "name": "Unapproved Script",
-                    "actionKind": "script",
+                    "format": "script",
                     "scriptApproved": false,
                     "schedule": "* * * * *",
                     "timezone": "UTC",
@@ -1407,6 +1477,12 @@ mod tests {
         assert_eq!(par_results.len(), 2);
         for (id, outcome) in &par_results {
             assert!(outcome.is_ok(), "automation {id} failed: {outcome:?}");
+            let action = store1.get_module_record::<Value>(KIND_AUTOMATION, id).unwrap().unwrap();
+            let result_id = action["latestResult"]["resultId"].as_str().unwrap();
+            let result = store1.get_module_record::<Value>("automation_result", result_id).unwrap().unwrap();
+            assert_eq!(result["status"], "answered");
+            assert_eq!(result["llmSummaryText"], "ok");
+            assert_eq!(result["sourceId"], id.as_str());
         }
         assert_eq!(par_caller.calls.load(Ordering::SeqCst), 2);
 

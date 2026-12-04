@@ -8,6 +8,7 @@
 
 pub mod catalog;
 pub mod compaction;
+pub mod expert_executor;
 pub mod hooks;
 pub mod loop_guard;
 pub mod loop_runner;

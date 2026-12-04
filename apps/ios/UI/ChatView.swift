@@ -534,6 +534,7 @@ struct ChatView: View {
     var expertHistoryContinuation: IOSExpertHistoryContinuation? = nil
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var container: ServiceContainer
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -1604,7 +1605,7 @@ struct ChatView: View {
         HStack(spacing: 10) {
             Button { dismiss() } label: {
                 ZStack {
-                    Image(systemName: "chevron.left")
+                    Image(systemName: "chevron.backward")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(DesignTokens.contentColor)
                 }
@@ -1614,10 +1615,9 @@ struct ChatView: View {
                 .contentShape(Circle())
             }
             .buttonStyle(.nolaTactileControl)
-            .accessibilityLabel(Text(L10n.chatTitle))
+            .accessibilityLabel(Text("common.back"))
             .accessibilityIdentifier("chat.navigation.back")
 
-            Spacer(minLength: 4)
 
             Button(action: openWorkTools) {
                 HStack(spacing: 7) {
@@ -1628,19 +1628,21 @@ struct ChatView: View {
                     Text(verbatim: compactHeaderPillLabel)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DesignTokens.contentColor)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
                         .truncationMode(.tail)
                 }
-                .padding(.horizontal, 14)
-                .frame(minHeight: 40)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, minHeight: 40)
                 .glassSurface(in: Capsule(style: .continuous))
                 .frame(minHeight: 44)
                 .contentShape(Capsule(style: .continuous))
             }
             .buttonStyle(.nolaTactileControl)
+            .accessibilityHint(Text("work.tools.title"))
             .accessibilityIdentifier("chat.conversation.details")
 
-            Spacer(minLength: 4)
 
             Menu {
                 Button {
@@ -1656,11 +1658,6 @@ struct ChatView: View {
                 .accessibilityIdentifier("chat.access.open")
 
                 Divider()
-
-                Button(action: openWorkTools) {
-                    Label(String(localized: "work.tools.title"), systemImage: "square.grid.2x2")
-                }
-                .accessibilityIdentifier("chat.work_tools.open")
 
                 Button {
                     activeSheet = .inspector(.progress)
@@ -2093,7 +2090,7 @@ struct ChatView: View {
             localRequest: localPermission, hostRequest: hostPermission)
         return VStack(spacing: 0) {
             if let model = selectedModel,
-               model.isWebBackend,
+               model.isWebBackend, hostConnectionPhase != .connected,
                let connection = model.pairedHostConnection {
                 hostWorkspacePillBar(connection: connection)
             }
@@ -2279,93 +2276,48 @@ struct ChatView: View {
         return enabled.first(where: { settings.isDefaultModel($0) })?.displayName ?? enabled.first?.displayName
     }
 
-    @ViewBuilder
-    private func hostComposerToolbar(connection: (baseURL: URL, token: String, hostID: String)) -> some View {
-        let effectivePath = currentHostWorkspaceRoot ?? currentHostSettings?.effectiveWorkspaceRoot
-        let workspaceLabel: String = {
-            if let effectivePath, !effectivePath.isEmpty {
-                return IOSPairedHostRoster.abbreviateWorkspacePath(effectivePath)
-            }
-            return NSLocalizedString("chat.host_workspace.default_label", value: "Workspace", comment: "Default host workspace pill label")
-        }()
-        let modelLabel = activeHostModelDisplayName
-            ?? NSLocalizedString("chat.host_workspace.models_section", value: "Host Models", comment: "Host models section in workspace picker")
-
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Button {
-                    composerFocused = false
-                    activeSheet = .hostWorkspacePicker(.workspace)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "folder")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Text(workspaceLabel)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if currentHostWorkspaceIsScratch {
-                            Text(NSLocalizedString("model.host.workspace.sandbox", value: "Sandbox", comment: "Sandbox workspace badge"))
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(DesignTokens.warningColor)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(DesignTokens.warningColor.opacity(0.14), in: Capsule())
-                        }
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .glassSurface(
-                        in: Capsule(style: .continuous),
-                        showShadow: false,
-                        borderColor: Color.primary.opacity(0.08),
-                        borderWidth: 1
-                    )
-                }
-                .buttonStyle(.nolaTactileControl)
-                .accessibilityIdentifier("chat.host_workspace.pill")
-
-                Button {
-                    composerFocused = false
-                    activeSheet = .hostWorkspacePicker(.models)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "sparkles")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(DesignTokens.primaryColor)
-                        Text(modelLabel)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Image(systemName: "desktopcomputer")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(DesignTokens.primaryColor)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .glassSurface(
-                        in: Capsule(style: .continuous),
-                        showShadow: false,
-                        borderColor: Color.primary.opacity(0.08),
-                        borderWidth: 1
-                    )
-                }
-                .buttonStyle(.nolaTactileControl)
-                .accessibilityIdentifier("chat.host_model.pill")
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 2)
+    private var hostComposerToolbar: some View {
+        let path = currentHostWorkspaceRoot ?? currentHostSettings?.effectiveWorkspaceRoot ?? ""
+        let workspace = path.isEmpty ? String(localized: "chat.host_workspace.default_label")
+            : (path.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
+        let model = activeHostModelDisplayName ?? String(localized: "chat.host_workspace.models_section")
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            hostComposerButton(workspace, symbol: "folder", tab: .workspace,
+                               identifier: "chat.host_workspace.pill")
+                .accessibilityValue(path)
+            hostComposerButton(model, symbol: "desktopcomputer", tab: .models,
+                               identifier: "chat.host_model.pill")
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+    }
+
+    private func hostComposerButton(_ title: String, symbol: String, tab: IOSHostWorkspacePickerSheet.Tab,
+                                    identifier: String) -> some View {
+        Button {
+            composerFocused = false
+            activeSheet = .hostWorkspacePicker(tab)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).foregroundStyle(.secondary)
+                Text(title).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.middle)
+                if tab == .workspace && currentHostWorkspaceIsScratch {
+                    Text("model.host.workspace.sandbox").foregroundStyle(DesignTokens.warningColor)
+                }
+            }
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.primary.opacity(0.06), in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.nolaTactileControl)
+        .accessibilityIdentifier(identifier)
     }
 
     private func chatTopBar(showsHistoryToggle: Bool, presentation: ChatTopBar.Presentation = .full) -> ChatTopBar {
@@ -2801,8 +2753,8 @@ struct ChatView: View {
             }
             if let model = selectedModel,
                model.isWebBackend,
-               let connection = model.pairedHostConnection {
-                hostComposerToolbar(connection: connection)
+               model.pairedHostConnection != nil {
+                hostComposerToolbar
             }
             ChatComposer(
                 inputText: Binding(get: { inputText }, set: { inputText = $0 }),
@@ -4763,10 +4715,11 @@ struct IOSHostWorkspacePickerSheet: View {
                     .fill(isSelected ? DesignTokens.primaryColor : Color.clear)
                     .frame(height: 2)
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(tab == .workspace ? "chat.host_sheet.tab.workspace" : "chat.host_sheet.tab.models")
     }
 
@@ -4839,7 +4792,8 @@ struct IOSHostWorkspacePickerSheet: View {
                     Button(L10n.close) { dismiss() }
                 }
             }
-            .task {
+            .task(id: selectedTab) {
+                guard selectedTab == .workspace, listing == nil else { return }
                 await loadDirectories(path: nil)
             }
         }
@@ -5158,12 +5112,14 @@ struct IOSHostWorkspacePickerSheet: View {
                 path: path,
                 pinnedCertificateSHA256: pinnedCertificateSHA256
             )
+            guard !Task.isCancelled else { return }
             listing = result
             if activeWorkspacePath == nil, let def = result.default_workspace_dir {
                 activeWorkspacePath = def
                 activeIsScratch = result.is_scratch_workspace
             }
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }

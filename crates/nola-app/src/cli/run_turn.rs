@@ -7,6 +7,7 @@ use super::*;
 pub(super) struct HostRunOverrides {
     pub(super) session_id: Option<String>,
     pub(super) submission_id: Option<String>,
+    pub(super) queued_user_command_id: Option<String>,
     pub(super) user_message_id: Option<String>,
     pub(super) assistant_message_id: Option<String>,
     pub(super) resume: Option<bool>,
@@ -478,6 +479,7 @@ pub(super) fn handle_run_subcommand(
         let overrides = HostRunOverrides {
             session_id,
             submission_id,
+            queued_user_command_id: req["queued_user_command_id"].as_str().map(str::to_owned),
             user_message_id,
             assistant_message_id,
             resume,
@@ -694,6 +696,11 @@ pub(super) fn execute_agent_turn(
         }
     }
     let effective_session_id = session_id.unwrap_or_else(new_id);
+    let queued_text = overrides.as_ref().and_then(|o| o.queued_user_command_id.as_deref())
+        .map(|id| nola_modules::a2ui::queued_ui_action_text(store, &format!("agent_cmd_queue:{effective_session_id}"), id))
+        .transpose()?;
+    let prompt = queued_text.as_deref().unwrap_or(prompt);
+
 
     let profile = overrides
         .as_ref()
@@ -1323,6 +1330,12 @@ pub(super) fn execute_agent_turn(
                 if seal.as_ref().is_none_or(|t| t["conversation_id"] != conv_id || t["run_id"] != previous) {
                     return Err(nola_store::StoreError::Other("conversation_busy".into()));
                 }
+            }
+            if let Some(command) = &ov.queued_user_command_id {
+                if command != &run_id {
+                    return Err(nola_store::StoreError::Other("queued action identity mismatch".into()));
+                }
+                nola_modules::a2ui::consume_ui_action(tx, &format!("agent_cmd_queue:{conv_id}"), command, Some(prompt), None)?;
             }
             tx.set_kv(&owner_key, &json!({
                 "conversation_id":conv_id,"run_id":run_id,"assistant_message_id":assistant_msg_id,

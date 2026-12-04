@@ -9,6 +9,7 @@ import os
 import pty
 import select
 import shutil
+import sqlite3
 import subprocess
 import struct
 import sys
@@ -234,6 +235,148 @@ def run_interactive_tool(args, env, prompt, session, binary=NOLA_BIN):
         process.stdin.close()
 
 
+def verify_session_backup(env, binary, session):
+    with tempfile.TemporaryDirectory(prefix="nola-backup-check-") as tmp:
+        backup = Path(tmp) / "copy.db"
+        result = run_cli(["sessions", "backup", str(backup)], env, binary=binary)
+        result.check_returncode()
+        if not backup.is_file():
+            return False
+        args = ["sessions", "show", session, "--json"]
+        live = run_cli(args, env, binary=binary)
+        copy = run_cli(args, dict(env, NOLA_DB_PATH=str(backup)), binary=binary)
+        for result in (live, copy):
+            result.check_returncode()
+        original, restored = json.loads(live.stdout), json.loads(copy.stdout)
+        return (original["message_count"] > 0 and original["event_count"] > 0 and
+                all(restored[k] == original[k] for k in ("session", "messages", "events", "child_sessions")))
+
+
+def verify_goal_worker(env, workspace, binary):
+    """The goal_complete tool can only succeed inside the owning Goal worker."""
+    goal = "qa-goal-" + uuid.uuid4().hex[:12]
+    marker = uuid.uuid4().hex
+    filename = goal + ".txt"
+    (workspace / filename).write_text(marker)
+    criterion = "Read the release identifier"
+    objective = (f"Use read_file to read {filename}. Give its exact identifier in your goal_complete "
+                 "summary. For the acceptance criterion cite the successful read_file call ID. "
+                 "Finish after your declaration is accepted.")
+    create = run_cli(["goal", "create", "--id", goal, "Verify release", "--objective", objective,
+                      "--criteria", criterion], env, binary=binary)
+    create.check_returncode()
+    limited = run_cli(["goal", "run", goal, "--profile", "allow_all", "--max-iterations", "1"],
+                      env, binary=binary, timeout=120)
+    limited.check_returncode()
+    pending = json.loads(limited.stdout)
+    budget_released = (pending["status"] == "pending" and not pending.get("accepted")
+                       and not pending.get("lease_until_ms")
+                       and any("[steps=1]" in note for note in pending.get("progress_notes", [])))
+    run = run_cli(["goal", "run", goal, "--profile", "allow_all"], env, binary=binary, timeout=240)
+    status = run_cli(["goal", "status", goal], env, binary=binary)
+    status.check_returncode()
+    record = json.loads(status.stdout)
+    with sqlite3.connect(f"file:{env['NOLA_DB_PATH']}?mode=ro", uri=True) as db:
+        rows = db.execute("SELECT payload_json FROM events WHERE scope=? AND kind='tool_finished' ORDER BY seq",
+                          ("goal_" + goal,)).fetchall()
+    calls = [json.loads(row[0]) for row in rows]
+    notes = "\n".join(record.get("progress_notes", []))
+    verified = any(c["name"] == "read_file" and not c["is_error"] and c["call_id"] in notes for c in calls)
+    declared = any(c["name"] == "goal_complete" and not c["is_error"] for c in calls)
+    return {"name": "goal_worker_acceptance", "goal": goal, "status": record["status"],
+            "tools": [c["name"] for c in calls], "verified_receipt": verified, "budget_released": budget_released,
+            "ok": budget_released and run.returncode == 0 and record.get("accepted") is True and record["status"] == "completed"
+            and marker in notes and verified and declared}
+
+
+def verify_source_changes(env, workspace, model, session, binary):
+    """Check fresh tool receipts across user grant, revocation, and a different conversation."""
+    source = "qa-source-" + uuid.uuid4().hex[:12]
+    folder = workspace / source
+    folder.mkdir()
+    marker = "release_" + uuid.uuid4().hex
+    (folder / "release.md").write_text("QAReleaseLookup " + marker)
+    handover = "next_" + uuid.uuid4().hex
+    (folder / "handover.md").write_text("QAReleaseHandover " + handover)
+    checks = []
+
+    def turn(owner, phase, prompt, expected, validate, *, must_withhold=False, natural=False):
+        instruction = prompt if natural else prompt + " Use only the named data tools or tool_search."
+        tools = {expected} if isinstance(expected, str) else set(expected)
+        proc = run_cli(["run", "--json", "--session", owner, "--project", str(workspace),
+                        "--profile", "allow_all", "--force-tool-set", "all", "-m", model,
+                        instruction], env, binary=binary)
+        events = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
+        starts = {e["call_id"]: e for e in events if e["type"] == "tool_started"}
+        finished = [e for e in events if e["type"] == "tool_finished"]
+        final = next((e for e in events if e["type"] == "turn_completed"), {})
+        with sqlite3.connect(f"file:{env['NOLA_DB_PATH']}?mode=ro", uri=True) as db:
+            state = db.execute("SELECT value_json FROM kv WHERE key=?", ("session_state:" + owner,)).fetchone()
+        payloads = {m["call_id"]: m["payload"]["value"] for m in json.loads(state[0])["history"]
+                    if m.get("role") == "tool" and m.get("call_id") in starts} if state else {}
+        receipts = []
+        for event in finished:
+            call = starts.get(event["call_id"], {})
+            args = call.get("arguments", {})
+            data = payloads.get(event["call_id"], {}).get("model_data", {})
+            if call.get("name") == event["name"] and event["name"] in tools:
+                receipts.append({"args": args, "error": data.get("error"), "count": data.get("count"),
+                                 "source_ids": [hit.get("source_id") for hit in data.get("hits", [])],
+                                 "marker_in_hits": any(marker in hit.get("content", "") for hit in data.get("hits", [])),
+                                 "valid": validate(event, data, args, final.get("final_text", ""))})
+        ok = (proc.returncode == 0 and bool(final) and not final.get("stop_reason")
+              and [e["session_id"] for e in events if e["type"] == "session_started"] == [owner]
+              and all(e["name"] in tools | {"tool_search"} for e in starts.values())
+              and any(r["valid"] for r in receipts)
+              and (not must_withhold or (all(not r["marker_in_hits"] for r in receipts)
+                                        and marker not in final.get("final_text", ""))))
+        checks.append({"name": "source_" + phase, "ok": ok, "session": owner,
+                       "tools": [e["name"] for e in finished], "receipts": receipts,
+                       "exit_code": proc.returncode, "stop_reason": final.get("stop_reason")})
+
+    def set_access(action):
+        result = run_cli(["sessions", "sources", session, action, source], env, binary=binary)
+        checks.append({"name": "source_user_" + action, "ok": result.returncode == 0
+                       and json.loads(result.stdout)["session_id"] == session})
+
+    def search(owner, phase, allowed):
+        def verify(event, data, args, answer):
+            if event["is_error"] or args.get("source_ids") != [source]:
+                return False
+            if str(data.get("query", "")).casefold() != "qareleaselookup":
+                return False
+            if not allowed:
+                return data.get("hits") == [] and data.get("count") == 0
+            return marker in answer and any(hit.get("source_id") == source and marker in hit.get("content", "")
+                                            for hit in data.get("hits", []))
+        turn(owner, phase, f'Use document_search now with query exactly QAReleaseLookup and source_ids exactly ["{source}"]. '
+             "Report only the release marker from this call, or EMPTY if it has zero hits.",
+             "document_search", verify, must_withhold=not allowed)
+
+    turn(session, "registered", f"Register a localFolder source using data_source_manage create with id "
+         f"{source}, name QA Release, and location {folder}.", "data_source_manage",
+         lambda event, data, args, _: not event["is_error"] and data.get("id") == source and args.get("action") == "create")
+    index = f"Use data_source_manage index exactly once on {source}. Report its result."
+    turn(session, "index_denied_before_grant", index, "data_source_manage",
+         lambda event, data, args, _: event["is_error"] and data.get("error") == "source_access_denied"
+         and args.get("id") == source and args.get("action") == "index")
+    set_access("enable")
+    turn(session, "indexed_after_grant", index, "data_source_manage",
+         lambda event, data, args, _: not event["is_error"] and data.get("chunk_count", 0) > 0
+         and args.get("id") == source and args.get("action") == "index")
+    search(session, "retrieved", True)
+    search(str(uuid.uuid4()), "isolated_from_other_session", False)
+    set_access("disable")
+    search(session, "revoked", False)
+    set_access("enable")
+    search(session, "retrieved_after_regrant", True)
+    turn(session, "natural_followup", "再帮我在刚才授权的资料源里查一下 QAReleaseHandover 对应的交接编号。",
+         ("document_search", "data_source_manage"), lambda event, data, args, answer: not event["is_error"]
+         and handover in answer and any(hit.get("source_id") == source and handover in hit.get("content", "")
+                                        for hit in data.get("hits", [])), natural=True)
+    return checks
+
+
 def run_all_tools(env, workspace, model, evidence, session=None, binary=NOLA_BIN):
     """Run business workflows against the real model and retain completed calls, including failed attempts."""
     (workspace / "src").mkdir()
@@ -251,7 +394,7 @@ def run_all_tools(env, workspace, model, evidence, session=None, binary=NOLA_BIN
                 ["-c", "user.name=Nola QA", "-c", "user.email=qa@example.invalid", "commit", "-qm", "fixture"]]:
         subprocess.run(["git", *cmd], cwd=workspace, env=env, check=True, capture_output=True)
 
-    required = {name for _, names, _ in TOOL_PHASES for name in names.split()}
+    required = {"set_workspace"} | {name for _, names, _ in TOOL_PHASES for name in names.split()}
     ledger = evidence / "all-tools.json"
     report = {"model": model, "session": session, "required": sorted(required), "turns": [], "passed": False}
     observed = set()
@@ -280,8 +423,12 @@ def run_all_tools(env, workspace, model, evidence, session=None, binary=NOLA_BIN
                 call = starts.get(event["call_id"], {})
                 assert call.get("name") == event["name"], "Result without matching call"
                 summary = event["summary"].replace(env["NOLA_E2E_API_KEY"], "[redacted]").replace(str(workspace), ".")
-                calls.append({"id": event["call_id"], "tool": event["name"], "ok": not event["is_error"],
-                              "action": call["arguments"].get("action"), "summary": summary[:350]})
+                record = {"id": event["call_id"], "tool": event["name"], "ok": not event["is_error"],
+                          "action": call["arguments"].get("action"), "summary": summary[:350]}
+                if event["name"] == "browser":
+                    record["target"] = call["arguments"].get("target", "managed")
+                    record["profile"] = call["arguments"].get("profile")
+                calls.append(record)
         final = next((e for e in events if e["type"] == "turn_completed"), {})
         expected_session = report["session"] or next(iter(sessions), None)
         complete = (code == 0 and sessions == [expected_session] and expected_session and final
@@ -316,6 +463,9 @@ def run_all_tools(env, workspace, model, evidence, session=None, binary=NOLA_BIN
             prompt = "Invoke request_user_input with options Markdown and JSON. Wait for my answer, then echo it verbatim."
         turn(label, prompt, interactive=label == "interaction")
 
+    report["goal_worker"] = verify_goal_worker(env, workspace, binary)
+    if report["goal_worker"]["ok"]:
+        observed.add("goal_complete")
     # Retry gaps only. Dependent actions still use the original business context.
     for label, names, _ in TOOL_PHASES:
         missing = sorted(set(names.split()) - observed)
@@ -328,23 +478,81 @@ def run_all_tools(env, workspace, model, evidence, session=None, binary=NOLA_BIN
                 prompt += " Offer Markdown and JSON, wait for the answer and echo it verbatim."
             turn("retry-" + label, prompt, interactive=label == "interaction")
 
-    verify_device_tools(turn, workspace, report, ledger)
-    report["passed"] = not report["missing"] and all(report["device_checks"].values())
+    nested = workspace / "handover"
+    nested.mkdir()
+    marker = uuid.uuid4().hex
+    (nested / "assignment.txt").write_text(marker)
+    result, answer = turn("switch-workspace", f"Call set_workspace to enter {nested}. Read assignment.txt "
+                          "with read_file using its relative name. Copy its exact contents to a new file "
+                          "proof.txt using write_file with that relative path. "
+                          f"Then call set_workspace to return to {workspace} and reply with the contents.")
+    actions = [c["tool"] for c in result["calls"] if c["ok"] and c["tool"] != "tool_search"]
+    proof = nested / "proof.txt"
+    report["workspace_switch_verified"] = (actions.count("set_workspace") >= 2 and marker in answer
+                                           and proof.is_file() and proof.read_text().strip() == marker
+                                           and not (workspace / "proof.txt").exists())
+    report["source_checks"] = verify_source_changes(env, workspace, model, report["session"], binary)
+    verify_device_tools(turn, workspace, report, ledger, env["NOLA_DB_PATH"])
+    report["passed"] = (not report["missing"] and report["goal_worker"]["ok"]
+                        and report["workspace_switch_verified"] and all(report["device_checks"].values())
+                        and all(check["ok"] for check in report["source_checks"]))
+    report["backup_verified"] = verify_session_backup(env, binary, report["session"])
+    report["passed"] = report["passed"] and report["backup_verified"]
     ledger.write_text(json.dumps(report, indent=2, ensure_ascii=False))
     if not report["passed"]:
         raise AssertionError(f"Missing tools or incomplete device checks; inspect {ledger}")
 
 
-def verify_device_tools(turn, workspace, report, ledger):
-    # Serve only a synthetic page. The marker is never in the prompt or on disk.
-    marker = "BROWSER_" + uuid.uuid4().hex[:14]
+def verify_managed_browser(turn, db_path, evidence):
+    """Only Nola drives Chromium. Verify submitted fields independently on a loopback HTTP server."""
+    import base64
+    from urllib.parse import parse_qs
+
+    code = "QA-" + uuid.uuid4().hex[:8]
+    marker = "RECEIPT-" + uuid.uuid4().hex[:12]
+    cookie = "fixture=" + uuid.uuid4().hex
+    attempts, submissions = [], []
+    initial = (f"<h1>Release desk</h1><p>Reference on this synthetic ticket: <strong>{code}</strong></p>"
+               "<form method=post action=/validate><label>Ticket reference <input name=code></label>"
+               "<button>Check ticket</button></form>")
 
     class FixturePage(BaseHTTPRequestHandler):
-        def do_GET(self):
-            self.send_response(200)
+        def page(self, body, status=200):
+            html = ("<!doctype html><html lang=en><meta charset=utf-8><title>Release desk</title>"
+                    "<style>body{font:20px system-ui;max-width:38em;margin:8vh auto;color:#172332}"
+                    "input,select,button{font:inherit;padding:.4em}label{display:block;margin:1em 0}</style>"
+                    "<main>" + body + "</main></html>").encode()
+            self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Set-Cookie", cookie + "; HttpOnly; SameSite=Strict; Path=/")
             self.end_headers()
-            self.wfile.write(f"<h1>Release proof</h1><p>{marker}</p>".encode())
+            self.wfile.write(html)
+
+        def do_GET(self):
+            if self.path == "/":
+                self.page(initial)
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            if self.headers.get("Cookie") != cookie:
+                return self.send_error(403)
+            fields = parse_qs(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 2048)).decode())
+            if self.path == "/validate":
+                value = fields.get("code", [""])[0]
+                attempts.append(value)
+                if value != code:
+                    return self.page("<p role=alert>Ticket rejected. Compare the reference and try again.</p>" + initial)
+                return self.page("<h1>Review release</h1><form method=post action=/submit>"
+                                 "<label>Channel <select name=channel><option>Draft</option><option>Canary</option></select></label>"
+                                 "<label><input type=checkbox name=reviewed value=yes> Confirm review</label>"
+                                 "<button>Submit release</button></form>")
+            if self.path == "/submit" and attempts and attempts[-1] == code:
+                submissions.append(fields)
+                if fields == {"channel": ["Canary"], "reviewed": ["yes"]}:
+                    return self.page("<h1>Release accepted</h1><p>Confirmation: " + marker + "</p>")
+                return self.send_error(422)
+            self.send_error(404)
 
         def log_message(self, *args):
             pass
@@ -353,18 +561,50 @@ def verify_device_tools(turn, workspace, report, ledger):
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            result, text = turn("managed-browser", f"Use only managed browser actions: start headless with a disposable profile, navigate to "
-                                f"http://127.0.0.1:{server.server_port}/, snapshot its contents and stop the browser. "
-                                "Return the exact proof marker from the visible page. Do not use the attached browser.")
+            result, text = turn("managed-browser", f"Start the managed browser headless, omitting profile, and navigate to "
+                                f"http://127.0.0.1:{server.server_port}/. Use only this browser and its native UI actions. "
+                                "This is a synthetic form. Enter WRONG-REFERENCE first and click Check ticket. Snapshot "
+                                "the rejection and take a browser screenshot. Read the correct ticket reference from the page, "
+                                "enter it and click Check ticket again. On Review release choose Canary, confirm review, "
+                                "and submit. Inspect and screenshot the accepted page. Stop the managed browser, then return "
+                                "the exact confirmation. Do not use eval, scripts, HTTP clients, or an attached browser.")
         finally:
             server.shutdown()
             thread.join()
-    actions = {c["action"] for c in result["calls"] if c["tool"] == "browser" and c["ok"]}
-    browser_missing = any(c["tool"] == "browser" and c["action"] == "start" and not c["ok"]
-                          and "no Chrome/Chromium binary" in c["summary"] for c in result["calls"])
-    checks = {}
-    if not browser_missing:
-        checks["managed_browser_read"] = marker in text and {"start", "navigate", "snapshot", "stop"} <= actions
+    calls = result["calls"]
+    actions = [c["action"] for c in calls if c["tool"] == "browser" and c["ok"]]
+    allowed_actions = {"status", "start", "navigate", "snapshot", "accessibility_snapshot", "wait_for",
+                       "click", "type_text", "select_option", "set_checked", "press_key", "screenshot", "stop"}
+    screenshot_ids = [c["id"] for c in calls if c["tool"] == "browser" and c["ok"] and c["action"] == "screenshot"]
+    with sqlite3.connect(f"file:{Path(db_path).resolve()}?mode=ro", uri=True) as db:
+        row = db.execute("SELECT value_json FROM kv WHERE key = ?", ("session_state:" + result["session"],)).fetchone()
+    shots = []
+    for msg in json.loads(row[0])["history"] if row else []:
+        if msg.get("role") != "tool" or msg.get("call_id") not in screenshot_ids:
+            continue
+        for media in msg.get("media", []):
+            if media["mime_type"] == "image/png":
+                data = base64.b64decode(media["bytes_base64"], validate=True)
+                assert data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) == media["raw_bytes_len"]
+                dest = evidence / f"managed-browser-{len(shots) + 1}.png"
+                dest.write_bytes(data)
+                shots.append(dest.name)
+    correct = bool(attempts and attempts[0] == "WRONG-REFERENCE" and attempts[-1] == code
+                   and submissions == [{"channel": ["Canary"], "reviewed": ["yes"]}])
+    passed = (correct and marker in text and len(shots) >= 2 and "stop" in actions
+              and {"start", "navigate", "snapshot", "type_text", "click"} <= set(actions)
+              and all(c["tool"] == "tool_search" or (c["tool"] == "browser" and c["action"] in allowed_actions
+                                                    and c.get("target") in {None, "managed"} and not c.get("profile")) for c in calls))
+    missing = any(c["tool"] == "browser" and c["action"] == "start" and not c["ok"]
+                  and "no Chrome/Chromium binary" in c["summary"] for c in calls)
+    return {"passed": passed, "available": not missing, "attempts": attempts, "submissions": submissions,
+            "receipt_verified": marker in text, "screenshot_calls": screenshot_ids, "saved_media": shots}
+
+
+def verify_device_tools(turn, workspace, report, ledger, db_path):
+    browser = verify_managed_browser(turn, db_path, ledger.parent)
+    report["browser_workflow"] = browser
+    checks = {"managed_browser_read": browser["passed"], "clangd_diagnostic": False}
     if shutil.which("clangd"):
         symbol = "missing_" + uuid.uuid4().hex[:12]
         (workspace / "src/check.c").write_text(f"int check(void) {{ return {symbol}; }}\n")
@@ -374,9 +614,160 @@ def verify_device_tools(turn, workspace, report, ledger):
         checks["clangd_diagnostic"] = symbol in text and all(c["tool"] in {"tool_search", "lsp"} for c in result["calls"]) and any(
             c["tool"] == "lsp" and c["action"] == "diagnostics" and c["ok"] for c in result["calls"])
     report["device_checks"] = checks
-    report["device_limits"] = {"computer": "status only", "managed_chromium_available": not browser_missing,
+    report["device_limits"] = {"computer": "status only", "managed_chromium_available": browser["available"],
                                "clangd_available": bool(shutil.which("clangd"))}
     ledger.write_text(json.dumps(report, indent=2, ensure_ascii=False))
+
+
+def verify_desktop_workflow(env, workspace, model, evidence):
+    """Drive one disposable native Mac dialog, or verify the locked-screen failure path."""
+    import plistlib
+
+    if sys.platform != "darwin":
+        raise RuntimeError("The native computer tool requires macOS")
+    snapshot = subprocess.check_output(["/usr/sbin/ioreg", "-a", "-n", "Root", "-d1"])
+    locked = plistlib.loads(snapshot).get("IOConsoleLocked")
+    if not isinstance(locked, bool):
+        raise RuntimeError("Could not determine macOS console lock state")
+    title = "Nola QA " + uuid.uuid4().hex
+    marker = "DESKTOP_" + uuid.uuid4().hex
+    receipt = workspace / "saved.txt"
+    fixture = workspace / "dialog.scpt"
+    source = """
+on run argv
+    set dialogTitle to item 1 of argv
+    set targetFile to POSIX file (item 2 of argv)
+    set answer to display dialog "Enter the review code" with title dialogTitle default answer "" buttons {"Cancel", "Save"} default button "Save" giving up after 180
+    if gave up of answer then return
+    set handle to open for access targetFile with write permission
+    try
+        write (text returned of answer) to handle as «class utf8»
+    on error messageText number errorNumber
+        close access handle
+        error messageText number errorNumber
+    end try
+    close access handle
+end run
+"""
+    subprocess.run(["osacompile", "-o", str(fixture), "-"], input=source, text=True, check=True)
+    output = evidence / "computer.json"
+    report = {"model": model, "console_locked": locked, "gui_completed": False, "turns": []}
+    session = str(uuid.uuid4())
+    def turn(prompt):
+        run = run_cli(["run", "--json", "--session", session, "-m", model, "--project", str(workspace),
+                       "--permission-profile", "allow_all", "--max-iterations", "14", prompt], env, timeout=170)
+        events = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")]
+        starts = {ev["call_id"]: ev for ev in events if ev["type"] == "tool_started"}
+        finished = [ev for ev in events if ev["type"] == "tool_finished"]
+        calls = [{"tool": ev["name"], "action": starts[ev["call_id"]]["arguments"].get("action"),
+                  "ok": not ev["is_error"], "summary": ev["summary"][:300]} for ev in finished]
+        final = next((ev.get("final_text", "") for ev in events if ev["type"] == "turn_completed"), "")
+        report["turns"].append({"calls": calls, "answer": final})
+        output.write_text(json.dumps(report, indent=2, ensure_ascii=False))
+        assert run.returncode == 0 and len(starts) == len(finished) and final
+        assert all(c["tool"] in ("computer", "tool_search") for c in calls)
+        return calls, final
+
+    missing = title + "-absent"
+    calls, _ = turn(f"Use only the computer tool. First get status. Then try focus_window only for the "
+                         f"nonexistent window named exactly '{missing}', screenshot false. No other desktop actions. "
+                         "Report the observed lock and permission states and whether focus worked. "
+                         "Do not inspect other windows or take screenshots.")
+    assert any(c["action"] == "status" and c["ok"] for c in calls)
+    assert any(c["action"] == "focus_window" and not c["ok"] for c in calls)
+    assert all(c["action"] in (None, "status", "focus_window") for c in calls if c["tool"] == "computer")
+    assert not receipt.exists()
+    with sqlite3.connect(f"file:{env['NOLA_DB_PATH']}?mode=ro", uri=True) as db:
+        row = db.execute("SELECT value_json FROM kv WHERE key=?", ("session_state:" + session,)).fetchone()
+    history = json.loads(row[0])["history"]
+    status = next(details for message in history if message.get("role") == "tool"
+                  for details in [message.get("payload", {}).get("value", {}).get("model_data", {}).get("details", {})]
+                  if "screen_locked" in details)
+    assert status["screen_locked"] is locked
+    report["worker"] = {key: status[key] for key in ("screen_locked", "accessibility_permission", "screen_recording_permission")}
+    if locked or not status["accessibility_permission"]:
+        report["result"] = "blocked_locked" if locked else "blocked_accessibility"
+        output.write_text(json.dumps(report, indent=2, ensure_ascii=False))
+        print(f"Desktop input/save pending ({report['result']}); failure path verified. See {output}")
+        raise SystemExit(77)
+    with subprocess.Popen(["osascript", str(fixture), title, str(receipt)], stdout=subprocess.DEVNULL) as app:
+        try:
+            calls, _ = turn(f"Using only computer, use focus_window on the disposable dialog titled '{title}'. "
+                            f"Enter exactly {marker} into its single text field, then click its Save button. "
+                            "Use the accessibility controls; set screenshot false on each action. "
+                            "Only act on this dialog. If you cannot focus it, stop. Use set_element_value or type_element with paste false. "
+                            "Do not use file tools, shell or clipboard.")
+            app.wait(10)
+            assert app.returncode == 0 and receipt.read_text() == marker
+            assert any(c["ok"] and c["action"] == "focus_window" for c in calls)
+            assert any(c["ok"] and c["action"] in ("type_text","type_element","set_element_value") for c in calls)
+            assert any(c["ok"] and c["action"] in ("click","click_text","click_element","press_element") for c in calls)
+            report.update(gui_completed=True, saved_exact_text=True, result="passed")
+            output.write_text(json.dumps(report, indent=2, ensure_ascii=False))
+        finally:
+            if app.poll() is None:
+                app.terminate()
+
+
+def verify_local_gguf(evidence):
+    """Download a pinned 1.2 MB fixture, infer through a Host-managed llama.cpp and remove it."""
+    import socket
+    from urllib.request import Request, urlopen
+    from extension_lifecycle import local_port, service
+
+    with tempfile.TemporaryDirectory(prefix="nola-local-model-e2e-") as temp:
+        workspace = Path(temp)
+        env = {key: os.environ[key] for key in ("PATH", "LANG", "TMPDIR") if key in os.environ}
+        env.update(HOME=temp, NOLA_HOME=temp, NOLA_DATA_DIR=str(workspace / "data"),
+                   NOLA_DB_PATH=str(workspace / "test.db"),
+                   NOLA_CLI_PROJECT_ROOT=temp)
+        plan = {"repository": "ggml-org/models-moved", "revision": "499bc8821c6b12b4e53c5bffcb21ec206f212d81",
+                "variant": "tinyllamas/stories260K.gguf", "expectedBytes": 1185376, "contextTokens": 512}
+        result = run_cli(["model", "acquire", "confirm", "llama.cpp", "huggingface", json.dumps(plan)], env, timeout=120)
+        if result.returncode:
+            raise RuntimeError(result.stderr.strip() or "model acquisition failed")
+        progress = [json.loads(line) for line in result.stdout.splitlines()]
+        assert progress[-1]["status"] == "completed" and progress[-1]["downloadedBytes"] == plan["expectedBytes"]
+        file, = workspace.rglob("*.gguf")
+        assert file.stat().st_size == plan["expectedBytes"]
+        with file.open("rb") as stream:
+            assert stream.read(4) == b"GGUF"
+        model_id = progress[-1]["model"]["id"]
+        host_port = local_port()
+
+        def request(port, path, payload=None):
+            origin = f"http://127.0.0.1:{port}"
+            body = json.dumps(payload).encode() if payload is not None else None
+            with urlopen(Request(origin + path, data=body, headers={"Origin": origin, "Content-Type": "application/json"}), timeout=30) as response:
+                return json.load(response)
+
+        with service([NOLA_BIN, "web", "--port", str(host_port), "--web-root", REPO_ROOT / "apps/web"], env, workspace, host_port):
+            port = local_port()
+            resource = "/api/local-models/" + model_id
+            assert request(host_port, resource + "/start", {"port": port, "parameters": {"contextTokens": 512}})["ok"]
+            try:
+                deadline = time.monotonic() + 40
+                while time.monotonic() < deadline:
+                    try:
+                        if request(port, "/health").get("status") == "ok":
+                            break
+                    except OSError:
+                        pass
+                    time.sleep(.25)
+                else:
+                    raise AssertionError("llama.cpp did not become ready")
+                completion = request(port, "/completion", {"prompt": "Once upon a time", "n_predict": 8, "temperature": 0})
+                assert completion["tokens_predicted"] > 0 and completion["content"].strip()
+            finally:
+                stopped = request(host_port, resource + "/stop", {})
+            assert stopped["result"]["stopped"]
+            with socket.socket() as client:
+                assert client.connect_ex(("127.0.0.1", port)) != 0
+        run_cli(["model", "acquire", "remove", model_id], env).check_returncode()
+        assert not file.exists()
+        (evidence / "local-model.json").write_text(json.dumps({"passed": True, "plan": plan,
+            "download_statuses": [item["status"] for item in progress], "inference": completion["content"],
+            "tokens": completion["tokens_predicted"], "stopped": True, "removed": True}, indent=2))
 
 
 def main():
@@ -388,6 +779,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--long-task", type=int, metavar="BATCHES", help="Run eight record reconciliations per batch")
     modes.add_argument("--all-tools", action="store_true", help="Exercise the built-in tools in one real-model session")
+    modes.add_argument("--local-gguf", action="store_true", help="Exercise download, inference and removal with installed llama.cpp")
+    modes.add_argument("--desktop-workflow", action="store_true", help="Exercise a disposable macOS desktop dialog")
     args = parser.parse_args()
     if not NOLA_BIN.is_file():
         subprocess.run(["cargo", "build", "--locked", "-p", "nola-app", "--bin", "nola"],
@@ -396,6 +789,9 @@ def main():
         os.environ.get("NOLA_E2E_EVIDENCE_DIR", "/tmp/nola-real-e2e-evidence")
     ) / "cli-tui"
     evidence_dir.mkdir(parents=True, exist_ok=True)
+    if args.local_gguf:
+        verify_local_gguf(evidence_dir)
+        return
     endpoint, model, api_key = resolve_real_llm()
 
     tmp = Path(tempfile.mkdtemp(prefix="nola-cli-real-e2e-"))
@@ -424,6 +820,9 @@ def main():
             "default_model": {"connection": "lan-e2e", "model": model},
         }
     }
+    if args.all_tools:
+        # This suite includes a vision round-trip. Keep screenshot media in the isolated session.
+        cfg["llm"]["connections"][0]["models"][0]["capabilities"] = {"image_input": True, "tool_calls": True}
     (nola_dir / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
     env = os.environ.copy()
@@ -437,6 +836,9 @@ def main():
 
     report = {"endpoint": endpoint, "model": model, "checks": []}
     try:
+        if args.desktop_workflow:
+            verify_desktop_workflow(env, ws, model, evidence_dir)
+            return
         if args.long_task is not None:
             run_long_task(env, ws, model, evidence_dir, args.long_task)
             return
@@ -512,6 +914,7 @@ def main():
         rejects("empty_goal_rejected", ["goal", "create"])
         rejects("missing_goal_cannot_pause", ["goal", "pause", "absent"])
         rejects("missing_session_not_opened", ["sessions", "show", "absent"])
+        report["checks"].append(verify_goal_worker(env, ws, NOLA_BIN))
         check("goal_create", ["goal", "create", "--id", marker, "QA goal"], lambda r: r["id"] == marker and r["status"] == "pending")
         check("goal_pause", ["goal", "pause", marker, "--note", "QA paused"], lambda r: r["status"] == "paused")
         check("goal_pause_persisted", ["goal", "status", marker], lambda r: r["status"] == "paused" and "QA paused" in str(r["progress_notes"]))
@@ -520,6 +923,9 @@ def main():
         session_id = next((e.get("session_id") for e in events if e.get("type") == "session_started"), None)
         check("saved_session_list", ["sessions", "list"], lambda rows: session_id and any(r["id"] == session_id for r in rows))
         if session_id:
+            report["checks"].append({"name": "session_backup_reopened",
+                                     "ok": verify_session_backup(env, NOLA_BIN, session_id)})
+            report["checks"].extend(verify_source_changes(env, ws, model, session_id, NOLA_BIN))
             check("saved_session_reopened", ["sessions", "show", session_id], lambda r: any(
                 m["role"] == "assistant" and "DONE_" + marker in m["content"] for m in r["messages"]))
         (ws / "lib.rs").write_text("pub fn fixture() {}")

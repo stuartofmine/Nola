@@ -278,6 +278,35 @@ final class MultiHarnessSnapshotTests: XCTestCase {
         XCTAssertFalse(nodes[4].isActive)
     }
 
+    func testHostTaskStreamPublishedListsAndOwnedHandles() throws {
+        let rows = [["id": "task", "title": "Review", "kind": "subagent", "status": "completed", "child_session_id": "child"],
+                    ["id": "plan", "title": "Ship", "kind": "todo", "status": "pending"]]
+        var frame: [String: Any] = ["conversationId": "parent", "cursor": 7,
+            "taskProjection": ["session_id": "parent", "revision": 1, "tasks": rows]]
+        func decode() throws -> WebAgentTaskProjectionEvent {
+            try WebAgentTaskProjectionEvent.decode(frame, conversationID: "parent", after: 7)
+        }
+        let summaries = try decode()
+        XCTAssertEqual(summaries.items?.map(\.id), ["task", "plan"])
+        XCTAssertEqual(summaries.items?.first?.child_session_id, "child")
+        XCTAssertNil(summaries.projection)
+        frame["taskProjection"] = ["format": "task_list_v1", "session_id": "parent", "revision": 2, "tasks": [] as [Any]] as [String: Any]
+        XCTAssertEqual(try decode().items, [])
+        frame["taskProjection"] = ["order": ["agent"], "revision": 3, "session_id": "core-session", "tasks": ["agent": [
+            "id": "agent", "owner_session_id": "core-session", "owner_turn_id": "turn",
+            "kind": "agent", "state": "running", "cancel_requested": false]]] as [String: Any]
+        XCTAssertEqual(try decode().projection?.orderedTasks.first?.ownerTurnId, "turn")
+        frame["conversation_id"] = "foreign"
+        XCTAssertThrowsError(try decode())
+        frame["conversation_id"] = "parent"
+        frame["cursor"] = 6
+        XCTAssertThrowsError(try decode())
+        XCTAssertFalse(IOSRemoteTaskObservation.canRetry(IOSRunObservationTransportError.http(403)))
+        XCTAssertFalse(IOSRemoteTaskObservation.canRetry(IOSApplicationRuntimeError.invalidResponse))
+        XCTAssertTrue(IOSRemoteTaskObservation.canRetry(IOSRunObservationTransportError.http(503)))
+        XCTAssertTrue(IOSRemoteTaskObservation.canRetry(URLError(.networkConnectionLost)))
+    }
+
     func testDelegatedTaskNodeLocalizedStateLabelsForAllHarnessStates() {
         let states = ["running", "waiting", "completed", "failed", "interrupted", "stopped"]
 

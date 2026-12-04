@@ -21,7 +21,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import com.nola.core.AgentCoreNative
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonNull
@@ -170,6 +172,23 @@ class MemoryProfileDataStore @Inject constructor(
 
     internal val githubSkillPackages: java.io.File
         get() = applicationRuntime.databaseFile.let { java.io.File(it.parentFile, "${it.nameWithoutExtension}.skill-packages") }
+
+    internal suspend fun githubSkillPackage(operation: String, vararg arguments: Pair<String, String>): JsonObject =
+        withContext(Dispatchers.IO) {
+            val body = buildJsonObject {
+                put("operation", operation)
+                arguments.forEach { (key, value) -> put(key, value) }
+            }
+            val result = requireNotNull(AgentCoreNative.nativeGithubSkillPackage(
+                githubSkillPackages.absolutePath.encodeToByteArray(),
+                body.toString().encodeToByteArray(),
+            )) { "The GitHub Skill package service is unavailable" }
+            val response = Json.parseToJsonElement(result.decodeToString()).jsonObject
+            check(response["ok"]?.jsonPrimitive?.content == "true") {
+                response["error"]?.jsonPrimitive?.contentOrNull ?: "GitHub Skill package request failed"
+            }
+            response.getValue("value").jsonObject
+        }
 
     internal suspend fun registerGithubSkill(prepared: kotlinx.serialization.json.JsonObject) = withContext(Dispatchers.IO) {
         applicationRuntime.registerGithubSkill(prepared)

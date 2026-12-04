@@ -4444,7 +4444,7 @@ class ChatViewModel @Inject constructor(
                     if (!eligible() || current.configurationRevision != conversation.configurationRevision ||
                         current.executionHostBinding != conversation.executionHostBinding ||
                         resolveBoundHost(checkNotNull(current.executionHostBinding)) != configuration) return@launch
-                    sendMessage("表单操作", submissionIdentity = head.command_id, remoteQueuedCommandId = head.command_id,
+                    sendMessage(requireNotNull(head.submission_text).also { require(it.isNotBlank()) }, submissionIdentity = head.command_id, remoteQueuedCommandId = head.command_id,
                         remoteQueuedConfiguration = configuration)
                     return@launch
                 }
@@ -5603,22 +5603,43 @@ class ChatViewModel @Inject constructor(
                 } else {
                     if (event is SseEvent.Error) error(event.message)
                     require(remoteSubmissionAdmitted) { "Host response preceded submission admission" }
-                    if (event is SseEvent.V2TurnCompleted) require(event.sessionId.isBlank() || event.sessionId == remoteConvId)
-                    handleAgentEvent(event, convId)
+                    // Direct Host history belongs to the Host-issued session, independently
+                    // of the device conversation used to display it. Journal commits are
+                    // observation hints here; the local mirror has no such journal.
+                    val source = frozen.identity
+                    when (event) {
+                        is SseEvent.AssistantJournal -> {
+                            require(event.envelope["source_host_id"] == JsonPrimitive(hostId) &&
+                                event.envelope["session_id"] == JsonPrimitive(remoteConvId))
+                            val admitted = checkNotNull(remoteAdmissionReceipt?.admission)
+                            require(event.envelope.getValue("through").jsonObject.getValue("identity") == admitted.getValue("identity"))
+                        }
+                        is SseEvent.AssistantTerminal -> {
+                            require(event.envelope["source_host_id"] == JsonPrimitive(hostId) &&
+                                event.envelope["session_id"] == JsonPrimitive(remoteConvId) &&
+                                event.envelope["run_id"] == JsonPrimitive(source.submissionId))
+                        }
+                        is SseEvent.CoreProjectionHint -> require(event.conversationId == remoteConvId)
+                        is SseEvent.ContextUsageChanged -> require(event.envelope["session_id"] == JsonPrimitive(remoteConvId))
+                        is SseEvent.TurnLifecycle -> require(event.envelope["session_id"] == JsonPrimitive(remoteConvId))
+                        is SseEvent.V2TurnCompleted -> require(event.sessionId == remoteConvId)
+                        else -> handleAgentEvent(event, convId)
+                    }
                 }
-            }
-            if (currentRemoteJournal(owner) && !executionSession.v2TurnCompleted) {
-                error(context.getString(R.string.chat_awaiting_recovery))
             }
         } catch (failure: Exception) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
-            executionSession.v2DeltaCoalescer.flush(_uiState)
-            if (!executionSession.v2TurnCompleted && currentRemoteJournal(owner)) {
+            if (currentRemoteJournal(owner)) {
                 _uiState.update { it.copy(processingState = ProcessingState.AwaitingRecovery, error = failure.message) }
-                val scope = executionScope
-                kotlin.coroutines.coroutineContext[Job]?.invokeOnCompletion {
-                    scope.launch { observeDirectHostHistory(convId, configuration) }
-                }
+            }
+        }
+        if (currentRemoteJournal(owner)) {
+            executionSession.v2DeltaCoalescer.flush(_uiState)
+            // Fetch the exact admitted Run's seal and transcript after the stream drains.
+            // This also reconciles an interrupted stream without resending the submission.
+            val scope = executionScope
+            kotlin.coroutines.coroutineContext[Job]?.invokeOnCompletion {
+                scope.launch { observeDirectHostHistory(convId, configuration) }
             }
         }
     }
@@ -6338,11 +6359,9 @@ class ChatViewModel @Inject constructor(
             val surfaceId = (interaction["surface_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: ((updatedSnapshot?.get("identity") as? JsonObject)?.get("surface_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: (((interaction["interaction"] as? JsonObject)?.get("identity") as? JsonObject)?.get("surface_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-            val dataModel = (payloadObj["dataModel"] as? JsonObject) ?: (payloadObj["data_model"] as? JsonObject)
-            val uiActionPayload = buildJsonObject {
+            val uiActionPayload = payloadObj["uiAction"] as? JsonObject ?: buildJsonObject {
                 put("actionId", JsonPrimitive(actionId))
                 if (!surfaceId.isNullOrBlank()) put("surfaceId", JsonPrimitive(surfaceId))
-                if (dataModel != null) put("dataModel", dataModel)
                 put("summary", JsonPrimitive(summary))
             }
             val followUpMeta = buildMap {
@@ -6687,11 +6706,18 @@ class ChatViewModel @Inject constructor(
     }
 
     private fun applyRemoteTaskProjection(event: SseEvent.TaskProjection) {
-        val projection = event.projection ?: return
         val state = _uiState.value
-        if (event.conversationId != state.conversationId || projection.revision < state.coreTaskProjection.revision) return
+        if (event.conversationId != state.conversationId || event.cursor < remoteTaskObservation.cursor()) return
         remoteTaskObservation.advance(event.cursor)
-        _uiState.update { it.copy(coreTaskProjection = projection) }
+        if (event.planRows != null) {
+            // Host list rows carry no parent-turn admission. Only the inspector consumes them.
+            _uiState.update { it.copy(hostTaskList = event) }
+            return
+        }
+        val projection = event.projection ?: return
+        if (projection.revision >= state.coreTaskProjection.revision) {
+            _uiState.update { it.copy(coreTaskProjection = projection, hostTaskList = null) }
+        }
     }
 
     private fun observeRemoteAgentTasks(conversationId: String) {
@@ -6703,10 +6729,12 @@ class ChatViewModel @Inject constructor(
             isOwnerActive = { !executionSession.retired && _uiState.value.conversationId == conversationId },
             shouldReconnect = {
                 val state = _uiState.value
-                state.coreTaskProjection.orderedTasks.any { it.state.isActive } ||
+                state.hostTaskList?.projection?.orderedTasks?.any { it.state.isActive } == true ||
+                    state.coreTaskProjection.orderedTasks.any { it.state.isActive } ||
                     state.processingState !in setOf(ProcessingState.Idle, ProcessingState.Error)
             },
             onProjection = ::applyRemoteTaskProjection,
+            onFailure = { _uiState.update { it.copy(error = context.getString(R.string.inspector_progress_unavailable)) } },
         )
     }
 

@@ -243,71 +243,6 @@ fn subcommand_wants_help(cmd: &str, rest: &[String], double_dash_pos: Option<usi
     false
 }
 
-fn list_execution_backends_json() -> Value {
-    let ver = env!("CARGO_PKG_VERSION");
-    let mut backends = vec![json!({
-        "id": "nola",
-        "display_name": "Nola",
-        "availability": "available",
-        "available": true,
-        "version": ver,
-        "diagnostic": Value::Null,
-        "models": [],
-        "default_model_id": Value::Null,
-        "capabilities": {
-            "supports_permission_bridge": true
-        }
-    })];
-    for (id, display_name, bin) in [
-        ("codex", "Codex", "codex"),
-        ("claude_code", "Claude Code", "claude"),
-        ("opencode", "OpenCode", "opencode"),
-    ] {
-        let found = find_binary_on_path(bin);
-        let available = found.is_some();
-        let diagnostic = if available {
-            Value::Null
-        } else {
-            json!(format!("{bin} binary not found on PATH"))
-        };
-        let (models, default_model_id) = if available && id == "codex" {
-            (
-                json!([
-                    {
-                        "id": "gpt-5.4",
-                        "display_name": "GPT-5.4",
-                        "is_default": true,
-                        "supports_reasoning": true
-                    },
-                    {
-                        "id": "gpt-5.3-codex",
-                        "display_name": "GPT-5.3 Codex",
-                        "is_default": false,
-                        "supports_reasoning": true
-                    }
-                ]),
-                json!("gpt-5.4"),
-            )
-        } else {
-            (json!([]), Value::Null)
-        };
-        backends.push(json!({
-            "id": id,
-            "display_name": display_name,
-            "availability": if available { "available" } else { "unavailable" },
-            "available": available,
-            "version": Value::Null,
-            "diagnostic": diagnostic,
-            "models": models,
-            "default_model_id": default_model_id,
-            "capabilities": {
-                "supports_permission_bridge": false
-            }
-        }));
-    }
-    Value::Array(backends)
-}
-
 pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     if let Some(result) = crate::web_server::tailcat_client::run_if_requested(args) { return result.map(|_| 0); }
     let opts = parse_args(args)?;
@@ -323,6 +258,14 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             && subcommand_wants_help(cmd, rest, opts.double_dash_pos)
         {
             print_command_help(cmd);
+            return Ok(0);
+        }
+        // A subcommand-style help lookup must not accidentally become a paid chat turn.
+        if opts.double_dash_pos.is_none() && rest.len() == 1
+            && matches!(rest[0].as_str(), "--help" | "-h")
+            && cmd.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        {
+            print_help();
             return Ok(0);
         }
         match cmd {
@@ -347,7 +290,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
                 return Ok(0);
             }
             "--list-execution-backends" => {
-                println!("{}", list_execution_backends_json());
+                println!("{}", json!(crate::execution_backends::inventory(false)));
                 return Ok(0);
             }
             "config" if rest.first().map(String::as_str) == Some("example") => {
