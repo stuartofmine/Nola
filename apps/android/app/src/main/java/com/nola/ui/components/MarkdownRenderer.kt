@@ -994,36 +994,112 @@ private val SHELL_ENV_IDENT_REGEX = Regex("""^[A-Z_][A-Z0-9_]{1,}$""")
 private val CURRENCY_BODY_REGEX =
     Regex("""^\d[\d,]*(?:\.\d+)?(?:/[A-Za-z]+|\s*(?:USD|EUR|GBP|CNY|JPY|CAD|AUD|k|K|M|B|m|b)\b)?[,;:/-]$""")
 
+private val HTML_LINE_BREAK_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+
+internal fun normalizeHtmlLineBreaks(text: String): String {
+    if (!text.contains('<')) return text
+    val builder = StringBuilder(text.length)
+    var i = 0
+    var openFenceChar: Char? = null
+    var openFenceLen = 0
+    while (i < text.length) {
+        val atLineStart = i == 0 || text[i - 1] == '\n'
+        if (atLineStart) {
+            var pos = i
+            while (pos < text.length && (text[pos] == ' ' || text[pos] == '\t')) pos++
+            val ch = text.getOrNull(pos)
+            if (ch == '`' || ch == '~') {
+                var fenceEnd = pos
+                while (fenceEnd < text.length && text[fenceEnd] == ch) fenceEnd++
+                val fenceLen = fenceEnd - pos
+                if (fenceLen >= 3) {
+                    val lineEnd = text.indexOf('\n', fenceEnd).let { if (it < 0) text.length else it }
+                    val restOfLine = text.substring(fenceEnd, lineEnd)
+                    if (openFenceChar == null) {
+                        if (ch == '~' || !restOfLine.contains('`')) {
+                            openFenceChar = ch
+                            openFenceLen = fenceLen
+                            val copyEnd = if (lineEnd < text.length) lineEnd + 1 else lineEnd
+                            builder.append(text, i, copyEnd)
+                            i = copyEnd
+                            continue
+                        }
+                    } else if (ch == openFenceChar && fenceLen >= openFenceLen && restOfLine.isBlank()) {
+                        openFenceChar = null
+                        openFenceLen = 0
+                        val copyEnd = if (lineEnd < text.length) lineEnd + 1 else lineEnd
+                        builder.append(text, i, copyEnd)
+                        i = copyEnd
+                        continue
+                    }
+                }
+            }
+            if (openFenceChar != null) {
+                val lineEnd = text.indexOf('\n', i).let { if (it < 0) text.length else it + 1 }
+                builder.append(text, i, lineEnd)
+                i = lineEnd
+                continue
+            }
+        }
+        if (openFenceChar == null && text[i] == '`') {
+            var tickEnd = i
+            while (tickEnd < text.length && text[tickEnd] == '`') tickEnd++
+            val tickCount = tickEnd - i
+            val closing = findClosingBackticks(text, tickEnd, tickCount)
+            if (closing >= tickEnd) {
+                builder.append(text, i, closing + tickCount)
+                i = closing + tickCount
+                continue
+            }
+            builder.append(text, i, tickEnd)
+            i = tickEnd
+            continue
+        }
+        if (openFenceChar == null && text[i] == '<') {
+            val match = HTML_LINE_BREAK_REGEX.matchAt(text, i)
+            if (match != null) {
+                builder.append('\n')
+                i = match.range.last + 1
+                continue
+            }
+        }
+        builder.append(text[i])
+        i++
+    }
+    return builder.toString()
+}
+
 internal fun normalizeLatexForMarkwon(markdown: String): String {
-    val builder = StringBuilder(markdown.length)
+    val source = normalizeHtmlLineBreaks(markdown)
+    val builder = StringBuilder(source.length)
     var i = 0
     var inFence = false
-    while (i < markdown.length) {
-        if (markdown.startsWith("```", i) || markdown.startsWith("~~~", i)) {
+    while (i < source.length) {
+        if (source.startsWith("```", i) || source.startsWith("~~~", i)) {
             inFence = !inFence
-            val marker = markdown.substring(i, i + 3)
+            val marker = source.substring(i, i + 3)
             builder.append(marker)
             i += 3
             continue
         }
-        if (!inFence && markdown[i] == '`') {
+        if (!inFence && source[i] == '`') {
             var tickEnd = i
-            while (tickEnd < markdown.length && markdown[tickEnd] == '`') tickEnd++
+            while (tickEnd < source.length && source[tickEnd] == '`') tickEnd++
             val tickCount = tickEnd - i
-            val closing = findClosingBackticks(markdown, tickEnd, tickCount)
+            val closing = findClosingBackticks(source, tickEnd, tickCount)
             if (closing >= tickEnd) {
-                builder.append(markdown, i, closing + tickCount)
+                builder.append(source, i, closing + tickCount)
                 i = closing + tickCount
                 continue
             }
-            builder.append(markdown, i, tickEnd)
+            builder.append(source, i, tickEnd)
             i = tickEnd
             continue
         }
-        if (!inFence && markdown.startsWith("\\[", i)) {
-            val close = markdown.indexOf("\\]", i + 2)
+        if (!inFence && source.startsWith("\\[", i)) {
+            val close = source.indexOf("\\]", i + 2)
             if (close > i + 2) {
-                val body = markdown.substring(i + 2, close)
+                val body = source.substring(i + 2, close)
                 if (containsCjkInLatex(body)) {
                     builder.append(renderCjkLatexReadableFallback(body))
                 } else {
@@ -1033,11 +1109,11 @@ internal fun normalizeLatexForMarkwon(markdown: String): String {
                 continue
             }
         }
-        if (!inFence && markdown.startsWith("\\(", i)) {
-            val close = markdown.indexOf("\\)", i + 2)
-            val nextNewline = markdown.indexOf('\n', i + 2)
+        if (!inFence && source.startsWith("\\(", i)) {
+            val close = source.indexOf("\\)", i + 2)
+            val nextNewline = source.indexOf('\n', i + 2)
             if (close > i + 2 && (nextNewline < 0 || close < nextNewline)) {
-                val body = markdown.substring(i + 2, close)
+                val body = source.substring(i + 2, close)
                 if (containsCjkInLatex(body)) {
                     builder.append(renderCjkLatexReadableFallback(body))
                 } else {
@@ -1047,10 +1123,10 @@ internal fun normalizeLatexForMarkwon(markdown: String): String {
                 continue
             }
         }
-        if (!inFence && markdown.startsWith("$$", i)) {
-            val close = markdown.indexOf("$$", i + 2)
+        if (!inFence && source.startsWith("$$", i)) {
+            val close = source.indexOf("$$", i + 2)
             if (close > i + 2) {
-                val body = markdown.substring(i + 2, close)
+                val body = source.substring(i + 2, close)
                 if (containsCjkInLatex(body)) {
                     // JLaTeXMath's TeX font lacks CJK glyphs; render cleanly with native Unicode + CJK.
                     builder.append(renderCjkLatexReadableFallback(body))
@@ -1062,16 +1138,16 @@ internal fun normalizeLatexForMarkwon(markdown: String): String {
             }
         }
         if (!inFence &&
-            markdown[i] == '$' &&
-            (i == 0 || markdown[i - 1] != '\\') &&
-            !markdown.startsWith("$$", i) &&
-            i + 1 < markdown.length &&
-            !markdown[i + 1].isWhitespace()
+            source[i] == '$' &&
+            (i == 0 || source[i - 1] != '\\') &&
+            !source.startsWith("$$", i) &&
+            i + 1 < source.length &&
+            !source[i + 1].isWhitespace()
         ) {
-            val close = findClosingSingleDollar(markdown, i + 1)
+            val close = findClosingSingleDollar(source, i + 1)
             if (close > i + 1) {
-                val body = markdown.substring(i + 1, close)
-                if (!isLikelyNonMathDollarSpan(markdown, i, close, body)) {
+                val body = source.substring(i + 1, close)
+                if (!isLikelyNonMathDollarSpan(source, i, close, body)) {
                     if (containsCjkInLatex(body)) {
                         builder.append(renderCjkLatexReadableFallback(body))
                     } else {
@@ -1082,7 +1158,7 @@ internal fun normalizeLatexForMarkwon(markdown: String): String {
                 }
             }
         }
-        builder.append(markdown[i])
+        builder.append(source[i])
         i++
     }
     return builder.toString()
@@ -1400,13 +1476,13 @@ fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
         val tableByOuterPipes = line.startsWith("|") && line.endsWith("|")
         val tableByDivider = line.contains('|') && i + 1 < lines.size && isMarkdownTableDivider(lines[i + 1])
         if (tableByOuterPipes || tableByDivider) {
-            val header = splitMarkdownTableRow(line)
+            val header = splitMarkdownTableRow(line).map(::normalizeHtmlLineBreaks)
             i++
             // Skip separator line
             if (i < lines.size && isMarkdownTableDivider(lines[i])) i++
             val rows = mutableListOf<List<String>>()
             while (i < lines.size && lines[i].isNotBlank() && lines[i].contains('|')) {
-                rows.add(splitMarkdownTableRow(lines[i]))
+                rows.add(splitMarkdownTableRow(lines[i]).map(::normalizeHtmlLineBreaks))
                 i++
             }
             blocks.add(MarkdownBlock.Table(header, rows))
@@ -1734,14 +1810,15 @@ fun MarkdownHR() {
 
 @Composable
 private fun MarkdownTableCell(text: String, width: Int, header: Boolean) {
+    val normalized = remember(text) { normalizeHtmlLineBreaks(text) }
     val modifier = Modifier.width(width.dp).padding(horizontal = 8.dp)
     val style = if (header) MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
         else MaterialTheme.typography.bodySmall
     // Ordinary labels and numeric columns need neither a native TextView nor a Markdown parser.
-    if (text.all { it.isLetterOrDigit() || it.isWhitespace() || it in ".,，。%±:：/()-" } && !text.contains("://")) {
-        Text(text, modifier = modifier, style = style)
+    if (normalized.all { it.isLetterOrDigit() || it.isWhitespace() || it in ".,，。%±:：/()-" } && !normalized.contains("://")) {
+        Text(normalized, modifier = modifier, style = style)
     } else {
-        RichMarkdownRenderer(text = if (header) "**$text**" else text, modifier = modifier, textStyle = style)
+        RichMarkdownRenderer(text = if (header) "**$normalized**" else normalized, modifier = modifier, textStyle = style)
     }
 }
 

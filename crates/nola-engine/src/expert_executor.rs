@@ -50,7 +50,10 @@ pub fn resolve(
                 route.capabilities = ModelCapabilities::default();
                 return Ok(Arc::new(executor));
             }
-            "nola" => {}
+            // Claude Code CLI does not expose Nola's structured host-tool subagent
+            // execution loop; fall back cleanly to the parent Nola model caller using
+            // the expert's configured Nola model selection (if any).
+            "nola" | "claude_code" => {}
             backend => return Err(format!("unsupported_expert_executor: {backend}")),
         }
     }

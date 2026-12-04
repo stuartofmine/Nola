@@ -341,11 +341,25 @@ final class MacPlatformDataService {
         return item
     }
 
+    private func allowsHealthContext(conversationID: String?, disclosesToCloud: Bool) -> Bool {
+        // Never silently disclose synced health summaries to cloud models on
+        // unrelated conversations; require an explicit per-conversation opt-in.
+        guard disclosesToCloud else { return true }
+        guard let conversationID else { return false }
+        return registry.conversationOverride(sourceID: sourceID(for: .health), conversationID: conversationID) == true
+    }
+
     func captureContextSelection(conversationID: String?, disclosesToCloud: Bool = true) -> MacPlatformContextSelection {
         let enabled = registry.enabledSourceIDs(conversationID: conversationID, disclosesToCloud: disclosesToCloud)
         return .init(conversationID: conversationID,
               kinds: Set([MacDataSourceSnapshot.Kind.contacts, .calendar, .reminders, .health]
-                .filter { enabled.contains(sourceID(for: $0)) }),
+                .filter { kind in
+                    guard enabled.contains(sourceID(for: kind)) else { return false }
+                    if kind == .health {
+                        return allowsHealthContext(conversationID: conversationID, disclosesToCloud: disclosesToCloud)
+                    }
+                    return true
+                }),
               stepGuidance: preferences.object(forKey: MacRunNotificationPreferenceKeys.stepGuidance) as? Bool ?? true,
               disclosesToCloud: disclosesToCloud)
     }
@@ -394,7 +408,10 @@ final class MacPlatformDataService {
                 items.append(.init(sourceID: sourceID(for: .reminders), title: String(localized: "Reminders"), content: text, observedAt: .now, authorization: .available))
             }
         }
-        if canReadSelected(.health), let health = HealthSummarySync.latest() {
+        if !Self.suppressesPersonalDataReadsForTests,
+           canReadSelected(.health),
+           allowsHealthContext(conversationID: conversationID, disclosesToCloud: selection.disclosesToCloud),
+           let health = HealthSummarySync.latest() {
             var content = """
             Activity date: \(health.activityDate.formatted(date: .abbreviated, time: .omitted))
             Steps: \(Int(health.steps))

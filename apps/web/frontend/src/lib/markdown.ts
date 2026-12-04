@@ -194,6 +194,12 @@ function inline(tokens: Token[], depth = 0): InlineNode[] {
             case 'codespan': return [{ kind: 'code', text: (token as Tokens.Codespan).text }];
             case 'mathInline': return [{ kind: 'math', text: (token as MathToken).text }];
             case 'br': return [{ kind: 'br' }];
+            case 'html': {
+                if (/^<br\s*\/?>$/i.test((token.raw || '').trim())) {
+                    return [{ kind: 'br' }];
+                }
+                return [{ kind: 'text', text: token.raw || '' }];
+            }
             case 'link': {
                 const link = token as Tokens.Link;
                 return [{ kind: 'link', children: inline(link.tokens, depth + 1), href: markdownHref(link.href), title: link.title ?? undefined }];

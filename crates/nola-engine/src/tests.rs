@@ -5971,3 +5971,77 @@ fn permission_audit_code_exec_uses_live_workspace_and_policy_after_set_workspace
         dir_b_canon.display()
     );
 }
+
+#[test]
+fn claude_code_expert_executor_falls_back_cleanly_to_parent_caller() {
+    let store = Store::open_in_memory().unwrap();
+    let parent: Arc<dyn ModelCaller> = Arc::new(ScriptedCaller::new(vec![]));
+    let mut route = mock_route(ModelProtocol::OpenAiChat);
+    route.model = "parent-model".into();
+    let settings = json!({
+        "defaults": {
+            "expertExecutor": {
+                "backend": "claude_code",
+                "model": "claude-sonnet-4"
+            }
+        }
+    });
+
+    let resolved = crate::expert_executor::resolve(
+        &parent,
+        &store,
+        &mut route,
+        Some(&settings),
+        None,
+        true,
+    );
+    assert!(
+        resolved.is_ok(),
+        "claude_code expert executor must not fail with unsupported_expert_executor: {:?}",
+        resolved.err()
+    );
+    assert_eq!(route.model, "parent-model");
+}
+
+#[test]
+fn load_active_permission_grants_silently_skips_mac_conversation_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+
+    // Simulate a macOS client conversation grant persisted by daemon `upsert_permission_grant`
+    // (no `workspace_root` and no `rule` field).
+    let mac_grant = json!({
+        "id": "mac-conversation-F6CEA8C8-47C9-46E2-94AD-E41EA2FD455D",
+        "grant_id": "mac-conversation-F6CEA8C8-47C9-46E2-94AD-E41EA2FD455D",
+        "conversation_id": "F6CEA8C8-47C9-46E2-94AD-E41EA2FD455D",
+        "session_id": "F6CEA8C8-47C9-46E2-94AD-E41EA2FD455D",
+        "active": true,
+        "created_at_ms": 1_700_000_000_000i64,
+        "updated_at_ms": 1_700_000_000_000i64
+    });
+    store
+        .put_module_record(
+            "permission_grant",
+            "mac-conversation-F6CEA8C8-47C9-46E2-94AD-E41EA2FD455D",
+            &mac_grant,
+        )
+        .unwrap();
+
+    // Also persist a normal durable permission grant for the same session & workspace.
+    let durable = crate::DurablePermissionGrant::for_approval(
+        Some("F6CEA8C8-47C9-46E2-94AD-E41EA2FD455D".into()),
+        dir.path(),
+        "read_file",
+        Some("README.md".into()),
+    );
+    crate::persist_permission_grant(&store, &durable).unwrap();
+
+    let loaded = crate::load_active_permission_grants(
+        &store,
+        "F6CEA8C8-47C9-46E2-94AD-E41EA2FD455D",
+        dir.path(),
+    );
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].id, durable.id);
+    assert_eq!(loaded[0].rule.tool_pattern, "read_file");
+}

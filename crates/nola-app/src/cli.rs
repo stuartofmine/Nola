@@ -302,10 +302,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
         }
     }
 
-    let workspace = opts
-        .project
-        .clone()
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let workspace = resolve_workspace_root(opts.project.as_deref());
     let db_path = opts.db_path.clone().unwrap_or_else(default_db_path);
     let is_server_cmd = matches!(opts.positional.first().map(String::as_str), Some("server" | "daemon"));
     let archive_incompatible_dir: Option<PathBuf> = if is_server_cmd {
@@ -1184,6 +1181,28 @@ fn print_command_help(cmd: &str) {
     } else {
         print_help();
     }
+}
+
+fn resolve_workspace_root(project_opt: Option<&Path>) -> PathBuf {
+    let candidate = project_opt
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("NOLA_PROJECT_ROOT")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+    if candidate.parent().is_none() || candidate == Path::new("/") {
+        let scratch = default_home_dir().join("scratch");
+        if fs::create_dir_all(&scratch).is_ok() {
+            return scratch;
+        }
+        let fallback = std::env::temp_dir().join("nola-scratch");
+        let _ = fs::create_dir_all(&fallback);
+        return fallback;
+    }
+    candidate
 }
 
 #[cfg(test)]

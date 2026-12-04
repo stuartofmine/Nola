@@ -1574,6 +1574,38 @@ fn normalize_component_name(raw: &str) -> String {
     }
 }
 
+fn is_value_input_component(component: &str) -> bool {
+    matches!(
+        component,
+        "DateTimeInput" | "TextField" | "Slider" | "ChoicePicker" | "CheckBox"
+    )
+}
+
+fn normalize_a2ui_message_envelope(obj: &Map<String, Value>) -> Option<Map<String, Value>> {
+    const OPS: [&str; 4] = [
+        "createSurface",
+        "updateComponents",
+        "updateDataModel",
+        "deleteSurface",
+    ];
+    if OPS.iter().any(|op| obj.get(*op).and_then(Value::as_object).is_some()) {
+        return None;
+    }
+    let op = obj
+        .get("type")
+        .or_else(|| obj.get("op"))
+        .and_then(Value::as_str)?;
+    if !OPS.contains(&op) {
+        return None;
+    }
+    let mut inner = obj.clone();
+    inner.remove("type");
+    inner.remove("op");
+    let mut wrapped = Map::new();
+    wrapped.insert(op.to_string(), Value::Object(inner));
+    Some(wrapped)
+}
+
 fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNodeSnapshot, String> {
     let id = obj
         .get("instance_id")
@@ -1873,6 +1905,13 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
             },
         );
     }
+    // Value-input controls edit the data_model via two-way bindings and must never
+    // carry submit-turn actions or Modal `trigger` props that fire bogus form turns.
+    if is_value_input_component(&component) {
+        actions.clear();
+        props.remove("trigger");
+        props.remove(INTERNAL_ACTION_EVENT_PROP);
+    }
 
     Ok(UiNodeSnapshot {
         instance_id: id.clone(),
@@ -1930,6 +1969,11 @@ pub fn build_nodes_from_spec(
             }
             if node.instance_id.is_empty() {
                 node.instance_id = id.clone();
+            }
+            if is_value_input_component(&node.component) {
+                node.actions.clear();
+                node.props.remove("trigger");
+                node.props.remove(INTERNAL_ACTION_EVENT_PROP);
             }
             if first_id.is_none() {
                 first_id = Some(node.instance_id.clone());
@@ -2270,9 +2314,11 @@ pub fn apply_a2ui_messages(
     };
 
     for msg in messages {
-        let Some(obj) = msg.as_object() else {
+        let Some(raw_obj) = msg.as_object() else {
             return Err("each A2UI message must be a JSON object".into());
         };
+        let normalized_obj = normalize_a2ui_message_envelope(raw_obj);
+        let obj = normalized_obj.as_ref().unwrap_or(raw_obj);
         if let Some(create) = obj.get("createSurface").and_then(Value::as_object) {
             let sid = create
                 .get("surfaceId")
@@ -2366,6 +2412,22 @@ pub fn apply_a2ui_messages(
             let path = dm.get("path").and_then(Value::as_str).unwrap_or("/");
             if let Some(val) = dm.get("value") {
                 json_pointer_set(&mut data_model, path, val.clone());
+            } else if let Some(val) = dm
+                .get("data")
+                .or_else(|| dm.get("data_model"))
+                .or_else(|| dm.get("dataModel"))
+            {
+                if path == "/" {
+                    if let (Some(dst), Some(src)) = (data_model.as_object_mut(), val.as_object()) {
+                        for (k, v) in src {
+                            dst.insert(k.clone(), v.clone());
+                        }
+                    } else {
+                        json_pointer_set(&mut data_model, path, val.clone());
+                    }
+                } else {
+                    json_pointer_set(&mut data_model, path, val.clone());
+                }
             } else {
                 json_pointer_delete(&mut data_model, path);
             }
@@ -4170,5 +4232,98 @@ mod tests {
 
         // Button auto-synthesized clickable action `"go"`
         assert_eq!(snap.nodes["go"].actions.get("action").map(|a| a.action_id.as_str()), Some("go"));
+    }
+
+    #[test]
+    fn flat_a2ui_envelope_and_input_trigger_stripping() {
+        let store = Store::open_in_memory().unwrap();
+        let owner = UiSurfaceOwner {
+            authority_id: "local".into(),
+            conversation_id: "conv-flat".into(),
+            participant_id: "assistant".into(),
+            context_id: "conversation".into(),
+            originating_run_id: "run-1".into(),
+            message_id: "msg-1".into(),
+            part_id: "part-trip".into(),
+        };
+
+        // 1. Flat discriminated envelopes using `type` and `op`, including `updateDataModel` with `data`
+        let messages = vec![
+            json!({
+                "op": "createSurface",
+                "surfaceId": "trip",
+                "sendDataModel": true,
+                "summary": "Trip Planner"
+            }),
+            json!({
+                "type": "updateComponents",
+                "surfaceId": "trip",
+                "components": [
+                    { "id": "root", "component": "Column", "children": ["when", "days", "go"] },
+                    {
+                        "id": "when",
+                        "component": "DateTimeInput",
+                        "label": "Start Date",
+                        "bind": "/startDate",
+                        "trigger": "pick_date",
+                        "action_id": "submit_date",
+                        "props": { "trigger": "bogus_trigger" }
+                    },
+                    {
+                        "id": "days",
+                        "component": "Slider",
+                        "label": "Days",
+                        "min": 1,
+                        "max": 10,
+                        "bind": "/days",
+                        "action": { "event": { "name": "bogus_slider_submit" } }
+                    },
+                    {
+                        "id": "go",
+                        "component": "Button",
+                        "child": "go_lbl",
+                        "action_id": "plan_trip"
+                    },
+                    { "id": "go_lbl", "component": "Text", "text": "Plan" }
+                ]
+            }),
+            json!({
+                "type": "updateDataModel",
+                "surfaceId": "trip",
+                "data": { "startDate": "2026-06-01", "days": 4 }
+            }),
+        ];
+
+        let snap = apply_a2ui_messages(&store, owner.clone(), &messages)
+            .expect("flat A2UI envelopes should succeed")
+            .expect("surface snapshot should be created");
+
+        assert_eq!(snap.identity.surface_id, "trip");
+        assert_eq!(snap.nodes["when"].props.get("value"), Some(&json!("2026-06-01")));
+        assert_eq!(snap.nodes["days"].props.get("value"), Some(&json!(4)));
+
+        // Non-button value inputs MUST NOT register submit-turn actions or leak `trigger` props
+        assert!(snap.nodes["when"].actions.is_empty(), "DateTimeInput must not have actions");
+        assert!(!snap.nodes["when"].props.contains_key("trigger"), "DateTimeInput must not keep trigger prop");
+        assert!(snap.nodes["days"].actions.is_empty(), "Slider must not have actions");
+        assert!(!snap.nodes["days"].props.contains_key(INTERNAL_ACTION_EVENT_PROP));
+
+        // Explicit Button action MUST be preserved
+        assert_eq!(
+            snap.nodes["go"].actions.get("action").map(|a| a.action_id.as_str()),
+            Some("plan_trip")
+        );
+
+        // 2. Subsequent flat `updateDataModel` patch merges `data` without wiping sibling keys
+        let patch = vec![json!({
+            "type": "updateDataModel",
+            "surfaceId": "trip",
+            "data": { "days": 7 }
+        })];
+        let updated = apply_a2ui_messages(&store, owner, &patch)
+            .expect("flat updateDataModel patch should succeed")
+            .expect("updated snapshot");
+        assert_eq!(updated.nodes["when"].props.get("value"), Some(&json!("2026-06-01")));
+        assert_eq!(updated.nodes["days"].props.get("value"), Some(&json!(7)));
     }
 }

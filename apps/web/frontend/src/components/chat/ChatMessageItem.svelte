@@ -63,7 +63,9 @@
     );
     const isStreamingMessage = $derived(streaming && isLast && msg.role === 'assistant');
     const messageSources = $derived(
-        msg.role === 'assistant' && msg.content ? extractMessageSources(msg.content) : [],
+        !isStreamingMessage && msg.role === 'assistant' && msg.content
+            ? extractMessageSources(msg.content)
+            : [],
     );
     let sourcesExpanded = $state(false);
     const visibleSources = $derived(

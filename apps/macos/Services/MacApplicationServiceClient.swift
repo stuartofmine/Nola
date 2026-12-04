@@ -1072,7 +1072,8 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
         databaseURL: URL,
         socketURL: URL,
         parentPID: Int32 = ProcessInfo.processInfo.processIdentifier,
-        archiveIncompatibleStoreAt archiveURL: URL? = nil
+        archiveIncompatibleStoreAt archiveURL: URL? = nil,
+        projectURL: URL? = nil
     ) -> [String] {
         var arguments = [
             "server",
@@ -1080,10 +1081,31 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
             "--socket", socketURL.path,
             "--parent-pid", String(parentPID),
         ]
+        if let projectURL {
+            let standardized = projectURL.standardizedFileURL.path
+            if !standardized.isEmpty, standardized != "/" {
+                arguments.append(contentsOf: ["--project", standardized])
+            }
+        }
         if let archiveURL {
             arguments.append(contentsOf: ["--archive-incompatible-store", archiveURL.path])
         }
         return arguments
+    }
+
+    private static func resolvedServiceWorkingDirectoryURL(databaseURL: URL) -> URL {
+        let candidates = [
+            MacAppEnvironment.shared.scratchWorkspaceURL,
+            databaseURL.deletingLastPathComponent(),
+            FileManager.default.temporaryDirectory
+        ]
+        for candidate in candidates {
+            let standardized = candidate.standardizedFileURL.path
+            if !standardized.isEmpty, standardized != "/" {
+                return candidate.standardizedFileURL
+            }
+        }
+        return FileManager.default.temporaryDirectory
     }
 
     private let lock = NSLock()
@@ -1192,15 +1214,22 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
             at: databaseURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
+        let workingDirectoryURL = Self.resolvedServiceWorkingDirectoryURL(databaseURL: databaseURL)
+        try? FileManager.default.createDirectory(
+            at: workingDirectoryURL,
+            withIntermediateDirectories: true
+        )
         let process = Process()
         process.executableURL = executableURL
+        process.currentDirectoryURL = workingDirectoryURL
         process.arguments = Self.serviceArguments(
             databaseURL: databaseURL,
             socketURL: socketURL,
-            archiveIncompatibleStoreAt: archiveURL
+            archiveIncompatibleStoreAt: archiveURL,
+            projectURL: workingDirectoryURL
         )
         process.environment = MacAppEnvironment.shared.launchAgentEnvironment(
-            projectURL: MacAppEnvironment.shared.scratchWorkspaceURL
+            projectURL: workingDirectoryURL
         )
         #if DEBUG
         if ProcessInfo.processInfo.environment["NOLA_SERVICE_QUERY_TIMING"] == "1" {
