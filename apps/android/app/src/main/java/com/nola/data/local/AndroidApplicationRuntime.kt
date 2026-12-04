@@ -1058,7 +1058,8 @@ class AndroidApplicationRuntime(
         val reference = prepared.getValue("instructions_ref").jsonPrimitive.content
         require(reference.startsWith("nola://github-skills/"))
         val skill = UploadedContent(
-            resourceId = id, name = id, content = prepared.getValue("content").jsonPrimitive.content,
+            resourceId = id, name = prepared["name"]?.jsonPrimitive?.contentOrNull ?: id,
+            content = prepared.getValue("content").jsonPrimitive.content,
             description = prepared.getValue("description").jsonPrimitive.content,
             version = prepared.getValue("version").jsonPrimitive.content,
         )

@@ -186,6 +186,7 @@ data class ChatUiState(
     val agentPermissionRequest: AndroidAgentPermissionRequest? = null,
     val agentPermissionAction: AndroidAgentPermissionAction? = null,
     val answerSources: List<AnswerSource> = emptyList(),
+    val hostTaskList: com.nola.data.remote.sse.SseEvent.TaskProjection? = null,
     val coreTaskProjection: AgentCoreTaskProjection = AgentCoreTaskProjection(),
     val coreSkillProjection: com.nola.core.AgentCoreSkillRuntimeProjection =
         com.nola.core.AgentCoreSkillRuntimeProjection(),

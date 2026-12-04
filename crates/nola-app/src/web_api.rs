@@ -662,6 +662,17 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
             }
         }
     }
+    if messages.iter().any(|m| m["role"] == "assistant" && m["run_id"].is_string()) {
+        let mut recovered: std::collections::HashMap<_, _> = store.recovered_paired_inputs(conversation_id)
+            .unwrap_or_default().into_iter().collect();
+        if !recovered.is_empty() {
+            messages = messages.into_iter().flat_map(|reply| {
+                let input = reply["seq"].as_i64().and_then(|seq| recovered.remove(&seq))
+                    .filter(|input| reply["role"] == "assistant" && input["run_id"] == reply["run_id"]);
+                input.into_iter().chain(std::iter::once(reply))
+            }).collect();
+        }
+    }
     (messages, raw_events)
 }
 
@@ -1442,21 +1453,7 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         "default_chat_model_resolution": default_chat_model_resolution,
         "default_chat_model_revision": 1,
         "skill_settings_backup_key": Value::Null,
-        "execution_backends": [
-            {
-                "id": "nola",
-                "display_name": "Nola v2 Rust Engine",
-                "availability": "available",
-                "capabilities": {
-                    "streams_text": true,
-                    "streams_reasoning": true,
-                    "streams_tools": true,
-                    "supports_resume": true,
-                    "supports_cancel": true,
-                    "supports_permission_bridge": true
-                }
-            }
-        ]
+        "execution_backends": crate::execution_backends::inventory(true)
     })
 }
 
@@ -2753,6 +2750,8 @@ mod tests {
             "no_automatic_candidate"
         );
         assert_eq!(snap["default_chat_model_resolution"]["origin"], "default");
+        let codex = snap["execution_backends"].as_array().unwrap().iter().find(|b| b["id"] == "codex").unwrap();
+        assert_eq!(codex["available"], crate::execution_backends::inventory(false).iter().find(|b| b["id"] == "codex").unwrap()["available"]);
         assert_eq!(snap["execution_backends"][0]["id"], "nola");
         assert_eq!(snap["execution_backends"][0]["availability"], "available");
         assert_eq!(

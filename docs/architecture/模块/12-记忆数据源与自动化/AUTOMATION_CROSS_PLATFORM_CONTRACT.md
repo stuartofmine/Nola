@@ -26,6 +26,12 @@ launch_failed 与 admitted 后运行失败不同；准入结果未知先按原�
 
 配置、metadata 或 UI 启用开关不授予工作目录、数据外发或未来编辑内容的权限。Agent/UserTask 不互相转换兜底，未支持类型明确保留不可执行状态。
 
+### 从对话登记的 Host Agent 定时任务
+
+Web 聊天通过 `automation_manage` 保存启用状态、五字段 UTC cron 和单次执行指令。工具校验 cron 后才报告创建成功。到点后，Host 给这次发生实例创建独立执行会话，运行定义中保存的检索、填写等工作。创建阶段的“现在只安排”在登记时已经生效。
+
+无人值守执行使用谨慎权限，并读取宿主用户预设的工具规则。对话中批准创建任务只覆盖登记操作。若执行需要人工审批，结果保留模型的说明，记录失败状态和 `failureCode=approval_required`。通过网页回执和独立接收端核对实际提交，复测方法见[质量指南](../../../quality/README.md)。
+
 ## 发生时间与平台职责
 
 `QueryAutomationOccurrences` 使用明确 IANA timezone、计划字段和有界区间计算 occurrence。系统调度查询未来区间，错过补跑按明确区间处理；DST 重叠/空洞规则以该共享查询为准，不在各 UI 重算。查询不重写已存 timezone、通知策略或 occurrence key。

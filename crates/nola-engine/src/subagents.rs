@@ -365,7 +365,7 @@ impl SubagentManager {
         max_steps: usize,
         options: SubagentSpawnOptions,
     ) -> Result<SubagentTaskSnapshot, String> {
-        self.spawn_with_reasoning(ctx, role, system_prompt, task_prompt, background, max_steps, options, None)
+        self.spawn_with_reasoning(ctx, role, system_prompt, task_prompt, background, max_steps, options, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -379,6 +379,7 @@ impl SubagentManager {
         max_steps: usize,
         options: SubagentSpawnOptions,
         reasoning_effort: Option<&str>,
+        expert_settings: Option<&Value>,
     ) -> Result<SubagentTaskSnapshot, String> {
         let per_parent_cfg = if ctx.session_id.trim().is_empty() {
             None
@@ -445,9 +446,10 @@ impl SubagentManager {
                     tool_factory,
                 )
             };
-        if let Some(m) = options.model_override.filter(|s| !s.trim().is_empty()) {
-            route = self.caller.expert_route(&self.store, &route, &m)?;
-        }
+        let caller = crate::expert_executor::resolve(
+            &self.caller, &self.store, &mut route, expert_settings, options.model_override.as_deref(),
+            ctx.network_allowed && policy.network_allowed,
+        )?;
         if let Some(effort) = reasoning_effort {
             route.reasoning_effort = Some(effort.to_owned());
             route.capabilities.reasoning = true;
@@ -643,7 +645,6 @@ impl SubagentManager {
         let ev_task_id = task_id.clone();
         let persist_store = self.store.clone();
         let persist_task_id = task_id.clone();
-        let caller = Arc::clone(&self.caller);
         let child_ctx = if let Some(ref wt_path) = worktree_path {
             let mut isolated = ToolContext::new(wt_path).with_session_id(session_id.clone());
             isolated.network_allowed = ctx.network_allowed;
@@ -669,6 +670,12 @@ impl SubagentManager {
                 let mut reg = match &tool_factory {
                     Some(factory) => factory(&child_ctx.workspace_root),
                     None => ToolRegistry::with_builtin_tools(),
+                };
+                // Named suites are already filtered below. Their deferred tools must be
+                // visible even when the expert has no tool_search capability.
+                let force_tool_set = match &allowed_tools {
+                    Some(names) if !names.iter().any(|name| name == "*") => ForceToolSet::All,
+                    _ => ForceToolSet::Auto,
                 };
                 if let Some(allow) = allowed_tools {
                     let mut filtered = ToolRegistry::default();
@@ -715,7 +722,7 @@ impl SubagentManager {
                     hooks,
                     approval: approval_callback,
                     max_steps: if max_steps == 0 { 24 } else { max_steps },
-                    force_tool_set: ForceToolSet::Auto,
+                    force_tool_set,
                     stream: false,
                     json_schema: None,
                     cancel: Arc::clone(&cancel),
@@ -1724,6 +1731,7 @@ impl ToolHandler for SpawnAgentTool {
                 timeout_secs,
             },
             effort,
+            resolved_expert.as_ref().map(|(_, raw)| raw),
         ) {
             Ok(snap) => {
                 let payload = serde_json::to_value(&snap).unwrap_or(json!({}));
@@ -1839,7 +1847,7 @@ impl ToolHandler for DelegateExpertTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "delegate_expert".into(),
-                description: "Invoke a saved Expert persona by its unique ID or an unambiguous name as a subagent with its configured system prompt, selected tool suite, and model override. Call list_experts first if you need to discover saved experts.".into(),
+                description: "Invoke a saved Expert persona by its unique ID or an unambiguous name as a subagent with its configured system prompt, selected tool suite, and model override. Call list_experts first if you need to discover saved experts. If delegation fails, tell the user which expert did not complete and why before offering your own answer. Attribute only a completed expert result to that expert.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -1940,6 +1948,7 @@ impl ToolHandler for DelegateExpertTool {
                 timeout_secs,
             },
             expert_reasoning_effort(&raw),
+            Some(&raw),
         ) {
             Ok(snap) => {
                 let payload = serde_json::to_value(&snap).unwrap_or(json!({}));
@@ -1967,7 +1976,9 @@ impl ToolHandler for DelegateExpertTool {
                     )
                 }
             }
-            Err(e) => ToolExecutionResult::err_structured("delegate_error", e, None),
+            Err(e) => ToolExecutionResult::err_structured("delegate_error", e, Some(json!({
+                "expert_id": expert.id, "expert_name": expert.name, "status": "failed", "has_expert_output": false
+            }))),
         }
     }
 }

@@ -111,6 +111,9 @@
             case 'pending':
             case 'waiting':
                 return t(currentLocale, 'chatPage.toolPending');
+            case 'paused': return t(currentLocale, 'chatActivity.goalPaused');
+            case 'needs_user': return t(currentLocale, 'chatActivity.goalNeeds_user');
+            case 'scheduled': return t(currentLocale, 'chatActivity.tracePending');
             case 'queued':
                 return t(currentLocale, 'chatPage.stateQueued');
             case 'cancelled':
@@ -141,8 +144,7 @@
     }
 
     async function copyPreviewContent(item: InspectorPreviewItem) {
-        const value = item.text || item.path || item.pdfUrl || item.title;
-        if (!value) return;
+        const value = item.text ?? item.path ?? item.pdfUrl ?? item.title;
         const ok = await copyTextToClipboard(value);
         if (!ok) {
             previewCopied = false;
@@ -522,8 +524,8 @@
         }
     }
 
-    async function saveGoal() {
-        if (!conversationId || !goalTitleDraft.trim() || goalSaving) return;
+    async function saveGoal(action?: 'pause' | 'resume') {
+        if (!conversationId || goalSaving || (action ? !goal : !goalTitleDraft.trim())) return;
         const convId = conversationId;
         const token = ++actionTokens.goalSave;
         goalSaving = true;
@@ -534,13 +536,20 @@
         try {
             const saved = await saveV2ConversationGoal(
                 convId,
-                { title: goalTitleDraft, description: goalDescDraft, status: 'active' },
+                action ? {action, expectedRevision: goal?.revision} : {title: goalTitleDraft.trim(), description: goalDescDraft.trim(), expectedRevision: goal?.revision},
                 signal,
             );
             if (disposed || signal.aborted || conversationId !== convId) return;
+            if (!saved) {
+                goalError = t($locale, 'chatActivity.writeFailed');
+                return;
+            }
             goal = saved;
-            goalTitleDraft = saved?.title ?? goalTitleDraft.trim();
-            goalDescDraft = saved?.description ?? '';
+            if (!action) {
+                goalTitleDraft = saved.title;
+                goalDescDraft = saved.description ?? '';
+                showGoalEditor = false;
+            }
         } catch (cause) {
             if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
                 goalError = errorMessage(cause);
@@ -978,7 +987,7 @@
                     src={activePreview.pdfUrl}
                 ></iframe>
             {:else}
-                <pre class="inspector-text-preview">{activePreview.text || activePreview.path || ''}</pre>
+                <pre class="inspector-text-preview">{activePreview.text ?? activePreview.path ?? ''}</pre>
             {/if}
         </div>
     {:else}
@@ -1367,7 +1376,15 @@
                     <p class="inspector-muted">{t($locale, 'rooms.loading')}</p>
                 {:else}
                     {#if goal}
-                        <div class="goal-active-card">
+                        <div class="goal-active-card" data-status={goal.status}>
+                            <div class="section-row">
+                                <span class="status-pill">{goal.status ? localizeTaskStatus(goal.status, $locale) : t($locale, 'chatActivity.unknown')}</span>
+                                {#if !showGoalEditor && ['pending', 'running', 'scheduled', 'paused'].includes(goal.status ?? '')}
+                                    <button type="button" class="compact-btn" disabled={goalSaving || goalLoading} onclick={() => void saveGoal(goal?.status === 'paused' ? 'resume' : 'pause')}>
+                                        {t($locale, goal.status === 'paused' ? 'chatActivity.resume' : 'chatActivity.pause')}
+                                    </button>
+                                {/if}
+                            </div>
                             <strong>{goal.title}</strong>
                             {#if goal.description}
                                 <p class="inspector-muted">{goal.description}</p>

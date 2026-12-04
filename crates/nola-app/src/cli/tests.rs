@@ -178,8 +178,7 @@ fn expert_mentions_host_context_attachments_and_lan_error_formatting_work() {
 
 #[test]
 fn execution_backends_includes_nola_and_external_entries() {
-    let val = list_execution_backends_json();
-    let arr = val.as_array().unwrap();
+    let arr = crate::execution_backends::inventory(false);
     assert_eq!(arr[0]["id"], "nola");
     assert_eq!(arr[0]["availability"], "available");
     assert_eq!(arr[0]["capabilities"]["supports_permission_bridge"], true);
@@ -307,14 +306,16 @@ fn desktop_manage_supports_macos_runtime_profile_action_order_and_shorthand() {
         .expect("plugin should be installed");
     assert!(rec.enabled);
 
-    // Disable via macOS order
+    assert!(handle_plugin_cmd(&store, &suite, &db_path, &["pi".into(), "install".into()]).is_err());
+    assert!(handle_plugin_cmd(&store, &suite, &db_path, &["dsh".into(), "bogus".into()]).is_err());
+    // Disable through the public harness shorthand
     let rc = handle_plugin_cmd(
         &store,
         &suite,
         &db_path,
         &[
-            "desktop-manage".into(),
             "dsh".into(),
+            "--profile".into(),
             "web".into(),
             "disable".into(),
             "demo-plugin".into(),

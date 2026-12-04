@@ -4,12 +4,14 @@ import hashlib
 import json
 import os
 import platform
+import plistlib
 import re
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.parse
+import xml.parsers.expat
 from pathlib import Path
 
 MIN_SCREEN_COORDINATE = -100000
@@ -675,6 +677,21 @@ def png_dimensions(path):
         return {}
 
 
+def console_locked():
+    if not is_macos():
+        return None
+    try:
+        snapshot = subprocess.run(
+            ["/usr/sbin/ioreg", "-a", "-n", "Root", "-d1"],
+            capture_output=True, timeout=2, check=True,
+        )
+        root = plistlib.loads(snapshot.stdout)
+        locked = root.get("IOConsoleLocked")
+        return locked if isinstance(locked, bool) else None
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError, xml.parsers.expat.ExpatError):
+        return None
+
+
 def computer_status():
     permissions = computer_permission_status()
     lines = [
@@ -695,7 +712,12 @@ def computer_status():
         lines.append("Automation permission: macOS may still require Apple Events approval for System Events.")
     else:
         lines.append("Input: unsupported on this platform")
-    return ok("\n".join(lines), "computer status")
+    result = ok("\n".join(lines), "computer status")
+    if is_macos():
+        locked = console_locked()
+        result["details"] = {**permissions, "screen_locked": locked}
+        result["text"] += "\nscreen_locked=" + json.dumps(locked)
+    return result
 
 
 def observe(args, state_dir):

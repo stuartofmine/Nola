@@ -63,6 +63,9 @@
                     : typeof args?.file_path === 'string'
                       ? args.file_path
                       : undefined;
+                const write = tc.name === 'write_file';
+                if (write && args?.dry_run === true) continue;
+                const content = write ? (typeof args?.content === 'string' ? args.content : undefined) : tc.summary;
                 if (filePath || tc.summary.length > 240) {
                     const title = filePath || tc.name;
                     const key = `${title}:${tc.callId}`;
@@ -73,8 +76,8 @@
                         title,
                         kind: filePath ? 'file' : 'output',
                         path: filePath,
-                        content: tc.summary,
-                        preview: tc.summary.slice(0, 220),
+                        content,
+                        preview: content?.slice(0, 220),
                         messageId: msg.id,
                     });
                 }
@@ -107,7 +110,7 @@
     }
 
     async function copyArtifact(art: V2Artifact) {
-        const text = art.content || art.preview || art.path || art.title;
+        const text = art.content ?? art.preview ?? art.path ?? art.title;
         const ok = await copyTextToClipboard(text);
         if (!ok) {
             pushToast(t($locale, 'chatPage.copyFailed'), 'error');
@@ -128,7 +131,7 @@
             mimeType: art.mimeType,
             path: art.path,
             imageUrl: isImage ? art.preview : undefined,
-            text: isImage ? undefined : art.content || art.preview || art.path || '',
+            text: isImage ? undefined : art.content ?? art.preview ?? art.path ?? '',
         });
     }
 
@@ -196,7 +199,7 @@
                         <button type="button" class="art-btn" onclick={() => void copyArtifact(art)}>
                             {copiedId === art.id ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
                         </button>
-                        {#if art.content || art.preview}
+                        {#if art.content !== undefined || art.preview}
                             <button type="button" class="art-btn" onclick={() => openPreview(art)}>
                                 {t($locale, 'chatPage.openTextReader')}
                             </button>

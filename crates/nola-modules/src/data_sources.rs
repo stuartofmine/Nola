@@ -913,13 +913,13 @@ impl ToolHandler for DataSourceManageTool {
                     "type": "object",
                     "properties": {
                         "action": { "type": "string", "enum": ["create", "list", "touch", "test", "index", "search", "usage", "delete"] },
-                        "id": { "type": "string" },
+                        "id": { "type": "string", "description": "Single registered source ID. Required for test, index, touch and delete." },
                         "name": { "type": "string" },
                         "kind": { "type": "string" },
                         "location": { "type": "string" },
                         "query": { "type": "string" },
                         "limit": { "type": "integer" },
-                        "source_ids": { "type": "array", "items": { "type": "string" } },
+                        "source_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional list of source IDs for the search action only." },
                         "conversation_id": { "type": "string" },
                         "summary": { "type": "string" },
                         "metadata": { "type": "object" }
@@ -936,15 +936,16 @@ impl ToolHandler for DataSourceManageTool {
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let action = args["action"].as_str().unwrap_or("");
         if matches!(action, "test" | "index" | "touch" | "delete") {
-            let allowed = args["id"].as_str().is_some_and(|id| {
-                crate::source_access::conversation_source_allowed(
-                    &self.suite.store,
-                    &ctx.session_id,
-                    id,
-                    ctx.model_discloses_externally(),
-                )
-                .unwrap_or(false)
-            });
+            let Some(id) = args["id"].as_str().filter(|id| !id.trim().is_empty()) else {
+                return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+            };
+            let allowed = crate::source_access::conversation_source_allowed(
+                &self.suite.store,
+                &ctx.session_id,
+                id,
+                ctx.model_discloses_externally(),
+            )
+            .unwrap_or(false);
             if !allowed {
                 return ToolExecutionResult::err_structured(
                     "source_access_denied",
@@ -1253,6 +1254,14 @@ mod tests {
             }),
         );
         assert!(!created.is_error);
+        let missing_id = reg.execute(
+            "data_source_manage",
+            &ctx,
+            json!({"action": "index", "source_ids": ["ds-docs"]}),
+        );
+        assert!(missing_id.is_error);
+        assert_eq!(missing_id.payload.to_model_value()["error"], "missing_param");
+
 
         assert!(
             reg.execute(

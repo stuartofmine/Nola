@@ -1143,6 +1143,7 @@ struct MacJournalMessageTextView: View {
                             requiresAttention: processDelivery == .running && process.requiresAttention,
                             toolCount: process.toolCount, attentionState: process.attentionState,
                             reasoningOnly: process.toolCount == 0,
+                            hasLiveReasoning: MacJournalPartFlow.hasLiveReasoning(segment.parts, delivery: processDelivery),
                             hasTasks: Self.segmentHasTasks(segment.parts),
                             currentActivityTitle: processDelivery == .running ? process.currentActivityTitle : nil) {
                             journalParts(segment.parts, allParts: ordered,
@@ -1157,6 +1158,13 @@ struct MacJournalMessageTextView: View {
                     MacJournalReferenceFooter(reference: loadedReference, parts: sources.parts)
                         .id(loadedReference.ownerKey)
                 }
+            } else if effectiveDelivery == .running && owner.error == nil {
+                // Opening the first journal snapshot is asynchronous. Keep the
+                // pending row's footprint until there is a projection to draw.
+                MacFlowingStatusText(text: Text("Nola is processing"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(height: 28)
             }
             if let state = MacJournalRunStatus.attentionState(outcome) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -2028,6 +2036,7 @@ struct MacJournalProcessView<Content: View>: View {
     let toolCount: Int
     let attentionState: String?
     let reasoningOnly: Bool
+    let hasLiveReasoning: Bool
     var hasTasks: Bool = false
     var currentActivityTitle: String? = nil
     @ViewBuilder var content: () -> Content
@@ -2038,7 +2047,7 @@ struct MacJournalProcessView<Content: View>: View {
     @State private var liveContentHeight: CGFloat = 0
     private var expanded: Bool {
         AppleMessagePartFlow.isExpanded(choices: partIDs.compactMap { (owner?.processChoices ?? localChoices)[$0] },
-            defaultExpanded: hasTasks || delivery == .running)
+            defaultExpanded: hasTasks || requiresAttention || hasLiveReasoning)
     }
 
     private var heading: String {
@@ -2060,8 +2069,10 @@ struct MacJournalProcessView<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 let next = !expanded
-                if let owner { for id in partIDs { owner.processChoices[id] = next } }
-                else { for id in partIDs { localChoices[id] = next } }
+                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+                    if let owner { for id in partIDs { owner.processChoices[id] = next } }
+                    else { for id in partIDs { localChoices[id] = next } }
+                }
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
@@ -2204,7 +2215,6 @@ struct MacJournalProcessView<Content: View>: View {
             }
         }
         .environment(\.journalProcessPartIDs, partIDs)
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation, value: expanded)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.journal.process")
     }

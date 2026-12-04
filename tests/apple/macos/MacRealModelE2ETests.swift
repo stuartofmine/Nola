@@ -347,7 +347,16 @@ final class MacRealModelE2ETests: XCTestCase {
 
         let allAssistantAfterToolTurn = workspaceModel.selectedMessages.filter { $0.role == .assistant }
         let toolTurnReplies = Array(allAssistantAfterToolTurn.dropFirst(assistantCountBeforeToolTurn))
-        let toolReplyText = (toolTurnReplies.isEmpty ? allAssistantAfterToolTurn : toolTurnReplies)
+        let toolMessage = try XCTUnwrap(toolTurnReplies.last, "The second submission must produce its own assistant message")
+        let journal = try XCTUnwrap(toolMessage.journalReference, "Completed tool execution must survive reopening")
+        let snapshot = try port.openAssistantJournalSnapshot(at: journal.cursor)
+        defer { try? port.releaseAssistantJournalSnapshot(snapshot) }
+        let page = try port.assistantJournalParts(snapshot: snapshot)
+        XCTAssertTrue(page.parts.contains { part in
+            guard case .tool(let tool) = part.metadata else { return false }
+            return !tool.tool_call_id.isEmpty && tool.state == "completed"
+        }, "The final assistant journal must contain a completed tool call for this turn")
+        let toolReplyText = toolTurnReplies
             .map(\.text)
             .joined(separator: "\n")
         XCTAssertTrue(
@@ -355,6 +364,42 @@ final class MacRealModelE2ETests: XCTestCase {
             "Expected real tool-calling reply to contain \(reportMarker) read from report.md, got: \(toolReplyText.prefix(400))"
         )
         try capturePNG(chatHosting, to: evidenceDir.appendingPathComponent("mac-09-chat-real-tool.png"))
+
+        let client = try MacApplicationServiceClient(databaseURL: databaseURL)
+        let command: [String: Any] = [
+            "type": "render_ui_surface", "conversation_id": try XCTUnwrap(workspaceModel.selectedConversationID),
+            "surface_id": "paris", "sendDataModel": true, "root_id": "root",
+            "data_model": ["days": 5, "budget": 150],
+            "components": [
+                ["id": "root", "component": "Column", "children": ["days", "budget", "go"]],
+                ["id": "days", "component": "Slider", "bind": "/days", "min": 1, "max": 20],
+                ["id": "budget", "component": "Slider", "bind": "/budget", "min": 50, "max": 500],
+                ["id": "go", "component": "Button", "child": "caption"],
+                ["id": "caption", "component": "Text", "text": "按所选天数和每日欧元预算给出简短的巴黎逐日行程，注明天数和预算"]
+            ]
+        ]
+        let result = try client.execute(commandData: JSONSerialization.data(withJSONObject: command))
+        let formSnapshot = try JSONDecoder().decode(AppleUISnapshot<MacCanonicalJSONValue>.self, from: result)
+        let action = try XCTUnwrap(formSnapshot.nodes["go"]?.actions.values.first)
+        let submission = AppleUISubmission(interaction: AppleUIInteraction<MacCanonicalJSONValue>(
+            identity: formSnapshot.identity, expected_surface_revision: formSnapshot.revision,
+            edits: [.set(instanceID: "days", binding: "value", value: .number(10)),
+                    .set(instanceID: "budget", binding: "value", value: .number(260))], action: action),
+            submission_id: UUID().uuidString, submitted_at_ms: Int64(Date().timeIntervalSince1970 * 1000))
+        guard case .committed = await workspaceModel.submitUIInteraction(submission) else {
+            return XCTFail("Mac rejected the form action")
+        }
+        let formDeadline = ContinuousClock.now + .seconds(120)
+        while workspaceModel.isRunning && ContinuousClock.now < formDeadline {
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        await workspaceModel.loadSelectedConversationIfNeeded()
+        let formInput = try XCTUnwrap(workspaceModel.selectedMessages.last(where: { $0.role == .user }))
+        XCTAssertTrue(formInput.text.contains("10") && formInput.text.contains("260"), formInput.text)
+        let formReply = try XCTUnwrap(workspaceModel.selectedMessages.last(where: { $0.role == .assistant }))
+        XCTAssertTrue(formReply.text.contains("260") && formReply.text.contains("10"), formReply.text)
+        await settle(chatHosting)
+        try capturePNG(chatHosting, to: evidenceDir.appendingPathComponent("mac-paris-form-response.png"))
 
         // 2. Real MacChatWorkspaceView with Inspector expanded
         let inspectorView = MacChatWorkspaceView(

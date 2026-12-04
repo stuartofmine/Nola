@@ -8,6 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+chrono = { workspace = true }
+tempfile = { workspace = true }
 nola-types = { workspace = true }
 nola-store = { workspace = true }
 nola-llm = { workspace = true }
@@ -16,9 +18,7 @@ globset = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-
-[dev-dependencies]
-tempfile = { workspace = true }

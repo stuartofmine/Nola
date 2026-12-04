@@ -391,7 +391,7 @@ impl ToolHandler for GoalManageTool {
 /// Per-run receipts for successful, non-management tools. Declarations never mutate Goal status.
 #[derive(Default)]
 pub(crate) struct GoalRunEvidence {
-    pub receipts: std::collections::BTreeSet<String>,
+    pub receipts: std::collections::BTreeMap<String, String>,
     pub declaration: Option<String>,
 }
 
@@ -412,7 +412,7 @@ impl ToolHandler for GoalCompleteTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "goal_complete".into(),
-                description: "Declare completion of this Goal. For each frozen criterion cite a successful tool call ID from this run; the worker validates the declaration after the run ends.".into(),
+                description: "Declare completion of this Goal. For each frozen criterion cite a successful tool call ID from this worker run. If the ID is hidden, submit the criterion to obtain available_evidence, then retry goal_complete with the matching call_id. When available_evidence is empty, perform the required verification in this run first.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -498,7 +498,7 @@ impl ToolHandler for GoalCompleteTool {
                 };
                 let evidence = item.get("evidence").and_then(|v| v.as_str()).unwrap_or("");
                 if !crit.is_empty() {
-                    if passed && run.receipts.contains(evidence) {
+                    if passed && run.receipts.contains_key(evidence) {
                         passed_criteria_norm.insert(crit.to_ascii_lowercase());
                     }
                 }
@@ -522,7 +522,7 @@ impl ToolHandler for GoalCompleteTool {
             if let Some(results) = args.get("criteria_results").and_then(Value::as_array) {
                 for item in results {
                     if let (Some(criterion), Some(receipt)) = (item["criterion"].as_str(), item["evidence"].as_str()) {
-                        if run.receipts.contains(receipt) {
+                        if run.receipts.contains_key(receipt) {
                             note.push_str(&format!("\n{criterion} [{receipt}]"));
                         }
                     }
@@ -530,10 +530,18 @@ impl ToolHandler for GoalCompleteTool {
             }
             run.declaration = Some(note);
         }
-        ToolExecutionResult::ok_structured(json!({
+        let mut result = json!({
             "goal_id": goal_id, "accepted": accepted, "criteria_passed": passed_count,
             "criteria_failed": failed_count, "missing_criteria": missing_criteria
-        }), if accepted { "Goal completion declared" } else { "Goal requires successful tool evidence" })
+        });
+        if !accepted {
+            // Some model protocols hide call IDs from the model. Let it cite its own
+            // successful work on retry without re-running the tool for a new receipt.
+            result["available_evidence"] = run.receipts.iter().take(32)
+                .map(|(id, tool)| json!({"call_id": id, "tool": tool}))
+                .collect::<Vec<_>>().into();
+        }
+        ToolExecutionResult::ok_structured(result, if accepted { "Goal completion declared" } else { "Goal requires successful tool evidence" })
 
     }
 }
@@ -895,7 +903,8 @@ mod tests {
         assert_eq!(base_rec.title, "Ship RAG");
 
         let evidence = Arc::new(std::sync::Mutex::new(GoalRunEvidence::default()));
-        evidence.lock().unwrap().receipts.extend(["call_index".into(), "call_search".into()]);
+        evidence.lock().unwrap().receipts.extend([("call_index".into(), "codebase_index".into()),
+                                                   ("call_search".into(), "document_search".into())]);
         reg.register(Arc::new(GoalCompleteTool::for_run(suite.get_record(KIND_GOAL, "goal-42").unwrap().unwrap(), evidence.clone())));
         // Completion declares evidence without changing the Goal before the run finishes.
         let completed = reg.execute(
@@ -997,7 +1006,7 @@ mod tests {
         assert_eq!(rec_after_bad.status, GoalStatus::Running);
 
         let evidence = Arc::new(std::sync::Mutex::new(GoalRunEvidence::default()));
-        evidence.lock().unwrap().receipts.insert("call_a".into());
+        evidence.lock().unwrap().receipts.insert("call_a".into(), "read_file".into());
         reg.register(Arc::new(GoalCompleteTool::for_run(rec_after_bad, evidence)));
         // Missing criteria_results must NOT rubber-stamp Completed
         let incomplete1 = reg.execute(
@@ -1009,6 +1018,7 @@ mod tests {
         let v1 = incomplete1.payload.to_model_value();
         assert_eq!(v1["accepted"], false);
         assert_eq!(v1["missing_criteria"].as_array().unwrap().len(), 2);
+        assert_eq!(v1["available_evidence"], json!([{"call_id":"call_a","tool":"read_file"}]));
 
         // Partial criteria_results (omitting Criterion B) must also reject completion
         let incomplete2 = reg.execute(
@@ -1063,7 +1073,7 @@ mod tests {
         assert_eq!(listed.payload.to_model_value()["count"], 1);
 
         let evidence = Arc::new(std::sync::Mutex::new(GoalRunEvidence::default()));
-        evidence.lock().unwrap().receipts.insert("call_check".into());
+        evidence.lock().unwrap().receipts.insert("call_check".into(), "read_file".into());
         reg.register(Arc::new(GoalCompleteTool::for_run(suite.get_record(KIND_GOAL, "g-weak").unwrap().unwrap(), evidence)));
         // goal_complete: note alias, string "passed" and status: "passed"
         let comp = reg.execute(

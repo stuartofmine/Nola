@@ -31,7 +31,7 @@ import Foundation
         let result = try store.executeRemoteJournalCommand(.object(fields))
         return try JSONDecoder().decode(T.self, from: JSONEncoder().encode(result))
     }
-    private func invalid() -> Error { IOSApplicationRuntimeError.rejected("Journal source, owner or cursor mismatch") }
+    private func invalid() -> Error { IOSAssistantJournalCatchUpError.invalidPage }
     private func check(_ cursor: IOSAssistantJournalCursor) throws {
         guard cursor.identity.conversation_id == conversationID, cursor.identity.run_id == runID,
               let sequence = UInt64(cursor.sequence), String(sequence) == cursor.sequence else { throw invalid() }
@@ -49,9 +49,10 @@ import Foundation
             let existing: IOSAssistantJournalReceptionState? = try? command("assistant_journal_reception_state",
                 ["source_host_id": .string(sourceHostID), "through": try value(through)])
             if admissionCursor == nil || existing?.after.sequence == "0" || existing == nil { try await recoverAdmissions() }
-            try await catchUp(through)
-            receivedAssistantMessageID = through.identity.assistant_message_id
-            receivedAssistantCursor = through
+            if let accepted = try await catchUpLive(through) {
+                receivedAssistantMessageID = accepted.identity.assistant_message_id
+                receivedAssistantCursor = accepted
+            }
         }
     }
 
@@ -67,7 +68,7 @@ import Foundation
             for head in heads {
                 try check(head)
                 guard after == nil || head.identity.assistant_message_id > after! else { throw invalid() }
-                try await catchUp(head)
+                _ = try await catchUpLive(head)
                 after = head.identity.assistant_message_id
             }
             if heads.count < 64 { break }
@@ -123,7 +124,13 @@ import Foundation
             admissionCursor = received
         }
     }
-    private func catchUp(_ through: IOSAssistantJournalCursor) async throws {
+    private func catchUpLive(_ cursor: IOSAssistantJournalCursor) async throws -> IOSAssistantJournalCursor? {
+        try await AppleLiveJournalCatchUp.receive(cursor, synchronize: catchUp) { after in
+            try await self.provider.journalRequest(.heads(conversationID: self.conversationID,
+                                                          runID: self.runID, afterMessageID: after))
+        }
+    }
+    @discardableResult private func catchUp(_ through: IOSAssistantJournalCursor) async throws -> IOSAssistantJournalCursor {
         try check(through)
         func reception() throws -> IOSAssistantJournalReceptionState {
             try command("assistant_journal_reception_state", ["source_host_id": .string(sourceHostID), "through": try value(through)])
@@ -141,18 +148,7 @@ import Foundation
         while !state.complete {
             try Task.checkCancellation()
             let page: IOSAssistantJournalPage = try await provider.journalRequest(.records(after: state.after, through: through))
-            guard case .records(let records) = page else { throw IOSAssistantJournalCatchUpError.snapshotRequired }
-            guard records.after == state.after, records.through == through, !records.records.isEmpty,
-                  records.records.count <= 32, records.next == records.records.last?.cursor,
-                  let start = UInt64(state.after.sequence), let next = UInt64(records.next.sequence),
-                  let limit = UInt64(through.sequence), next > start, next <= limit,
-                  records.complete == (records.next == through),
-                  records.records.allSatisfy({ record in
-                      guard record.header.identity == through.identity,
-                            let sequence = UInt64(record.header.sequence) else { return false }
-                      return sequence > start && sequence <= limit
-                  }) else { throw invalid() }
-            for record in records.records {
+            for record in try page.validatedRecords(after: state.after, through: through) {
                 try check(record.cursor)
                 _ = try await ingest(record)
             }
@@ -160,6 +156,7 @@ import Foundation
             state = try reception()
             guard state.complete || state.after != previous else { throw invalid() }
         }
+        return state.after
     }
     private func ingest(_ record: IOSAssistantJournalRecord) async throws -> IOSAssistantJournalReceipt {
         let recordValue = try value(record)

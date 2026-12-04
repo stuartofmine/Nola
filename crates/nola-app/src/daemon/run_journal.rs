@@ -264,7 +264,9 @@ fn publish_journal_part_in_tx(
         );
         let payload_val = json!({"text": text});
         let _ = tx.set_kv(&content_key, &payload_val);
-        let _ = tx.set_kv(&root_key, &payload_val);
+        let committed = is_final_part || tx.get_kv(&root_key).ok().flatten()
+            .is_some_and(|value| value["committed"] == true);
+        let _ = tx.set_kv(&root_key, &json!({"text":text, "committed":committed}));
 
         // Keep at most 2 rolling intermediate root snapshots during streaming (so any 1-tick-behind
         // UI read still resolves byte-for-byte), and purge stale interim roots when this part finishes.
@@ -285,7 +287,7 @@ fn publish_journal_part_in_tx(
         let max_keep = if is_final_part { 1 } else { 2 };
         while tracked_roots.len() > max_keep {
             let old_key = tracked_roots.remove(0);
-            if old_key != root_key {
+            if old_key != root_key && !tx.get_kv(&old_key).ok().flatten().is_some_and(|v| v["committed"] == true) {
                 let _ = tx.delete_kv(&old_key);
             }
         }
@@ -1526,6 +1528,9 @@ pub(super) fn dispatch_claim_committed_host_requests(
         return Ok(json!({"run_id": run_id, "requests": []}));
     }
     let interrupted_model = interrupted_request.is_some();
+    if interrupted_model && run["orphaned_recovered"] == true {
+        return Ok(json!({"run_id": run_id, "requests": []}));
+    }
     let conversation = run["conversation_id"]
         .as_str()
         .unwrap_or_default()
@@ -1681,6 +1686,32 @@ fn model_delivery_never_started(run: &Value, request: &Value) -> bool {
         && !run["started_attempt_request_ids"]
             .as_array()
             .is_some_and(|ids| ids.contains(&request["request_id"]))
+}
+
+/// Preserve a leased mobile model request when its daemon disappears. The provider
+/// may have accepted it, so the owner must survive until an explicit resolution.
+pub(super) fn retain_unknown_model_on_restart(
+    store: &Store, conversation: &str, run_id: &str, now: i64,
+) -> Result<bool, nola_store::StoreError> {
+    store.with_write_tx(|tx| {
+        let key = format!("committed_run:{run_id}");
+        let Some(mut run) = tx.get_kv(&key)? else { return Ok(false) };
+        if run["conversation_id"] != conversation || run["status"] != "running"
+            || tx.get_kv(&format!("current_run:{conversation}"))?
+                .is_none_or(|owner| owner["run_id"] != run_id) {
+            return Ok(false);
+        }
+        run["turn_status"] = json!("cancelled");
+        if !interrupted_model_request(&run).is_some_and(|r| !model_delivery_never_started(&run, r)) {
+            return Ok(false);
+        }
+        if run["orphaned_recovered"] != true {
+            run["orphaned_recovered"] = json!(true);
+            run["interrupted_at_ms"] = json!(now);
+            tx.set_kv(&key, &run)?;
+        }
+        Ok(true)
+    })
 }
 
 pub(super) fn interrupted_model_inspection(
@@ -2803,137 +2834,217 @@ pub(super) fn dispatch_local_run_message_admission_head(
     }))
 }
 
+type JournalResult<T> = Result<T, (&'static str, String)>;
+
+fn cursor_error() -> (&'static str, String) {
+    (
+        "invalid_argument",
+        "journal owner, cursor or page mismatch".into(),
+    )
+}
+
+fn sequence(value: &Value) -> Option<u64> {
+    let seq = value.get("sequence")?;
+    seq.as_u64().or_else(|| {
+        let text = seq.as_str()?;
+        let number = text.parse::<u64>().ok()?;
+        (number.to_string() == text).then_some(number)
+    })
+}
+
+fn cursor_of(header: &Value) -> Value {
+    json!({"identity":header["identity"],"sequence":header["sequence"],"record_digest":header["record_digest"]})
+}
+
+fn zero_cursor(identity: &Value) -> Value {
+    json!({"identity":identity,"sequence":"0","record_digest":"0".repeat(64)})
+}
+
+fn record_head(record: &Value, admissions: bool) -> &Value {
+    if admissions {
+        record
+    } else {
+        &record["header"]
+    }
+}
+
+fn read_record_page(
+    args: &Value,
+    mut records: Vec<Value>,
+    admissions: bool,
+) -> JournalResult<Value> {
+    let after = &args["after"];
+    let through = &args["through"];
+    let identity = &through["identity"];
+    let start = sequence(after).ok_or_else(cursor_error)?;
+    let end = sequence(through).ok_or_else(cursor_error)?;
+    if after["identity"] != *identity || start > end || !identity.is_object() {
+        return Err(cursor_error());
+    }
+    records.retain(|r| record_head(r, admissions)["identity"] == *identity);
+    records.sort_by_key(|r| sequence(record_head(r, admissions)));
+    let limit = if admissions { 64 } else { 32 };
+    let count = args["max_records"]
+        .as_u64()
+        .unwrap_or(limit)
+        .clamp(1, limit) as usize;
+    let budget = args["max_encoded_bytes"]
+        .as_u64()
+        .unwrap_or(262144)
+        .min(262144) as usize;
+    let mut bytes = 2;
+    let mut page = Vec::new();
+    let mut next = after.clone();
+    if end > 0 {
+        match records
+            .iter()
+            .map(|r| record_head(r, admissions))
+            .find(|h| sequence(h) == Some(end))
+        {
+            Some(retained) if cursor_of(retained) != *through => return Err(cursor_error()),
+            None if admissions => return Err(cursor_error()),
+            None => return Ok(json!({"status":"snapshot_required"})),
+            _ => {}
+        }
+    }
+    for record in records {
+        let h = record_head(&record, admissions);
+        let seq = sequence(h).ok_or_else(cursor_error)?;
+        if seq == start && start > 0 && cursor_of(h) != *after {
+            return Err(cursor_error());
+        }
+        if seq <= start || seq > end {
+            continue;
+        }
+        if admissions && seq != start + page.len() as u64 + 1 {
+            return Err(cursor_error());
+        }
+        let size = serde_json::to_vec(&record)
+            .map_err(|_| cursor_error())?
+            .len()
+            + usize::from(!page.is_empty());
+        if page.len() == count || bytes + size > budget {
+            break;
+        }
+        bytes += size;
+        next = cursor_of(h);
+        page.push(record);
+    }
+    if page.is_empty() && start != end {
+        return Err((
+            "page_too_small",
+            "record does not fit requested journal page".into(),
+        ));
+    }
+    let mut response = json!({"after":after,"through":through,"next":next,"complete":next == *through,"records":page});
+    if !admissions {
+        response["status"] = json!("records");
+    }
+    Ok(response)
+}
+
 pub(super) fn dispatch_read_run_message_admissions(
     store: &Store,
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
-    let after = args
-        .get("after")
-        .cloned()
-        .ok_or(("invalid_argument", "missing 'after'".into()))?;
-    let through = args
-        .get("through")
-        .cloned()
-        .ok_or(("invalid_argument", "missing 'through'".into()))?;
-    let conv_id = through
-        .pointer("/identity/conversation_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let run_id = through
-        .pointer("/identity/run_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let after_seq = after
-        .get("sequence")
-        .and_then(|v| {
-            v.as_str()
-                .and_then(|s| s.parse::<u64>().ok())
-                .or_else(|| v.as_u64())
-        })
-        .unwrap_or(0);
-    let through_seq = through
-        .get("sequence")
-        .and_then(|v| {
-            v.as_str()
-                .and_then(|s| s.parse::<u64>().ok())
-                .or_else(|| v.as_u64())
-        })
-        .unwrap_or(0);
-    let max_records = args
-        .get("max_records")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(64) as usize;
-    let all = store
-        .get_kv(&format!("run_admissions:{conv_id}:{run_id}"))
-        .ok()
-        .flatten()
+    let identity = &args["through"]["identity"];
+    let conv = identity["conversation_id"]
+        .as_str()
+        .ok_or_else(cursor_error)?;
+    let run = identity["run_id"].as_str().ok_or_else(cursor_error)?;
+    let records = store
+        .get_kv(&format!("run_admissions:{conv}:{run}"))
+        .map_err(|e| ("storage_error", e.to_string()))?
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
-    let records: Vec<Value> = all
-        .into_iter()
-        .filter(|r| {
-            let s = r
-                .get("sequence")
-                .and_then(|v| {
-                    v.as_str()
-                        .and_then(|x| x.parse::<u64>().ok())
-                        .or_else(|| v.as_u64())
-                })
-                .unwrap_or(0);
-            s > after_seq && s <= through_seq
-        })
-        .take(max_records)
-        .collect();
-    Ok(json!({
-        "after": after,
-        "through": through,
-        "next": through,
-        "complete": true,
-        "records": records
-    }))
+    read_record_page(args, records, true)
 }
 
 pub(super) fn dispatch_run_message_admission_reception_state(
     store: &Store,
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
-    let source_host = args
-        .get("source_host_id")
-        .or_else(|| args.get("sourceHostID"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("remote");
-    let through = args
-        .get("through")
-        .cloned()
-        .ok_or(("invalid_argument", "missing 'through'".into()))?;
-    let conv_id = through
-        .pointer("/identity/conversation_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let run_id = through
-        .pointer("/identity/run_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let key = format!("received_admission:{source_host}:{conv_id}:{run_id}");
-    if let Ok(Some(cur)) = store.get_kv(&key) {
-        return Ok(cur);
+    let through = &args["through"];
+    let identity = &through["identity"];
+    let (host, conv, run, _) = remote_owner(args, identity)?;
+    let end = sequence(through).ok_or_else(cursor_error)?;
+    let current = store
+        .get_kv(&format!("received_admission:{host}:{conv}:{run}"))
+        .map_err(|e| ("storage_error", e.to_string()))?
+        .unwrap_or_else(|| zero_cursor(identity));
+    if current["identity"] != *identity || (sequence(&current) == Some(end) && current != *through)
+    {
+        return Err(cursor_error());
     }
-    Ok(json!({
-        "identity": through.get("identity").cloned().unwrap_or(Value::Null),
-        "sequence": "0",
-        "record_digest": "0".repeat(64)
-    }))
+    Ok(current)
 }
 
 pub(super) fn dispatch_receive_run_message_admissions(
     store: &Store,
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
-    let source_host = args
-        .get("source_host_id")
-        .or_else(|| args.get("sourceHostID"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("remote");
-    let page = args
-        .get("page")
-        .ok_or(("invalid_argument", "missing 'page'".into()))?;
-    let next = page
-        .get("next")
-        .cloned()
-        .ok_or(("invalid_argument", "missing 'page.next'".into()))?;
-    let conv_id = next
-        .pointer("/identity/conversation_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let run_id = next
-        .pointer("/identity/run_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let key = format!("received_admission:{source_host}:{conv_id}:{run_id}");
-    store
-        .set_kv(&key, &next)
+    let page = &args["page"];
+    let next = &page["next"];
+    let identity = &next["identity"];
+    let (host, conv, run, _) = remote_owner(args, identity)?;
+    let after = &page["after"];
+    let through = &page["through"];
+    let start = sequence(after).ok_or_else(cursor_error)?;
+    let end = sequence(next).ok_or_else(cursor_error)?;
+    let limit = sequence(through).ok_or_else(cursor_error)?;
+    let records = page["records"].as_array().ok_or_else(cursor_error)?;
+    if after["identity"] != *identity
+        || through["identity"] != *identity
+        || end > limit
+        || end.checked_sub(start) != Some(records.len() as u64)
+        || records.len() > 64
+        || page["complete"].as_bool() != Some(next == through)
+        || (end == limit && next != through)
+        || records
+            .iter()
+            .enumerate()
+            .any(|(n, r)| r["identity"] != *identity || sequence(r) != Some(start + n as u64 + 1))
+        || records.last().is_some_and(|r| cursor_of(r) != *next)
+    {
+        return Err(cursor_error());
+    }
+    let key = format!("received_admission:{host}:{conv}:{run}");
+    let binding = format!("received_run_owner:{conv}:{}", json!(run));
+    let owner = json!([host, identity]);
+    let accepted = store
+        .with_write_tx(|tx| {
+            if tx.get_kv(&binding)?.is_some_and(|v| v != owner) {
+                return Ok(false);
+            }
+            let current = tx.get_kv(&key)?.unwrap_or_else(|| zero_cursor(identity));
+            if current["identity"] != *identity {
+                return Ok(false);
+            }
+            if sequence(&current).unwrap_or(0) >= end {
+                return Ok(current == *next || sequence(&current) > Some(end));
+            }
+            if current != *after {
+                return Ok(false);
+            }
+            tx.set_kv(&binding, &owner)?;
+            for r in records {
+                if let Some(id) = r["assistant_message_id"].as_str() {
+                    let mut admitted = identity.clone();
+                    admitted["assistant_message_id"] = json!(id);
+                    tx.set_kv(
+                        &format!("received_message_owner:{conv}:{}", json!([host, &admitted])),
+                        &admitted,
+                    )?;
+                }
+            }
+            tx.set_kv(&key, next)?;
+            Ok(true)
+        })
         .map_err(|e| ("storage_error", e.to_string()))?;
-    Ok(next)
+    if !accepted {
+        return Err(cursor_error());
+    }
+    Ok(next.clone())
 }
 
 pub(super) fn dispatch_local_run_assistant_journal_heads(
@@ -2948,12 +3059,39 @@ pub(super) fn dispatch_local_run_assistant_journal_heads(
         .get("run_id")
         .and_then(|v| v.as_str())
         .ok_or(("invalid_argument", "missing 'run_id'".into()))?;
-    let mut heads = Vec::new();
-    if let Ok(Some(cur)) = store.get_kv(&format!("journal_head:{conv_id}:{run_id}")) {
-        if !cur.is_null() {
-            heads.push(cur);
+    let after = args["after_message_id"].as_str().unwrap_or("");
+    let limit = args["limit"].as_u64().unwrap_or(64).clamp(1, 64) as usize;
+    let mut heads = store
+        .get_kv(&format!("journal_heads_by_conv:{conv_id}"))
+        .map_err(|e| ("storage_error", e.to_string()))?
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    if let Some(old) = store
+        .get_kv(&format!("journal_head:{conv_id}:{run_id}"))
+        .map_err(|e| ("storage_error", e.to_string()))?
+    {
+        if !heads.iter().any(|v| v["identity"] == old["identity"]) {
+            heads.push(old);
         }
     }
+    heads.retain(|v| {
+        v.pointer("/identity/conversation_id")
+            .and_then(Value::as_str)
+            == Some(conv_id)
+            && v.pointer("/identity/run_id").and_then(Value::as_str) == Some(run_id)
+            && v.pointer("/identity/assistant_message_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id > after)
+    });
+    heads.sort_by(|a, b| {
+        a.pointer("/identity/assistant_message_id")
+            .and_then(Value::as_str)
+            .cmp(
+                &b.pointer("/identity/assistant_message_id")
+                    .and_then(Value::as_str),
+            )
+    });
+    heads.truncate(limit);
     Ok(Value::Array(heads))
 }
 
@@ -2972,8 +3110,25 @@ pub(super) fn dispatch_local_assistant_journal_head(
         .get("run_id")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if let Ok(Some(cur)) = store.get_kv(&format!("journal_head:{conv_id}:{run_id}")) {
-        return Ok(cur);
+    if let Some(cur) = store
+        .get_kv(&format!("journal_head:{conv_id}:{run_id}"))
+        .map_err(|e| ("storage_error", e.to_string()))?
+    {
+        if cur["identity"] == *identity {
+            return Ok(cur);
+        }
+    }
+    if let Some(head) = store
+        .get_kv(&format!("journal_heads_by_conv:{conv_id}"))
+        .map_err(|e| ("storage_error", e.to_string()))?
+        .and_then(|v| {
+            v.as_array()?
+                .iter()
+                .find(|h| h["identity"] == *identity)
+                .cloned()
+        })
+    {
+        return Ok(head);
     }
     Ok(json!({
         "identity": identity,
@@ -2999,90 +3154,25 @@ pub(super) fn dispatch_read_assistant_journal(
     store: &Store,
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
-    let after = args
-        .get("after")
-        .cloned()
-        .ok_or(("invalid_argument", "missing 'after'".into()))?;
-    let through = args
-        .get("through")
-        .cloned()
-        .ok_or(("invalid_argument", "missing 'through'".into()))?;
-    let conv_id = through
-        .pointer("/identity/conversation_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let run_id = through
-        .pointer("/identity/run_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let after_seq = after
-        .get("sequence")
-        .and_then(|v| {
-            v.as_str()
-                .and_then(|s| s.parse::<u64>().ok())
-                .or_else(|| v.as_u64())
-        })
-        .unwrap_or(0);
-    let through_seq = through
-        .get("sequence")
-        .and_then(|v| {
-            v.as_str()
-                .and_then(|s| s.parse::<u64>().ok())
-                .or_else(|| v.as_u64())
-        })
-        .unwrap_or(0);
-    let max_records = args
-        .get("max_records")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(32) as usize;
-    let indexed = store
+    let identity = &args["through"]["identity"];
+    let conv = identity["conversation_id"]
+        .as_str()
+        .ok_or_else(cursor_error)?;
+    let run = identity["run_id"].as_str().ok_or_else(cursor_error)?;
+    let mut records = store
         .list_module_records_with_prefix::<Value>(
             "assistant_journal_record",
-            &format!("{conv_id}:{run_id}:"),
+            &format!("{conv}:{run}:"),
         )
-        .unwrap_or_default();
-    let mut all = if !indexed.is_empty() {
-        indexed
-    } else {
-        store
-            .get_kv(&format!("journal_records:{conv_id}:{run_id}"))
-            .ok()
-            .flatten()
+        .map_err(|e| ("storage_error", e.to_string()))?;
+    if records.is_empty() {
+        records = store
+            .get_kv(&format!("journal_records:{conv}:{run}"))
+            .map_err(|e| ("storage_error", e.to_string()))?
             .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default()
-    };
-    all.sort_by_key(|r| {
-        r.pointer("/header/sequence")
-            .and_then(|v| {
-                v.as_str()
-                    .and_then(|x| x.parse::<u64>().ok())
-                    .or_else(|| v.as_u64())
-            })
-            .unwrap_or(0)
-    });
-    let records: Vec<Value> = all
-        .into_iter()
-        .filter(|r| {
-            let s = r
-                .pointer("/header/sequence")
-                .and_then(|v| {
-                    v.as_str()
-                        .and_then(|x| x.parse::<u64>().ok())
-                        .or_else(|| v.as_u64())
-                })
-                .unwrap_or(0);
-            s > after_seq && s <= through_seq
-        })
-        .take(max_records)
-        .collect();
-    Ok(json!({
-        "status": "records",
-        "after": after,
-        "through": through,
-        "records": records,
-        "next": through,
-        "complete": true
-    }))
+            .unwrap_or_default();
+    }
+    read_record_page(args, records, false)
 }
 
 pub(super) fn dispatch_read_assistant_journal_record_chunk(
@@ -3105,19 +3195,52 @@ pub(super) fn dispatch_read_assistant_journal_record_chunk(
         .pointer("/content/field")
         .and_then(|v| v.as_str())
         .unwrap_or(part_id);
-    let text = store
+    let root = args
+        .pointer("/content/content_root")
+        .and_then(Value::as_str)
+        .ok_or_else(cursor_error)?;
+    let want: usize = args
+        .pointer("/content/utf8_bytes")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(cursor_error)?;
+    if args["chunk_index"] != "0" && args["chunk_index"] != 0 {
+        return Err(cursor_error());
+    }
+    let owner = store
+        .get_module_record::<Value>(
+            "assistant_journal_part",
+            &format!("{conv_id}:{run_id}:{part_id}"),
+        )
+        .map_err(|e| ("storage_error", e.to_string()))?;
+    if owner.as_ref().and_then(|head| head.get("identity")) != identity || identity.is_none() {
+        return Err(cursor_error());
+    }
+    let stored = store
         .get_kv(&format!(
-            "assistant_journal_content:{conv_id}:{run_id}:{part_id}:{field}"
+            "assistant_journal_content_by_root:{conv_id}:{run_id}:{part_id}:{field}:{root}"
         ))
-        .ok()
-        .flatten()
-        .and_then(|v| {
-            v.get("text")
-                .and_then(|s| s.as_str())
-                .map(ToString::to_string)
-        })
-        .unwrap_or_default();
+        .map_err(|e| ("storage_error", e.to_string()))?;
+    let stored = match stored {
+        Some(v) => Some(v),
+        None => store
+            .get_kv(&format!(
+                "assistant_journal_content:{conv_id}:{run_id}:{part_id}:{field}"
+            ))
+            .map_err(|e| ("storage_error", e.to_string()))?,
+    };
+    let text = stored
+        .as_ref()
+        .and_then(|v| v["text"].as_str())
+        .and_then(|s| s.get(..want))
+        .ok_or_else(cursor_error)?;
     let digest = sha256_hex(text.as_bytes());
+    if digest != root {
+        return Err((
+            "snapshot_unavailable",
+            "requested journal bytes are no longer retained".into(),
+        ));
+    }
     let b64 = encode_std_base64(text.as_bytes());
     Ok(json!({
         "digest": digest,
@@ -3150,40 +3273,88 @@ fn encode_std_base64(bytes: &[u8]) -> String {
     out
 }
 
+fn remote_owner<'a>(
+    args: &'a Value,
+    identity: &'a Value,
+) -> JournalResult<(&'a str, &'a str, &'a str, &'a str)> {
+    let host = args
+        .get("source_host_id")
+        .or_else(|| args.get("sourceHostID"))
+        .and_then(Value::as_str);
+    let required = |v: Option<&'a str>| v.filter(|s| !s.is_empty()).ok_or_else(cursor_error);
+    required(identity["source_store_epoch"].as_str())?;
+    Ok((
+        required(host)?,
+        required(identity["conversation_id"].as_str())?,
+        required(identity["run_id"].as_str())?,
+        required(identity["assistant_message_id"].as_str())?,
+    ))
+}
+
+fn valid_admission(
+    get: impl Fn(&str) -> Result<Option<Value>, nola_store::StoreError>,
+    host: &str,
+    identity: &Value,
+) -> Result<bool, nola_store::StoreError> {
+    let conv = identity["conversation_id"].as_str().unwrap_or("");
+    let run = identity["run_id"].as_str().unwrap_or("");
+    if get(&format!(
+        "received_message_owner:{conv}:{}",
+        json!([host, identity])
+    ))?
+    .as_ref()
+        == Some(identity)
+    {
+        return Ok(true);
+    }
+    let admission = get(&format!("received_admission:{host}:{conv}:{run}"))?;
+    Ok(
+        admission
+            .is_some_and(|v| v["identity"] == *identity && sequence(&v).is_some_and(|s| s > 0)),
+    )
+}
+
+fn reception_cursor(
+    get: impl Fn(&str) -> Result<Option<Value>, nola_store::StoreError>,
+    host: &str,
+    identity: &Value,
+) -> Result<Value, nola_store::StoreError> {
+    let key = serde_json::to_string(&(host, identity))?;
+    let conv = identity["conversation_id"].as_str().unwrap_or("");
+    if let Some(cursor) = get(&format!("received_journal_owner:{conv}:{key}"))? {
+        return Ok(cursor);
+    }
+    let run = identity["run_id"].as_str().unwrap_or("");
+    let old = get(&format!("received_journal:{host}:{conv}:{run}"))?;
+    Ok(old
+        .filter(|v| v["identity"] == *identity)
+        .unwrap_or_else(|| zero_cursor(identity)))
+}
+
+fn checked_reception_cursor(store: &Store, host: &str, identity: &Value) -> JournalResult<Value> {
+    if !valid_admission(|key| store.get_kv(key), host, identity)
+        .map_err(|e| ("storage_error", e.to_string()))?
+    {
+        return Err(cursor_error());
+    }
+    reception_cursor(|key| store.get_kv(key), host, identity)
+        .map_err(|e| ("storage_error", e.to_string()))
+}
+
 pub(super) fn dispatch_assistant_journal_reception_state(
     store: &Store,
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
-    let source_host = args
-        .get("source_host_id")
-        .or_else(|| args.get("sourceHostID"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("remote");
-    let through = args
-        .get("through")
-        .cloned()
-        .ok_or(("invalid_argument", "missing 'through'".into()))?;
-    let conv_id = through
-        .pointer("/identity/conversation_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let run_id = through
-        .pointer("/identity/run_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let key = format!("received_journal:{source_host}:{conv_id}:{run_id}");
-    if let Ok(Some(cur)) = store.get_kv(&key) {
-        let complete = cur == through;
-        return Ok(json!({"after": cur, "complete": complete}));
+    let through = &args["through"];
+    let identity = &through["identity"];
+    let (host, _, _, _) = remote_owner(args, identity)?;
+    let end = sequence(through).ok_or_else(cursor_error)?;
+    let current = checked_reception_cursor(store, host, identity)?;
+    let start = sequence(&current).ok_or_else(cursor_error)?;
+    if start == end && current != *through {
+        return Err(cursor_error());
     }
-    Ok(json!({
-        "after": {
-            "identity": through.get("identity").cloned().unwrap_or(Value::Null),
-            "sequence": "0",
-            "record_digest": "0".repeat(64)
-        },
-        "complete": false
-    }))
+    Ok(json!({"after":current, "complete":start >= end}))
 }
 
 pub(super) fn decode_std_base64(input: &str) -> Option<Vec<u8>> {
@@ -3210,6 +3381,71 @@ pub(super) fn decode_std_base64(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn stage_key(host: &str, identity: &Value, part: &str, body: &Value) -> String {
+    let conv = identity["conversation_id"].as_str().unwrap_or("");
+    format!(
+        "journal_stage:{conv}:{}",
+        json!([host, identity, part, body["field"], body["content_root"]])
+    )
+}
+
+pub(super) fn stage_remote_journal_content(store: &Store, input: &Value) -> JournalResult<Value> {
+    let record = &input["record"];
+    let identity = &record["header"]["identity"];
+    let (host, _, _, _) = remote_owner(input, identity)?;
+    let part = input["part_id"].as_str().ok_or_else(cursor_error)?;
+    let content = &input["content"];
+    if record.pointer("/batch/head/identity") != Some(identity)
+        || record["batch"]["part_id"] != part
+        || !record["batch"]["head"]["bodies"]
+            .as_array()
+            .is_some_and(|refs| refs.contains(content))
+        || input
+            .pointer("/expected_prefix/chunk_count")
+            .and_then(Value::as_str)
+            != Some("0")
+        || content["chunk_count"] != "1"
+    {
+        return Err(cursor_error());
+    }
+    let chunks = input["chunks"]
+        .as_array()
+        .filter(|v| v.len() == 1)
+        .ok_or_else(cursor_error)?;
+    let chunk = &chunks[0];
+    let bytes = decode_std_base64(chunk["data_base64"].as_str().ok_or_else(cursor_error)?)
+        .ok_or_else(cursor_error)?;
+    let digest = sha256_hex(&bytes);
+    let length = bytes.len();
+    if content["utf8_bytes"] != length.to_string()
+        || chunk["utf8_bytes"] != content["utf8_bytes"]
+        || content["content_root"] != digest
+        || chunk["digest"] != digest
+    {
+        return Err(cursor_error());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| cursor_error())?;
+    let seq = sequence(&record["header"]).ok_or_else(cursor_error)?;
+    let ok = store
+        .with_write_tx(|tx| {
+            if !valid_admission(|key| tx.get_kv(key), host, identity)? {
+                return Ok(false);
+            }
+            if sequence(&reception_cursor(|key| tx.get_kv(key), host, identity)?) < Some(seq) {
+                tx.set_kv(
+                    &stage_key(host, identity, part, content),
+                    &json!({"text":text,"sha256":digest,"total_utf8_bytes":length}),
+                )?;
+            }
+            Ok(true)
+        })
+        .map_err(|e| ("storage_error", e.to_string()))?;
+    if !ok {
+        return Err(cursor_error());
+    }
+    Ok(content.clone())
+}
+
 pub(super) fn dispatch_next_assistant_journal_content(
     store: &Store,
     args: &Value,
@@ -3224,6 +3460,12 @@ pub(super) fn dispatch_next_assistant_journal_content(
         .get("run_id")
         .and_then(|v| v.as_str())
         .unwrap_or("");
+    let (host, _, _, _) = remote_owner(args, identity)?;
+    let seq = sequence(&record["header"]).ok_or_else(cursor_error)?;
+    let current = checked_reception_cursor(store, host, identity)?;
+    if sequence(&current) >= Some(seq) {
+        return Ok(Value::Null);
+    }
     let Some(head) = record.pointer("/batch/head") else {
         return Ok(Value::Null);
     };
@@ -3250,13 +3492,19 @@ pub(super) fn dispatch_next_assistant_journal_content(
             }
             let content_key =
                 format!("assistant_journal_content:{conv_id}:{run_id}:{part_id}:{field}");
-            let staged_bytes = store
+            let staged = store
                 .get_kv(&content_key)
-                .ok()
-                .flatten()
-                .and_then(|v| v.get("total_utf8_bytes").and_then(|b| b.as_u64()))
-                .unwrap_or(0);
-            if staged_bytes < target_bytes {
+                .map_err(|e| ("storage_error", e.to_string()))?;
+            let complete = staged.as_ref().is_some_and(|v| {
+                v["sha256"] == body["content_root"]
+                    && v["total_utf8_bytes"].as_u64() == Some(target_bytes)
+            });
+            if !complete
+                && store
+                    .get_kv(&stage_key(host, identity, part_id, body))
+                    .map_err(|e| ("storage_error", e.to_string()))?
+                    .is_none()
+            {
                 let gen = body
                     .get("content_generation")
                     .and_then(|v| v.as_str())
@@ -3282,72 +3530,94 @@ pub(super) fn dispatch_receive_assistant_journal_record(
     store: &Store,
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
-    let source_host = args
-        .get("source_host_id")
-        .or_else(|| args.get("sourceHostID"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("remote");
-    let record = args
-        .get("record")
-        .ok_or(("invalid_argument", "missing 'record'".into()))?;
-    let header = record.get("header").unwrap_or(record);
-    let identity = header.get("identity").cloned().unwrap_or(Value::Null);
-    let conv_id = identity
-        .get("conversation_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let run_id = identity
-        .get("run_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let assistant_id = identity
-        .get("assistant_message_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("default");
-    let cursor = json!({
-        "identity": identity,
-        "sequence": header.get("sequence").cloned().unwrap_or_else(|| json!("1")),
-        "record_digest": header.get("record_digest").cloned().unwrap_or_else(|| json!("0".repeat(64)))
-    });
-    if let Some(head) = record.pointer("/batch/head") {
-        if let Some(pid) = head.get("part_id").and_then(|v| v.as_str()) {
-            let mut stored_head = head.clone();
-            if let Some(obj) = stored_head.as_object_mut() {
-                obj.entry("identity".to_string())
-                    .or_insert_with(|| identity.clone());
+    let record = &args["record"];
+    let header = &record["header"];
+    let identity = &header["identity"];
+    let (host, conv, run, assistant) = remote_owner(args, identity)?;
+    let head = &record["batch"]["head"];
+    let part = head["part_id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(cursor_error)?;
+    if head["identity"] != *identity || record["batch"]["part_id"] != part {
+        return Err(cursor_error());
+    }
+    let seq = sequence(header)
+        .filter(|s| *s > 0)
+        .ok_or_else(cursor_error)?;
+    let cursor = cursor_of(header);
+    let batch = sha256_hex(canonical_json_value(head).to_string().as_bytes());
+    let prev = header["previous_record_digest"]
+        .as_str()
+        .ok_or_else(cursor_error)?;
+    if header["operation_batch_digest"] != batch
+        || header["record_digest"] != sha256_hex(format!("{prev}:{seq}:{batch}").as_bytes())
+    {
+        return Err(cursor_error());
+    }
+    let applied = store
+        .with_write_tx(|tx| {
+            if !valid_admission(|key| tx.get_kv(key), host, identity)? {
+                return Ok(None);
             }
-            let _ = store.put_module_record(
-                "assistant_journal_part",
-                &format!("{conv_id}:{run_id}:{assistant_id}:{pid}"),
-                &stored_head,
-            );
-        }
-    }
-    let _ = store.set_kv(
-        &format!("received_journal:{source_host}:{conv_id}:{run_id}"),
-        &cursor,
-    );
-    let _ = store.set_kv(&format!("journal_head:{conv_id}:{run_id}"), &cursor);
-    if !conv_id.is_empty() {
-        let heads_key = format!("journal_heads_by_conv:{conv_id}");
-        let mut heads = store
-            .get_kv(&heads_key)
-            .ok()
-            .flatten()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        heads.retain(|h| {
-            h.pointer("/identity/assistant_message_id")
-                .and_then(|v| v.as_str())
-                != Some(assistant_id)
-        });
-        heads.push(cursor.clone());
-        let _ = store.set_kv(&heads_key, &Value::Array(heads));
-    }
-    Ok(json!({
-        "applied": true,
-        "cursor": cursor
-    }))
+            let current = reception_cursor(|key| tx.get_kv(key), host, identity)?;
+            let position = sequence(&current).unwrap_or(0);
+            if position >= seq {
+                return Ok((position > seq || cursor == current).then_some(false));
+            }
+            if seq == position + 1 && current["record_digest"] != prev {
+                return Ok(None);
+            }
+            let part_key = format!("{conv}:{run}:{assistant}:{part}");
+            if tx
+                .get_module_record::<Value>("assistant_journal_part", &part_key)?
+                .is_some_and(|p| p["identity"] != *identity)
+            {
+                return Ok(None);
+            }
+            let mut bodies = Vec::new();
+            for body in head["bodies"].as_array().into_iter().flatten() {
+                let Some(field) = body["field"].as_str() else {
+                    return Ok(None);
+                };
+                let key = format!("assistant_journal_content:{conv}:{run}:{part}:{field}");
+                let staging = stage_key(host, identity, part, body);
+                let payload =
+                    if body["utf8_bytes"] == "0" && body["content_root"] == sha256_hex(b"") {
+                        json!({"text":"","sha256":body["content_root"],"total_utf8_bytes":0})
+                    } else if let Some(staged) = tx.get_kv(&staging)? {
+                        staged
+                    } else if let Some(existing) = tx
+                        .get_kv(&key)?
+                        .filter(|v| v["sha256"] == body["content_root"])
+                    {
+                        existing
+                    } else {
+                        return Ok(None);
+                    };
+                bodies.push((key, staging, payload));
+            }
+            for (key, staging, payload) in bodies {
+                tx.set_kv(&key, &payload)?;
+                tx.delete_kv(&staging)?;
+            }
+            tx.put_module_record("assistant_journal_part", &part_key, head)?;
+            let key = serde_json::to_string(&(host, identity))?;
+            tx.set_kv(&format!("received_journal_owner:{conv}:{key}"), &cursor)?;
+            tx.set_kv(&format!("journal_head:{conv}:{run}"), &cursor)?;
+            let heads_key = format!("journal_heads_by_conv:{conv}");
+            let mut heads = tx
+                .get_kv(&heads_key)?
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            heads.retain(|h| h["identity"] != *identity);
+            heads.push(cursor.clone());
+            tx.set_kv(&heads_key, &json!(heads))?;
+            Ok(Some(true))
+        })
+        .map_err(|e| ("storage_error", e.to_string()))?
+        .ok_or_else(cursor_error)?;
+    Ok(json!({"applied":applied,"cursor":cursor}))
 }
 
 pub(super) fn dispatch_local_assistant_run_terminal_seal(
@@ -3784,5 +4054,138 @@ mod terminal_seal_tests {
         let active = super::super::foreground_run(&store, conv_id).unwrap().unwrap();
         assert_eq!(active["run_id"], "new");
         assert_eq!(active["kind"], "conversation");
+    }
+}
+
+#[cfg(test)]
+mod journal_replication_tests {
+    use super::*;
+
+    #[test]
+    fn journal_pages_replay_exact_content_and_preserve_the_owner() {
+        let source = Store::open_in_memory().unwrap();
+        let replica = Store::open_in_memory().unwrap();
+        let identity = journal_identity_value(&source, "c", "r", "a");
+        let zero = zero_cursor(&identity);
+        let mut run = json!({"conversation_id":"c","run_id":"r","assistant_message_id":"a","journal_identity":identity});
+        let mut cursors = vec![];
+        for i in 0..35 {
+            let field = if i < 2 {
+                "shared".to_string()
+            } else {
+                format!("part-{i}")
+            };
+            let text = if i == 0 { "甲" } else { "乙" }.to_string();
+            cursors.push(publish_journal_part(
+                &source,
+                &mut run,
+                &field,
+                i,
+                "text",
+                json!({"is_final":true}),
+                &[("markdown", text)],
+            ));
+        }
+        let admission = json!({"identity":identity,"sequence":"1","record_digest":"1".repeat(64)});
+        let mut record = admission.clone();
+        record["assistant_message_id"] = json!("a");
+        let admissions = json!({"after":zero,"through":admission,"next":admission,"complete":true,"records":[record]});
+        let input = json!({"source_host_id":"h","page":admissions});
+        dispatch_receive_run_message_admissions(&replica, &input).unwrap();
+        dispatch_receive_run_message_admissions(&replica, &input).unwrap();
+        let mut other = input.clone();
+        other["source_host_id"] = json!("other");
+        assert!(dispatch_receive_run_message_admissions(&replica, &other).is_err());
+
+        let mut after = zero.clone();
+        let end = cursors.last().unwrap();
+        let mut visited = 0;
+        while after != *end {
+            let page = dispatch_read_assistant_journal(
+                &source,
+                &json!({"after":after,"through":end,"max_records":32}),
+            )
+            .unwrap();
+            let records = page["records"].as_array().unwrap();
+            assert_eq!(records.len(), if visited == 0 { 32 } else { 3 });
+            assert_eq!(page["next"], cursor_of(&records.last().unwrap()["header"]));
+            for record in records {
+                let fields = json!({"record":record,"source_host_id":"h"});
+                let need = dispatch_next_assistant_journal_content(&replica, &fields).unwrap();
+                let body = &need["content"];
+                let part = &need["part_id"];
+                let cursor = cursor_of(&record["header"]);
+                // Use the actual issued chunk for the current immutable source reference.
+                let chunk = dispatch_read_assistant_journal_record_chunk(
+                    &source,
+                    &json!({"snapshot":{"at":cursor},"part_id":part,"content":body,"chunk_index":"0"}),
+                );
+                let chunk = chunk.unwrap();
+                let stage = json!({"source_host_id":"h","record":record,"content":body,"part_id":part,"expected_prefix":need["expected_prefix"],"chunks":[chunk]});
+                let mut invalid = stage.clone();
+                invalid["chunks"][0]["digest"] = json!("wrong");
+                assert!(stage_remote_journal_content(&replica, &invalid).is_err());
+                stage_remote_journal_content(&replica, &stage).unwrap();
+                stage_remote_journal_content(&replica, &stage).unwrap();
+                assert!(dispatch_next_assistant_journal_content(&replica, &fields)
+                    .unwrap()
+                    .is_null());
+                assert_eq!(
+                    dispatch_receive_assistant_journal_record(&replica, &fields).unwrap()
+                        ["applied"],
+                    true
+                );
+                assert_eq!(
+                    dispatch_receive_assistant_journal_record(&replica, &fields).unwrap()
+                        ["applied"],
+                    false
+                );
+                visited += 1;
+            }
+            after = page["next"].clone();
+            assert_eq!(page["complete"], after == *end);
+        }
+        assert_eq!(
+            replica
+                .get_kv("assistant_journal_content:c:r:shared:markdown")
+                .unwrap()
+                .unwrap()["text"],
+            "乙"
+        );
+        let historical = dispatch_assistant_journal_reception_state(
+            &replica,
+            &json!({"through":cursors[0],"source_host_id":"h"}),
+        )
+        .unwrap();
+        assert_eq!(historical["after"], *end);
+        assert_eq!(historical["complete"], true);
+        let mut foreign = end.clone();
+        foreign["identity"]["assistant_message_id"] = json!("other");
+        assert!(
+            dispatch_read_assistant_journal(&source, &json!({"after":zero,"through":foreign}))
+                .is_err()
+        );
+        assert!(dispatch_assistant_journal_reception_state(
+            &replica,
+            &json!({"through":foreign,"source_host_id":"h"})
+        )
+        .is_err());
+        assert!(dispatch_read_assistant_journal(
+            &source,
+            &json!({"after":zero,"through":end,"max_encoded_bytes":8})
+        )
+        .is_err());
+        let replaced = publish_journal_part(&source, &mut run, "stream", 36, "text",
+            json!({"is_final":false}), &[("markdown", "one".into())]);
+        let latest = publish_journal_part(&source, &mut run, "stream", 36, "text",
+            json!({"is_final":true}), &[("markdown", "two".into())]);
+        let stale_page = dispatch_read_assistant_journal(&source,
+            &json!({"after":end,"through":replaced})).unwrap();
+        assert_eq!(stale_page["status"], "snapshot_required");
+        let replacement = dispatch_read_assistant_journal(&source,
+            &json!({"after":end,"through":latest})).unwrap();
+        assert_eq!(replacement["complete"], true);
+        assert_eq!(replacement["records"].as_array().unwrap().len(), 1);
+        assert_eq!(replacement["next"], latest);
     }
 }

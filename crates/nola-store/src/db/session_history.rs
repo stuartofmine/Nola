@@ -27,9 +27,117 @@ impl HistoryBoundary<'_> {
             )?),
         }
     }
+
+    /// A recovered user input has no raw sequence. For a destructive rewind
+    /// its paired assistant marks the start of the same turn.
+    fn resolve_for_rewind(self, tx: &Transaction<'_>, scope: &str) -> Result<i64, StoreError> {
+        match (self, self.resolve(tx, scope)) {
+            (Self::Message(id), Err(e)) if e.is_missing_row() => recovered_paired_inputs(tx, scope)?
+                .into_iter().find(|(_, input)| input["id"].as_str() == Some(id))
+                .map(|(seq, _)| seq).ok_or(e),
+            (_, result) => result,
+        }
+    }
+}
+
+/// Recover displayable input only from a surviving, admitted paired reply. The original
+/// event log, its opaque sequence numbers, FTS index and remote-request ledger stay intact.
+fn recovered_paired_inputs(conn: &Connection, scope: &str) -> Result<Vec<(i64, Value)>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT e.seq, e.payload_json, q.value_json, r.value_json, q.updated_at_ms
+         FROM events e
+         JOIN kv q ON q.key='remote_sub_req:' || e.scope || ':' || json_extract(e.payload_json,'$.run_id')
+         JOIN kv r ON r.key='remote_sub_receipt:' || e.scope || ':' || json_extract(e.payload_json,'$.run_id')
+         JOIN kv d ON d.key='remote_sub_req_digest:' || e.scope || ':' || json_extract(r.value_json,'$.request_digest')
+                    AND d.value_json=q.value_json
+         WHERE e.scope=?1 AND e.kind='assistant_message'
+           AND NOT (e.seq=(SELECT min(seq) FROM events WHERE scope=e.scope)
+                    AND (SELECT min_retained_seq FROM event_watermarks WHERE scope=e.scope)>1 AND e.seq>1)
+           AND NOT EXISTS(SELECT 1 FROM kv WHERE key='conversation_tombstone:' || e.scope)
+           AND NOT EXISTS(SELECT 1 FROM kv WHERE key='msg_admission:' || e.scope || ':' || json_extract(q.value_json,'$.user_message_id'))
+           AND NOT EXISTS(SELECT 1 FROM kv archived WHERE
+               archived.key >= 'msg_admission:' || e.scope || ':superseded:'
+               AND archived.key < 'msg_admission:' || e.scope || ':superseded;'
+               AND json_extract(archived.value_json,'$.conversation_id')=e.scope
+               AND (json_extract(archived.value_json,'$.payload.run_id')=json_extract(e.payload_json,'$.run_id')
+                    OR json_extract(archived.value_json,'$.payload.id')=json_extract(q.value_json,'$.user_message_id')))
+         ORDER BY e.seq")?;
+    let mut rows = stmt.query([scope])?;
+    let mut candidates = Vec::new();
+    while let Some(row) = rows.next()? {
+        let reply: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        let request: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        let receipt: Value = serde_json::from_str(&row.get::<_, String>(3)?)?;
+        let identity = &receipt["identity"];
+        let admitted = &receipt["admission"]["identity"];
+        let Some(user) = request["user_message_id"].as_str().filter(|s| !s.is_empty()) else { continue };
+        let Some(assistant) = request["assistant_message_id"].as_str().filter(|s| !s.is_empty()) else { continue };
+        let Some(run) = request["submission_id"].as_str().filter(|s| !s.is_empty()) else { continue };
+        let Some(content) = request["content"].as_str().filter(|s| !s.is_empty()) else { continue };
+        let Some(last) = request["messages"].as_array().and_then(|m| m.last()) else { continue };
+        if user == assistant || reply["id"] != assistant || reply["message_id"] != assistant
+            || reply["role"] != "assistant" || reply["run_id"] != run || request["conversationId"] != scope
+            || receipt["phase"] != "admitted" || identity["conversation_id"] != scope
+            || identity["assistant_message_id"] != assistant || identity["user_message_id"] != user
+            || identity["submission_id"] != run || admitted["conversation_id"] != scope
+            || admitted["assistant_message_id"] != assistant || admitted["run_id"] != run
+            || request["client_id"].as_str().is_none_or(str::is_empty) || identity["client_id"] != request["client_id"]
+            || request["expected_host_id"].as_str().is_none_or(str::is_empty) || identity["source_host_id"] != request["expected_host_id"]
+            || last["role"] != "user" || last["content"] != content {
+            continue;
+        }
+        let seq = row.get(0)?;
+        candidates.push((seq, serde_json::json!({
+            "id": user, "run_id": run, "role": "user", "content": content,
+            "attachments": [], "reasoning": "", "toolCalls": [], "createdAtMs": row.get::<_, i64>(4)?
+        })));
+    }
+    if candidates.is_empty() { return Ok(candidates); }
+    // Refuse ambiguous IDs, already represented turns, pruned beginnings and
+    // conflicting user-before-assistant histories without a stable user identity.
+    let mut ids = std::collections::HashSet::new();
+    let mut runs = std::collections::HashSet::new();
+    let mut conflicts = std::collections::HashSet::new();
+    let mut assistant_runs = std::collections::HashMap::new();
+    let mut last_user = false;
+    let mut visible = conn.prepare_cached(
+        "SELECT seq, kind, payload_json FROM events WHERE scope=?1 AND kind IN
+         ('user_message','chat_user','assistant_message','chat_assistant','turn_completed') ORDER BY seq")?;
+    let mut visible_rows = visible.query([scope])?;
+    while let Some(row) = visible_rows.next()? {
+        let payload: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        let kind = row.get::<_, String>(1)?;
+        let is_user = matches!(kind.as_str(), "user_message" | "chat_user");
+        if let Some(id) = payload["id"].as_str().or(payload["message_id"].as_str()) { ids.insert(id.to_owned()); }
+        if is_user {
+            if let Some(run) = payload["run_id"].as_str() { runs.insert(run.to_owned()); }
+        } else {
+            if kind == "assistant_message" {
+                if let Some(run) = payload["run_id"].as_str() {
+                    *assistant_runs.entry(run.to_owned()).or_insert(0) += 1;
+                }
+            }
+            if last_user { conflicts.insert(row.get::<_, i64>(0)?); }
+        }
+        last_user = is_user;
+    }
+    let mut duplicate_ids = std::collections::HashSet::new();
+    let mut first_ids = std::collections::HashSet::new();
+    for (_, item) in &candidates {
+        if !first_ids.insert(item["id"].clone()) { duplicate_ids.insert(item["id"].clone()); }
+    }
+    candidates.retain(|(seq, m)| !conflicts.contains(seq) && !duplicate_ids.contains(&m["id"])
+        && !ids.contains(m["id"].as_str().unwrap_or_default())
+        && !runs.contains(m["run_id"].as_str().unwrap_or_default())
+        && assistant_runs.get(m["run_id"].as_str().unwrap_or_default()) == Some(&1));
+    Ok(candidates)
 }
 
 impl Store {
+    pub fn recovered_paired_inputs(&self, scope: &str) -> Result<Vec<(i64, Value)>, StoreError> {
+        self.with_conn(|conn| recovered_paired_inputs(conn, scope))
+    }
+
     /// Event scope for the canonical projection of a conversation.
     pub fn conversation_projection_scope(conversation_id: &str) -> String {
         format!("__proj__:{conversation_id}")
@@ -82,7 +190,7 @@ impl Store {
         keep: bool,
     ) -> Result<(i64, usize), StoreError> {
         self.run_write_tx(|tx| {
-            let seq = boundary.resolve(tx, scope)?;
+            let seq = if keep { boundary.resolve(tx, scope)? } else { boundary.resolve_for_rewind(tx, scope)? };
             let from = if keep { seq.saturating_add(1) } else { seq };
             Ok((from, truncate(tx, scope, from)?))
         })
@@ -147,7 +255,7 @@ impl Store {
                 return Ok(serde_json::from_str(&raw)?);
             }
             if let Some(boundary) = from {
-                truncate(tx, scope, boundary.resolve(tx, scope)?)?;
+                truncate(tx, scope, boundary.resolve_for_rewind(tx, scope)?)?;
             }
             let raw = serde_json::to_string(&prepared)?;
             for key in [operation_key, latest_key] {
@@ -407,5 +515,45 @@ mod tests {
         assert_eq!(removed_t1_again, 1);
         let state_after_2 = store.get_kv(&format!("session_state:{scope}")).unwrap().unwrap();
         assert!(state_after_2["history"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn paired_history_uses_only_the_retained_accepted_request_and_never_rewrites_it() {
+        let store = Store::open_in_memory().unwrap();
+        let prompt = "Which receipt?";
+        let request = json!({"conversationId":"c","submission_id":"run","user_message_id":"u",
+            "assistant_message_id":"a","expected_host_id":"host","client_id":"client",
+            "content":prompt,"messages":[{"role":"user","content":prompt}]});
+        let receipt = json!({"phase":"admitted","identity":{"conversation_id":"c","submission_id":"run",
+            "user_message_id":"u","assistant_message_id":"a","client_id":"client","source_host_id":"host"},
+            "request_digest":"digest","admission":{"identity":{"run_id":"run","assistant_message_id":"a","conversation_id":"c"}}});
+        let reply = json!({"id":"a","message_id":"a","run_id":"run","role":"assistant","content":"R7"});
+        store.append_event("c", "assistant_message", reply.clone(), 20).unwrap();
+        store.set_kv("remote_sub_req:c:run", &request).unwrap();
+        store.set_kv("remote_sub_receipt:c:run", &receipt).unwrap();
+        assert!(store.recovered_paired_inputs("c").unwrap().is_empty());
+        store.set_kv("remote_sub_req_digest:c:digest", &request).unwrap();
+        let recovered = store.recovered_paired_inputs("c").unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].1["content"], prompt);
+        assert_eq!(store.latest_event_sequence("c").unwrap(), 1);
+        let mut mismatch = receipt.clone();
+        mismatch["admission"]["identity"]["conversation_id"] = json!("other");
+        store.set_kv("remote_sub_receipt:c:run", &mismatch).unwrap();
+        assert!(store.recovered_paired_inputs("c").unwrap().is_empty());
+        store.set_kv("remote_sub_receipt:c:run", &receipt).unwrap();
+        store.set_kv("msg_admission:c:u", &json!({"seq":2})).unwrap();
+        assert!(store.recovered_paired_inputs("c").unwrap().is_empty());
+        store.delete_kv("msg_admission:c:u").unwrap();
+        store.set_kv("msg_admission:c:superseded:9", &json!({"conversation_id":"c","payload":{"id":"u"}})).unwrap();
+        assert!(store.recovered_paired_inputs("c").unwrap().is_empty());
+        store.delete_kv("msg_admission:c:superseded:9").unwrap();
+        store.append_event("c", "assistant_message", reply, 20).unwrap();
+        assert!(store.recovered_paired_inputs("c").unwrap().is_empty());
+        store.truncate_events_from("c", 2).unwrap();
+        assert_eq!(store.recovered_paired_inputs("c").unwrap().len(), 1);
+        store.truncate_at("c", HistoryBoundary::Message("u"), false).unwrap();
+        assert!(store.recovered_paired_inputs("c").unwrap().is_empty());
+        assert!(store.get_kv("remote_sub_req:c:run").unwrap().is_some());
     }
 }

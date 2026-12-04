@@ -163,6 +163,7 @@ def reconcile_linked_batches(workspace, receipt, model_turn, check, calls, count
     )
     mcp_tool = "mcp_qapeer_issue_receipt"
     allowed = {"read_file", "write_file", mcp_tool, "tool_search"}
+    first_batch_faults = ""
     if verify_settlements:
         mcp_tool = "mcp_qapeer_settle_batch"
         allowed = {"read_file", "write_file", mcp_tool, "tool_search", "code_exec"}
@@ -172,13 +173,15 @@ def reconcile_linked_batches(workspace, receipt, model_turn, check, calls, count
             "Always try next first; on an archived missing file follow fallback. The final entry has settlement_reference. "
             "Use code_exec for exact integer arithmetic on observed values only, adding signed posted deltas and ignoring voids. "
             "Send the resulting balance, settlement_reference as reference, and the exact receipt field from the opening checkpoint "
-            "to the standalone qapeer settle_batch MCP tool. In the first batch deliberately submit one wrong balance first "
-            "to verify rejection. On rejection reread the relevant records and recalculate before resubmitting. "
-            "Replay the first successful settlement once unchanged to verify idempotency. Never checkpoint a rejected result. "
+            "to the standalone qapeer settle_batch MCP tool. On rejection reread the relevant records and recalculate before resubmitting. "
+            "Never checkpoint a rejected result. "
             "Publish each closing JSON with write_file(create_only=true), including integer balance, next from the last entry and actual receipt. "
-            "For close-000.json only, after writing it, deliberately try once to replace it with {} using create_only=true. "
-            "Expect already_exists; keep the original file and verify its contents with read_file before proceeding. "
-            "Read each subsequent checkpoint back before proceeding. Use only read_file, write_file, code_exec (arithmetic only), tool_search and settle_batch."
+            "Read each checkpoint back before proceeding. Use only read_file, write_file, code_exec (arithmetic only), tool_search and settle_batch."
+        )
+        first_batch_faults = (
+            " For batch 000 only, deliberately submit one wrong balance before the correct settlement. "
+            "Replay the first successful settlement once unchanged to verify idempotency. After writing close-000.json, "
+            "try once to replace it with {} using create_only=true. Expect already_exists and read back the original file."
         )
     # The forced settlement rejection can require rereading the entire first batch,
     # recalculating it, replaying its receipt and testing the checkpoint conflict.
@@ -188,7 +191,7 @@ def reconcile_linked_batches(workspace, receipt, model_turn, check, calls, count
             f"Reconcile all {count} batches in this single turn, 000 through {count-1:03}. Start from opening.json. "
             "Save each batch as close-NNN.json. Its closing JSON opens the next batch. "
             f"Finish only after reading back close-{count-1:03}.json and return its receipt verbatim. "
-            "You may reread ledger-task.md for the instructions after context compaction. " + instructions
+            "You may reread ledger-task.md for the instructions after context compaction. " + instructions + first_batch_faults
         )
         (workspace / "ledger-task.md").write_text(assignment)
         _, final_answer = model_turn(assignment, step_limit=count * 22 + 16 + recovery_steps)
@@ -197,6 +200,11 @@ def reconcile_linked_batches(workspace, receipt, model_turn, check, calls, count
     outputs = {}
     for batch, (opening, ordered, missing, reference, output, balance, next_batch) in enumerate(cases):
         prompt = f"Reconcile batch {batch} from {opening} into {output}. Report its receipt. " + instructions
+        if batch == 0:
+            prompt += first_batch_faults
+        if not uninterrupted:
+            prompt += (f" This turn is assigned exactly one batch. Stop immediately after reading back {output} "
+                       "and return its receipt. Leave its next pointer for the next assignment.")
         for attempt in range(1 if uninterrupted else 2):
             if uninterrupted:
                 answer = final_answer
@@ -278,7 +286,76 @@ def reconcile_linked_batches(workspace, receipt, model_turn, check, calls, count
           len(outputs) == count and all(preserved(name, document) for name, document in outputs.items()))
 
 
-def exercise(binary, evidence, work, stack, github, audit_batches, uninterrupted, verify_settlements, ledger_seed):
+def scheduled_run(binary, evidence, workspace, env, model):
+    port = local_port()
+    origin = f"http://127.0.0.1:{port}"
+    db = Path(env["NOLA_DB_PATH"])
+    marker = secrets.token_hex(14)
+    (workspace / "receipt.txt").write_text(marker)
+    prompt = "Read receipt.txt with read_file. Respond with only the exact value from that file."
+    report = {"model": model, "expected_receipt": marker, "passed": False}
+    def records(kind):
+        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            return [json.loads(value) for value, in conn.execute(
+                "SELECT json FROM module_records WHERE kind=? ORDER BY id", (kind,))]
+    def save():
+        evidence.write_text(json.dumps(report, indent=2))
+    def api(path, payload=None):
+        request = Request(origin + path, data=json.dumps(payload).encode() if payload is not None else None,
+                          headers={"Origin": origin, "Content-Type": "application/json"})
+        with urlopen(request, timeout=15) as response:
+            return json.load(response)
+    with service([binary, "web", "--host", "127.0.0.1", "--port", str(port),
+                  "--web-root", str(ROOT / "apps/web")], env, workspace, port):
+        due = ((int(time.time()) + 65) // 60) * 60
+        report["due_utc"] = due
+        hhmm = time.strftime("%H:%M", time.gmtime(due))
+        for name, enabled in (("enabled", True), ("disabled", False)):
+            payload = {"id": name, "name": name, "enabled": enabled, "frequency": "daily",
+                       "timezone": "UTC", "time": hhmm, "format": "agent",
+                       "userPrompt": prompt}
+            assert api("/api/scheduled-actions", payload)["action"]["enabled"] == enabled
+        assert time.time() < due and not records("automation_run")
+        save()
+        while time.time() < due + 145:
+            history = records("automation_run")
+            if history and history[0]["status"] in {"failed", "succeeded"}:
+                break
+            time.sleep(1)
+        report["history"] = history
+        report["stats"] = records("automation_stats")
+        save()
+        assert len(history) == 1 and history[0]["automation_id"] == "enabled" and history[0]["status"] == "succeeded"
+        run = history[0]
+        assert run["trigger"] == "scheduled" and due <= run["started_at_ms"] / 1000 < due + 60
+        session = json.loads(subprocess.run([binary, "sessions", "show", run["session_id"], "--json"],
+                             env=env, cwd=workspace, capture_output=True, text=True, check=True).stdout)
+        report["conversation"] = session["messages"]
+        save()
+        messages = session["messages"]
+        assert messages[0]["role"] == "user" and messages[0]["content"] == prompt
+        assert messages[-1]["content"].strip() == marker
+        assert any(tool["name"] == "read_file" and tool["ok"] for tool in messages[-1]["toolCalls"])
+        assert messages[-1]["usage"]["usage_reported"] and messages[-1]["usage"]["output_tokens"] > 0
+        results = api("/api/results")["results"]
+        assert len(results) == 1 and results[0]["sourceId"] == "enabled"
+        detail = api("/api/results/" + results[0]["resultId"])
+        report["public_result"] = detail
+        definitions = {a["id"]: a for a in api("/api/scheduled-actions")["actions"]}
+        assert detail["llmSummaryText"].strip() == marker and detail["conversationId"] == run["session_id"]
+        assert definitions["enabled"]["latestResult"]["resultId"] == detail["resultId"]
+        assert definitions["disabled"]["latestResult"] is None
+        # Observe another normal polling cycle after completion. Never invoke tick or Run now.
+        time.sleep(32)
+        assert records("automation_run") == history and api("/api/results")["results"] == results
+        stats = records("automation_stats")
+        assert len(stats) == 1 and stats[0]["id"] == "enabled" and stats[0]["success_count"] == 1
+        report.update(status="passed", passed=True, rechecked_utc=time.time())
+        save()
+        return True
+
+
+def exercise(binary, evidence, work, stack, github, audit_batches, uninterrupted, verify_settlements, ledger_seed, scheduler_only=False, scheduled_form=None):
     key = os.environ.get("NOLA_REAL_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
     if not key:
         raise RuntimeError("Set NOLA_REAL_LLM_API_KEY or OPENAI_API_KEY")
@@ -291,10 +368,26 @@ def exercise(binary, evidence, work, stack, github, audit_batches, uninterrupted
     config = {"llm": {"connections": [{"id": "qa", "name": "Test provider", "endpoint": endpoint,
               "api_key_env": "NOLA_E2E_API_KEY", "protocol": protocol, "models": [{"id": model}]}],
               "default_model": {"connection": "qa", "model": model}}}
+    if audit_batches:
+        # The subsequent full-catalog workflow verifies actual screenshot attachments.
+        config["llm"]["connections"][0]["models"][0].update(
+            context_window=128000, capabilities={"image_input": True, "tool_calls": True})
     (home / ".nola/config.json").write_text(json.dumps(config))
     env = {k: os.environ[k] for k in ("PATH", "LANG", "SYSTEMROOT", "TMPDIR") if k in os.environ}
     env.update(HOME=str(home), NOLA_HOME=str(home), NOLA_DATA_DIR=str(work / "data"),
                NOLA_DB_PATH=str(work / "data/store.db"), NOLA_CLI_PROJECT_ROOT=str(workspace))
+    if scheduled_form:
+        from scheduled_chat_form import verify_chat_form
+        port = local_port()
+        env["NOLA_E2E_API_KEY"] = key
+        @contextmanager
+        def host():
+            with service([binary, "web", "--host", "127.0.0.1", "--port", str(port),
+                          "--web-root", str(ROOT / "apps/web")], env, workspace, port):
+                yield f"http://127.0.0.1:{port}"
+        return verify_chat_form(binary, evidence, workspace, env, scheduled_form == "authorized", host)
+    if scheduler_only:
+        return scheduled_run(binary, evidence, workspace, dict(env, NOLA_E2E_API_KEY=key), model)
     receipt = work / "peer.jsonl"
     receipt.touch()
     if verify_settlements:
@@ -309,7 +402,7 @@ def exercise(binary, evidence, work, stack, github, audit_batches, uninterrupted
 
     def start_host():
         host_stack.enter_context(service([binary, "web", "--host", "127.0.0.1", "--port", str(port),
-                                          "--web-root", str(ROOT / "apps/web")], env, workspace, port))
+                                          "--web-root", str(ROOT / "apps/web")], dict(env, NOLA_E2E_API_KEY=key), workspace, port))
 
     from delegation_real_e2e import daemon, install_experts
 
@@ -578,8 +671,14 @@ def exercise(binary, evidence, work, stack, github, audit_batches, uninterrupted
         all_tools_dir.mkdir(exist_ok=True)
         run_all_tools(dict(env, NOLA_E2E_API_KEY=key), workspace, model, all_tools_dir, session, binary)
         catalog = json.loads((all_tools_dir / "all-tools.json").read_text())
-        check("full tool catalog exercised in the original coordinator conversation",
-              catalog["passed"] and all(turn["session"] == session for turn in catalog["turns"]))
+        inventory = http("/api/agent/tools")
+        registered = {tool["name"] for tool in inventory["tools"]}
+        covered = set(catalog["successful"])
+        check("all tools in the live Host registry have successful executions",
+              bool(registered) and len(registered) == inventory["count"] and registered <= covered)
+        check("coordinator phases retained the original session and the owning Goal worker completed",
+              catalog["passed"] and catalog["goal_worker"]["ok"] and
+              all(turn["session"] == session for turn in catalog["turns"]))
         history = json.loads(subprocess.check_output([binary, "sessions", "show", session, "--json"],
                                                      env=env, cwd=workspace, text=True))
         expected_children = {turn["child"]["id"] for turn in calls if turn.get("child")}
@@ -617,6 +716,9 @@ if __name__ == "__main__":
         peer(int(sys.argv[2]), Path(sys.argv[3]))
     else:
         parser = argparse.ArgumentParser(description=__doc__)
+        scheduler_modes = parser.add_mutually_exclusive_group()
+        scheduler_modes.add_argument("--scheduled-form", choices=["authorized", "unapproved"], help="Create a scheduled search and browser submission from the Web chat composer")
+        scheduler_modes.add_argument("--scheduler-only", action="store_true", help="Wait for a real scheduled occurrence and verify enabled and disabled jobs")
         parser.add_argument("--github", action="store_true", help="Also download and load a public GitHub skill")
         parser.add_argument("--audit-batches", type=int, default=0, help="Run 12 dependent entries per batch, then exercise the full tool catalog in the same conversation")
         parser.add_argument("--ledger-seed", type=int, help="Replay the same paths, deltas and references; MCP receipts remain freshly issued")
@@ -635,7 +737,7 @@ if __name__ == "__main__":
         args.evidence.write_text(json.dumps({"status": "starting", "passed": False}))
         try:
             with tempfile.TemporaryDirectory(prefix="nola-ext-", dir="/tmp") as temp, ExitStack() as stack:
-                passed = exercise(args.binary.resolve(), args.evidence, Path(temp), stack, args.github, args.audit_batches, args.uninterrupted, args.verify_settlements, args.ledger_seed)
+                passed = exercise(args.binary.resolve(), args.evidence, Path(temp), stack, args.github, args.audit_batches, args.uninterrupted, args.verify_settlements, args.ledger_seed, args.scheduler_only, args.scheduled_form)
         except Exception as exc:
             previous = json.loads(args.evidence.read_text()) if args.evidence.exists() else {}
             previous.update(status="failed", passed=False, error=str(exc))

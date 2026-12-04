@@ -667,7 +667,6 @@ extension ChatManager {
                     processingState = .idle
                     return ""
                 }
-                observeRemoteAgentTasks(conversationId: conversationID)
                 let eventStream = journalProvider.generateAgentEventStream(input: input, boundRequestDigest: digest, frozenPayload: frozenPayload)
                 var sourceAdmitted = false
                 var sourceDispatchError: String?
@@ -686,8 +685,10 @@ extension ChatManager {
                                 throw IOSApplicationRuntimeError.rejected("Submission receipt identity changed")
                             }
                             let accepted = try remoteStore.acceptRemoteSubmissionReceipt(receipt)
+                            let alreadyAdmitted = sourceAdmitted
                             sourceAdmitted = accepted.phase == "admitted"
                             if sourceAdmitted {
+                                if !alreadyAdmitted { observeRemoteAgentTasks(conversationId: conversationID) }
                                 remoteSourceAdmitted = true
                                 submissionCommitted?()
                                 if let owner = generationConversationId {

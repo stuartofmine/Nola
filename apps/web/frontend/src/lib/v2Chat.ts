@@ -322,6 +322,7 @@ export interface V2BrowserState {
 
 export interface V2ConversationGoal {
     id?: string;
+    revision?: number;
     title: string;
     description?: string;
     status?: string;
@@ -859,12 +860,7 @@ export async function patchV2ConversationConfiguration(
     );
 }
 
-export async function getV2ConversationGoal(
-    conversationId: string,
-    signal?: AbortSignal,
-): Promise<V2ConversationGoal | null> {
-    const res = await api<{ goal?: unknown }>(`${conversationUrl(conversationId)}/goal`, { signal });
-    const raw = res.goal;
+function parseConversationGoal(raw: unknown): V2ConversationGoal | null {
     if (!raw || typeof raw !== 'object') return null;
     const g = raw as Record<string, unknown>;
     const title = String(g.title ?? g.text ?? g.goal ?? '').trim();
@@ -872,37 +868,33 @@ export async function getV2ConversationGoal(
     if (!title && !description) return null;
     return {
         id: typeof g.id === 'string' ? g.id : undefined,
+        revision: typeof g.revision === 'number' ? g.revision : undefined,
         title: title || description,
         description: description || undefined,
-        status: typeof g.status === 'string' ? g.status : 'active',
+        status: typeof g.controlState === 'string' ? g.controlState : typeof g.status === 'string' ? g.status : undefined,
         updatedAt: typeof g.updatedAt === 'string' ? g.updatedAt : undefined,
     };
 }
 
-export async function saveV2ConversationGoal(
+export async function getV2ConversationGoal(
     conversationId: string,
-    goal: { title: string; description?: string; status?: string },
     signal?: AbortSignal,
 ): Promise<V2ConversationGoal | null> {
-    const payload = JSON.stringify({
-        title: goal.title.trim(),
-        description: goal.description?.trim() ?? '',
-        status: goal.status ?? 'active',
+    const res = await api<{ goal?: unknown }>(`${conversationUrl(conversationId)}/goal`, { signal });
+    return parseConversationGoal(res.goal);
+}
+
+export async function saveV2ConversationGoal(
+    conversationId: string,
+    control: ({ title: string; description?: string } | {action: 'pause' | 'resume'}) & { expectedRevision?: number },
+    signal?: AbortSignal,
+): Promise<V2ConversationGoal | null> {
+    const res = await api<{goal?: unknown}>(`${conversationUrl(conversationId)}/goal`, {
+        method: 'POST',
+        body: JSON.stringify(control),
+        signal,
     });
-    const url = `${conversationUrl(conversationId)}/goal`;
-    const res = await api<{ goal?: unknown }>(url, { method: 'POST', body: payload, signal });
-    const raw = res.goal;
-    if (!raw || typeof raw !== 'object') {
-        return { title: goal.title.trim(), description: goal.description?.trim() || undefined, status: goal.status ?? 'active' };
-    }
-    const g = raw as Record<string, unknown>;
-    return {
-        id: typeof g.id === 'string' ? g.id : undefined,
-        title: String(g.title ?? goal.title).trim(),
-        description: typeof g.description === 'string' && g.description ? g.description : undefined,
-        status: typeof g.status === 'string' ? g.status : 'active',
-        updatedAt: typeof g.updatedAt === 'string' ? g.updatedAt : undefined,
-    };
+    return parseConversationGoal(res.goal);
 }
 
 export async function clearV2ConversationGoal(conversationId: string, signal?: AbortSignal): Promise<void> {
@@ -1129,6 +1121,7 @@ export async function submitV2UiInteraction(
     outcome: UiSubmissionOutcome;
     snapshot?: UiSnapshot;
     dataModel?: Record<string, unknown>;
+    uiAction?: V2UiActionPayload;
     summary?: string;
     actionId?: string | null;
 }> {
@@ -1138,6 +1131,7 @@ export async function submitV2UiInteraction(
             snapshot?: UiSnapshot;
             dataModel?: Record<string, unknown>;
             data_model?: Record<string, unknown>;
+            uiAction?: V2UiActionPayload;
             summary?: string;
             actionId?: string | null;
             error?: string;
@@ -1154,6 +1148,7 @@ export async function submitV2UiInteraction(
                 outcome: { status: 'committed' },
                 snapshot: res.snapshot,
                 dataModel: res.dataModel ?? res.data_model ?? {},
+                uiAction: res.uiAction,
                 summary: res.summary,
                 actionId: res.actionId,
             };

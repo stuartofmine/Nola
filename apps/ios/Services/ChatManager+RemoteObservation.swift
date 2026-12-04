@@ -142,12 +142,12 @@ extension ChatManager {
 
     func observeRemoteAgentTasks(conversationId: String) {
         guard currentConversationId?.uuidString == conversationId,
-              let provider = remoteSubmissionProviders[conversationId] else { return }
+              let provider = remoteSubmissionProviders[conversationId], let hostID = provider.journalSourceHostID else { return }
         let generation = activeGenerationId
         // A same-conversation submission may have a new lifecycle generation.
         // Retain its cursor, but replace the captured owner fence before attaching.
-        remoteTaskObservation.cancel()
-        remoteTaskObservation.start(conversationID: conversationId) { [weak self] observation in
+        remoteTaskObservation.start(conversationID: conversationId, hostID: hostID,
+            clientID: provider.observationClientID, runGeneration: generation) { [weak self] observation in
             guard let self else { return }
             let isCurrent = {
                 self.currentConversationId?.uuidString == conversationId && self.activeGenerationId == generation
@@ -165,21 +165,32 @@ extension ChatManager {
                 do {
                     for try await event in stream {
                         guard !Task.isCancelled, isCurrent(), event.conversationId == conversationId else { return }
+                        guard event.cursor >= observation.cursor else { throw IOSApplicationRuntimeError.invalidResponse }
                         if let projection = event.projection {
                             guard self.taskProjectionHasSameOwners(projection, previous: self.agentTaskProjection) else {
                                 throw IOSApplicationRuntimeError.rejected("Task projection owner changed")
                             }
                             if projection.revision >= self.agentTaskProjection.revision { self.agentTaskProjection = projection }
                         }
-                        observation.advance(to: event.cursor, conversationID: conversationId)
+                        observation.accept(event, hostID: hostID)
                         retryDelayNanoseconds = 500_000_000
                     }
                     guard isCurrent() else { break }
                     let hasActiveTask = self.agentTaskProjection.orderedTasks.contains { !$0.state.isTerminal }
-                    if !hasActiveTask && !self.processingState.blocksInput { break }
+                    let hasRunningSummary = observation.latestEvent?.items?.contains { $0.kind == "subagent" && $0.status == "running" } == true
+                    if !hasActiveTask && !hasRunningSummary && !self.processingState.blocksInput { break }
+                    // A short response (for example a removed Host session) must not spin.
+                    try await Task.sleep(nanoseconds: retryDelayNanoseconds)
                 } catch is CancellationError { break }
                 catch {
                     guard isCurrent() else { break }
+                    guard !Task.isCancelled else { break }
+                    guard IOSRemoteTaskObservation.canRetry(error) else {
+                        self.logger.log(.warn, "ChatManager", "Remote task observation ended", metadata: [
+                            "conversationId": conversationId, "error": error.localizedDescription,
+                        ])
+                        break
+                    }
                     self.logger.log(.warn, "ChatManager", "Remote task observation reconnecting", metadata: [
                         "conversationId": conversationId, "cursor": String(observation.cursor),
                         "error": error.localizedDescription,

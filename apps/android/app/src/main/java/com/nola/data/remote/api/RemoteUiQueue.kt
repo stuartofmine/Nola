@@ -5,7 +5,7 @@ import kotlinx.serialization.json.*
 
 @Serializable
 data class RemoteUiQueueHead(val command_id: String, val kind: String,
-    val user_message_id: String? = null, val lease_owner: String? = null, val lease_until_ms: Long? = null)
+    val user_message_id: String? = null, val lease_owner: String? = null, val lease_until_ms: Long? = null, val submission_text: String? = null)
 data class RemoteUiQueueState(val head: RemoteUiQueueHead?, val dispatch: RemoteSubmissionReceipt?)
 fun decodeRemoteUiQueue(value: JsonObject, host: String, client: String, conversation: String): RemoteUiQueueState {
     require(value.keys == setOf("head", "dispatch"))

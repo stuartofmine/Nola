@@ -163,6 +163,7 @@ nonisolated struct AppleUISubmission<JSON: JournalJSONValue>: Codable, Sendable 
 nonisolated struct AppleUIInteractionReceipt<JSON: JournalJSONValue>: Decodable, Sendable {
     let snapshot: AppleUISnapshot<JSON>
     let queued_submission_id: String?
+    var submission_text: String? = nil
 }
 
 nonisolated struct AppleUIListCommand: Encodable, Sendable {

@@ -857,6 +857,37 @@ nonisolated struct MacRemoteTaskProjectionEvent: Sendable {
     let conversationID: String
     let cursor: Int64
     let projection: MacCoreTaskProjection?
+    var items: [AppleHostTaskListItem]? = nil
+
+    static func decode(_ object: [String: Any], expectedConversationID: String) throws -> Self? {
+        guard let type = object["type"] as? String, ["task_projection", "conversation_removed", "task_stream_checkpoint"].contains(type)
+        else { return nil }
+        guard let owner = object["conversationId"] as? String ?? object["conversation_id"] as? String,
+              owner == expectedConversationID, object["conversation_id"].map({ $0 as? String == owner }) != false,
+              let rawCursor = object["cursor"] else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        let cursor = try JSONDecoder().decode(Int64.self, from: JSONSerialization.data(withJSONObject: rawCursor, options: .fragmentsAllowed))
+        guard cursor >= 0 else { throw MacRemoteHostError.invalidResponse }
+        if type == "conversation_removed" { throw MacRemoteHostError.http(404, "") }
+        guard let payload = object["taskProjection"] as? [String: Any] else {
+            return Self(conversationID: owner, cursor: cursor, projection: nil)
+        }
+        if let items = try AppleHostTaskListItem.decode(payload, conversationID: owner) {
+            return Self(conversationID: owner, cursor: cursor, projection: nil, items: items)
+        }
+        let projection = try JSONDecoder().decode(MacCoreTaskProjection.self, from: JSONSerialization.data(withJSONObject: payload))
+        let owners = Set(projection.tasks.values.map(\.ownerSessionID))
+        guard owners.count <= 1, Set(projection.order) == Set(projection.tasks.keys),
+              projection.order.count == projection.tasks.count,
+              projection.tasks.allSatisfy({ $0.key == $0.value.id }),
+              payload["session_id"].map({ id in
+                  guard let coreSession = id as? String else { return false }
+                  return owners.isEmpty || owners.contains(coreSession)
+              }) != false else { throw MacRemoteHostError.invalidResponse }
+        return Self(conversationID: owner, cursor: cursor, projection: projection)
+    }
+
 }
 
 
@@ -1650,6 +1681,7 @@ extension MacRemoteHostManaging {
 }
 
 nonisolated struct MacUIQueueHead: Decodable, Sendable {
+    var submission_text: String? = nil
     let command_id: String
     let kind: String
     let user_message_id: String?
@@ -2438,25 +2470,12 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     ) async throws -> MacAssistantJournalCursor {
         guard let sourceHostID = configuration.expectedHostID,
               through.identity.conversation_id == conversationID,
-              let limit = UInt64(through.sequence) else { throw MacRemoteHostError.invalidResponse }
+              UInt64(through.sequence) != nil else { throw MacRemoteHostError.invalidResponse }
         var state = try application.assistantJournalReceptionState(sourceHostID: sourceHostID, through: through)
         while !state.complete {
             try Task.checkCancellation()
             let result: MacAssistantJournalPage = try await journalRequest(.records(after: state.after, through: through), configuration: configuration)
-            guard case .records(let page) = result else { throw MacAssistantJournalCatchUpError.snapshotRequired }
-            guard page.after == state.after, page.through == through,
-                  !page.records.isEmpty, page.records.count <= 32,
-                  page.next == page.records.last?.cursor,
-                  page.complete == (page.next == through),
-                  let next = UInt64(page.next.sequence), next <= limit,
-                  let start = UInt64(state.after.sequence), next > start,
-                  page.records.allSatisfy({ record in
-                      guard record.header.identity == through.identity, let sequence = UInt64(record.header.sequence) else { return false }
-                      return sequence > start && sequence <= limit
-                  }) else {
-                throw MacRemoteHostError.invalidResponse
-            }
-            for record in page.records {
+            for record in try result.validatedRecords(after: state.after, through: through) {
                 _ = try await ingestAssistantJournalRecord(record, sourceHostID: sourceHostID,
                     configuration: configuration, application: application)
             }
@@ -2694,7 +2713,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         }
         do {
             let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(input))
-            let response: Response = try await authenticatedRead(["expected_host_id": host, "input": object],
+            let response: Response = try await authenticatedRead(["expected_host_id": host, "client_id": target.clientID, "input": object],
                 path: "chat/conversations/\(input.interaction.identity.owner.conversation_id)/ui-interactions", configuration: target.configuration,
                 responseByteLimit: 2 * 1024 * 1024, requestByteLimit: 128 * 1024)
             switch response.status {
@@ -3803,30 +3822,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         let object = parsed["type"] as? String == "encrypted"
             ? try decrypt(parsed, token: token)
             : parsed
-        guard let conversationID = object["conversationId"] as? String,
-              conversationID == expectedConversationID,
-              let cursor = (object["cursor"] as? NSNumber)?.int64Value else {
-            throw MacRemoteHostError.invalidResponse
-        }
-        let projection = try taskProjection(from: object)
-        return MacRemoteTaskProjectionEvent(
-            conversationID: conversationID,
-            cursor: cursor,
-            projection: projection
-        )
-    }
-
-    private func taskProjection(from response: [String: Any]) throws -> MacCoreTaskProjection? {
-        try Self.decodeTaskProjection(from: response)
-    }
-
-    nonisolated private static func decodeTaskProjection(from response: [String: Any]) throws -> MacCoreTaskProjection? {
-        guard let value = response["taskProjection"], !(value is NSNull) else { return nil }
-        guard JSONSerialization.isValidJSONObject(value) else {
-            throw MacRemoteHostError.invalidResponse
-        }
-        let data = try JSONSerialization.data(withJSONObject: value)
-        return try JSONDecoder().decode(MacCoreTaskProjection.self, from: data)
+        return try MacRemoteTaskProjectionEvent.decode(object, expectedConversationID: expectedConversationID)
     }
 
     func saveConversationSelection(conversationID: String, title: String, profile: MacRemoteModelProfile?,
@@ -4053,13 +4049,17 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 try await synchronizeRunMessageAdmissions(conversationID: expectedConversationID,
                     runID: notification.through.identity.run_id, configuration: configuration)
             }
-            _ = try await synchronizeAssistantJournal(through: notification.through,
-                conversationID: expectedConversationID, configuration: configuration,
-                application: configurationStore.applicationPort)
+            guard let accepted = try await AppleLiveJournalCatchUp.receive(notification.through, synchronize: { cursor in
+                try await self.synchronizeAssistantJournal(through: cursor, conversationID: expectedConversationID,
+                    configuration: configuration, application: self.configurationStore.applicationPort)
+            }, heads: { after in
+                try await self.journalRequest(.heads(conversationID: expectedConversationID,
+                    runID: notification.through.identity.run_id, afterMessageID: after), configuration: configuration)
+            }) else { return nil }
             // Content is durable locally before the cursor reaches the view.
             // This marker is neither an activity row nor a permission decision.
             return MacLocalAgentEvent(kind: .status, text: "", title: nil, detail: nil, isError: false,
-                assistantJournalCursor: notification.through).bindingCanonicalRun(notification.through.identity.run_id)
+                assistantJournalCursor: accepted).bindingCanonicalRun(notification.through.identity.run_id)
         }
         if object["type"] as? String == "status_notice" {
             // Transient Host retry / backoff notice (e.g. HTTP 429/5xx retry); not a protocol error.

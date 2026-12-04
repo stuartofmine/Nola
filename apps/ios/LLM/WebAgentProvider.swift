@@ -631,10 +631,40 @@ nonisolated struct WebAgentTransportResponse: Sendable {
     let response: URLResponse
 }
 
-public struct WebAgentTaskProjectionEvent: Sendable {
+nonisolated public struct WebAgentTaskProjectionEvent: Sendable {
     public let conversationId: String
     public let cursor: UInt64
     public let projection: AgentCoreTaskProjection?
+    let items: [AppleHostTaskListItem]?
+
+    static func decode(_ frame: [String: Any], conversationID: String, after cursorFloor: UInt64) throws -> Self {
+        struct Envelope: Decodable {
+            let conversationId: String?
+            let conversation_id: String?
+            let cursor: UInt64
+        }
+        let decoder = JSONDecoder()
+        let envelope = try decoder.decode(Envelope.self, from: JSONSerialization.data(withJSONObject: frame))
+        guard let owner = envelope.conversationId ?? envelope.conversation_id, owner == conversationID,
+              envelope.conversation_id.map({ $0 == owner }) != false, envelope.cursor >= cursorFloor,
+              let object = frame["taskProjection"] as? [String: Any] else {
+            throw IOSApplicationRuntimeError.invalidResponse
+        }
+        if let items = try AppleHostTaskListItem.decode(object, conversationID: owner) {
+            return Self(conversationId: owner, cursor: envelope.cursor, projection: nil, items: items)
+        }
+        let projection = try decoder.decode(AgentCoreTaskProjection.self, from: JSONSerialization.data(withJSONObject: object))
+        let coreOwners = Set(projection.tasks.values.map(\.ownerSessionId))
+        guard coreOwners.count <= 1,
+              object["session_id"].map({ value in
+                  guard let coreSession = value as? String else { return false }
+                  return coreOwners.isEmpty || coreOwners.contains(coreSession)
+              }) != false,
+              projection.tasks.allSatisfy({ $0.key == $0.value.id }) else {
+            throw IOSApplicationRuntimeError.invalidResponse
+        }
+        return Self(conversationId: owner, cursor: envelope.cursor, projection: projection, items: nil)
+    }
 }
 
 typealias WebAgentStreamLoader = @Sendable (URLRequest) async throws -> WebAgentTransportResponse
@@ -2612,12 +2642,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                     let (bytes, response) = try await session.bytes(for: request)
                     if let http = response as? HTTPURLResponse,
                        !(200 ... 299).contains(http.statusCode) {
-                        var body = Data()
-                        for try await byte in bytes {
-                            body.append(byte)
-                            if body.count >= Self.errorResponseByteLimit { break }
-                        }
-                        try Self.validateHTTP(response: http, data: body)
+                        throw IOSRunObservationTransportError.http(http.statusCode)
                     }
 
                     var dataLines: [String] = []
@@ -2635,25 +2660,12 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                         let decoded = envelope["type"] as? String == "encrypted"
                             ? try Self.decryptMobileJSON(envelope, token: config.token)
                             : envelope
+                        if decoded["type"] as? String == "conversation_removed",
+                           decoded["conversationId"] as? String == conversationId {
+                            throw IOSRunObservationTransportError.http(404)
+                        }
                         guard decoded["type"] as? String == "task_projection" else { return }
-                        let eventConversationId = decoded["conversationId"] as? String
-                            ?? conversationId
-                        let cursor = (decoded["cursor"] as? NSNumber)?.uint64Value
-                            ?? afterCursor
-                        let projection: AgentCoreTaskProjection? = try {
-                            guard let object = decoded["taskProjection"],
-                                  !(object is NSNull),
-                                  JSONSerialization.isValidJSONObject(object) else { return nil }
-                            let projectionData = try JSONSerialization.data(withJSONObject: object)
-                            return try JSONDecoder().decode(AgentCoreTaskProjection.self, from: projectionData)
-                        }()
-                        continuation.yield(
-                            WebAgentTaskProjectionEvent(
-                                conversationId: eventConversationId,
-                                cursor: cursor,
-                                projection: projection
-                            )
-                        )
+                        continuation.yield(try WebAgentTaskProjectionEvent.decode(decoded, conversationID: conversationId, after: afterCursor))
                     }
 
                     // AsyncLineSequence omits empty lines; SSE uses them as
@@ -2867,6 +2879,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         guard let source = config.expectedHostId else { return .rejected("UI interaction requires a paired Host") }
         struct Request: Encodable {
             let expected_host_id: String
+            let client_id: String
             let input: AppleUISubmission<AgentCoreJSONValue>
         }
         nonisolated struct Response: Decodable, Sendable {
@@ -2875,7 +2888,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             let message: String?
         }
         do {
-            let result: Response = try await pairedReadRequest(Request(expected_host_id: source, input: input),
+            let result: Response = try await pairedReadRequest(Request(expected_host_id: source, client_id: config.clientId, input: input),
                 path: "chat/conversations/\(input.interaction.identity.owner.conversation_id)/ui-interactions", responseByteLimit: 2 * 1024 * 1024,
                 requestByteLimit: 128 * 1024)
             switch result.status {
@@ -2896,6 +2909,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     nonisolated struct UIQueueHead: Decodable, Sendable {
+        var submission_text: String? = nil
         let command_id: String
         let kind: String
         let user_message_id: String?

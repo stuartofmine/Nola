@@ -359,16 +359,9 @@ pub fn list_active_room_experts(store: &Store, room: &AgentRoom) -> Vec<ExpertPe
     let all_experts: Vec<ExpertPeer> = store
         .list_module_records(KIND_EXPERT)
         .unwrap_or_default();
-    let scoped = if room.participant_expert_ids.is_empty() {
-        all_experts
-    } else {
-        all_experts
-            .into_iter()
-            .filter(|e| room.participant_expert_ids.contains(&e.id))
-            .collect()
-    };
-    scoped
+    all_experts
         .into_iter()
+        .filter(|e| room.participant_expert_ids.contains(&e.id))
         .filter(|e| states.get(&e.id).map(String::as_str) != Some("deactivated"))
         .collect()
 }
@@ -482,13 +475,14 @@ fn execute_single_expert_turn(
     user_message: &str,
 ) -> Value {
     let mut route = turn_ctx.base_route.clone();
-    if let Some(m) = expert.model_override.clone().filter(|s| !s.trim().is_empty()) {
-        route = match turn_ctx.caller.expert_route(&turn_ctx.suite.store, &route, &m) {
-            Ok(route) => route,
-            Err(error) => return json!({"room_id":turn_ctx.room.id, "expert_id":expert.id,
-                "expert_name":expert.name, "role":expert.role, "status":"failed", "error":error, "content":""}),
-        };
-    }
+    let caller = match nola_engine::expert_executor::resolve(
+        turn_ctx.caller, &turn_ctx.suite.store, &mut route, Some(settings),
+        expert.model_override.as_deref(), turn_ctx.policy.network_allowed,
+    ) {
+        Ok(caller) => caller,
+        Err(error) => return json!({"room_id":turn_ctx.room.id, "expert_id":expert.id,
+            "expert_name":expert.name, "role":expert.role, "status":"failed", "error":error, "content":""}),
+    };
     if let Some(effort) = nola_engine::subagents::expert_reasoning_effort(settings) {
         route.reasoning_effort = Some(effort.to_owned());
         route.capabilities.reasoning = true;
@@ -512,7 +506,7 @@ fn execute_single_expert_turn(
     let engine = AgentEngine::new(
         turn_ctx.suite.store.clone(),
         Arc::new(registry),
-        Arc::clone(turn_ctx.caller),
+        caller,
     );
     let mut ctx = ToolContext::new(turn_ctx.room_ws);
     ctx.permission_profile = turn_ctx.policy.profile;
@@ -1176,6 +1170,7 @@ mod tests {
 
         let attached = attach_conversation(&store, "room-1", "conv-attached-99").unwrap();
         assert_eq!(attached.session_id, "conv-attached-99");
+        assert!(list_active_room_experts(&store, &attached).is_empty());
 
         join_room(&store, "room-1", "exp-sec").unwrap();
         join_room(&store, "room-1", "exp-arch").unwrap();

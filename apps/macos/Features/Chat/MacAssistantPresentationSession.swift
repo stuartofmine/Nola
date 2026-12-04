@@ -33,6 +33,9 @@ final class MacAssistantPresentationSession {
 
     var pendingSegmentCount: Int { pendingSegments.count - nextSegmentIndex }
 
+    // Bound terminal catch-up to three visible updates, regardless of the number of phrases.
+    var terminalBatchSize: Int { max(1, (pendingSegmentCount + 2) / 3) }
+
     func accept(authoritative text: String) -> Frame? {
         switch AuthoritativeTextReconciliation.reconcile(authoritative: text, accepted: acceptedText) {
         case .unchanged: return nil
@@ -61,10 +64,11 @@ final class MacAssistantPresentationSession {
         return Lease(revision: revision)
     }
 
-    func nextFrame(lease: Lease) -> Frame? {
+    func nextFrame(lease: Lease, segmentLimit: Int = 1) -> Frame? {
         guard lease.revision == revision, nextSegmentIndex < pendingSegments.count else { return nil }
-        let segment = pendingSegments[nextSegmentIndex]
-        nextSegmentIndex += 1
+        let end = nextSegmentIndex + min(max(1, segmentLimit), pendingSegmentCount)
+        let segment = pendingSegments[nextSegmentIndex..<end].joined()
+        nextSegmentIndex = end
         if nextSegmentIndex == pendingSegments.count {
             pendingSegments.removeAll(keepingCapacity: true)
             nextSegmentIndex = 0

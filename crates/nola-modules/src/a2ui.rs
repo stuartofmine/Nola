@@ -218,6 +218,8 @@ pub struct StoredUiSurface {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommittedInteraction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_text: Option<String>,
     pub snapshot: UiSnapshot,
     pub data_model: Value,
     pub action_id: Option<String>,
@@ -228,6 +230,44 @@ pub struct CommittedInteraction {
         skip_serializing_if = "Option::is_none"
     )]
     pub a2ui_client_data_model: Option<Value>,
+}
+
+impl CommittedInteraction {
+    /// Provider-facing context. The full editing model stays in the UI receipt.
+    pub fn model_action(&self) -> Option<Value> {
+        let id = self.action_id.as_ref()?;
+        let surface = &self.snapshot.identity.surface_id;
+        let model = self.a2ui_client_data_model.as_ref()
+            .and_then(|dm| dm["surfaces"].get(surface)).cloned().unwrap_or_else(|| json!({}));
+        Some(json!({"actionId":id,"surfaceId":surface,"summary":self.summary,"dataModel":model}))
+    }
+}
+
+/// Resolve the user message from the committed surface action.
+pub fn queued_ui_action_text(store: &Store, key: &str, id: &str) -> Result<String, String> {
+    let queue = store.get_kv(key).map_err(|e| e.to_string())?;
+    queue.as_ref().and_then(|q| q.get(0))
+        .filter(|entry| entry["kind"] == "user_input" && entry["command_id"] == id)
+        .and_then(|entry| entry["submission_text"].as_str())
+        .filter(|text| !text.is_empty()).map(str::to_owned)
+        .ok_or_else(|| "queued action mismatch".to_owned())
+}
+
+/// Remove only the FIFO head in the same transaction as admission or cancellation.
+pub fn consume_ui_action(
+    tx: &nola_store::StoreTx<'_>, key: &str, id: &str,
+    text: Option<&str>, lease: Option<(&str, i64)>,
+) -> Result<(), nola_store::StoreError> {
+    let mut queue = tx.get_kv(key)?.unwrap_or(Value::Null);
+    let entries = queue.as_array_mut().ok_or_else(|| nola_store::StoreError::Other("queued action missing".into()))?;
+    if !entries.first().is_some_and(|h| h["command_id"] == id && h["kind"] == "user_input"
+        && h["user_message_id"] == format!("ui:{id}:user")
+        && text.is_none_or(|value| h["submission_text"] == value)
+        && lease.is_none_or(|(owner, attempt)| h["lease_owner"] == owner && h["delivery_attempt"] == attempt)) {
+        return Err(nola_store::StoreError::Other("queued action mismatch".into()));
+    }
+    entries.remove(0);
+    tx.set_kv(key, &queue)
 }
 
 pub fn surface_storage_key(conversation_id: &str, surface_id: &str) -> String {
@@ -2341,7 +2381,7 @@ pub fn apply_a2ui_messages(
             deleted = true;
         } else {
             return Err(
-                "unsupported A2UI message envelope (expected createSurface, updateComponents, updateDataModel, or deleteSurface)"
+                "unsupported A2UI message envelope: use an operation key (createSurface, updateComponents, updateDataModel, deleteSurface), e.g. {\"updateDataModel\":{\"surfaceId\":\"form\",\"path\":\"/days\",\"value\":5}}"
                     .into(),
             );
         }
@@ -2553,6 +2593,15 @@ pub fn commit_ui_interaction(
     store: &Store,
     interaction: &UiInteraction,
 ) -> Result<CommittedInteraction, String> {
+    commit_ui_submission(store, interaction, None)
+}
+
+/// A queued action and the surface revision it refers to must become visible together.
+pub fn commit_ui_submission(
+    store: &Store,
+    interaction: &UiInteraction,
+    queue: Option<(&str, &str)>,
+) -> Result<CommittedInteraction, String> {
     let interaction_bytes = serde_json::to_vec(interaction)
         .map(|v| v.len())
         .unwrap_or(0);
@@ -2571,6 +2620,9 @@ pub fn commit_ui_interaction(
         .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "UI surface not found".to_string())?;
+    if stored.current.identity.owner != interaction.identity.owner {
+        return Err("UI surface owner mismatch".into());
+    }
     if stored.current.phase == "deleted" {
         return Err("cannot interact with a deleted UI surface".into());
     }
@@ -2649,10 +2701,6 @@ pub fn commit_ui_interaction(
         .insert(next_rev, stored.current.clone());
     trim_revisions(&mut stored.live_revisions);
     stored.updated_at_ms = now_ms();
-    store
-        .put_module_record(KIND_UI_SURFACE, &key, &stored)
-        .map_err(|e| e.to_string())?;
-
     let a2ui_client_data_model = if stored.send_data_model && action_id.is_some() {
         Some(json!({
             "version": "v0.9",
@@ -2664,17 +2712,72 @@ pub fn commit_ui_interaction(
         None
     };
 
-    let summary = match &action_id {
-        Some(aid) => format!(
-            "Submitted UI action '{}' on surface '{}' with data: {}",
-            aid, stored.surface_id, next_model
-        ),
-        None => format!(
-            "Updated UI surface '{}' with data: {}",
-            stored.surface_id, next_model
-        ),
-    };
+    let submission_text = interaction.action.as_ref().map(|action| {
+        let nodes = &stored.current.nodes;
+        let button = &nodes[&action.instance_id];
+        let caption = button
+            .slots
+            .get("child")
+            .into_iter()
+            .flatten()
+            .filter_map(|id| nodes.get(id)?.props.get("text")?.as_str())
+            .next()
+            .unwrap_or(&action.action_id);
+        let mut lines = vec![caption.to_owned()];
+        if stored.send_data_model {
+            if let Some(fields) = next_model.as_object() {
+                for (key, value) in fields {
+                    // Empty optional fields stay in the structured model, not in the transcript.
+                    if value.is_null() || value.as_str().is_some_and(|s| s.trim().is_empty()) {
+                        continue;
+                    }
+                    let path = format!("/{}", key.replace('~', "~0").replace('/', "~1"));
+                    let label = nodes.values()
+                        .find(|node| node.bindings.get("value") == Some(&path))
+                        .and_then(|node| node.props.get("label")?.as_str())
+                        .unwrap_or(key);
+                    let display = match value {
+                        Value::String(text) if !text.is_empty() => text.clone(),
+                        Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_string) =>
+                            items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                        value => value.to_string(),
+                    };
+                    lines.push(format!("{label}: {display}"));
+                }
+            }
+        }
+        lines.join("\n")
+    });
+    let summary = submission_text.clone().unwrap_or_else(|| stored.current.summary.clone());
+    store.with_write_tx(|tx| {
+        let current = tx.get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)?;
+        if !current.is_some_and(|s| s.current.identity == interaction.identity &&
+            s.current.revision == interaction.expected_surface_revision) {
+            return Err(nola_store::StoreError::Other("revision conflict".into()));
+        }
+        tx.put_module_record(KIND_UI_SURFACE, &key, &stored)?;
+        if let (Some((queue_key, command_id)), Some(text)) = (queue, submission_text.as_ref()) {
+            let mut entries = tx.get_kv(queue_key)?.unwrap_or_else(|| json!([]));
+            let fifo = entries.as_array_mut().ok_or_else(|| nola_store::StoreError::Other("invalid command queue".into()))?;
+            if command_id.is_empty() || fifo.iter().any(|e| e["command_id"] == command_id) {
+                return Err(nola_store::StoreError::Other("invalid or duplicate submission id".into()));
+            }
+            let message_id = format!("ui:{command_id}:user");
+            let item = json!({"type":"ui_action","id":message_id,"action":{
+                "action_id":action_id,"summary":text,
+                "surface":{"identity":interaction.identity,"revision":next_rev}
+            }});
+            let payload = json!({"type":"submission","submission":{"type":"user_input",
+                "submission_id":command_id,"items":[item]}});
+            fifo.push(json!({"session_id":interaction.identity.owner.conversation_id,
+                "kind":"user_input","command_id":command_id,"user_message_id":message_id,
+                "submission_text":text,"payload_json":payload.to_string()}));
+            tx.set_kv(queue_key, &entries)?;
+        }
+        Ok(())
+    }).map_err(|e| e.to_string())?;
     Ok(CommittedInteraction {
+        submission_text,
         snapshot: stored.current,
         data_model: next_model,
         action_id,
@@ -2788,7 +2891,7 @@ impl ToolHandler for RenderUiSurfaceTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "render_ui_surface".into(),
-                description: "Render or update a native interactive A2UI card directly inside the chat (auto-allowed, instant inline UI). Proactively prefer this over plain-text questionnaires or static lists whenever the user benefits from interactive controls: multi-field forms, trip/schedule/budget planners, preference/parameter selectors (ChoicePicker, Slider, CheckBox, DateTimeInput, TextField), tabbed comparisons (Tabs), interactive checklists, quizzes, or decision/action cards (Card + Button). Use `request_user_input` only for a single blocking mid-task question. Example: {\"surface_id\":\"trip_prefs\",\"summary\":\"Trip Preferences\",\"root_id\":\"card\",\"components\":[{\"id\":\"card\",\"component\":\"Card\",\"child\":\"col\"},{\"id\":\"col\",\"component\":\"Column\",\"children\":[\"title\",\"dest\",\"days\",\"style\",\"go\"]},{\"id\":\"title\",\"component\":\"Text\",\"variant\":\"h3\",\"text\":\"Plan your trip\"},{\"id\":\"dest\",\"component\":\"TextField\",\"label\":\"Destination\",\"bind\":\"/destination\"},{\"id\":\"days\",\"component\":\"Slider\",\"label\":\"Days\",\"min\":1,\"max\":14,\"step\":1,\"bind\":\"/days\"},{\"id\":\"style\",\"component\":\"ChoicePicker\",\"label\":\"Pace\",\"options\":[\"Relaxed\",\"Balanced\",\"Packed\"],\"bind\":\"/pace\"},{\"id\":\"go\",\"component\":\"Button\",\"variant\":\"primary\",\"child\":\"go_lbl\",\"action_id\":\"plan_trip\"},{\"id\":\"go_lbl\",\"component\":\"Text\",\"text\":\"Generate Plan\"}],\"data_model\":{\"destination\":\"\",\"days\":5,\"pace\":\"Balanced\"}}.".into(),
+                description: "Render or update a native interactive A2UI card directly inside the chat (auto-allowed, instant inline UI). Proactively prefer this over plain-text questionnaires or static lists whenever the user benefits from interactive controls: multi-field forms, trip/schedule/budget planners, preference/parameter selectors (ChoicePicker, Slider, CheckBox, DateTimeInput, TextField), tabbed comparisons (Tabs), interactive checklists, quizzes, or decision/action cards (Card + Button). Use `request_user_input` only for a single blocking mid-task question. Let the card present its fields and defaults once. After a form action, fulfil the selected action using the submitted values; leave empty dates unspecified. Example: {\"sendDataModel\":true,\"surface_id\":\"trip_prefs\",\"summary\":\"Trip Preferences\",\"root_id\":\"card\",\"components\":[{\"id\":\"card\",\"component\":\"Card\",\"child\":\"col\"},{\"id\":\"col\",\"component\":\"Column\",\"children\":[\"title\",\"dest\",\"days\",\"style\",\"go\"]},{\"id\":\"title\",\"component\":\"Text\",\"variant\":\"h3\",\"text\":\"Plan your trip\"},{\"id\":\"dest\",\"component\":\"TextField\",\"label\":\"Destination\",\"bind\":\"/destination\"},{\"id\":\"days\",\"component\":\"Slider\",\"label\":\"Days\",\"min\":1,\"max\":14,\"step\":1,\"bind\":\"/days\"},{\"id\":\"style\",\"component\":\"ChoicePicker\",\"label\":\"Pace\",\"options\":[\"Relaxed\",\"Balanced\",\"Packed\"],\"bind\":\"/pace\"},{\"id\":\"go\",\"component\":\"Button\",\"variant\":\"primary\",\"child\":\"go_lbl\",\"action_id\":\"plan_trip\"},{\"id\":\"go_lbl\",\"component\":\"Text\",\"text\":\"Generate Plan\"}],\"data_model\":{\"destination\":\"\",\"days\":5,\"pace\":\"Balanced\"}}.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -2812,7 +2915,7 @@ impl ToolHandler for RenderUiSurfaceTool {
                                     "action_id": { "type": "string" },
                                     "text": { "type": "string" },
                                     "label": { "type": "string" },
-                                    "variant": { "type": "string" },
+                                    "variant": { "type": "string", "description": "ChoicePicker defaults to single selection. Use multipleSelection for multi-select preferences." },
                                     "placeholder": { "type": "string" },
                                     "options": { "type": "array" },
                                     "min": { "type": "number" },
@@ -2828,7 +2931,7 @@ impl ToolHandler for RenderUiSurfaceTool {
                             }
                         },
                         "data_model": { "type": "object", "description": "Initial JSON data model for two-way component bindings" },
-                        "messages": { "type": "array", "description": "Optional A2UI v0.9.1 message envelopes (createSurface, updateComponents, updateDataModel, deleteSurface)" }
+                        "messages": { "type": "array", "description": "Each envelope is keyed by its operation: e.g. {\"updateDataModel\":{\"surfaceId\":\"trip_prefs\",\"path\":\"/days\",\"value\":5}}. Other keys: createSurface, updateComponents, deleteSurface. To answer a submitted form, use the supplied values directly; updates modify the card." }
                     }
                 }),
             },
@@ -3505,6 +3608,7 @@ mod tests {
                 json!({ "createSurface": { "surfaceId": "v091_form", "sendDataModel": true, "summary": "v0.9.1 Form" } }),
                 json!({ "updateComponents": { "surfaceId": "v091_form", "components": comps } }),
                 json!({ "updateDataModel": { "surfaceId": "v091_form", "path": "/title", "value": "Initial" } }),
+                json!({ "updateDataModel": { "surfaceId": "v091_form", "path": "/optionalDate", "value": "" } }),
             ],
         )
         .unwrap()
@@ -3531,6 +3635,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(committed.snapshot.revision, 2);
+        let (caption, values) = committed
+            .submission_text
+            .as_ref()
+            .unwrap()
+            .split_once('\n')
+            .unwrap();
+        assert_eq!(caption, snap1.nodes["t1"].props["text"].as_str().unwrap());
+        assert_eq!(values, "Title: Updated Title");
         let client_dm = committed
             .a2ui_client_data_model
             .expect("sendDataModel must include a2uiClientDataModel");

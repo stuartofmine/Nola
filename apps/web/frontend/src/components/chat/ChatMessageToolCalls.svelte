@@ -63,6 +63,10 @@
 
 <style>
     .tool-history-heading {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+        min-width: 0;
         cursor: pointer;
         color: var(--muted);
         font-size: 13px;
@@ -70,8 +74,10 @@
         padding-block: 8px;
     }
     .tool-current {
-        margin-inline-start: 6px;
-        overflow-wrap: anywhere;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
     .tool-calls {
         display: flex;

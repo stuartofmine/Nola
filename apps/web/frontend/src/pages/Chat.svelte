@@ -176,6 +176,7 @@
     let inspectorPreview = $state<InspectorPreviewItem | null>(null);
     let loading = $state(false);
     let sending = $state(false);
+    let surfaceCommitConversation = $state<string | null>(null);
     let streaming = $state(false);
     let lastCompositionEndMs = 0;
 
@@ -1587,6 +1588,10 @@
         const draftKeyBeforeSend = currentDraftKey();
         const text = rawText.trim();
         if ((!text && !attached.length && !uiAction) || streaming || cancelling || sending) return;
+        if (active && surfaceCommitConversation === active.conversationId) {
+            pushToast(t($locale, 'chatPage.surfaceBusy'), 'error');
+            return;
+        }
         sending = true;
         const serial = generation;
         let reconnectAfterSendConvId: string | null = null;
@@ -2193,7 +2198,12 @@
         if (!active) return { status: 'rejected', message: t($locale, 'chatPage.noSession') };
         const convId = active.conversationId;
         const serial = generation;
-        const result = await submitV2UiInteraction(convId, interaction, requestId, submittedAtMs);
+        if (sending || streaming || cancelling || surfaceCommitConversation !== null) {
+            return { status: 'rejected', message: t($locale, 'chatPage.surfaceBusy') };
+        }
+        surfaceCommitConversation = convId;
+        const result = await submitV2UiInteraction(convId, interaction, requestId, submittedAtMs)
+            .finally(() => { surfaceCommitConversation = null; });
         if (!isCurrentConversation(convId, serial)) {
             return result.outcome;
         }
@@ -2202,14 +2212,14 @@
         }
         if (result.outcome.status === 'committed' && result.actionId) {
             const summary = result.summary || result.actionId;
-            const uiAction: V2UiActionPayload = {
+            const uiAction: V2UiActionPayload = result.uiAction ?? {
                 actionId: result.actionId,
                 surfaceId: interaction.identity.surface_id,
-                dataModel: result.dataModel ?? {},
+                dataModel: {},
                 summary,
             };
             // Stream the agent's follow-up reaction with structured ui_action metadata
-            void sendPrompt(summary, [], uiAction, { preserveDraft: true });
+            void sendPrompt(uiAction.summary, [], uiAction, { preserveDraft: true });
         }
         return result.outcome;
     }

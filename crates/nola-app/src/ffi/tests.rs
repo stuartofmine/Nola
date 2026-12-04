@@ -326,8 +326,12 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
     assert!(recall_val["context"].as_str().unwrap().contains("Rust"));
 
     let root_c = CString::new(dir.path().to_str().unwrap()).unwrap();
+    let installed = dir.path().join("acme/nola-skills/blob/main/audit/SKILL.package");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("SKILL.md"), "# Audit").unwrap();
+    std::fs::write(installed.join("example.txt"), "sample").unwrap();
     let pkg_req_c =
-        CString::new(r#"{"url":"https://github.com/acme/nola-skills/blob/main/audit/SKILL.md"}"#)
+        CString::new(r#"{"operation":"resolve","url":"https://github.com/acme/nola-skills/blob/main/audit/SKILL.md"}"#)
             .unwrap();
     let pkg_ptr =
         unsafe { nola_mobile_github_skill_package_json(root_c.as_ptr(), pkg_req_c.as_ptr()) };
@@ -336,6 +340,16 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
     unsafe { nola_core_free_c_string(pkg_ptr) };
     assert_eq!(pkg_val["ok"], true);
     assert_eq!(pkg_val["value"]["name"], "audit");
+    let reference = &pkg_val["value"]["instructions_ref"];
+    assert_eq!(reference, "nola://github-skills/acme/nola-skills/blob/main/audit/SKILL.md");
+    let read = |path| mobile_github_skill_package(dir.path(), &json!({"operation":"read","instructions_ref":reference,"path":path}));
+    assert_eq!(read("example.txt").unwrap()["content"], "sample");
+    assert!(read("../other.txt").is_err());
+    assert!(read("missing.txt").is_err());
+    let early = "nola://github-skills/acme/acme/nola-skills";
+    let registered = mobile_github_skill_package(dir.path(), &json!({"operation":"resolve","instructions_ref":early})).unwrap();
+    assert_eq!(registered["package_files_available"], false);
+    assert!(mobile_github_skill_package(dir.path(), &json!({"operation":"read","instructions_ref":early,"path":"example.txt"})).is_err());
 
     // Retain + free safety
     let retained = unsafe { nola_core_mobile_mcp_retain(app) };

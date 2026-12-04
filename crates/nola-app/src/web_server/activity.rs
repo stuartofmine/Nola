@@ -120,6 +120,32 @@ pub(super) fn parse_message_boundary(
     Ok(Some(nola_store::HistoryBoundary::Message(id)))
 }
 
+/// Text for an active turn comes only from that turn or the first queued interaction.
+fn active_activity_text(
+    pending: &PendingInteractions,
+    conversation_id: &str,
+    is_running: bool,
+) -> Option<(String, bool)> {
+    use nola_engine::PendingInteractionView;
+    let first = pending.runtime.interactions().pending_for_conversation(conversation_id)
+        .into_iter().next();
+    if let Some(interaction) = first {
+        let prompt = match interaction {
+            PendingInteractionView::UserQuestion { question, .. } => question,
+            PendingInteractionView::Approval { reason, tool_name, .. } => {
+                if reason.is_empty() { tool_name } else { reason }
+            }
+            PendingInteractionView::DeviceTool { tool_name, .. } => tool_name,
+        };
+        return Some((prompt, true));
+    }
+    is_running.then(|| {
+        let text = pending.runtime.snapshot(conversation_id).live_turn
+            .map(|turn| turn.text).unwrap_or_default();
+        (text, false)
+    })
+}
+
 pub(super) fn build_activity_page(
     store: &Store,
     suite: &ModulesSuite,
@@ -174,11 +200,12 @@ pub(super) fn build_activity_page(
                     continue;
                 }
             }
-            let needs_resp = pending.conversation_needs_response(&sess.id);
+            let is_running = active_ids.contains(&sess.id);
+            let active_text = active_activity_text(pending, &sess.id, is_running);
+            let needs_resp = active_text.as_ref().is_some_and(|(_, waiting)| *waiting);
             if needs_response_only && !needs_resp {
                 continue;
             }
-            let is_running = active_ids.contains(&sess.id);
             let (messages, events) = reconstruct_v2_messages(store, &sess.id);
             let last_assistant = messages
                 .iter()
@@ -192,12 +219,13 @@ pub(super) fn build_activity_page(
                 .and_then(|e| e.get("created_at_ms").and_then(|v| v.as_i64()))
                 .unwrap_or(sess.updated_at_ms);
             let run_id = format!("run-{}-{last_seq}", sess.id);
-            let assistant_msg_id = last_assistant
+            let persisted = last_assistant.filter(|_| active_text.is_none());
+            let assistant_msg_id = persisted
                 .and_then(|m| m.get("id").and_then(|v| v.as_str()))
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("msg-{last_seq}"));
-            let summary: String = last_assistant
-                .and_then(|m| m.get("content").and_then(|v| v.as_str()))
+            let summary: String = active_text.as_ref().map(|(text, _)| text.as_str())
+                .or_else(|| persisted.and_then(|m| m.get("content").and_then(|v| v.as_str())))
                 .unwrap_or("")
                 .chars()
                 .take(240)
@@ -229,10 +257,10 @@ pub(super) fn build_activity_page(
                 "summary": summary,
                 "created_at_ms": created_ms,
                 "timestamp": ms_to_rfc3339(created_ms),
-                "completed_at_ms": if is_running { Value::Null } else { json!(created_ms) },
+                "completed_at_ms": if is_running || needs_resp { Value::Null } else { json!(created_ms) },
                 "status": status,
                 "needs_response": needs_resp,
-                "is_current": is_running
+                "is_current": is_running || needs_resp
             });
             all_entries.push((created_ms, run_id, entry));
         }
@@ -364,26 +392,26 @@ pub(super) fn build_activity_detail(
         .unwrap_or("");
 
     if let Ok(Some(sess)) = store.get_session(conv_id) {
-        let (messages, _) = reconstruct_v2_messages(store, conv_id);
-        let msg = messages
-            .iter()
-            .rev()
-            .find(|m| m.get("id").and_then(|v| v.as_str()) == Some(assistant_msg_id))
-            .or_else(|| {
-                messages
-                    .iter()
-                    .rev()
-                    .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant"))
-            });
-        let result_text = msg
-            .and_then(|m| m.get("content").and_then(|v| v.as_str()))
-            .map(ToString::to_string);
-        let explanation = msg
+        let (messages, events) = reconstruct_v2_messages(store, conv_id);
+        let last_seq = events.last().and_then(|e| e.get("seq")?.as_i64()).unwrap_or(0);
+        let named_assistant = messages.iter().rev().find(|m| {
+            m.get("role").and_then(Value::as_str) == Some("assistant")
+                && m.get("id").and_then(Value::as_str) == Some(assistant_msg_id)
+        });
+        let historical = named_assistant.is_some() && !run_id.is_empty()
+            && run_id != format!("run-{conv_id}-{last_seq}");
+        let is_running = !historical && active_cancels.lock().unwrap().contains_key(conv_id);
+        let active_text = if historical { None } else { active_activity_text(pending, conv_id, is_running) };
+        let needs_resp = active_text.as_ref().is_some_and(|(_, waiting)| *waiting);
+        let persisted = named_assistant.or_else(|| {
+            messages.iter().rev().find(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+        }).filter(|_| active_text.is_none());
+        let result_text = active_text.map(|(text, _)| text)
+            .or_else(|| persisted.and_then(|m| m.get("content")?.as_str()).map(str::to_owned));
+        let explanation = persisted
             .and_then(|m| m.get("reasoning").and_then(|v| v.as_str()))
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
-        let is_running = active_cancels.lock().unwrap().contains_key(conv_id);
-        let needs_resp = pending.conversation_needs_response(conv_id);
         let entry = json!({
             "conversation_id": conv_id,
             "run_id": if run_id.is_empty() { format!("run-{conv_id}") } else { run_id.to_string() },
@@ -391,10 +419,10 @@ pub(super) fn build_activity_detail(
             "source": "conversation",
             "title": sess.title,
             "created_at_ms": sess.updated_at_ms,
-            "completed_at_ms": if is_running { Value::Null } else { json!(sess.updated_at_ms) },
+            "completed_at_ms": if is_running || needs_resp { Value::Null } else { json!(sess.updated_at_ms) },
             "status": if needs_resp { "waiting_for_input" } else if is_running { "running" } else { "completed" },
             "needs_response": needs_resp,
-            "is_current": is_running
+            "is_current": is_running || needs_resp
         });
         return json!({
             "entry": entry,
@@ -558,32 +586,16 @@ pub(crate) fn build_conversation_task_projection_items(store: &Store, conv_id: &
     tasks
 }
 
-fn task_projection_fingerprint(tasks: &[Value]) -> String {
-    let mut fp = String::new();
-    for t in tasks {
-        let id = t.get("id").and_then(Value::as_str).unwrap_or("");
-        let kind = t.get("kind").and_then(Value::as_str).unwrap_or("");
-        let status = t.get("status").and_then(Value::as_str).unwrap_or("");
-        let active_tool = t.get("active_tool").and_then(Value::as_str).unwrap_or("");
-        let steps = t.get("steps").and_then(Value::as_u64).unwrap_or(0);
-        let summary = t.get("summary").and_then(Value::as_str).unwrap_or("");
-        let updated = t.get("updated_at_ms").and_then(Value::as_i64).unwrap_or(0);
-        fp.push_str(id);
-        fp.push('|');
-        fp.push_str(kind);
-        fp.push('|');
-        fp.push_str(status);
-        fp.push('|');
-        fp.push_str(active_tool);
-        fp.push('|');
-        fp.push_str(&steps.to_string());
-        fp.push('|');
-        fp.push_str(summary);
-        fp.push('|');
-        fp.push_str(&updated.to_string());
-        fp.push('\n');
-    }
-    fp
+// The published array contains read-only summaries, including todos and durable
+// tasks whose parent turn was never recorded. It is not an actionable handle map.
+pub(super) fn task_list_frame(conv_id: &str, cursor: i64, revision: i64, tasks: &[Value], todos: &Value) -> Value {
+    json!({
+        "type": "task_projection", "conversationId": conv_id, "conversation_id": conv_id,
+        "cursor": cursor, "tasks": tasks, "todos": todos,
+        "taskProjection": {
+            "format": "task_list_v1", "session_id": conv_id, "revision": revision, "tasks": tasks
+        }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -601,34 +613,18 @@ pub(super) fn stream_conversation_task_events(
     let cancel_for_reader = Arc::clone(&cancel);
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     std::thread::Builder::new()
-        .name(format!("nola-task-sse-{}", &conv_id[..conv_id.len().min(8)]))
+        .name(format!("nola-task-sse-{}", conv_id.chars().take(8).collect::<String>()))
         .spawn(move || {
             let mut cursor = after_cursor.max(0);
             let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
             // Emit initial snapshot of current goal + todos/tasks so newly attached clients hydrate immediately.
-            let goal = store
-                .get_kv(&format!("conv_goal:{conv_id}"))
-                .ok()
-                .flatten()
-                .unwrap_or(Value::Null);
+            let goal = super::helpers::current_conversation_goal(&store, &conv_id).unwrap_or(Value::Null);
             let todos = load_session_todos(&store, &conv_id);
             let tasks = build_conversation_task_projection_items(&store, &conv_id);
-            let mut last_projection_fp = task_projection_fingerprint(&tasks);
+            let mut last_tasks = tasks;
             let mut projection_rev = cursor.max(1);
             let initial_frame = if emit_task_projection {
-                json!({
-                    "type": "task_projection",
-                    "conversationId": conv_id,
-                    "conversation_id": conv_id,
-                    "cursor": cursor,
-                    "tasks": tasks,
-                    "todos": todos,
-                    "taskProjection": {
-                        "session_id": conv_id,
-                        "revision": projection_rev,
-                        "tasks": tasks
-                    }
-                })
+                task_list_frame(&conv_id, cursor, projection_rev, &last_tasks, &todos)
             } else {
                 json!({
                     "type": "task_snapshot",
@@ -636,7 +632,7 @@ pub(super) fn stream_conversation_task_events(
                     "conversation_id": conv_id,
                     "cursor": cursor,
                     "goal": goal,
-                    "tasks": tasks,
+                    "tasks": last_tasks,
                     "todos": todos,
                     "plan_mode": is_plan_mode(&store, &conv_id)
                 })
@@ -657,13 +653,26 @@ pub(super) fn stream_conversation_task_events(
                 }
                 if ticks_since_session_check >= 5 {
                     ticks_since_session_check = 0;
-                    if store.get_session(&conv_id).ok().flatten().is_none() {
+                    if matches!(store.get_session(&conv_id), Ok(None)) {
+                        let frame = json!({"type": "conversation_removed", "conversationId": conv_id, "cursor": cursor});
+                        let _ = tx.send(encode_sse_frame(&frame, crypto_tok.as_deref()));
                         let _ = tx.send(b"data: [DONE]\n\n".to_vec());
                         break;
                     }
                 }
                 ticks_since_session_check += 1;
-                if let Ok(EventPage::Events(events)) = store.events_after(&conv_id, cursor, 100) {
+                let page = store.events_after(&conv_id, cursor, 100);
+                if let Ok(EventPage::ResyncRequired { latest_seq, .. }) = &page {
+                    cursor = *latest_seq;
+                    last_tasks = build_conversation_task_projection_items(&store, &conv_id);
+                    projection_rev = projection_rev.saturating_add(1).max(cursor);
+                    let todos = load_session_todos(&store, &conv_id);
+                    let frame = task_list_frame(&conv_id, cursor, projection_rev, &last_tasks, &todos);
+                    if tx.send(encode_sse_frame(&frame, crypto_tok.as_deref())).is_err() {
+                        return;
+                    }
+                }
+                if let Ok(EventPage::Events(events)) = page {
                     for ev in events {
                         cursor = ev.seq;
                         let is_task_event = ev.kind.starts_with("goal_")
@@ -677,21 +686,9 @@ pub(super) fn stream_conversation_task_events(
                                 let fresh_todos = load_session_todos(&store, &conv_id);
                                 let fresh_tasks =
                                     build_conversation_task_projection_items(&store, &conv_id);
-                                last_projection_fp = task_projection_fingerprint(&fresh_tasks);
-                                projection_rev = projection_rev.max(ev.seq.max(1));
-                                json!({
-                                    "type": "task_projection",
-                                    "conversationId": conv_id,
-                                    "conversation_id": conv_id,
-                                    "cursor": ev.seq,
-                                    "tasks": fresh_tasks,
-                                    "todos": fresh_todos,
-                                    "taskProjection": {
-                                        "session_id": conv_id,
-                                        "revision": projection_rev,
-                                        "tasks": fresh_tasks
-                                    }
-                                })
+                                last_tasks = fresh_tasks;
+                                projection_rev = projection_rev.saturating_add(1).max(ev.seq);
+                                task_list_frame(&conv_id, cursor, projection_rev, &last_tasks, &fresh_todos)
                             } else {
                                 json!({
                                     "type": "task_event",
@@ -724,24 +721,11 @@ pub(super) fn stream_conversation_task_events(
                 if ticks_since_poll >= 20 {
                     ticks_since_poll = 0;
                     let fresh_tasks = build_conversation_task_projection_items(&store, &conv_id);
-                    let fresh_fp = task_projection_fingerprint(&fresh_tasks);
-                    if fresh_fp != last_projection_fp {
-                        last_projection_fp = fresh_fp;
-                        projection_rev += 1;
+                    if fresh_tasks != last_tasks {
+                        last_tasks = fresh_tasks;
+                        projection_rev = projection_rev.saturating_add(1);
                         let fresh_todos = load_session_todos(&store, &conv_id);
-                        let frame = json!({
-                            "type": "task_projection",
-                            "conversationId": conv_id,
-                            "conversation_id": conv_id,
-                            "cursor": cursor,
-                            "tasks": fresh_tasks,
-                            "todos": fresh_todos,
-                            "taskProjection": {
-                                "session_id": conv_id,
-                                "revision": projection_rev,
-                                "tasks": fresh_tasks
-                            }
-                        });
+                        let frame = task_list_frame(&conv_id, cursor, projection_rev, &last_tasks, &fresh_todos);
                         if tx
                             .send(encode_sse_frame(&frame, crypto_tok.as_deref()))
                             .is_err()
