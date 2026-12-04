@@ -1557,4 +1557,28 @@
     <string name="software_update_error_missing_store_url">Falta la URL de la tienda en los metadatos de actualización</string>
     <string name="software_update_error_missing_release_id">Falta el ID de lanzamiento en los metadatos de actualización</string>
     <string name="software_update_error_unsupported_url_scheme">Esquema de URL no compatible</string>
+    <!-- Multi-Host Roster & Workspace Directory -->
+    <string name="host_roster_title">Hosts vinculados y recientes</string>
+    <string name="host_roster_active_badge">Activo</string>
+    <string name="host_roster_switch">Cambiar</string>
+    <string name="host_roster_remove">Eliminar</string>
+    <string name="host_roster_switched">Host activo cambiado a %1$s</string>
+    <string name="host_roster_removed">Host eliminado de la lista</string>
+    <string name="host_roster_switch_failed">No se pudo cambiar de Host</string>
+    <string name="host_overview_title">Resumen del Host activo</string>
+    <string name="host_overview_models">Modelos del Host</string>
+    <string name="host_overview_no_models">El Host no informó modelos</string>
+    <string name="host_overview_workspace">Directorio de trabajo</string>
+    <string name="host_workspace_sandbox_badge">Sandbox</string>
+    <string name="host_workspace_pill_default">Espacio de trabajo</string>
+    <string name="host_workspace_sheet_title">Directorio de trabajo del Host</string>
+    <string name="host_workspace_shared_roots">Directorios compartidos</string>
+    <string name="host_workspace_recent">Espacios recientes</string>
+    <string name="host_workspace_browse">Explorar carpetas</string>
+    <string name="host_workspace_parent">Subir un nivel</string>
+    <string name="host_workspace_use_current">Usar esta carpeta</string>
+    <string name="host_workspace_use_default">Usar predeterminado / sandbox</string>
+    <string name="host_workspace_empty">Sin subdirectorios</string>
+    <string name="host_workspace_load_failed">No se pudieron cargar los directorios del Host</string>
+    <string name="host_workspace_switch_failed">No se pudo cambiar el espacio de trabajo del Host</string>
 </resources>

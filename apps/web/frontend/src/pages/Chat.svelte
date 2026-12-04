@@ -62,6 +62,7 @@
         hasConfiguredChatModel,
         listV2Conversations,
         listV2ModelChoices,
+        listV2WorkspaceDirectories,
         loadV2Messages,
         loadV2MessagesWithUsage,
         mergeV2TokenUsage,
@@ -73,6 +74,8 @@
         patchV2ConversationRuntimeState,
         reconcileCanonicalMessages,
         respondV2Permission,
+        updateV2ConversationWorkspace,
+        type V2WorkspaceDirectoryListing,
         respondV2UserInput,
         streamV2ChatMessage,
         streamV2ConversationObserve,
@@ -286,6 +289,71 @@
     let conversationPlan = $state<V2ConversationPlan>({ enabled: false, status: 'idle', steps: [] });
     let planBusy = $state(false);
     let reconnecting = $state(false);
+
+    // Host Workspace Directory visibility & picker
+    let hostWorkspacePath = $state('');
+    let hostWorkspaceIsScratch = $state(false);
+    let workspacePickerOpen = $state(false);
+    let workspaceListing = $state<V2WorkspaceDirectoryListing | null>(null);
+    let workspacePickerLoading = $state(false);
+    let workspacePickerError = $state('');
+    let workspaceSaving = $state(false);
+
+    const activeWorkspaceDisplay = $derived.by(() => {
+        const activeConv = conversations.find(c => c.id === activeId);
+        const path = activeConv?.workspaceRoot || hostWorkspacePath;
+        if (!path) return '';
+        const normalized = path.replace(/\/+$/, '');
+        const parts = normalized.split('/').filter(Boolean);
+        return parts.length ? parts[parts.length - 1] : path;
+    });
+
+    async function refreshHostWorkspaceMetadata(path?: string | null) {
+        workspacePickerLoading = true;
+        workspacePickerError = '';
+        try {
+            const listing = await listV2WorkspaceDirectories(path);
+            workspaceListing = listing;
+            if (!hostWorkspacePath && listing.defaultWorkspaceDir) {
+                hostWorkspacePath = listing.defaultWorkspaceDir;
+                hostWorkspaceIsScratch = listing.isScratchWorkspace;
+            }
+        } catch (err) {
+            workspacePickerError = formatDisplayError(err);
+        } finally {
+            workspacePickerLoading = false;
+        }
+    }
+
+    function openWorkspacePicker() {
+        workspacePickerOpen = true;
+        const activeConv = conversations.find(c => c.id === activeId);
+        const initialPath = activeConv?.workspaceRoot || hostWorkspacePath || null;
+        void refreshHostWorkspaceMetadata(initialPath);
+    }
+
+    async function selectConversationWorkspace(targetPath: string) {
+        if (!activeId) {
+            hostWorkspacePath = targetPath === 'default' ? (workspaceListing?.defaultWorkspaceDir ?? '') : targetPath;
+            workspacePickerOpen = false;
+            return;
+        }
+        workspaceSaving = true;
+        workspacePickerError = '';
+        try {
+            const updated = await updateV2ConversationWorkspace(activeId, targetPath);
+            hostWorkspacePath = updated.workspaceRoot;
+            hostWorkspaceIsScratch = updated.isScratchWorkspace;
+            conversations = conversations.map(c =>
+                c.id === activeId ? { ...c, workspaceRoot: updated.workspaceRoot } : c,
+            );
+            workspacePickerOpen = false;
+        } catch (err) {
+            workspacePickerError = formatDisplayError(err);
+        } finally {
+            workspaceSaving = false;
+        }
+    }
 
     const inspectorOverlay = $derived(inspectorUsesOverlay(viewportWidth));
     const panelLayout = $derived(visiblePanelWidths(viewportWidth, $workspaceWidths, true));
@@ -2813,6 +2881,18 @@
                                         >
                                             @ {t($locale, 'rooms.experts')}
                                         </button>
+                                        <button
+                                            type="button"
+                                            class="toolbar-btn workspace-pill-btn"
+                                            title={conversations.find(c => c.id === activeId)?.workspaceRoot || hostWorkspacePath || t($locale, 'chatWorkspace.title')}
+                                            disabled={streaming}
+                                            onclick={openWorkspacePicker}
+                                        >
+                                            <span>📁 {activeWorkspaceDisplay || t($locale, 'chatWorkspace.title')}</span>
+                                            {#if hostWorkspaceIsScratch}
+                                                <span class="workspace-sandbox-tag">{t($locale, 'chatWorkspace.sandboxBadge')}</span>
+                                            {/if}
+                                        </button>
                                         {#if modelChoices.length}
                                             <select
                                                 class="toolbar-select"
@@ -2937,6 +3017,121 @@
         {/each}
     </main>
 </div>
+
+{#if workspacePickerOpen}
+    <div class="modal-backdrop" role="presentation" onclick={() => (workspacePickerOpen = false)}>
+        <div
+            class="workspace-picker-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t($locale, 'chatWorkspace.title')}
+            onclick={e => e.stopPropagation()}
+        >
+            <header class="workspace-picker-header">
+                <h3>{t($locale, 'chatWorkspace.title')}</h3>
+                <button type="button" class="ghost" onclick={() => (workspacePickerOpen = false)}>
+                    {t($locale, 'chatWorkspace.close')}
+                </button>
+            </header>
+            {#if workspacePickerError}
+                <p class="notice error" role="alert">{workspacePickerError}</p>
+            {/if}
+            {#if workspaceListing}
+                <div class="workspace-picker-path">
+                    <code>{workspaceListing.path ?? workspaceListing.defaultWorkspaceDir}</code>
+                    {#if workspaceListing.isScratchWorkspace}
+                        <span class="workspace-sandbox-tag">{t($locale, 'chatWorkspace.sandboxBadge')}</span>
+                    {/if}
+                </div>
+                <div class="workspace-picker-nav">
+                    <button
+                        type="button"
+                        class="ghost"
+                        disabled={workspacePickerLoading}
+                        onclick={() => void refreshHostWorkspaceMetadata(null)}
+                    >
+                        {t($locale, 'chatWorkspace.sharedRoots')}
+                    </button>
+                    {#if workspaceListing.parent}
+                        <button
+                            type="button"
+                            class="ghost"
+                            disabled={workspacePickerLoading}
+                            onclick={() => void refreshHostWorkspaceMetadata(workspaceListing?.parent)}
+                        >
+                            ↑ {t($locale, 'chatWorkspace.parentDir')}
+                        </button>
+                    {/if}
+                    <button
+                        type="button"
+                        class="ghost"
+                        disabled={workspaceSaving}
+                        onclick={() => void selectConversationWorkspace('default')}
+                    >
+                        {t($locale, 'chatWorkspace.resetDefault')}
+                    </button>
+                    {#if workspaceListing.path}
+                        <button
+                            type="button"
+                            class="primary"
+                            disabled={workspaceSaving}
+                            onclick={() => workspaceListing?.path && void selectConversationWorkspace(workspaceListing.path)}
+                        >
+                            {t($locale, 'chatWorkspace.useCurrentDir')}
+                        </button>
+                    {/if}
+                </div>
+                {#if workspaceListing.recentWorkspaces.length && !workspaceListing.path}
+                    <div class="workspace-picker-section">
+                        <div class="workspace-picker-label">{t($locale, 'chatWorkspace.recent')}</div>
+                        <div class="workspace-picker-list">
+                            {#each workspaceListing.recentWorkspaces as recentPath (recentPath)}
+                                <button
+                                    type="button"
+                                    class="workspace-picker-row"
+                                    disabled={workspaceSaving}
+                                    onclick={() => void selectConversationWorkspace(recentPath)}
+                                >
+                                    <span>📁 {recentPath}</span>
+                                </button>
+                            {/each}
+                        </div>
+                    </div>
+                {/if}
+                <div class="workspace-picker-list">
+                    {#if workspaceListing.entries.length === 0}
+                        <p class="muted">{t($locale, 'chatWorkspace.emptyDirs')}</p>
+                    {:else}
+                        {#each workspaceListing.entries as entry (entry.path)}
+                            <div class="workspace-picker-row-wrap">
+                                <button
+                                    type="button"
+                                    class="workspace-picker-row"
+                                    disabled={workspacePickerLoading}
+                                    onclick={() => void refreshHostWorkspaceMetadata(entry.path)}
+                                >
+                                    <span>📁 {entry.name}</span>
+                                    <span class="muted">{entry.path}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="ghost"
+                                    disabled={workspaceSaving}
+                                    onclick={() => void selectConversationWorkspace(entry.path)}
+                                >
+                                    {t($locale, 'chatWorkspace.useCurrentDir')}
+                                </button>
+                            </div>
+                        {/each}
+                    {/if}
+                </div>
+            {:else if workspacePickerLoading}
+                <p class="muted">…</p>
+            {/if}
+            <p class="muted workspace-picker-hint">{t($locale, 'chatWorkspace.scopeHint')}</p>
+        </div>
+    </div>
+{/if}
 
 <style>
     .chat-shell {
@@ -3608,5 +3803,110 @@
         .composer-toolbar {
             height: 44px;
         }
+    }
+    .workspace-pill-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 220px;
+        padding: 0 10px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 0.82rem;
+    }
+    .workspace-sandbox-tag {
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-size: 0.72rem;
+        background: rgba(245, 158, 11, 0.18);
+        color: #f59e0b;
+    }
+    .modal-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 90;
+        background: rgba(0, 0, 0, 0.55);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+    }
+    .workspace-picker-modal {
+        width: min(560px, 100%);
+        max-height: 78vh;
+        overflow-y: auto;
+        display: grid;
+        gap: 12px;
+        padding: 18px;
+        border-radius: 14px;
+        background: var(--panel-bg, #181a1f);
+        border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+    }
+    .workspace-picker-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+    }
+    .workspace-picker-header h3 {
+        margin: 0;
+        font-size: 1rem;
+    }
+    .workspace-picker-path {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.04);
+        overflow-x: auto;
+        font-size: 0.82rem;
+    }
+    .workspace-picker-nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .workspace-picker-section {
+        display: grid;
+        gap: 6px;
+    }
+    .workspace-picker-label {
+        font-size: 0.78rem;
+        opacity: 0.7;
+    }
+    .workspace-picker-list {
+        display: grid;
+        gap: 6px;
+        max-height: 280px;
+        overflow-y: auto;
+    }
+    .workspace-picker-row-wrap {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .workspace-picker-row {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+        background: transparent;
+        color: inherit;
+        text-align: left;
+        cursor: pointer;
+    }
+    .workspace-picker-row:hover {
+        background: rgba(255, 255, 255, 0.05);
+    }
+    .workspace-picker-hint {
+        margin: 0;
+        font-size: 0.78rem;
     }
 </style>

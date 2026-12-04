@@ -1716,6 +1716,61 @@ export async function sendV2RoomMessage(
         .filter(r => r.content || r.expertName);
 }
 
+export interface V2WorkspaceDirectoryEntry {
+    name: string;
+    path: string;
+    isRoot: boolean;
+}
+
+export interface V2WorkspaceDirectoryListing {
+    path: string | null;
+    parent: string | null;
+    entries: V2WorkspaceDirectoryEntry[];
+    sharedRootDirs: string[];
+    defaultWorkspaceDir: string;
+    isScratchWorkspace: boolean;
+    recentWorkspaces: string[];
+}
+
+export async function listV2WorkspaceDirectories(
+    path?: string | null,
+    signal?: AbortSignal,
+): Promise<V2WorkspaceDirectoryListing> {
+    const query = path && path.trim() ? `?path=${encodeURIComponent(path.trim())}` : '';
+    const res = await api<Record<string, unknown>>(`/api/workspace/directories${query}`, { signal });
+    const rawEntries = Array.isArray(res.entries) ? res.entries : [];
+    return {
+        path: typeof res.path === 'string' ? res.path : null,
+        parent: typeof res.parent === 'string' ? res.parent : null,
+        entries: rawEntries
+            .filter((e): e is Record<string, unknown> => !!e && typeof e === 'object')
+            .map(e => ({
+                name: String(e.name ?? ''),
+                path: String(e.path ?? ''),
+                isRoot: e.is_root === true,
+            }))
+            .filter(e => e.path.length > 0),
+        sharedRootDirs: Array.isArray(res.shared_root_dirs) ? res.shared_root_dirs.map(String) : [],
+        defaultWorkspaceDir: typeof res.default_workspace_dir === 'string' ? res.default_workspace_dir : '',
+        isScratchWorkspace: res.is_scratch_workspace === true,
+        recentWorkspaces: Array.isArray(res.recent_workspaces) ? res.recent_workspaces.map(String) : [],
+    };
+}
+
+export async function updateV2ConversationWorkspace(
+    conversationId: string,
+    workspaceRoot: string,
+): Promise<{ workspaceRoot: string; isScratchWorkspace: boolean }> {
+    const res = await api<Record<string, unknown>>(`${conversationUrl(conversationId)}/workspace`, {
+        method: 'PATCH',
+        body: JSON.stringify({ workspace_root: workspaceRoot }),
+    });
+    return {
+        workspaceRoot: typeof res.workspace_root === 'string' ? res.workspace_root : workspaceRoot,
+        isScratchWorkspace: res.is_scratch_workspace === true,
+    };
+}
+
 export async function listV2ConversationArtifacts(
     conversationId: string,
     signal?: AbortSignal,

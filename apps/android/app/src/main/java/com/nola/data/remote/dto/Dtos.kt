@@ -131,6 +131,11 @@ data class AgentSettingsResponse(
     @SerialName("model_profiles") val modelProfiles: List<HostModelProfileDto> = emptyList(),
     @SerialName("default_chat_model_revision") val defaultChatModelRevision: Long? = null,
     @SerialName("default_chat_model_resolution") val defaultChatModelResolution: HostModelResolutionDto? = null,
+    @SerialName("workspace_root") val workspaceRoot: String? = null,
+    @SerialName("default_workspace_dir") val defaultWorkspaceDir: String? = null,
+    @SerialName("shared_root_dirs") val sharedRootDirs: List<String> = emptyList(),
+    @SerialName("is_scratch_workspace") val isScratchWorkspace: Boolean = false,
+    @SerialName("recent_workspaces") val recentWorkspaces: List<String> = emptyList(),
     val messaging: MessagingStatusDto? = null,
     @kotlinx.serialization.Transient val verifiedTransport: VerifiedHostTransport? = null
 )

@@ -70,6 +70,14 @@ data class ModelsUiState(
     val webHostUrl: String = "",
     val webHostToken: String = "",
     val webHostCertificateSha256: String = "",
+    val savedWebHosts: List<com.nola.data.local.datastore.SavedWebHostProfile> = emptyList(),
+    val activeWebHostId: String? = null,
+    val hostModelNames: List<String> = emptyList(),
+    val hostWorkspaceRoot: String? = null,
+    val hostDefaultWorkspaceDir: String? = null,
+    val hostSharedRootDirs: List<String> = emptyList(),
+    val hostIsScratchWorkspace: Boolean = false,
+    val switchingWebHostId: String? = null,
     val hostMessaging: MessagingStatusDto? = null,
     val verifiedHostTransport: com.nola.data.remote.dto.VerifiedHostTransport? = null,
     val openingHostManagement: Boolean = false,
@@ -218,6 +226,7 @@ class ModelsViewModel @Inject constructor(
                     null
                 }
                 val host = prefs.webHostConfiguration()
+                val activeHostId = prefs.activeWebHostProfileId()
                 val webHostUrl = host?.address.orEmpty()
                 val webHostToken = host?.token.orEmpty()
                 val webHostCertificateSha256 = host?.pin.orEmpty()
@@ -232,6 +241,23 @@ class ModelsViewModel @Inject constructor(
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null } else null
+
+                val hostModelNames = hostSettings?.modelProfiles
+                    ?.map { profile -> profile.displayName.ifBlank { profile.modelName.ifBlank { profile.profileId } } }
+                    ?.filter { it.isNotBlank() }
+                    .orEmpty()
+                val hostWorkspaceRoot = hostSettings?.workspaceRoot?.takeIf { it.isNotBlank() }
+                    ?: hostSettings?.defaultWorkspaceDir?.takeIf { it.isNotBlank() }
+                if (hostSettings != null && activeHostId != null) {
+                    prefs.updateWebHostMetadata(
+                        id = activeHostId,
+                        workspaceRoot = hostWorkspaceRoot,
+                        modelNames = hostModelNames.takeIf { it.isNotEmpty() },
+                        lastConnectedAtMs = System.currentTimeMillis(),
+                    )
+                }
+                val savedHosts = prefs.listSavedWebHosts()
+                val activeSavedHost = savedHosts.firstOrNull { it.id == activeHostId }
 
                 installedLocalRecords = deviceModelStore.installedModels()
                 val configuredModels = modelRepo.listConfiguredModels()
@@ -256,6 +282,13 @@ class ModelsViewModel @Inject constructor(
                         webHostUrl = webHostUrl,
                         webHostToken = webHostToken,
                         webHostCertificateSha256 = webHostCertificateSha256,
+                        savedWebHosts = savedHosts,
+                        activeWebHostId = activeHostId,
+                        hostModelNames = hostModelNames.ifEmpty { activeSavedHost?.lastModelNames.orEmpty() },
+                        hostWorkspaceRoot = hostWorkspaceRoot ?: activeSavedHost?.lastWorkspaceRoot,
+                        hostDefaultWorkspaceDir = hostSettings?.defaultWorkspaceDir,
+                        hostSharedRootDirs = hostSettings?.sharedRootDirs.orEmpty(),
+                        hostIsScratchWorkspace = hostSettings?.isScratchWorkspace ?: false,
                         hostMessaging = hostSettings?.messaging,
                         verifiedHostTransport = hostSettings?.verifiedTransport ?: it.verifiedHostTransport.takeIf { _ ->
                             hasWebHostConfig && it.webHostUrl == webHostUrl && it.webHostToken == webHostToken &&
@@ -697,6 +730,12 @@ class ModelsViewModel @Inject constructor(
                     webHostToken = "",
                     webHostCertificateSha256 = "",
                     webHostModel = null,
+                    activeWebHostId = null,
+                    hostModelNames = emptyList(),
+                    hostWorkspaceRoot = null,
+                    hostDefaultWorkspaceDir = null,
+                    hostSharedRootDirs = emptyList(),
+                    hostIsScratchWorkspace = false,
                     hostMessaging = null,
                     verifiedHostTransport = null,
                     connectionTestResult = null,
@@ -706,6 +745,93 @@ class ModelsViewModel @Inject constructor(
                 )
             }
             loadModels()
+        }
+    }
+
+    fun switchWebHost(hostId: String) {
+        if (_uiState.value.switchingWebHostId != null) return
+        cancelWebHostConnection()
+        _uiState.update { it.copy(switchingWebHostId = hostId) }
+        viewModelScope.launch {
+            try {
+                val switched = prefs.selectActiveWebHost(hostId)
+                if (switched == null) {
+                    publishStatus(context.getString(R.string.host_roster_switch_failed), false)
+                    return@launch
+                }
+                webAgentProvider.config = null
+                if (modelService.currentModelSource == "web-host") {
+                    configureWebHostProvider()
+                }
+                val saved = prefs.listSavedWebHosts()
+                val targetName = saved.firstOrNull { it.id == hostId }?.displayName ?: switched.address
+                _uiState.update {
+                    it.copy(
+                        webHostUrl = switched.address,
+                        webHostToken = switched.token,
+                        webHostCertificateSha256 = switched.pin,
+                        activeWebHostId = hostId,
+                        savedWebHosts = saved,
+                        verifiedHostTransport = null,
+                    )
+                }
+                publishStatus(context.getString(R.string.host_roster_switched, targetName), true)
+                loadModels()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                publishStatus(webHostConnectionMessage(context, error), false)
+            } finally {
+                _uiState.update { it.copy(switchingWebHostId = null) }
+            }
+        }
+    }
+
+    fun removeSavedWebHost(hostId: String) {
+        viewModelScope.launch {
+            try {
+                val wasActive = _uiState.value.activeWebHostId == hostId
+                prefs.removeWebHost(hostId)
+                if (wasActive) {
+                    val wasSelected = _uiState.value.selectedModelSource == ModelInfo.ModelSource.WebHost
+                    if (modelService.currentModelSource == "web-host") modelService.usePlaceholder()
+                    webAgentProvider.config = null
+                    _uiState.update {
+                        it.copy(
+                            webHostUrl = "",
+                            webHostToken = "",
+                            webHostCertificateSha256 = "",
+                            webHostModel = null,
+                            activeWebHostId = null,
+                            hostModelNames = emptyList(),
+                            hostWorkspaceRoot = null,
+                            hostDefaultWorkspaceDir = null,
+                            hostSharedRootDirs = emptyList(),
+                            hostIsScratchWorkspace = false,
+                            hostMessaging = null,
+                            verifiedHostTransport = null,
+                            selectedModelId = if (wasSelected) null else it.selectedModelId,
+                            selectedModelSource = if (wasSelected) null else it.selectedModelSource,
+                        )
+                    }
+                }
+                val saved = prefs.listSavedWebHosts()
+                _uiState.update { it.copy(savedWebHosts = saved) }
+                publishStatus(context.getString(R.string.host_roster_removed), true)
+                loadModels()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                publishStatus(webHostConnectionMessage(context, error), false)
+            }
+        }
+    }
+
+    fun renameSavedWebHost(hostId: String, name: String) {
+        viewModelScope.launch {
+            prefs.renameWebHost(hostId, name)
+            val saved = prefs.listSavedWebHosts()
+            _uiState.update { it.copy(savedWebHosts = saved) }
         }
     }
 

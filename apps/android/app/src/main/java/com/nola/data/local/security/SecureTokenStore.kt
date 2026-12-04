@@ -25,6 +25,24 @@ class SecureTokenStore @Inject constructor(
 
     fun deleteWebHostToken() = deleteSecret(WEB_HOST_TOKEN)
 
+    fun saveWebHostTokenForHost(hostProfileId: String, token: String): Boolean {
+        val key = webHostTokenKey(hostProfileId)
+        return saveSecret(key, token)
+    }
+
+    fun readWebHostTokenForHost(hostProfileId: String): String? =
+        readSecret(webHostTokenKey(hostProfileId))
+
+    fun deleteWebHostTokenForHost(hostProfileId: String) {
+        deleteSecret(webHostTokenKey(hostProfileId))
+    }
+
+    private fun webHostTokenKey(hostProfileId: String): String {
+        val normalized = hostProfileId.trim()
+        require(normalized.isNotEmpty()) { "Host profile ID must not be blank" }
+        return "$WEB_HOST_TOKEN_PREFIX$normalized"
+    }
+
     fun saveBackendAccessToken(token: String): Boolean = saveSecret(BACKEND_ACCESS_TOKEN, token)
 
     fun readBackendAccessToken(): String? = readSecret(BACKEND_ACCESS_TOKEN)
@@ -115,6 +133,7 @@ class SecureTokenStore @Inject constructor(
     private companion object {
         const val KEY_ALIAS = "nola.web_host.token.v1"
         const val WEB_HOST_TOKEN = "web_host_token"
+        const val WEB_HOST_TOKEN_PREFIX = "web_host_token:"
         const val BACKEND_ACCESS_TOKEN = "backend_access_token"
         const val LOCAL_MODEL_API_KEY = "local_model_api_key"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

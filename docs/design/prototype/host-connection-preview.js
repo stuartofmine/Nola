@@ -64,11 +64,20 @@ window.hostConnectionPreview = (() => {
             body = toggle + (editable
                 ? `<label class="hp-mode">权限模式<select data-host-mode><option${draft.permission==='谨慎'?' selected':''}>谨慎</option><option${draft.permission==='全部允许'?' selected':''}>全部允许</option></select></label>`
                 : `<p class="hp-fact">权限模式 <strong>${esc(draft.permission)}</strong></p>`);
-            if (ready) body += `<p class="hp-fact">共享地址 <strong>${example}</strong></p>`;
+            if (ready) {
+                body += `<p class="hp-fact">共享地址 <strong>${example}</strong></p>`;
+                body += `<p class="hp-fact">默认工作目录 <strong>沙盒目录（Workspaces/Default，可自定义）</strong></p>`;
+                body += `<p class="hp-fact">可共享根目录 <strong>/Users/studio/Projects（自动拦截 .ssh / .nola / .env 等敏感目录）</strong></p>`;
+            }
             if (id === '0' || id === '2') status = '服务已停止';
             if (ready) status = '服务已就绪';
         } else if (id === '2' || id === 'manage') {
-            body = `<p class="hp-fact">宿主机 <strong>${esc(draft.savedAddress)}</strong></p>`;
+            body = `<p class="hp-fact">当前活跃宿主机 <strong>${esc(draft.savedAddress)}</strong></p>`;
+            if (id === '2') {
+                body += `<p class="hp-fact">宿主机工作目录 <strong>/Users/studio/Projects/Nola</strong>（仅在可共享根目录内切换，默认沙盒）</p>`;
+                body += `<p class="hp-fact">宿主机模型 <strong>claude-sonnet-4（默认）· gpt-5-mini · qwen3-coder</strong></p>`;
+                body += `<p class="hp-fact">连接过的宿主机 <strong>书房 Mac（当前） · 客厅 MacBook Pro（在线） · Linux Dev（离线）</strong></p>`;
+            }
             if (id === 'manage') body += `<section class="hp-management"><strong>${managementTitles[platform]}</strong><p>${({mac:'尚未连接消息渠道',ios:'尚未安装插件',android:'书房模型 · Responses'})[platform]}</p></section>`;
             if (id === '2' && platform === 'android') body += `<div class="hp-fact"><span>Nola Web Host</span><button data-host-use type="button"${draft.used?' disabled':''}>${draft.used?'已选用':'使用'}</button></div>`;
             status = id === '2' ? '已验证' : '';

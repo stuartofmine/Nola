@@ -174,8 +174,12 @@ fn check_single_path_sensitive(path: &Path) -> bool {
     }
 
     if let Some(file_name) = components.last() {
+        let is_env_template = matches!(
+            file_name.as_str(),
+            ".env.example" | ".env.sample" | ".env.template" | ".env.dist" | ".env.schema"
+        );
         if SENSITIVE_FILE_NAMES.contains(&file_name.as_str())
-            || file_name.starts_with(".env.")
+            || (file_name.starts_with(".env.") && !is_env_template)
             || file_name.starts_with("vault.")
             || file_name.starts_with("id_rsa.")
             || file_name.starts_with("id_ed25519.")

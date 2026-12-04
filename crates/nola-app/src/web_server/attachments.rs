@@ -77,8 +77,12 @@ pub(super) fn is_sensitive_local_path(path: &Path) -> bool {
         }
         if let Some(fname) = p.file_name().and_then(|n| n.to_str()) {
             let lower = fname.to_ascii_lowercase();
+            let is_env_template = matches!(
+                lower.as_str(),
+                ".env.example" | ".env.sample" | ".env.template" | ".env.dist" | ".env.schema"
+            );
             if lower == ".env"
-                || lower.starts_with(".env.")
+                || (lower.starts_with(".env.") && !is_env_template)
                 || lower.ends_with(".env")
                 || lower == "vault.json"
                 || lower == "vault.json.key"

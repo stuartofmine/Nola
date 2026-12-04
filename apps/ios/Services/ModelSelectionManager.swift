@@ -818,3 +818,316 @@ nonisolated public extension ModelInfo {
 nonisolated struct IOSCloudRunCredentialResolutionError: Error {
     let underlyingError: Error
 }
+
+/// Persisted metadata for a paired Nola Host in the iOS Multi-Host Roster.
+/// Credentials (access tokens and pinned Host identities) remain in per-host Keychain entries
+/// managed by `ModelSelectionManager`.
+nonisolated public struct IOSPairedHostProfile: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let hostID: String
+    public var displayName: String
+    public var baseURLString: String
+    public var tlsCertificateSHA256: String?
+    public var lastConnectedAt: Date
+    public var lastWorkspaceRoot: String?
+    public var lastModelNames: [String]
+
+    public init(
+        id: String = UUID().uuidString,
+        hostID: String,
+        displayName: String,
+        baseURLString: String,
+        tlsCertificateSHA256: String? = nil,
+        lastConnectedAt: Date = Date(),
+        lastWorkspaceRoot: String? = nil,
+        lastModelNames: [String] = []
+    ) {
+        self.id = id
+        self.hostID = hostID
+        self.displayName = displayName
+        self.baseURLString = baseURLString
+        self.tlsCertificateSHA256 = tlsCertificateSHA256
+        self.lastConnectedAt = lastConnectedAt
+        self.lastWorkspaceRoot = lastWorkspaceRoot
+        self.lastModelNames = lastModelNames
+    }
+
+    public var baseURL: URL? {
+        URL(string: baseURLString)
+    }
+}
+
+/// Multi-Host Roster store backed by `UserDefaults` + per-host Keychain tokens.
+/// Pairing a new Host appends to the roster instead of overwriting previous Hosts,
+/// and any existing single paired Host is migrated smoothly on first read.
+public final class IOSPairedHostRoster {
+    nonisolated private static let profilesKey = "com.nola.ios.paired_host_roster.profiles.v1"
+    nonisolated private static let activeHostIDKey = "com.nola.ios.paired_host_roster.active_id.v1"
+    nonisolated private static let migratedKey = "com.nola.ios.paired_host_roster.migrated.v1"
+    nonisolated private static let lock = NSLock()
+
+    nonisolated private static func normalizedURL(_ raw: String) -> String {
+        ModelSelectionManager.normalizedWebHostURL(raw)
+    }
+
+    nonisolated private static func defaultDisplayName(for baseURLString: String) -> String {
+        if let url = URL(string: baseURLString), let host = url.host, !host.isEmpty {
+            if let port = url.port {
+                return "\(host):\(port)"
+            }
+            return host
+        }
+        return baseURLString
+    }
+
+    nonisolated private static func readProfilesLocked(from userDefaults: UserDefaults) -> [IOSPairedHostProfile] {
+        guard let data = userDefaults.data(forKey: profilesKey),
+              let decoded = try? JSONDecoder().decode([IOSPairedHostProfile].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    nonisolated private static func writeProfilesLocked(_ profiles: [IOSPairedHostProfile], to userDefaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(profiles) {
+            userDefaults.set(data, forKey: profilesKey)
+        }
+    }
+
+    nonisolated private static func migrateLegacySingleHostLocked(userDefaults: UserDefaults) {
+        guard !userDefaults.bool(forKey: migratedKey) else { return }
+        userDefaults.set(true, forKey: migratedKey)
+        var existing = readProfilesLocked(from: userDefaults)
+        guard existing.isEmpty else { return }
+        if let legacyModel = ModelSelectionManager.getAvailableModels().first(where: { $0.isWebBackend }),
+           let connection = legacyModel.pairedHostConnection {
+            let profile = IOSPairedHostProfile(
+                id: connection.hostID,
+                hostID: connection.hostID,
+                displayName: defaultDisplayName(for: connection.baseURL.absoluteString),
+                baseURLString: connection.baseURL.absoluteString,
+                tlsCertificateSHA256: legacyModel.tlsCertificateSHA256,
+                lastConnectedAt: Date(),
+                lastWorkspaceRoot: nil,
+                lastModelNames: []
+            )
+            existing.append(profile)
+            writeProfilesLocked(existing, to: userDefaults)
+            userDefaults.set(profile.id, forKey: activeHostIDKey)
+        }
+    }
+
+    nonisolated public static func loadProfiles(userDefaults: UserDefaults = .standard) -> [IOSPairedHostProfile] {
+        lock.lock()
+        defer { lock.unlock() }
+        migrateLegacySingleHostLocked(userDefaults: userDefaults)
+        let profiles = readProfilesLocked(from: userDefaults)
+        let activeID = userDefaults.string(forKey: activeHostIDKey)
+        return profiles.sorted { lhs, rhs in
+            if lhs.id == activeID && rhs.id != activeID { return true }
+            if rhs.id == activeID && lhs.id != activeID { return false }
+            return lhs.lastConnectedAt > rhs.lastConnectedAt
+        }
+    }
+
+    nonisolated public static func activeHostID(userDefaults: UserDefaults = .standard) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        migrateLegacySingleHostLocked(userDefaults: userDefaults)
+        return userDefaults.string(forKey: activeHostIDKey)
+    }
+
+    nonisolated public static func activeProfile(userDefaults: UserDefaults = .standard) -> IOSPairedHostProfile? {
+        lock.lock()
+        defer { lock.unlock() }
+        migrateLegacySingleHostLocked(userDefaults: userDefaults)
+        let profiles = readProfilesLocked(from: userDefaults)
+        if let activeID = userDefaults.string(forKey: activeHostIDKey),
+           let match = profiles.first(where: { $0.id == activeID }) {
+            return match
+        }
+        return profiles.first
+    }
+
+    nonisolated public static func profile(forBaseURL baseURL: String, userDefaults: UserDefaults = .standard) -> IOSPairedHostProfile? {
+        let target = normalizedURL(baseURL)
+        return loadProfiles(userDefaults: userDefaults).first {
+            normalizedURL($0.baseURLString) == target
+        }
+    }
+
+    @discardableResult
+    nonisolated public static func upsertHost(
+        hostID: String,
+        displayName: String? = nil,
+        baseURLString: String,
+        tlsCertificateSHA256: String? = nil,
+        lastWorkspaceRoot: String? = nil,
+        lastModelNames: [String]? = nil,
+        makeActive: Bool = true,
+        userDefaults: UserDefaults = .standard
+    ) -> IOSPairedHostProfile {
+        lock.lock()
+        defer { lock.unlock() }
+        migrateLegacySingleHostLocked(userDefaults: userDefaults)
+        var profiles = readProfilesLocked(from: userDefaults)
+        let normalizedTarget = normalizedURL(baseURLString)
+        let trimmedName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = Date()
+
+        let result: IOSPairedHostProfile
+        if let index = profiles.firstIndex(where: { $0.hostID == hostID || normalizedURL($0.baseURLString) == normalizedTarget }) {
+            var updated = profiles[index]
+            updated.baseURLString = baseURLString
+            if let tlsCertificateSHA256 {
+                updated.tlsCertificateSHA256 = tlsCertificateSHA256
+            }
+            if let trimmedName, !trimmedName.isEmpty,
+               (updated.displayName.isEmpty || updated.displayName == defaultDisplayName(for: updated.baseURLString)) {
+                updated.displayName = trimmedName
+            }
+            if let lastWorkspaceRoot, !lastWorkspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                updated.lastWorkspaceRoot = lastWorkspaceRoot
+            }
+            if let lastModelNames, !lastModelNames.isEmpty {
+                updated.lastModelNames = lastModelNames
+            }
+            updated.lastConnectedAt = now
+            profiles[index] = updated
+            result = updated
+        } else {
+            let resolvedName = (trimmedName?.isEmpty == false)
+                ? trimmedName!
+                : defaultDisplayName(for: baseURLString)
+            let created = IOSPairedHostProfile(
+                id: hostID,
+                hostID: hostID,
+                displayName: resolvedName,
+                baseURLString: baseURLString,
+                tlsCertificateSHA256: tlsCertificateSHA256,
+                lastConnectedAt: now,
+                lastWorkspaceRoot: lastWorkspaceRoot,
+                lastModelNames: lastModelNames ?? []
+            )
+            profiles.append(created)
+            result = created
+        }
+
+        writeProfilesLocked(profiles, to: userDefaults)
+        if makeActive || userDefaults.string(forKey: activeHostIDKey) == nil {
+            userDefaults.set(result.id, forKey: activeHostIDKey)
+        }
+        return result
+    }
+
+    @discardableResult
+    nonisolated public static func setActiveHost(id: String, userDefaults: UserDefaults = .standard) -> IOSPairedHostProfile? {
+        lock.lock()
+        defer { lock.unlock() }
+        migrateLegacySingleHostLocked(userDefaults: userDefaults)
+        var profiles = readProfilesLocked(from: userDefaults)
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return nil }
+        profiles[index].lastConnectedAt = Date()
+        let selected = profiles[index]
+        writeProfilesLocked(profiles, to: userDefaults)
+        userDefaults.set(selected.id, forKey: activeHostIDKey)
+        return selected
+    }
+
+    nonisolated public static func renameHost(id: String, displayName: String, userDefaults: UserDefaults = .standard) {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        migrateLegacySingleHostLocked(userDefaults: userDefaults)
+        var profiles = readProfilesLocked(from: userDefaults)
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+        profiles[index].displayName = trimmed
+        writeProfilesLocked(profiles, to: userDefaults)
+    }
+
+    nonisolated public static func updateMetadata(
+        hostID: String,
+        baseURLString: String,
+        hostDisplayName: String? = nil,
+        workspaceRoot: String? = nil,
+        modelNames: [String]? = nil,
+        userDefaults: UserDefaults = .standard
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        migrateLegacySingleHostLocked(userDefaults: userDefaults)
+        var profiles = readProfilesLocked(from: userDefaults)
+        let normalizedTarget = normalizedURL(baseURLString)
+        guard let index = profiles.firstIndex(where: { $0.hostID == hostID || normalizedURL($0.baseURLString) == normalizedTarget }) else {
+            return
+        }
+        var updated = profiles[index]
+        if let hostDisplayName = hostDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !hostDisplayName.isEmpty,
+           (updated.displayName.isEmpty || updated.displayName == defaultDisplayName(for: updated.baseURLString)) {
+            updated.displayName = hostDisplayName
+        }
+        if let workspaceRoot = workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !workspaceRoot.isEmpty {
+            updated.lastWorkspaceRoot = workspaceRoot
+        }
+        if let modelNames, !modelNames.isEmpty {
+            updated.lastModelNames = modelNames
+        }
+        profiles[index] = updated
+        writeProfilesLocked(profiles, to: userDefaults)
+    }
+
+    @discardableResult
+    public static func removeHost(
+        id: String,
+        forgetCredentials: Bool = true,
+        userDefaults: UserDefaults = .standard
+    ) -> IOSPairedHostProfile? {
+        lock.lock()
+        migrateLegacySingleHostLocked(userDefaults: userDefaults)
+        var profiles = readProfilesLocked(from: userDefaults)
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else {
+            lock.unlock()
+            return nil
+        }
+        let removed = profiles.remove(at: index)
+        writeProfilesLocked(profiles, to: userDefaults)
+        if userDefaults.string(forKey: activeHostIDKey) == removed.id {
+            if let next = profiles.sorted(by: { $0.lastConnectedAt > $1.lastConnectedAt }).first {
+                userDefaults.set(next.id, forKey: activeHostIDKey)
+            } else {
+                userDefaults.removeObject(forKey: activeHostIDKey)
+            }
+        }
+        lock.unlock()
+
+        if forgetCredentials, let url = URL(string: removed.baseURLString) {
+            _ = ModelSelectionManager.forgetWebHostIdentity(for: url)
+            NolaTailcatTransport.unregister(baseURL: url)
+            NolaTailcatTransport.unregisterTransient(origin: url)
+        }
+        return removed
+    }
+
+    public static func removeHost(forBaseURL baseURL: URL, forgetCredentials: Bool = false, userDefaults: UserDefaults = .standard) {
+        if let match = profile(forBaseURL: baseURL.absoluteString, userDefaults: userDefaults) {
+            _ = removeHost(id: match.id, forgetCredentials: forgetCredentials, userDefaults: userDefaults)
+        }
+    }
+
+    nonisolated public static func token(for profile: IOSPairedHostProfile) -> String? {
+        ModelSelectionManager.webHostToken(for: profile.baseURLString)
+    }
+
+    nonisolated public static func hasCredentials(for profile: IOSPairedHostProfile) -> Bool {
+        guard let url = profile.baseURL,
+              ModelSelectionManager.pairedWebHostIdentity(for: url) != nil,
+              let token = ModelSelectionManager.webHostToken(for: profile.baseURLString),
+              !token.isEmpty else {
+            return false
+        }
+        return true
+    }
+}
