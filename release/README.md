@@ -4,45 +4,68 @@
 
 `update-source.json` 是随程序编译的当前 version/build、渠道、公开 feed URL 与 Ed25519 公钥。私钥只保存在发布者本机或 GitHub Actions Secret，不进入源码和安装包。源码、签名信息与安装包统一通过 GitHub 分发。
 
-首次发布以真实完成构建和验收的平台为准；未提供目标包的端显示“暂无更新包”，不能用其他平台的包代替。
+## GitHub Release 发布顺序
 
-本次重新发布的 1.0.0 以协议/ABI/数据库格式及 epoch 全部为 1 建立首个兼容基线。 工具结果标记为 `nola.tool_result.v1`，Apple Core context 标记为 V1；CLI 打包器逐个检查实际可执行文件，拒绝仍携带旧工具结果 v2 的包。此前开发制品由本次重发替代，不提供其数据转换；后续兼容规则见 [版本兼容策略](../docs/architecture/总体设计/VERSION_COMPATIBILITY.md)。
+0.0.1（build 5）发布了五个包。以下流程用于同一组目标：macOS Apple Silicon 安装包、Android arm64 APK、macOS arm64 CLI、Linux x86_64 和 arm64 CLI。软件版本、数据库格式和会话协议独立演进；数据库基线见[版本兼容策略](../docs/architecture/总体设计/VERSION_COMPATIBILITY.md)。
 
-## 当前版本与公开源码
+### 1. 固定版本与源码
+
+在开发仓库运行以下命令。将 `VERSION` 和 `BUILD` 设为待发布版本和递增的构建号。
 
 ```sh
+python3 scripts/releases/prepare_version.py --version "$VERSION" --build "$BUILD" --dry-run
+python3 scripts/releases/prepare_version.py --version "$VERSION" --build "$BUILD"
 python3 scripts/releases/prepare_version.py --check
-python3 scripts/releases/prepare_version.py --version 1.0.1 --build 2 --dry-run
+cargo metadata --locked --no-deps --format-version 1 >/dev/null
 ```
 
-确认版本变更后去掉 dry-run。build 全平台单调增长；Apple、Android、Windows 和源身份必须一致，Cargo 内部 crate 版本不代表 App 发布版本。
+审阅变更、提交并记录开发提交。用 `export_public.py --commit "$DEV_COMMIT" --destination "$SNAPSHOT"` 导出至新目录。在独立检出的公开 main 上应用并审阅快照差异，保留公开仓库独立维护的 feed、工作流及提交历史。推送后用 `git ls-remote origin refs/heads/main` 核对并记录完整 `PUBLIC_COMMIT`。从对应的源码构建制品。
 
-先记录已审查的提交，再导出该提交的快照。将快照应用到公开仓库最新 main 上，保留已有发布历史和独立发布文件。
+### 2. 准备制品
+
+将以下最终文件放入同一个 `PACKAGES` 目录。在对应系统或架构上验收安装、启动以及 CLI 的 `--version`。签名前检查应用版本和构建号，避免把旧二进制按新版本重命名。
+
+| 文件（V 表示版本） | 构建和验收 |
+| --- | --- |
+| Nola-macos-aarch64-V.pkg | 从 Release 导出用 Developer ID Application 签名的 Nola.app，开启 Hardened Runtime 和可信时间戳，用下方命令生成签名、公证的安装包。 |
+| Nola-android-V.apk | Android Release 构建使用 `NOLA_ANDROID_ABIS=arm64-v8a` 和 direct 分发模式；先 zipalign，再用既有发布密钥签名。用 `apksigner verify --verbose --print-certs` 与上版核对签名证书，用 aapt 检查 versionName/versionCode。 |
+| Nola-cli-macos-aarch64-V.tar.gz | 用对应架构的 Release 二进制和构建后的 Web 静态资源打 tar.gz，保留执行权限。 |
+| Nola-cli-linux-x86_64-V.tar.gz、Nola-cli-linux-aarch64-V.tar.gz | 分别用两种 Linux 架构构建，解包后在匹配环境运行 CLI。 |
+
+CLI 归档应从空暂存目录组装，只复制发行用资源。检查 `tar -tzf` 清单，排除用户生成的 agent_artifacts、日志、数据库和系统杂项文件。带托管浏览器的 CLI ZIP 使用单独的 `package_cli.py` 打包。
+
+### 3. macOS 安装包签名和公证
+
+发布机钥匙串应持有同一 Apple 团队的 Developer ID Application 和 Developer ID Installer 身份及各自私钥。首次配置公证凭据时执行下列命令，输入 Apple 开发者账户邮箱及 App 专用密码。后续发布复用此配置。
 
 ```sh
-reviewed_commit=$(git rev-parse HEAD)
-python3 scripts/releases/export_public.py --commit "$reviewed_commit" --destination ../nola-public-snapshot
+xcrun notarytool store-credentials Nola-Notary --team-id "$TEAM_ID" --apple-id "$APPLE_ID_EMAIL"
 ```
 
-导出不复制 `.git`、签名材料、本地数据或构建目录；即使敏感文件原来已被私有仓库跟踪，也不会进入公开快照。已人工核对的测试凭据只按路径和内容指纹允许，不放宽新凭据检测。原私有目录与历史不删除。
-
-## 制作完整发行包
-
-先生成前端资源并构建匹配的 unified executable，再打包。macOS ARM64 CLI 的包包含 `nola`、Web 资源和托管浏览器 runtime；保留目录结构。
+将 `APP` 指向已导出的签名应用，将 `UNSIGNED_PKG` 指向新的暂存文件。以下命令在 macOS 发布机执行。
 
 ```sh
-npm --prefix apps/web/frontend ci
-npm --prefix apps/web/frontend run build
-cargo build --release --locked -p nola-app --bin nola
-python3 scripts/releases/package_cli.py --output /staging/Nola-cli-macos-aarch64-1.0.0.zip \
-  --browser-runtime /staging/managed-browser-runtime --node-license /staging/Node-LICENSE.txt
+codesign --verify --deep --strict "$APP"
+codesign -dv --verbose=4 "$APP" 2>&1
+productbuild --component "$APP" /Applications "$UNSIGNED_PKG"
+export NOLA_INSTALLER_IDENTITY="Developer ID Installer: $SIGNER_NAME ($TEAM_ID)"
+scripts/releases/notarize_pkg.sh "$UNSIGNED_PKG" "$PACKAGES/Nola-macos-aarch64-$VERSION.pkg"
 ```
 
-验收生成的 ZIP 时，用保留执行权限的工具解压。将 `NOLA_CLI_BUNDLE` 指向包含启动脚本 `nola` 的解压目录，运行 `npm --prefix apps/web/playwright_runtime run test:ui`。浏览器从一个临时工作区启动包内的 Host，使用包内 Web 资源，实际打开聊天、创建会话并检查页面。
+脚本等待 Apple 返回 Accepted，附票并用 stapler 和 Gatekeeper 验证后才生成最终文件。工作目录保留提交回执。若 Apple 拒绝，凭提交 ID 执行 `xcrun notarytool log "$ID" --keychain-profile Nola-Notary` 检查原因。
 
-平台签名/公证必须在计算包 digest 前完成；开发预览若未进行 Developer ID 签名与公证，要在发布说明明确标注。Android 不能用 Debug 签名冒充 Release；商店包使用 `-PnolaDistribution=store`，禁止请求 APK 安装权限。没有经过对应系统构建和安装验收的平台不发布安装包。
+### 4. 发布、重试与旧版清理
 
-## 签名并发布
+在上述 macOS 发布机运行。发布器使用 GitHub token 或 Git 凭据助手。它检查公开提交的版本与构建号、安装包公证、五个文件的远端大小与 SHA-256，并在草稿上传完毕后公开为 Latest。
+
+```sh
+python3 scripts/releases/publish_release.py publish --packages "$PACKAGES" --public-commit "$PUBLIC_COMMIT"
+python3 scripts/releases/publish_release.py verify --packages "$PACKAGES" --public-commit "$PUBLIC_COMMIT"
+```
+
+上传中断后用原目录和同一提交重跑；已上传且一致的文件会被复用。遇到摘要冲突必须先核对制品。已发布的同版本仅校验。常规发布保留历史 Release；明确要求替换旧版时，在验证新版下载及更新 feed 引用后，按指定 tag 单独清理旧 Release 和对应标签。
+
+## 启用客户端自动更新时签名并发布 feed
 
 使用仓库外、仅本人可读的 Ed25519 私钥；工具要求 OpenSSL 3：
 
@@ -58,8 +81,8 @@ python3 scripts/releases/sign_update_feed.py sign \
   --openssl /path/to/openssl-3 --private-key /secure/path/signing.pem \
   --source release/update-source.json --manifest /staging/manifest.json \
   --artifact-dir /staging/packages --output /staging/feed.json
-cargo run --locked -p nola_update_host --example verify_feed -- \
-  release/update-source.json /staging/feed.json cli-macos-aarch64
+cargo run --locked -p nola-app --bin nola -- update verify-feed \
+  --source release/update-source.json --feed /staging/feed.json
 ```
 
 在 Releases 中先建立 draft、上传真实完整包并确认 GitHub 返回的 SHA-256 与签名 manifest 一致，再发布该 draft，最后将已验证的 feed 提交到公开 `main`。不要上传测试夹具、密钥、数据库或仅替换一个可执行文件。
