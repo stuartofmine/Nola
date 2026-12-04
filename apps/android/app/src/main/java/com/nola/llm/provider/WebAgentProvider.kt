@@ -715,6 +715,21 @@ class WebAgentProvider @Inject constructor(
         )
     }
 
+    suspend fun updateConversationModelOverride(
+        conversationId: String,
+        modelOverride: String?,
+        configuration: Config? = config,
+    ): JsonObject {
+        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
+        return webHostApi.updateConversationModelOverride(
+            hostBaseUrl = cfg.hostBaseUrl,
+            token = cfg.token,
+            conversationId = conversationId,
+            modelOverride = modelOverride,
+            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
+        )
+    }
+
     suspend fun v2RespondPermission(
         conversationId: String,
         requestId: String,

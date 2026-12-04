@@ -600,6 +600,7 @@ test('agent access settings enforce canonical fields, sparse patches, and allow_
     assert.deepEqual(patch, {
         custom_system_prompt: ' new instructions\n',
         allowed_dirs: ['/tmp/new', '/tmp/second'],
+        shared_root_dirs: ['/tmp/new', '/tmp/second'],
         bash_prefixes: [],
         enable_local_dev_tools: true,
     });
@@ -607,6 +608,26 @@ test('agent access settings enforce canonical fields, sparse patches, and allow_
     const receipt = agentAccessReceipt({ ...snapshot, ...patch }, patch);
     assert.deepEqual(receipt, { ...snapshot, ...patch });
     assert.throws(() => agentAccessReceipt({ ...snapshot, ...patch, enable_local_dev_tools: false }, patch));
+
+    // v2 shared_root_dirs + default_workspace_dir + scratch sandbox receipt handling
+    const v2Snap = agentAccessSnapshot({
+        ...response(),
+        shared_root_dirs: ['/Users/demo/Projects'],
+        default_workspace_dir: '/Users/demo/Projects/app',
+        is_scratch_workspace: false,
+    });
+    assert.deepEqual(v2Snap.shared_root_dirs, ['/Users/demo/Projects']);
+    assert.equal(v2Snap.default_workspace_dir, '/Users/demo/Projects/app');
+    const v2Draft = agentAccessDraft(v2Snap);
+    assert.equal(v2Draft.defaultWorkspaceDir, '/Users/demo/Projects/app');
+    v2Draft.defaultWorkspaceDir = '';
+    const clearPatch = agentAccessPatch(v2Snap, v2Draft);
+    assert.deepEqual(clearPatch, { default_workspace_dir: '' });
+    const scratchReceipt = agentAccessReceipt(
+        { ...v2Snap, default_workspace_dir: '/tmp/nola-sandbox', is_scratch_workspace: true },
+        clearPatch,
+    );
+    assert.equal(scratchReceipt.is_scratch_workspace, true);
 
     for (const unknown of ['', 'moderate', 'ALLOW_ALL', 'future_mode']) {
         const unknownSnap = agentAccessSnapshot({ ...response(), permission_profile: unknown });

@@ -41,6 +41,8 @@ struct MacConversationCanvas: View {
     var trailingComposerControls: AnyView
     var modelControls: AnyView
     var onCommand: (ComposerCommand, String) -> Void
+    var quotedMessage: MacComposerQuotedMessage? = nil
+    var onDismissQuote: (() -> Void)? = nil
     @State private var viewportStore = MacTranscriptViewportStore()
     @State private var commandError: String?
     @State private var highlightedCommand: String?
@@ -60,6 +62,9 @@ struct MacConversationCanvas: View {
         leadingComposerControls: AnyView = AnyView(EmptyView()),
         trailingComposerControls: AnyView = AnyView(EmptyView()),
         modelControls: AnyView = AnyView(EmptyView()),
+        quotedMessage: MacComposerQuotedMessage? = nil,
+        onDismissQuote: (() -> Void)? = nil,
+        consumeQuoteForSend: ((String) -> String?)? = nil,
         onCommand: @escaping (ComposerCommand, String) -> Void = { _, _ in }
     ) {
         self.modelSetupRequired = modelSetupRequired
@@ -67,6 +72,8 @@ struct MacConversationCanvas: View {
         self.leadingComposerControls = leadingComposerControls
         self.trailingComposerControls = trailingComposerControls
         self.modelControls = modelControls
+        self.quotedMessage = quotedMessage
+        self.onDismissQuote = onDismissQuote
         self.onCommand = onCommand
         self.model = model
         self.composerFocused = composerFocused
@@ -81,6 +88,16 @@ struct MacConversationCanvas: View {
             case .submit(let conversationID):
                 guard model.selectedConversationID == conversationID,
                       model.selectedComposerState.canSend else { return false }
+                if let quotedPrefix = consumeQuoteForSend?(conversationID), !quotedPrefix.isEmpty {
+                    let currentDraft = model.draft
+                    let currentMentions = model.draftMentions(conversationID)
+                    let shiftedMentions = AppleDraftMention.replacing(
+                        currentMentions,
+                        range: NSRange(location: 0, length: 0),
+                        with: quotedPrefix
+                    )
+                    model.setDraft(quotedPrefix + currentDraft, conversationID: conversationID, mentions: shiftedMentions)
+                }
                 if !model.draftMentions(conversationID).isEmpty {
                     guard let sendToExperts else { return false }
                     sendToExperts()
@@ -566,7 +583,9 @@ struct MacConversationCanvas: View {
                                 mentions: AppleDraftMention.replacing(model.draftMentions(owner), range: range, with: replacement))
                             return true
                         }, restore: { value, spans in model.setDraft(value, conversationID: model.selectedComposerState.conversationID, mentions: spans) },
-                        pasted: { dismissedExpertMention = $0 }), localCommand: executeCommand
+                        pasted: { dismissedExpertMention = $0 }), localCommand: executeCommand,
+                        quotedMessage: quotedMessage,
+                        onDismissQuote: onDismissQuote
                     )
                     .overlay(alignment: .topLeading) {
                         if commandsVisible {

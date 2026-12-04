@@ -253,10 +253,10 @@ struct ModelParametersView: View {
                 .font(.body)
                 .padding(DesignTokens.spacing_sm)
                 .scrollContentBackground(.hidden)
-                .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(DesignTokens.borderColor, lineWidth: 0.5)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                 }
             Text(
                 NSLocalizedString(

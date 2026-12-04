@@ -30,7 +30,16 @@ struct MacLocalEngineSetupView: View {
             }
         }
         .font(.callout)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            MacDesignColor.panel,
+            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("local-engine-status")
         .onChange(of: engine, initial: true) { _, value in acquisition.checkEngine(value) }

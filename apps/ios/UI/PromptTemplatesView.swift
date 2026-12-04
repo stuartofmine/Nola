@@ -403,10 +403,13 @@ struct AddPromptTemplateSheet: View {
                                 }
                                 .buttonStyle(.plain)
                                 .font(.caption.monospaced())
-                                .padding(.horizontal, 10)
+                                .padding(.horizontal, 12)
                                 .frame(minHeight: 44)
-                                .background(DesignTokens.elevatedColor)
-                                .cornerRadius(6)
+                                .background(DesignTokens.elevatedColor, in: Capsule())
+                                .overlay {
+                                    Capsule()
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                                }
                             }
                         }
                         .padding(.vertical, 4)
@@ -418,8 +421,11 @@ struct AddPromptTemplateSheet: View {
                         .font(.system(.body, design: .monospaced))
                         .padding(6)
                         .scrollContentBackground(.hidden)
-                        .background(DesignTokens.elevatedColor)
-                        .cornerRadius(8)
+                        .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                        }
 
                     HStack(spacing: 12) {
                         if let service = container.promptTemplates {
@@ -560,10 +566,13 @@ struct EditPromptTemplateSheet: View {
                                 }
                                 .buttonStyle(.plain)
                                 .font(.caption.monospaced())
-                                .padding(.horizontal, 10)
+                                .padding(.horizontal, 12)
                                 .frame(minHeight: 44)
-                                .background(DesignTokens.elevatedColor)
-                                .cornerRadius(6)
+                                .background(DesignTokens.elevatedColor, in: Capsule())
+                                .overlay {
+                                    Capsule()
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                                }
                             }
                         }
                         .padding(.vertical, 4)
@@ -574,8 +583,11 @@ struct EditPromptTemplateSheet: View {
                         .font(.system(.body, design: .monospaced))
                         .padding(6)
                         .scrollContentBackground(.hidden)
-                        .background(DesignTokens.elevatedColor)
-                        .cornerRadius(8)
+                        .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                        }
 
                     HStack(spacing: 12) {
                         if let service = container.promptTemplates {
@@ -691,8 +703,8 @@ struct PromptPreviewSheet: View {
                         .textSelection(.enabled)
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.5) }
+                        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                        .overlay { RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1) }
                 }
                 .padding()
                 .frame(maxWidth: 760)

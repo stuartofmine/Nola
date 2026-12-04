@@ -95,10 +95,10 @@ struct IOSAgentRoomsView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(L10n.close)
                     }
-                    .padding(12)
+                    .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous).stroke(DesignTokens.dangerColor.opacity(0.35), lineWidth: 1))
+                    .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(DesignTokens.dangerColor.opacity(0.28), lineWidth: 1))
                 }
 
                 if !agents.isEmpty || !roles.isEmpty {
@@ -167,12 +167,12 @@ struct IOSAgentRoomsView: View {
                 .accessibilityIdentifier("experts.search.clear")
             }
         }
-        .padding(.leading, 12)
+        .padding(.leading, 14)
         .frame(minHeight: 44)
-        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+        .background(DesignTokens.surfaceColor, in: Capsule())
         .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+            Capsule()
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         )
     }
 
@@ -230,12 +230,12 @@ struct IOSAgentRoomsView: View {
                                         .background(DesignTokens.rowFillColor, in: Capsule())
                                 }
                             }
-                            .padding(12)
+                            .padding(14)
                             .frame(width: 196, height: 118, alignment: .topLeading)
-                            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
+                            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
-                                    .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+                                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                             )
                         }
                         .buttonStyle(.plain)
@@ -297,10 +297,10 @@ struct IOSAgentRoomsView: View {
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity)
-                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
+                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
-                        .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                 )
             } else {
                 LazyVStack(spacing: 10) {
@@ -404,10 +404,10 @@ struct IOSAgentRoomsView: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
-            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
+            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
-                    .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
             )
             .contentShape(Rectangle())
         }
@@ -559,12 +559,12 @@ struct IOSAgentRoomsView: View {
                         .lineLimit(2)
                 }
             }
-            .padding(12)
+            .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+            .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                    .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
             )
 
             VStack(alignment: .leading, spacing: 8) {
@@ -743,11 +743,11 @@ struct IOSAgentRoomsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             isSelected ? DesignTokens.choiceSelectedFillColor : DesignTokens.choiceFillColor,
-                            in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
+                            in: Capsule()
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
-                                .stroke(isSelected ? DesignTokens.choiceSelectedBorderColor(for: colorScheme) : DesignTokens.borderColor, lineWidth: 1)
+                            Capsule()
+                                .strokeBorder(isSelected ? DesignTokens.choiceSelectedBorderColor(for: colorScheme) : Color.primary.opacity(0.08), lineWidth: 1)
                         )
                     }
                     .buttonStyle(.nolaTactileControl)
@@ -1624,15 +1624,13 @@ struct IOSChatExpertPicker: View {
                 .font(.callout).foregroundStyle(.secondary)
             TextField("chat.experts.search", text: $query)
                 .textFieldStyle(.plain)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(
-                    NolaSurfaceBackground(
-                        fill: DesignTokens.surfaceColor,
-                        border: DesignTokens.borderColor,
-                        cornerRadius: 12
-                    )
-                )
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(DesignTokens.surfaceColor, in: Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                }
             if visibleAgents.isEmpty {
                 Text("chat.experts.empty")
                     .foregroundStyle(.secondary)

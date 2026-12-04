@@ -3869,6 +3869,96 @@ pub(super) fn dispatch_domain_command(
             let _ = nola_modules::skills::set_skill_enabled(store, id, false);
             Ok(json!(true))
         }
+        ("skill", "github_search") => {
+            let input = payload.get("input").unwrap_or(payload);
+            let query = input
+                .get("query")
+                .or_else(|| input.get("q"))
+                .or_else(|| payload.get("query"))
+                .or_else(|| payload.get("q"))
+                .or_else(|| args.get("query"))
+                .or_else(|| args.get("q"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or(("invalid_argument", "missing 'query'".into()))?;
+            let limit = input
+                .get("limit")
+                .or_else(|| payload.get("limit"))
+                .or_else(|| args.get("limit"))
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            if crate::config::load_active_config(store)
+                .network_policy
+                .as_deref()
+                .is_some_and(|policy| policy.eq_ignore_ascii_case("deny"))
+            {
+                return Err(("network_denied", "github_skill blocked by network policy".into()));
+            }
+            let results = nola_modules::search_github_skills(query, limit)?;
+            let count = results.len();
+            Ok(json!({
+                "ok": true,
+                "query": query,
+                "count": count,
+                "results": results
+            }))
+        }
+        ("skill", "github_install") => {
+            let input = payload.get("input").unwrap_or(payload);
+            let source = input
+                .get("source")
+                .or_else(|| input.get("repo"))
+                .or_else(|| input.get("url"))
+                .or_else(|| payload.get("source"))
+                .or_else(|| payload.get("repo"))
+                .or_else(|| payload.get("url"))
+                .or_else(|| args.get("source"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or(("invalid_source", "missing 'source'".into()))?;
+            let skill_path = input
+                .get("skill_path")
+                .or_else(|| input.get("skillPath"))
+                .or_else(|| payload.get("skill_path"))
+                .or_else(|| payload.get("skillPath"))
+                .or_else(|| args.get("skill_path"))
+                .and_then(|v| v.as_str());
+            let git_ref = input
+                .get("ref")
+                .or_else(|| input.get("branch"))
+                .or_else(|| payload.get("ref"))
+                .or_else(|| payload.get("branch"))
+                .or_else(|| args.get("ref"))
+                .and_then(|v| v.as_str());
+            let name = input
+                .get("name")
+                .or_else(|| payload.get("name"))
+                .or_else(|| args.get("name"))
+                .and_then(|v| v.as_str());
+            let skills_dir = suite.workspace_root.join(".nola/skills");
+            let _ = nola_modules::resolve_github_skill_install_spec(
+                source,
+                skill_path,
+                git_ref,
+                name,
+                &skills_dir,
+            )?;
+            if crate::config::load_active_config(store)
+                .network_policy
+                .as_deref()
+                .is_some_and(|policy| policy.eq_ignore_ascii_case("deny"))
+            {
+                return Err(("network_denied", "github_skill blocked by network policy".into()));
+            }
+            let installed =
+                nola_modules::install_github_skill(suite, source, skill_path, git_ref, name)?;
+            Ok(json!({
+                "ok": true,
+                "installed": installed
+            }))
+        }
 
         // --- Memory Domain ---
         ("memory", "list" | "recall" | "search" | "query") => {

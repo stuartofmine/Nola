@@ -751,6 +751,7 @@ struct ChatComposer<ModelControl: View>: View {
     var mentionCommand: (String) -> Bool = { _ in false }
     var mentionEditor = AppleMentionEditor()
     var draftOwner: ConversationComposerDraftStore.Owner? = nil
+    var placeholderText: String? = nil
     let showsModelControl: Bool
     let modelControl: ModelControl
 
@@ -823,9 +824,9 @@ struct ChatComposer<ModelControl: View>: View {
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_floating, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .glassSurface(
-            in: RoundedRectangle(cornerRadius: DesignTokens.radius_floating, style: .continuous),
+            in: RoundedRectangle(cornerRadius: 24, style: .continuous),
             strong: true,
             borderColor: composerBorderColor,
             borderWidth: 1
@@ -947,19 +948,14 @@ struct ChatComposer<ModelControl: View>: View {
                 onSend()
             }
         } label: {
-            Image(isGenerating ? "nola-stop" : "nola-arrow")
-                .renderingMode(.template).resizable().scaledToFit()
-                .frame(width: isGenerating ? 13 : 16, height: isGenerating ? 13 : 16)
+            Image(systemName: isGenerating ? "stop.fill" : "arrow.up")
+                .font(.system(size: isGenerating ? 12 : 15, weight: .bold))
                 .contentTransition(reduceMotion ? .identity : .opacity)
-                .foregroundColor(isGenerating ? Color.white : (canSend ? DesignTokens.choiceSelectedForegroundColor : disabledSendForeground))
+                .foregroundColor(isGenerating ? Color.white : (canSend ? DesignTokens.onActionColor : disabledSendForeground))
                 .frame(width: 34, height: 34)
                 .background(
                     Circle()
-                        .fill(isGenerating ? DesignTokens.dangerColor : (canSend ? DesignTokens.choiceSelectedFillColor : disabledSendFill))
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(!isGenerating && canSend ? DesignTokens.choiceSelectedBorderColor : Color.clear, lineWidth: 1)
+                        .fill(isGenerating ? DesignTokens.dangerColor : (canSend ? DesignTokens.actionColor : disabledSendFill))
                 )
                 .frame(width: composerButtonSize, height: composerButtonSize)
         }
@@ -1009,7 +1005,7 @@ struct ChatComposer<ModelControl: View>: View {
     }
 
     private var composerPrompt: Text {
-        Text(L10n.chatInputPlaceholder)
+        Text(placeholderText ?? L10n.chatInputPlaceholder)
             .foregroundColor(inactiveComposerForeground)
     }
 
@@ -1051,9 +1047,8 @@ struct ChatComposer<ModelControl: View>: View {
                     ProgressView()
                         .controlSize(.small)
                 } else {
-                    Image("nola-plus")
-                        .renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 17, height: 17)
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .medium))
                         .foregroundColor(.secondary)
                 }
             }

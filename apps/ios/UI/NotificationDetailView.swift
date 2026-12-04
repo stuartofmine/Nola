@@ -157,12 +157,12 @@ struct NotificationDetailView: View {
                         }
                         .padding(18)
                         .background(
-                            RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                                 .fill(DesignTokens.surfaceColor)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
-                                .stroke(DesignTokens.borderColor, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                         )
                         .accessibilityElement(children: .combine)
 
@@ -210,12 +210,12 @@ struct NotificationDetailView: View {
                         }
                         .padding(16)
                         .background(
-                            RoundedRectangle(cornerRadius: 16)
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                                 .fill(DesignTokens.cardBackgroundColor)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 16)
-                                .stroke(DesignTokens.borderColor, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                         )
 
                         if hasPendingNotification {
@@ -260,12 +260,12 @@ struct NotificationDetailView: View {
                             }
                             .padding(16)
                             .background(
-                                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                                     .fill(DesignTokens.warningColor.opacity(0.08))
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                                    .stroke(DesignTokens.warningColor.opacity(0.18), lineWidth: 1)
+                                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                    .strokeBorder(DesignTokens.warningColor.opacity(0.22), lineWidth: 1)
                             )
                         } else {
                             HStack(spacing: 12) {
@@ -278,8 +278,12 @@ struct NotificationDetailView: View {
                             }
                             .padding(16)
                             .background(
-                                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                                     .fill(DesignTokens.successColor.opacity(0.08))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                    .strokeBorder(DesignTokens.successColor.opacity(0.22), lineWidth: 1)
                             )
                             .accessibilityElement(children: .combine)
                         }
@@ -334,11 +338,11 @@ struct NotificationDetailView: View {
                                 }
                                 .padding(16)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 16)
+                                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                                         .fill(DesignTokens.cardBackgroundColor)
                                         .overlay(
-                                            RoundedRectangle(cornerRadius: 16)
-                                                .stroke(DesignTokens.borderColor, lineWidth: 1)
+                                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                                         )
                                 )
                             }
@@ -382,8 +386,12 @@ struct NotificationDetailView: View {
                             .disclosureGroupStyle(NolaRowDisclosureStyle())
                             .padding(16)
                             .background(
-                                RoundedRectangle(cornerRadius: 16)
+                                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                                     .fill(DesignTokens.cardBackgroundColor)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                             )
                         }
 
@@ -460,14 +468,13 @@ struct NotificationDetailView: View {
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
-                            .background(DesignTokens.onActionColor.opacity(0.2))
+                            .background(DesignTokens.onActionColor.opacity(0.2), in: Capsule())
                             .foregroundStyle(DesignTokens.onActionColor)
-                            .cornerRadius(DesignTokens.radius_pill)
                         }
                     }
                     .padding(16)
                     .background(
-                        RoundedRectangle(cornerRadius: DesignTokens.radius_lg)
+                        RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                             .fill(
                                 LinearGradient(
                                     gradient: Gradient(colors: [DesignTokens.successColor, DesignTokens.successColor.opacity(0.9)]),
@@ -522,8 +529,15 @@ struct NotificationDetailView: View {
                     detailRow(NSLocalizedString("notification.detail.field.request_id", value: "请求ID", comment: "Notification detail request id"), entity.requestId)
                 }
             }
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: 12).fill(DesignTokens.cardBackgroundColor))
+            .padding(16)
+            .background(
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .fill(DesignTokens.cardBackgroundColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
         }
     }
 
@@ -557,8 +571,15 @@ struct NotificationDetailView: View {
                 detailRow(NSLocalizedString("notification.detail.run.field.started_at", value: "开始", comment: "Run started at field"), Self.formatMetaDate(run.startedAt))
                 detailRow(NSLocalizedString("notification.detail.run.field.finished_at", value: "结束", comment: "Run finished at field"), Self.formatMetaDate(run.finishedAt))
             }
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: 12).fill(DesignTokens.cardBackgroundColor))
+            .padding(16)
+            .background(
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .fill(DesignTokens.cardBackgroundColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
         }
     }
 
@@ -1051,12 +1072,12 @@ struct SummaryDetailView: View {
                 }
                 .padding(20)
                 .background(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                         .fill(DesignTokens.surfaceColor)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
-                        .stroke(DesignTokens.borderColor, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                 )
                 
                 // AI summary card.
@@ -1084,12 +1105,12 @@ struct SummaryDetailView: View {
                 }
                 .padding(16)
                 .background(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                         .fill(DesignTokens.surfaceColor)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                        .stroke(DesignTokens.borderColor, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                 )
                 
                 // Suggested action card (when an action exists).
@@ -1113,15 +1134,18 @@ struct SummaryDetailView: View {
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            RoundedRectangle(cornerRadius: 10)
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
                                 .fill(DesignTokens.primaryColor.opacity(0.05))
                         )
                     }
                     .padding(16)
                     .background(
-                        RoundedRectangle(cornerRadius: 12)
+                        RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                             .fill(DesignTokens.cardBackgroundColor)
-                            .shadow(color: Color.black.opacity(0.05), radius: 4, x: 0, y: 2)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                     )
                 }
 
@@ -1146,11 +1170,11 @@ struct SummaryDetailView: View {
                 }
                 .padding(14)
                 .background(
-                    RoundedRectangle(cornerRadius: 10)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                         .fill(DesignTokens.primaryColor.opacity(0.05))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .stroke(DesignTokens.primaryColor.opacity(0.2), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                         )
                 )
 
@@ -1187,7 +1211,7 @@ struct SummaryDetailView: View {
                             }
                             .padding(12)
                             .background(
-                                RoundedRectangle(cornerRadius: 12)
+                                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
                                     .fill(DesignTokens.secondaryBackgroundColor)
                             )
                         }
@@ -1195,9 +1219,12 @@ struct SummaryDetailView: View {
                     }
                     .padding(16)
                     .background(
-                        RoundedRectangle(cornerRadius: 12)
+                        RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                             .fill(DesignTokens.cardBackgroundColor)
-                            .shadow(color: Color.black.opacity(0.05), radius: 4, x: 0, y: 2)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                     )
                 }
                 
@@ -1347,11 +1374,11 @@ struct InfoCard: View {
         }
         .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 16)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                 .fill(DesignTokens.cardBackgroundColor)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16)
-                        .stroke(iconColor.opacity(0.1), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                 )
         )
     }

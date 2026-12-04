@@ -153,7 +153,7 @@ p { margin: 6px 0; } .muted, small { color: var(--muted); }
 .tabs button { box-shadow: none; flex: 0 1 auto; border-color: transparent; background: transparent; color: var(--muted); min-width: var(--control-hit-size); border-radius: 999px; padding-inline: 16px; }
 .tabs button:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
 .tabs button[aria-selected='true'] { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
-.card { min-width: 0; background: var(--surface-gradient); box-shadow: none; border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; display: grid; gap: 16px; }
+.card { min-width: 0; background: var(--surface-gradient); box-shadow: none; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); padding: 20px; display: grid; gap: 16px; }
 .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; } .between { justify-content: space-between; }
 .identity { min-width: 0; flex: 1 1 220px; overflow-wrap: anywhere; }
 .identity + button { flex-shrink: 0; }
@@ -218,9 +218,9 @@ details.disclosure > summary {
     justify-content: space-between;
     gap: 8px;
     padding: 6px 12px;
-    border-radius: 8px;
+    border-radius: var(--radius-control);
     background: var(--panel);
-    border: 1px solid var(--border);
+    border: 1px solid var(--glass-rim);
     font-size: .875rem;
     font-weight: 550;
     box-sizing: border-box;
@@ -250,10 +250,10 @@ details.disclosure > summary:hover {
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 summary { min-height: var(--control-hit-size); cursor: pointer; padding-block: 8px; overflow-wrap: anywhere; }
 pre { max-width: 100%; overflow: auto; }
-.notice { padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius); } .error { color: var(--danger); }
+.notice { padding: 14px 16px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); } .error { color: var(--danger); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 progress { width: 100%; accent-color: var(--accent); }
-dialog { color: var(--content); background: var(--dialog-bg, var(--surface)); border: 1px solid var(--dialog-border); border-radius: 20px; max-width: 580px; width: calc(100% - 32px); max-height: calc(100dvh - 32px); padding: 24px; overflow: auto; overscroll-behavior: contain; box-shadow: var(--dialog-shadow); }
+dialog { color: var(--content); background: var(--dialog-bg, var(--surface)); border: 1px solid var(--glass-rim); border-radius: var(--radius-card); max-width: 580px; width: calc(100% - 32px); max-height: calc(100dvh - 32px); padding: 24px; overflow: auto; overscroll-behavior: contain; box-shadow: var(--dialog-shadow); }
 dialog:not([role="complementary"]) { opacity: 0; transform: translateY(4px); transition: opacity var(--motion-base) ease-out, transform var(--motion-base) ease-out, overlay var(--motion-base) allow-discrete, display var(--motion-base) allow-discrete; }
 dialog:not([role="complementary"]):modal { opacity: 1; transform: translateY(0); }
 dialog::backdrop { opacity: 0; background: rgb(0 0 0 / .48); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); transition: opacity var(--motion-base) ease-out, overlay var(--motion-base) allow-discrete, display var(--motion-base) allow-discrete; }
@@ -307,7 +307,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
 }
 /* Shared material keeps management groups on the same reading axis. */
 .management-content { padding-top: 8px; gap: var(--section-space); font-size: var(--text-body); line-height: 1.6; }
-.management-content :is(section.card, div.card) { background: var(--surface-gradient); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; box-shadow: none; }
+.management-content :is(section.card, div.card) { background: var(--surface-gradient); border: 1px solid var(--glass-rim); border-radius: var(--radius-card); padding: 20px; box-shadow: none; }
 .management-content :is(section.card, div.card) > button { justify-self: start; }
 .management-content h2 { font-size: var(--text-section); font-weight: 600; }
 .management-content :where(.card > .row > button, .card > header > button) { border-color: transparent; background: transparent; }
@@ -315,7 +315,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
 .management-content :where(p a, dd a) { text-decoration: underline; text-underline-offset: 3px; }
 .management-content [role='tabpanel']:not([hidden]) { animation: section-arrive var(--motion-base) ease-out; }
 @keyframes section-arrive { from { opacity: .5; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-.management-content form.card { background: var(--surface-gradient); padding: 24px; border-color: var(--border); }
+.management-content form.card { background: var(--surface-gradient); padding: 24px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); }
 .management-content :where([role='alert']) { overflow-wrap: anywhere; }
 @media (max-width: 760px) {
     :root { --control-hit-size: 44px; --text-body: 1.0625rem; --text-title: 1.75rem; --section-space: 24px; }

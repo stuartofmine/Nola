@@ -3974,6 +3974,23 @@ nonisolated final class MacApplicationPort:
         )))
     }
 
+    func searchGitHubSkills(
+        query: String,
+        limit: Int = 10,
+        cancellation: MacApplicationQueryCancellation? = nil
+    ) throws -> [MacGitHubSkillSearchResult] {
+        try serviceClient.searchGitHubSkills(query: query, limit: limit, queryCancellation: cancellation)
+    }
+
+    func installGitHubSkill(
+        source: String,
+        skillPath: String? = nil,
+        ref: String? = nil,
+        name: String? = nil
+    ) throws -> MacGitHubSkillInstallResult {
+        try serviceClient.installGitHubSkill(source: source, skillPath: skillPath, ref: ref, name: name)
+    }
+
     func createMCPServer(_ input: MacCanonicalMCPServerInput) throws -> MacCanonicalMCPServer {
         struct Payload: Encodable {
             let type = "create"

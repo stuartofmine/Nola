@@ -474,6 +474,8 @@ struct MacConversationSearchBar: View {
 
 struct MacEmptyConversationView: View {
     let onSuggestion: (String) -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct Suggestion {
         let title: String
@@ -503,61 +505,140 @@ struct MacEmptyConversationView: View {
 
     var body: some View {
         GeometryReader { viewport in
-            let compact = viewport.size.height < 280
+            let compact = viewport.size.height < 300
             ScrollView {
-                VStack(spacing: compact ? 12 : 20) {
-                    Spacer(minLength: compact ? 12 : 44)
+                VStack(alignment: .leading, spacing: 0) {
+                    Spacer(minLength: compact ? 16 : 56)
 
-                    Text("What should we work on?")
-                        .accessibilityIdentifier("chat.empty-state.title")
-                        .accessibilityAddTraits(.isHeader)
-                        .font(.system(size: compact ? 23 : 29, weight: .semibold))
-                        .foregroundStyle(Color("NolaTextPrimary"))
-                        .multilineTextAlignment(.center)
+                    VStack(alignment: .leading, spacing: compact ? 16 : 24) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("What should we work on?")
+                                .accessibilityIdentifier("chat.empty-state.title")
+                                .accessibilityAddTraits(.isHeader)
+                                .font(.system(size: compact ? 24 : 30, weight: .bold))
+                                .tracking(-0.6)
+                                .foregroundStyle(Color("NolaTextPrimary"))
+                                .multilineTextAlignment(.leading)
 
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(suggestions, id: \.title) { suggestion in
-                                suggestionButton(suggestion)
-                            }
+                            Text("Ask a question, drop files, or mention @experts to collaborate.")
+                                .font(.system(size: compact ? 13.5 : 14.5))
+                                .foregroundStyle(Color("NolaTextSecondary"))
+                                .lineSpacing(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
                         }
-                        .fixedSize(horizontal: true, vertical: false)
 
-                        VStack(spacing: 8) {
-                            ForEach(suggestions, id: \.title) { suggestion in
-                                suggestionButton(suggestion)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top, spacing: 12) {
+                                ForEach(suggestions, id: \.title) { suggestion in
+                                    MacEmptySuggestionCard(
+                                        title: suggestion.title,
+                                        prompt: suggestion.prompt,
+                                        symbol: suggestion.symbol,
+                                        action: { onSuggestion(suggestion.prompt) }
+                                    )
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                ForEach(suggestions, id: \.title) { suggestion in
+                                    MacEmptySuggestionCard(
+                                        title: suggestion.title,
+                                        prompt: suggestion.prompt,
+                                        symbol: suggestion.symbol,
+                                        action: { onSuggestion(suggestion.prompt) }
+                                    )
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .frame(maxWidth: 420)
                     }
+                    .frame(maxWidth: MacDesignTokens.Layout.chatTranscriptMaxWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
 
-                    Spacer(minLength: compact ? 16 : 80)
+                    Spacer(minLength: compact ? 20 : 88)
                 }
                 .frame(maxWidth: .infinity, minHeight: viewport.size.height)
-                .padding(.horizontal, 32)
+                .padding(.horizontal, MacDesignTokens.Layout.chatTranscriptHorizontalPadding)
             }
         }
     }
+}
 
-    private func suggestionButton(_ suggestion: Suggestion) -> some View {
-        Button {
-            onSuggestion(suggestion.prompt)
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: suggestion.symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 18)
-                Text(suggestion.title)
-                    .font(.body.weight(.medium))
-                    .fixedSize(horizontal: false, vertical: true)
+private struct MacEmptySuggestionCard: View {
+    let title: String
+    let prompt: String
+    let symbol: String
+    let action: () -> Void
+    @State private var isHovering = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let cardShape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: symbol)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            MacDesignColor.subtleFill,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(MacDesignColor.hairline, lineWidth: 0.75)
+                        }
+                        .accessibilityHidden(true)
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isHovering ? Color.primary : Color.secondary.opacity(0.65))
+                        .accessibilityHidden(true)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color("NolaTextPrimary"))
+                        .lineLimit(1)
+                    Text(prompt)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color("NolaTextSecondary"))
+                        .lineLimit(2)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, minHeight: 42)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
+            .background(
+                isHovering
+                    ? (colorScheme == .dark ? MacDesignColor.surfaceRaised : MacDesignColor.panel)
+                    : MacDesignColor.panel,
+                in: cardShape
+            )
+            .overlay {
+                cardShape
+                    .strokeBorder(
+                        isHovering
+                            ? (colorScheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.14))
+                            : MacDesignColor.glassRim,
+                        lineWidth: 1
+                    )
+            }
+            .contentShape(cardShape)
         }
-        .buttonStyle(MacActionButtonStyle(contentInsets: .init()))
-        .accessibilityIdentifier("chat.suggestion." + suggestion.symbol)
-        .help(suggestion.prompt)
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovering)
+        .accessibilityIdentifier("chat.suggestion." + symbol)
+        .help(prompt)
     }
 }

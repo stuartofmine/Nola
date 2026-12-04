@@ -14,6 +14,8 @@
     import { onMount, tick, untrack } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { builtin, capabilitySnapshot, capabilityName, capabilityDraft, capabilityMutation, updatedCapability, capabilityCatalog, capabilitySections, restoredSkill, stdioMcp, CapabilityValidationError } from '../lib/capabilities';
+    import { buildGithubSkillInstallPayload, parseGithubSkillInstallResponse, parseGithubSkillSearchResponse, type GithubSkillSearchResult } from '../lib/githubSkills';
+    import { safeExternalHttpUrl } from '../lib/safeUrl';
     import { locale, t } from '../lib/i18n';
     import type { Capability, CapabilityMode, CapabilitySettings } from '../lib/capabilities';
     import HarnessPlugins from '../components/HarnessPlugins.svelte';
@@ -46,10 +48,21 @@
     let error = $state('');
     let errorDetail = $state('');
     let notice = $state('');
+    let noticeParams = $state<Record<string, string | number>>({});
     let original = $state<Capability>();
     let selected = $state<number | null>(null);
     let draft = $state(capabilityDraft({ name: '' }));
     let dialog = $state<HTMLDialogElement>(null!);
+    let githubDialog = $state<HTMLDialogElement>(null!);
+    let githubQuery = $state('');
+    let githubResults = $state<GithubSkillSearchResult[]>([]);
+    let githubSearched = $state(false);
+    let githubSearching = $state(false);
+    let githubInstallingSource = $state<string | null>(null);
+    let githubSource = $state('');
+    let githubSkillPath = $state('');
+    let githubError = $state('');
+    let githubSearchRead: AbortController | undefined;
     let retryButton = $state<HTMLButtonElement>();
     let read: AbortController | undefined;
     let reviewRead: AbortController | undefined;
@@ -125,7 +138,89 @@
         }
         finally { busy = false; }
     }
-    onMount(() => { if (!plugins) void load(); return () => { disposed = true; read?.abort(); reviewRead?.abort(); }; });
+    onMount(() => { if (!plugins) void load(); return () => { disposed = true; read?.abort(); reviewRead?.abort(); githubSearchRead?.abort(); }; });
+    function openGithubInstall() {
+        if (busy || !settings || mode !== 'skills') return;
+        githubError = '';
+        notice = '';
+        noticeParams = {};
+        githubDialog.showModal();
+    }
+    function closeGithubInstall(event?: Event) {
+        event?.preventDefault();
+        if (githubInstallingSource !== null) return;
+        githubSearchRead?.abort();
+        githubSearching = false;
+        githubDialog.close();
+    }
+    async function searchGithubSkills(event: SubmitEvent) {
+        event.preventDefault();
+        if (disposed || githubSearching || githubInstallingSource !== null) return;
+        const trimmed = githubQuery.trim();
+        if (!trimmed) {
+            githubError = t($locale, 'capability.githubQueryRequired');
+            return;
+        }
+        githubSearchRead?.abort();
+        const controller = new AbortController();
+        githubSearchRead = controller;
+        githubSearching = true;
+        githubError = '';
+        try {
+            const payload = await api<unknown>(`/api/skills/github/search?q=${encodeURIComponent(trimmed)}&limit=10`, { signal: controller.signal });
+            if (disposed || controller.signal.aborted) return;
+            githubResults = parseGithubSkillSearchResponse(payload);
+            githubSearched = true;
+        } catch (cause) {
+            if (!disposed && !controller.signal.aborted) {
+                githubError = errorMessage(cause);
+            }
+        } finally {
+            if (!disposed && githubSearchRead === controller) {
+                githubSearching = false;
+            }
+        }
+    }
+    async function installGithubSkill(sourceValue: string, skillPath?: string, ref?: string) {
+        if (disposed || githubInstallingSource !== null) return;
+        const trimmed = sourceValue.trim();
+        if (!trimmed) {
+            githubError = t($locale, 'capability.githubSourceRequired');
+            return;
+        }
+        githubInstallingSource = trimmed;
+        githubError = '';
+        try {
+            const payload = buildGithubSkillInstallPayload({ source: trimmed, skillPath, ref });
+            const response = await api<unknown>('/api/skills/github/install', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+            if (disposed) return;
+            const installed = parseGithubSkillInstallResponse(response, trimmed);
+            githubDialog.close();
+            githubSource = '';
+            githubSkillPath = '';
+            githubInstallingSource = null;
+            await load();
+            if (!disposed) {
+                notice = 'capability.githubInstalled';
+                noticeParams = { name: installed.name };
+            }
+        } catch (cause) {
+            if (!disposed) {
+                githubError = errorMessage(cause);
+            }
+        } finally {
+            if (!disposed) {
+                githubInstallingSource = null;
+            }
+        }
+    }
+    async function submitDirectGithubInstall(event: SubmitEvent) {
+        event.preventDefault();
+        await installGithubSkill(githubSource, githubSkillPath);
+    }
     function edit(item?: Capability, index: number | null = null) {
         if (busy) return;
         try {
@@ -246,6 +341,7 @@
     <div><h1>{t($locale, 'capability.title')}</h1><p class="muted">{t($locale, 'capability.subtitle')}</p></div>
     <div class="actions">
         {#if !plugins}
+            {#if mode === 'skills'}<button type="button" disabled={busy || !settings} onclick={openGithubInstall}>{t($locale, 'capability.githubInstallButton')}</button>{/if}
             {#if mode === 'mcp'}<button type="button" disabled={busy || !settings} onclick={addLocalMcp}>{t($locale, 'capability.addLocalMcp')}</button>{/if}
             <button type="button" class="primary" disabled={busy || !settings} onclick={() => edit()}>{t($locale, mode === 'skills' ? 'capability.addSkill' : 'capability.addMcp')}</button>
         {/if}
@@ -269,7 +365,7 @@
 
     <div class="fields"><label>{t($locale, 'capability.search')}<input type="search" bind:value={query} placeholder={t($locale, 'capability.searchHint')} /></label><label>{t($locale, 'capability.source')}<select bind:value={source}><option value="all">{t($locale, 'capability.all')}</option><option value="builtin">{t($locale, 'capability.builtin')}</option><option value="custom">{t($locale, 'capability.custom')}</option></select></label></div>
     {#if error && !original}<div class="notice error" role="alert">{t($locale, error, { detail: errorDetail })} <button type="button" bind:this={retryButton} onclick={load} aria-disabled={busy}>{t($locale, 'capability.reload')}</button></div>{/if}
-    {#if notice}<p role="status">{t($locale, notice)}</p>{/if}
+    {#if notice}<p role="status">{t($locale, notice, noticeParams)}</p>{/if}
     <div id="capability-panel" role="tabpanel" aria-labelledby="capability-{mode}" aria-busy={busy}>
         {#if !settings && busy}<p role="status">{t($locale, 'capability.loading')}</p>{:else if settings}
         {#each sections as section (section.id)}
@@ -347,6 +443,68 @@
         <div class="actions"><button type="button" disabled={busy} onclick={() => reviewDialog.close()}>{t($locale, 'capability.cancel')}</button>{#if skillReview.pending}<button type="button" class="primary" disabled={busy} onclick={confirmSkillReview}>{t($locale, 'capability.useCore')}</button>{/if}</div>
     {/if}
 </dialog>
+<dialog class="github-dialog" use:ownDialog use:dialogBackdropDismiss={() => { if (githubInstallingSource === null) closeGithubInstall(); }} bind:this={githubDialog} oncancel={closeGithubInstall} aria-label={t($locale, 'capability.githubDialogTitle')}>
+    <div class="github-modal" aria-busy={githubSearching || githubInstallingSource !== null}>
+        <h2>{t($locale, 'capability.githubDialogTitle')}</h2>
+        {#if githubError}<p class="error" role="alert">{githubError}</p>{/if}
+        <form class="github-search-form" onsubmit={searchGithubSkills}>
+            <label>
+                {t($locale, 'capability.githubSearchLabel')}
+                <div class="github-search-row">
+                    <input type="search" bind:value={githubQuery} placeholder={t($locale, 'capability.githubSearchPlaceholder')} disabled={githubSearching || githubInstallingSource !== null} />
+                    <button type="submit" disabled={githubSearching || githubInstallingSource !== null}>{t($locale, githubSearching ? 'capability.githubSearching' : 'capability.githubSearchAction')}</button>
+                </div>
+            </label>
+        </form>
+        {#if githubSearching}
+            <p class="muted" role="status">{t($locale, 'capability.githubSearching')}</p>
+        {:else if githubResults.length > 0}
+            <ul class="github-results">
+                {#each githubResults as item (item.repo)}
+                    {@const safeUrl = safeExternalHttpUrl(item.url)}
+                    <li class="github-result-item">
+                        <div class="github-result-info">
+                            <div class="github-result-head">
+                                {#if safeUrl}
+                                    <a href={safeUrl} target="_blank" rel="noopener noreferrer">{item.repo}</a>
+                                {:else}
+                                    <strong>{item.repo}</strong>
+                                {/if}
+                                <span class="github-stars muted"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" /></svg>{item.stars.toLocaleString($locale)}</span>
+                            </div>
+                            {#if item.description}<p class="muted github-result-desc">{item.description}</p>{/if}
+                        </div>
+                        <button
+                            type="button"
+                            class="primary"
+                            disabled={githubInstallingSource !== null}
+                            onclick={() => void installGithubSkill(item.repo, undefined, item.default_branch || undefined)}
+                        >
+                            {t($locale, githubInstallingSource === item.repo ? 'capability.githubInstalling' : 'capability.githubInstallAction')}
+                        </button>
+                    </li>
+                {/each}
+            </ul>
+        {:else if githubSearched}
+            <p class="muted">{t($locale, 'capability.githubNoResults')}</p>
+        {/if}
+        <form class="github-direct-form" onsubmit={submitDirectGithubInstall}>
+            <h3>{t($locale, 'capability.githubDirectHeading')}</h3>
+            <label>
+                {t($locale, 'capability.githubSourceLabel')}
+                <input type="text" bind:value={githubSource} placeholder={t($locale, 'capability.githubSourcePlaceholder')} disabled={githubInstallingSource !== null} required />
+            </label>
+            <label>
+                {t($locale, 'capability.githubPathLabel')}
+                <input type="text" bind:value={githubSkillPath} placeholder={t($locale, 'capability.githubPathPlaceholder')} disabled={githubInstallingSource !== null} />
+            </label>
+            <div class="actions">
+                <button type="button" disabled={githubInstallingSource !== null} onclick={closeGithubInstall}>{t($locale, 'capability.githubClose')}</button>
+                <button type="submit" class="primary" disabled={githubInstallingSource !== null || !githubSource.trim()}>{t($locale, githubInstallingSource !== null && githubInstallingSource === githubSource.trim() ? 'capability.githubInstalling' : 'capability.githubInstallAction')}</button>
+            </div>
+        </form>
+    </div>
+</dialog>
 {/if}
 <style>
     .retained-settings:has(button) { margin-bottom: 16px; }
@@ -358,7 +516,7 @@
     .capability-open { display: grid; gap: 6px; flex: 1; min-width: 0; text-align: start; border: 0; background: transparent; box-shadow: none; padding: 2px 0; min-height: 0; }
     .capability-open:hover:not(:disabled) { background: transparent; border-color: transparent; }
     .capability-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-    .capability-badge { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); font-size: .75rem; font-weight: 500; line-height: 1.5; }
+    .capability-badge { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--panel); color: var(--muted); font-size: .75rem; font-weight: 500; line-height: 1.5; }
     .capability-badge[data-builtin] { background: var(--accent-subtle); color: var(--content); }
     .capability-category { font-size: .8125rem; }
     .capability-switch { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 36px; }
@@ -370,4 +528,19 @@
     @media (max-width: 560px) { .capability-row { gap: 8px; } }
     .instructions { font-family: ui-monospace, monospace; } .check { width: auto; }
     details { border-bottom: 1px solid var(--border); padding: 10px 0; overflow-wrap: anywhere; } summary { cursor: pointer; }
+    .github-dialog { width: min(640px, calc(100vw - 32px)); }
+    .github-modal { display: grid; gap: 16px; }
+    .github-modal h2, .github-modal h3 { margin: 0; }
+    .github-search-form, .github-direct-form { display: grid; gap: 10px; }
+    .github-direct-form { border-top: 1px solid var(--border); padding-top: 14px; }
+    .github-search-row { display: flex; gap: 8px; align-items: center; }
+    .github-search-row input { flex: 1; min-width: 0; }
+    .github-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 260px; overflow-y: auto; }
+    .github-result-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--panel); }
+    .github-result-info { min-width: 0; flex: 1; display: grid; gap: 4px; }
+    .github-result-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .github-result-head a { font-weight: 600; color: var(--content); text-decoration: none; overflow-wrap: anywhere; }
+    .github-result-head a:hover { text-decoration: underline; }
+    .github-stars { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; white-space: nowrap; }
+    .github-result-desc { margin: 0; font-size: .875rem; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 </style>

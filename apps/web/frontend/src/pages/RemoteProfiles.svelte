@@ -417,7 +417,7 @@
     .endpoint-card[open] > .endpoint-summary::after { transform: rotate(180deg); }
     .endpoint-card[open] > summary { margin-bottom: 16px; }
     .catalog-actions { display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin:16px 0 }
-    .empty-catalog-card { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 24px 20px; text-align: center; }
+    .empty-catalog-card { background: var(--surface); border: 1px solid var(--glass-rim); border-radius: var(--radius-card); padding: 24px 20px; text-align: center; }
     .empty-catalog { margin: 0; padding: 0; color: var(--muted); line-height: 1.6; text-align: center; }
     .routing-policy { padding: 12px 0; color: var(--muted); line-height: 1.6; }
     .groups { display:grid;gap:0 }
@@ -432,23 +432,23 @@
     .model-toolbar .actions { justify-content:flex-start }
     .inline-toggle { display:inline-flex;align-items:center;gap:8px;white-space:nowrap;font-size:.9rem }
     .inline-toggle input { width:auto;margin:0 }
-    .capability-notice { color:var(--warning, #a66a13);font-size:.9rem }
+    .capability-notice { color:var(--warning);font-size:.9rem }
     .credentials-hint { margin: 8px 0 12px; font-size: .8125rem; }
     .advanced-fields { padding-top: 12px; }
     .identity{min-width:0;flex:1 1 190px;overflow-wrap:anywhere}
     .model .actions{flex:0 1 auto}
     .endpoint { overflow-wrap:anywhere }
     .compact-actions { display:none;position:relative;flex:none }
-    .compact-actions summary,.discovered summary { cursor:pointer;border:1px solid var(--border);border-radius:8px;padding:7px 10px;white-space:nowrap;list-style:none }
+    .compact-actions summary,.discovered summary { cursor:pointer;border:1px solid var(--glass-rim);border-radius:999px;padding:7px 14px;white-space:nowrap;list-style:none }
     .compact-actions summary::-webkit-details-marker,.discovered summary::-webkit-details-marker { display:none }
     .compact-menu[popover],.discovered-list[popover] { position: fixed; margin: 0; right: auto; min-width: 0; box-sizing: border-box; }
-    .compact-menu,.discovered-list { position:absolute;z-index:3;right:0;top:calc(100% + 4px);max-height:260px;min-width:220px;max-width:min(440px,90vw);overflow:auto;background:var(--dialog-bg, var(--surface));border:1px solid var(--dialog-border);border-radius:14px;box-shadow:var(--dialog-shadow);padding:6px;display:grid;gap:2px }
+    .compact-menu,.discovered-list { position:absolute;z-index:3;right:0;top:calc(100% + 4px);max-height:260px;min-width:220px;max-width:min(440px,90vw);overflow:auto;background:var(--dialog-bg, var(--surface));border:1px solid var(--glass-rim);border-radius:16px;box-shadow:var(--dialog-shadow);padding:6px;display:grid;gap:2px }
     .compact-actions[open] > .compact-menu,.discovered[open] > .discovered-list { animation: menu-enter var(--motion-base) ease-out; }
     @keyframes menu-enter { from { opacity:0; transform:translateY(-3px); } to { opacity:1; transform:translateY(0); } }
     .compact-menu button,.discovered-list button { text-align:start;overflow-wrap:anywhere }
     .discovered{position:relative}
     @container (max-width:650px) { .wide-actions { display:none } .compact-actions { display:block } }
-    textarea { font:inherit;color:inherit;background:var(--input-bg);border:1px solid var(--input-border);border-radius:7px;padding:8px;resize:vertical }
+    textarea { font:inherit;color:inherit;background:var(--input-bg);border:1px solid var(--input-border);border-radius:var(--radius-control);padding:10px 12px;resize:vertical }
     dialog { max-width:760px; padding:32px; }
     dialog form > div:first-child h2 { font-size:1.5rem; overflow-wrap:anywhere; }
     dialog form > .actions { border-top:1px solid var(--border);padding-top:20px; }

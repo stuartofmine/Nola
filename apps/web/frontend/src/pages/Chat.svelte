@@ -6,6 +6,11 @@
     import { copyTextToClipboard } from '../lib/clipboard';
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { isImeComposingKeyEvent } from '../lib/ime';
+    import {
+        detectSlashCommandQuery,
+        filterSlashCommands,
+        type SlashCommandItem,
+    } from '../lib/slashCommands';
     import { dequeueByRequestId, enqueueByRequestId } from '../lib/interactionQueue';
     import {
         formatDisplayError,
@@ -104,8 +109,7 @@
     import DesktopPluginNavigation from '../components/DesktopPluginNavigation.svelte';
     import ExpertRoomManager from '../components/ExpertRoomManager.svelte';
     import PanelResizeHandle from '../components/PanelResizeHandle.svelte';
-    import WorkspaceListNavigation from '../components/WorkspaceListNavigation.svelte';
-    import WorkspaceResourceNavigation from '../components/WorkspaceResourceNavigation.svelte';
+    import WorkspacePrimaryQuickNav from '../components/WorkspacePrimaryQuickNav.svelte';
     import ConversationContentTabsView from '../components/ConversationContentTabs.svelte';
     import WorkspacePageTab from '../components/WorkspacePageTab.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
@@ -151,7 +155,6 @@
         refreshActiveRuntimeSnapshot();
     }
 
-    let listCategory = $state<'conversations' | 'resources'>('conversations');
     let conversationManager = $state<ChatConversationManager>();
     let confirmation = $state<ConfirmationHandle>();
     let isDragOver = $state(false);
@@ -290,8 +293,12 @@
     let planBusy = $state(false);
     let reconnecting = $state(false);
 
-    // Host Workspace Directory visibility & picker
+    // Host identity, status & Workspace Directory visibility / picker
+    let hostDisplayName = $state('');
+    let hostOnline = $state(false);
+    const isUnauthorizedError = $derived(/\b(unauthorized|401|403|forbidden)\b/i.test(error));
     let hostWorkspacePath = $state('');
+    let conversationWorkspacePath = $state('');
     let hostWorkspaceIsScratch = $state(false);
     let workspacePickerOpen = $state(false);
     let workspaceListing = $state<V2WorkspaceDirectoryListing | null>(null);
@@ -299,14 +306,49 @@
     let workspacePickerError = $state('');
     let workspaceSaving = $state(false);
 
+    // Slash command autocomplete popup
+    let slashPickerOpen = $state(false);
+    let slashQuery = $state('');
+    let slashHighlightIdx = $state(0);
+    let slashPopupEl = $state<HTMLDivElement>();
+    const filteredSlashCommands = $derived(filterSlashCommands(slashQuery));
+    const composerPlaceholder = $derived(
+        hostDisplayName
+            ? t($locale, 'chatPage.placeholderHost', { host: hostDisplayName })
+            : t($locale, 'chatPage.placeholder'),
+    );
+
+    const activeWorkspaceFullPath = $derived(conversationWorkspacePath || hostWorkspacePath);
     const activeWorkspaceDisplay = $derived.by(() => {
-        const activeConv = conversations.find(c => c.id === activeId);
-        const path = activeConv?.workspaceRoot || hostWorkspacePath;
+        const path = activeWorkspaceFullPath;
         if (!path) return '';
         const normalized = path.replace(/\/+$/, '');
         const parts = normalized.split('/').filter(Boolean);
         return parts.length ? parts[parts.length - 1] : path;
     });
+
+    async function refreshHostIdentity() {
+        try {
+            const res = await api<Record<string, unknown>>('/api/agent/settings');
+            hostOnline = true;
+            const identity = res.host_identity && typeof res.host_identity === 'object'
+                ? (res.host_identity as Record<string, unknown>)
+                : null;
+            const name =
+                (typeof identity?.display_name === 'string' && identity.display_name.trim()) ||
+                (typeof identity?.name === 'string' && identity.name.trim()) ||
+                '';
+            if (name) hostDisplayName = name;
+            if (typeof res.default_workspace_dir === 'string' && res.default_workspace_dir.trim()) {
+                hostWorkspacePath = res.default_workspace_dir.trim();
+            }
+            if (typeof res.is_scratch_workspace === 'boolean') {
+                hostWorkspaceIsScratch = res.is_scratch_workspace;
+            }
+        } catch {
+            hostOnline = false;
+        }
+    }
 
     async function refreshHostWorkspaceMetadata(path?: string | null) {
         workspacePickerLoading = true;
@@ -327,26 +369,25 @@
 
     function openWorkspacePicker() {
         workspacePickerOpen = true;
-        const activeConv = conversations.find(c => c.id === activeId);
-        const initialPath = activeConv?.workspaceRoot || hostWorkspacePath || null;
+        const initialPath = activeWorkspaceFullPath || null;
         void refreshHostWorkspaceMetadata(initialPath);
     }
 
     async function selectConversationWorkspace(targetPath: string) {
-        if (!activeId) {
+        const targetConvId = active?.conversationId ?? null;
+        if (!targetConvId) {
             hostWorkspacePath = targetPath === 'default' ? (workspaceListing?.defaultWorkspaceDir ?? '') : targetPath;
+            conversationWorkspacePath = '';
+            hostWorkspaceIsScratch = targetPath === 'default' ? (workspaceListing?.isScratchWorkspace ?? hostWorkspaceIsScratch) : false;
             workspacePickerOpen = false;
             return;
         }
         workspaceSaving = true;
         workspacePickerError = '';
         try {
-            const updated = await updateV2ConversationWorkspace(activeId, targetPath);
-            hostWorkspacePath = updated.workspaceRoot;
+            const updated = await updateV2ConversationWorkspace(targetConvId, targetPath);
+            conversationWorkspacePath = updated.workspaceRoot;
             hostWorkspaceIsScratch = updated.isScratchWorkspace;
-            conversations = conversations.map(c =>
-                c.id === activeId ? { ...c, workspaceRoot: updated.workspaceRoot } : c,
-            );
             workspacePickerOpen = false;
         } catch (err) {
             workspacePickerError = formatDisplayError(err);
@@ -540,6 +581,7 @@
     function handleDraftInput(event: Event & { currentTarget: HTMLTextAreaElement }) {
         draft = event.currentTarget.value;
         saveDraftForKey(currentDraftKey());
+        detectSlashCommandTrigger();
         detectExpertMentionTrigger();
     }
 
@@ -995,6 +1037,37 @@
         }, 2000);
     }
 
+    function detectSlashCommandTrigger() {
+        const cursor = composerEl?.selectionStart ?? draft.length;
+        const query = detectSlashCommandQuery(draft, cursor);
+        if (query !== null) {
+            const matches = filterSlashCommands(query);
+            if (matches.length > 0) {
+                slashQuery = query;
+                slashHighlightIdx = 0;
+                slashPickerOpen = true;
+                return;
+            }
+        }
+        slashPickerOpen = false;
+        slashQuery = '';
+        slashHighlightIdx = 0;
+    }
+
+    function closeSlashPicker(restoreFocus = false) {
+        slashPickerOpen = false;
+        slashQuery = '';
+        slashHighlightIdx = 0;
+        if (restoreFocus) composerEl?.focus();
+    }
+
+    function selectSlashCommand(item: SlashCommandItem) {
+        if (item.requiresActiveConversation && !active) return;
+        closeSlashPicker();
+        draft = item.command;
+        void sendPrompt(item.command, []);
+    }
+
     function detectExpertMentionTrigger() {
         if (!composerEl) return;
         const cursor = composerEl.selectionStart ?? draft.length;
@@ -1190,6 +1263,8 @@
         confirmEditIndex = null;
         expertPickerOpen = false;
         expertTriggerRange = null;
+        closeSlashPicker();
+        conversationWorkspacePath = '';
         isPinnedToBottom = true;
         lastScrollTop = 0;
         sessionUsage = emptyV2TokenUsage();
@@ -1503,6 +1578,7 @@
             confirmEditIndex = null;
             expertPickerOpen = false;
             expertTriggerRange = null;
+            closeSlashPicker();
 
             // Lightweight slash commands
             if (text === '/compact' && active) {
@@ -2270,6 +2346,35 @@
     }
 
     function onComposerKeydown(event: KeyboardEvent) {
+        if (slashPickerOpen && filteredSlashCommands.length > 0) {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                closeSlashPicker();
+                return;
+            }
+            if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                slashHighlightIdx = (slashHighlightIdx + 1) % filteredSlashCommands.length;
+                return;
+            }
+            if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                slashHighlightIdx = (slashHighlightIdx - 1 + filteredSlashCommands.length) % filteredSlashCommands.length;
+                return;
+            }
+            if (
+                (event.key === 'Enter' || event.key === 'Tab') &&
+                !event.shiftKey &&
+                !isImeComposingKeyEvent(event, lastCompositionEndMs)
+            ) {
+                const target = filteredSlashCommands[slashHighlightIdx] ?? filteredSlashCommands[0];
+                if (target) {
+                    event.preventDefault();
+                    selectSlashCommand(target);
+                }
+                return;
+            }
+        }
         if (expertPickerOpen) {
             if (event.key === 'Escape') {
                 event.preventDefault();
@@ -2310,11 +2415,17 @@
         }
     }
 
-    function setListCategory(category: 'conversations' | 'resources') {
-        if (viewportWidth > 760) {
-            sidebarOpen = category === listCategory ? !sidebarOpen : true;
-        }
-        listCategory = category;
+    function handleSelectWelcomePrompt(prompt: string) {
+        draft = prompt;
+        scheduleDraftPersistence(active?.conversationId ?? null, prompt);
+        void tick().then(() => {
+            if (composerEl) {
+                composerEl.style.height = 'auto';
+                composerEl.style.height = `${composerHeightFor(composerEl.scrollHeight)}px`;
+                composerEl.focus();
+                composerEl.setSelectionRange(prompt.length, prompt.length);
+            }
+        });
     }
 
     onMount(() => {
@@ -2338,6 +2449,7 @@
         });
         void refreshModelChoices();
         void ensureExpertsLoaded();
+        void refreshHostIdentity();
 
         void (async () => {
             try {
@@ -2382,9 +2494,17 @@
 <svelte:window
     bind:innerWidth={viewportWidth}
     onclick={event => {
-        if (!expertPickerOpen) return;
         const target = event.target;
         if (
+            slashPickerOpen &&
+            target instanceof Node &&
+            !slashPopupEl?.contains(target) &&
+            !composerEl?.contains(target)
+        ) {
+            closeSlashPicker();
+        }
+        if (
+            expertPickerOpen &&
             target instanceof Node &&
             !expertPopupEl?.contains(target) &&
             !expertToggleBtnEl?.contains(target) &&
@@ -2396,7 +2516,13 @@
     onkeydown={event => {
         if (event.defaultPrevented) return;
         if (event.key === 'Escape') {
-            if (expertPickerOpen) {
+            if (workspacePickerOpen) {
+                event.preventDefault();
+                workspacePickerOpen = false;
+            } else if (slashPickerOpen) {
+                event.preventDefault();
+                closeSlashPicker(true);
+            } else if (expertPickerOpen) {
                 event.preventDefault();
                 closeExpertPicker(true);
             } else if (confirmEditIndex !== null) {
@@ -2430,7 +2556,14 @@
 >
     <aside id="chat-sidebar-panel" class="chat-sidebar" aria-label={t($locale, 'chatInspector.list.conversations')}>
         <div class="sidebar-top">
-            <WorkspaceListNavigation category={listCategory} visible={sidebarOpen} collapsed={!sidebarOpen} onchange={setListCategory} />
+            {#if sidebarOpen}
+                <button
+                    type="button"
+                    class="sidebar-brand"
+                    aria-label="Nola"
+                    onclick={() => handleSelectContentTab(conversationTabKey)}
+                >Nola</button>
+            {/if}
             <div class="sidebar-tools">
                 <button
                     type="button"
@@ -2454,42 +2587,42 @@
             </div>
         </div>
 
+        <WorkspacePrimaryQuickNav
+            selectedPath={selectedContentTab?.kind === 'page' ? selectedContentTab.path : ''}
+            compact={!sidebarOpen}
+            onchat={() => handleSelectContentTab(conversationTabKey)}
+            onopen={openManagementTab}
+        />
+
         {#if sidebarOpen}
             <div class="sidebar-body">
-                {#if listCategory === 'conversations'}
-                    <ChatConversationManager
-                        bind:this={conversationManager}
-                        layout="sidebar"
-                        activeId={active?.conversationId ?? null}
-                        {generation}
-                        busy={streaming}
-                        hasMessages={messages.length > 0}
-                        onselect={conv => void openConversation(conv)}
-                        onchange={ev => {
-                            if (ev.type === 'deleted') {
-                                cancelDraftSyncTimer(ev.conversationId);
-                                stageDraft(ev.conversationId, null);
-                                conversationDrafts.delete(ev.conversationId);
-                                if (ev.conversationId === active?.conversationId) {
-                                    leaveConversation();
-                                    active = null;
-                                    messages = [];
-                                    reasoningOpenByMessage = {};
-                                    sessionUsage = emptyV2TokenUsage();
-                                    restoreDraftForKey(NEW_DRAFT_KEY);
-                                    syncUrl(null);
-                                }
-                            } else if ((ev.type === 'renamed' || ev.type === 'refreshed') && ev.conversation && ev.conversationId === active?.conversationId) {
-                                active = ev.conversation;
+                <ChatConversationManager
+                    bind:this={conversationManager}
+                    layout="sidebar"
+                    activeId={active?.conversationId ?? null}
+                    {generation}
+                    busy={streaming}
+                    hasMessages={messages.length > 0}
+                    onselect={conv => void openConversation(conv)}
+                    onchange={ev => {
+                        if (ev.type === 'deleted') {
+                            cancelDraftSyncTimer(ev.conversationId);
+                            stageDraft(ev.conversationId, null);
+                            conversationDrafts.delete(ev.conversationId);
+                            if (ev.conversationId === active?.conversationId) {
+                                leaveConversation();
+                                active = null;
+                                messages = [];
+                                reasoningOpenByMessage = {};
+                                sessionUsage = emptyV2TokenUsage();
+                                restoreDraftForKey(NEW_DRAFT_KEY);
+                                syncUrl(null);
                             }
-                        }}
-                    />
-                {:else}
-                    <WorkspaceResourceNavigation
-                        selectedPath={selectedContentTab?.kind === 'page' ? selectedContentTab.path : ''}
-                        onopen={openManagementTab}
-                    />
-                {/if}
+                        } else if ((ev.type === 'renamed' || ev.type === 'refreshed') && ev.conversation && ev.conversationId === active?.conversationId) {
+                            active = ev.conversation;
+                        }
+                    }}
+                />
             </div>
         {/if}
 
@@ -2503,6 +2636,7 @@
             <button
                 type="button"
                 class="sidebar-action sidebar-footer-item"
+                class:active={selectedContentTab?.kind === 'page' && selectedContentTab.path.startsWith('/settings')}
                 title={t($locale, 'shell.settings')}
                 aria-label={t($locale, 'shell.settings')}
                 onclick={() => openManagementTab('/settings?section=general')}
@@ -2626,6 +2760,25 @@
                         <PrototypeIcon name="overview" size={14} />
                         <span class="topbar-btn-label">{t($locale, 'chatPage.details')}</span>
                     </button>
+                    {#if hostOnline && !isUnauthorizedError}
+                        <button
+                            type="button"
+                            class="topbar-pill topbar-icon-pill host-status-pill online"
+                            data-testid="host-status-pill"
+                            title={t($locale, 'chatPage.hostOnlinePill', { host: hostDisplayName || t($locale, 'chatPage.localHost') })}
+                            aria-label={t($locale, 'chatPage.hostOnlinePill', { host: hostDisplayName || t($locale, 'chatPage.localHost') })}
+                            onclick={openWorkspacePicker}
+                        >
+                            <span class="host-status-dot" aria-hidden="true"></span>
+                            <svg class="topbar-svg-icon host-monitor-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="2" y="3" width="20" height="14" rx="2" />
+                                <path d="M8 21h8M12 17v4" />
+                            </svg>
+                            <span class="host-status-text">
+                                {hostDisplayName || t($locale, 'chatPage.localHost')} · {t($locale, 'chatPage.hostOnline')}
+                            </span>
+                        </button>
+                    {/if}
                 </div>
             {/if}
         </header>
@@ -2657,6 +2810,7 @@
                                 hasActiveConversation={Boolean(active)}
                                 showConfigureModel={(modelChoicesLoaded && modelChoices.length === 0) || needsModelConfig}
                                 onconfigureModel={() => openManagementTab('/models')}
+                                onselectPrompt={handleSelectWelcomePrompt}
                             />
                         {:else}
                             <div class="messages-list">
@@ -2776,6 +2930,34 @@
                         {/if}
 
                         <div class="composer-anchor">
+                            {#if slashPickerOpen && filteredSlashCommands.length > 0}
+                                <div
+                                    bind:this={slashPopupEl}
+                                    class="slash-picker-popup"
+                                    role="listbox"
+                                    aria-label={t($locale, 'chatPage.slashCommands')}
+                                >
+                                    {#each filteredSlashCommands as cmd, idx (cmd.command)}
+                                        {@const disabled = cmd.requiresActiveConversation && !active}
+                                        <button
+                                            type="button"
+                                            role="option"
+                                            class="slash-option"
+                                            class:highlighted={idx === slashHighlightIdx}
+                                            aria-selected={idx === slashHighlightIdx}
+                                            {disabled}
+                                            onmouseenter={() => (slashHighlightIdx = idx)}
+                                            onmousedown={e => {
+                                                e.preventDefault();
+                                                selectSlashCommand(cmd);
+                                            }}
+                                        >
+                                            <code class="slash-command-name">{cmd.command}</code>
+                                            <span class="slash-command-desc">{t($locale, cmd.descriptionKey)}</span>
+                                        </button>
+                                    {/each}
+                                </div>
+                            {/if}
                             {#if expertPickerOpen}
                                 <ChatExpertPicker
                                     experts={filteredExperts}
@@ -2840,8 +3022,8 @@
                                     bind:this={composerEl}
                                     bind:value={draft}
                                     rows="2"
-                                    placeholder={t($locale, 'chatPage.placeholder')}
-                                    aria-label={t($locale, 'chatPage.placeholder')}
+                                    placeholder={composerPlaceholder}
+                                    aria-label={composerPlaceholder}
                                     disabled={loading}
                                     oncompositionend={() => (lastCompositionEndMs = Date.now())}
                                     oninput={handleDraftInput}
@@ -2884,11 +3066,14 @@
                                         <button
                                             type="button"
                                             class="toolbar-btn workspace-pill-btn"
-                                            title={conversations.find(c => c.id === activeId)?.workspaceRoot || hostWorkspacePath || t($locale, 'chatWorkspace.title')}
+                                            title={activeWorkspaceFullPath || t($locale, 'chatWorkspace.title')}
                                             disabled={streaming}
                                             onclick={openWorkspacePicker}
                                         >
-                                            <span>📁 {activeWorkspaceDisplay || t($locale, 'chatWorkspace.title')}</span>
+                                            <svg class="inline-icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                                            </svg>
+                                            <span class="workspace-pill-label">{activeWorkspaceDisplay || t($locale, 'chatWorkspace.title')}</span>
                                             {#if hostWorkspaceIsScratch}
                                                 <span class="workspace-sandbox-tag">{t($locale, 'chatWorkspace.sandboxBadge')}</span>
                                             {/if}
@@ -3023,9 +3208,16 @@
         <div
             class="workspace-picker-modal"
             role="dialog"
+            tabindex="-1"
             aria-modal="true"
             aria-label={t($locale, 'chatWorkspace.title')}
             onclick={e => e.stopPropagation()}
+            onkeydown={e => {
+                if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    workspacePickerOpen = false;
+                }
+            }}
         >
             <header class="workspace-picker-header">
                 <h3>{t($locale, 'chatWorkspace.title')}</h3>
@@ -3037,6 +3229,15 @@
                 <p class="notice error" role="alert">{workspacePickerError}</p>
             {/if}
             {#if workspaceListing}
+                {#if workspaceListing.isScratchWorkspace}
+                    <div class="workspace-sandbox-banner" role="note">
+                        <svg class="inline-icon-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+                            <path d="M12 9v4M12 17h.01" />
+                        </svg>
+                        <span>{t($locale, 'chatWorkspace.sandboxWarning')}</span>
+                    </div>
+                {/if}
                 <div class="workspace-picker-path">
                     <code>{workspaceListing.path ?? workspaceListing.defaultWorkspaceDir}</code>
                     {#if workspaceListing.isScratchWorkspace}
@@ -3092,7 +3293,12 @@
                                     disabled={workspaceSaving}
                                     onclick={() => void selectConversationWorkspace(recentPath)}
                                 >
-                                    <span>📁 {recentPath}</span>
+                                    <span class="picker-row-label">
+                                        <svg class="inline-icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                                        </svg>
+                                        <span>{recentPath}</span>
+                                    </span>
                                 </button>
                             {/each}
                         </div>
@@ -3110,7 +3316,12 @@
                                     disabled={workspacePickerLoading}
                                     onclick={() => void refreshHostWorkspaceMetadata(entry.path)}
                                 >
-                                    <span>📁 {entry.name}</span>
+                                    <span class="picker-row-label">
+                                        <svg class="inline-icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                                        </svg>
+                                        <span>{entry.name}</span>
+                                    </span>
                                     <span class="muted">{entry.path}</span>
                                 </button>
                                 <button
@@ -3166,11 +3377,30 @@
         align-items: center;
         justify-content: space-between;
         gap: 6px;
+        min-height: 36px;
+        padding-left: 8px;
+    }
+    .sidebar-brand {
+        border: 0;
+        background: transparent;
+        padding: 2px 4px;
+        min-height: 32px;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        line-height: 1;
+        color: var(--content);
+        cursor: pointer;
+        text-align: left;
+    }
+    .sidebar-brand:hover {
+        opacity: 0.84;
     }
     .chat-shell.sidebar-collapsed .sidebar-top {
         flex-direction: column;
         align-items: center;
         justify-content: flex-start;
+        padding-left: 0;
         gap: 8px;
     }
     .sidebar-tools {
@@ -3234,6 +3464,13 @@
     .sidebar-footer-item:active:not(:disabled) {
         background: var(--control-active-bg);
     }
+    .sidebar-footer-item.active,
+    .sidebar-footer-item.active:hover {
+        background: var(--accent-subtle);
+        border-color: var(--hairline);
+        color: var(--content);
+        font-weight: 600;
+    }
     .icon-btn {
         display: grid;
         place-items: center;
@@ -3262,11 +3499,13 @@
         z-index: 15;
         display: flex;
         align-items: center;
-        min-height: var(--topbar-height, 52px);
-        padding: 10px 16px 12px;
-        border-bottom: 0;
-        background: var(--scrim-top);
+        min-height: 48px;
+        height: 48px;
+        padding: 0 16px;
+        border-bottom: 1px solid var(--hairline);
+        background: var(--canvas);
         gap: 8px;
+        flex: none;
     }
     .workspace-topbar .icon-btn {
         background: var(--glass-bg);
@@ -3286,15 +3525,15 @@
     .topbar-pill {
         width: auto;
         max-width: 220px;
-        min-height: 36px;
+        height: 32px;
+        min-height: 32px;
         min-width: 0;
-        padding: 4px 14px;
+        padding: 0 12px;
         border: 1px solid var(--glass-rim);
         border-radius: 999px;
         background: var(--glass-bg);
         backdrop-filter: blur(22px);
         -webkit-backdrop-filter: blur(22px);
-        box-shadow: var(--shadow-float);
         color: var(--content);
         font-size: 12.5px;
         font-weight: 500;
@@ -3309,14 +3548,14 @@
     .toolbar-select {
         width: auto;
         max-width: 200px;
-        height: 32px;
-        min-height: 32px;
+        height: 30px;
+        min-height: 30px;
         min-width: 0;
-        padding: 0 12px;
-        border: 1px solid transparent;
+        padding: 0 11px;
+        border: 1px solid var(--hairline);
         border-radius: 999px;
-        background-color: var(--composer-pill-bg, var(--surface-subtle));
-        color: var(--content);
+        background-color: transparent;
+        color: var(--muted);
         font-size: 12px;
         white-space: nowrap;
         flex: 0 0 auto;
@@ -3326,13 +3565,29 @@
     .toolbar-btn {
         display: inline-flex;
         align-items: center;
+        gap: 5px;
         line-height: 1.2;
     }
+    .inline-icon-svg {
+        flex-shrink: 0;
+        display: block;
+    }
+    .workspace-pill-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .picker-row-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+    }
     .composer-plus-btn {
-        width: 34px;
-        height: 34px;
-        min-width: 34px;
-        min-height: 34px;
+        width: 30px;
+        height: 30px;
+        min-width: 30px;
+        min-height: 30px;
         padding: 0;
         display: inline-flex;
         align-items: center;
@@ -3346,27 +3601,28 @@
         transform: scale(0.94);
     }
     .composer-icon-svg {
-        width: 17px;
-        height: 17px;
+        width: 16px;
+        height: 16px;
         fill: none;
         stroke: currentColor;
-        stroke-width: 2.1;
+        stroke-width: 2.2;
         stroke-linecap: round;
         stroke-linejoin: round;
     }
     .toolbar-select {
         line-height: normal;
-        padding: 0 26px 0 12px;
-        background-color: var(--composer-pill-bg, var(--surface-subtle));
+        padding: 0 24px 0 11px;
+        background-color: transparent;
         background-image: var(--select-chevron);
         background-repeat: no-repeat;
-        background-position: right 9px center;
+        background-position: right 8px center;
         background-size: 12px 12px;
     }
     .toolbar-btn:hover:not(:disabled),
     .toolbar-select:hover:not(:disabled) {
         background-color: var(--composer-pill-hover-bg);
-        border-color: var(--hairline);
+        border-color: var(--glass-rim);
+        color: var(--content);
     }
     .topbar-icon-pill {
         display: inline-flex;
@@ -3623,7 +3879,7 @@
         gap: 8px;
         padding: 12px 14px 10px;
         border: 1px solid var(--glass-rim);
-        border-radius: var(--radius-floating, 26px);
+        border-radius: 20px;
         background: var(--glass-bg);
         backdrop-filter: blur(26px);
         -webkit-backdrop-filter: blur(26px);
@@ -3666,17 +3922,21 @@
         gap: 6px;
     }
     .composer-send-btn {
-        width: 34px;
-        height: 34px;
-        min-width: 34px;
-        min-height: 34px;
+        width: 32px;
+        height: 32px;
+        min-width: 32px;
+        min-height: 32px;
         padding: 0;
+        border: 0;
         border-radius: 999px;
+        background: var(--accent);
+        color: var(--on-accent, var(--canvas));
         display: inline-flex;
         align-items: center;
         justify-content: center;
         white-space: nowrap;
-        transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
+        cursor: pointer;
+        transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, opacity var(--motion-fast) ease;
     }
     .composer-stop-btn {
         height: 34px;
@@ -3908,5 +4168,127 @@
     .workspace-picker-hint {
         margin: 0;
         font-size: 0.78rem;
+    }
+    .host-status-pill {
+        max-width: 260px;
+        gap: 6px;
+        padding: 4px 12px;
+        border-color: rgba(34, 197, 94, 0.35);
+        background: rgba(34, 197, 94, 0.12);
+        color: #15803d;
+        font-size: 12px;
+        font-weight: 550;
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .host-status-pill {
+            color: #4ade80;
+            background: rgba(34, 197, 94, 0.14);
+            border-color: rgba(74, 222, 128, 0.34);
+        }
+    }
+    :global(:root[data-appearance='dark']) .host-status-pill {
+        color: #4ade80;
+        background: rgba(34, 197, 94, 0.14);
+        border-color: rgba(74, 222, 128, 0.34);
+    }
+    .host-status-pill:hover:not(:disabled) {
+        border-color: rgba(34, 197, 94, 0.55);
+        background: rgba(34, 197, 94, 0.2);
+    }
+    .host-status-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: #22c55e;
+        flex: none;
+    }
+    .host-status-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    @media (max-width: 760px) {
+        .workspace-topbar .host-status-pill {
+            width: auto;
+            max-width: 140px;
+            padding: 0 10px;
+        }
+    }
+    .workspace-sandbox-banner {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(245, 158, 11, 0.42);
+        background: rgba(245, 158, 11, 0.14);
+        color: #b45309;
+        font-size: 0.84rem;
+        line-height: 1.45;
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .workspace-sandbox-banner {
+            color: #fbbf24;
+            background: rgba(245, 158, 11, 0.14);
+            border-color: rgba(251, 191, 36, 0.35);
+        }
+    }
+    :global(:root[data-appearance='dark']) .workspace-sandbox-banner {
+        color: #fbbf24;
+        background: rgba(245, 158, 11, 0.14);
+        border-color: rgba(251, 191, 36, 0.35);
+    }
+    .slash-picker-popup {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: calc(100% + 8px);
+        z-index: 30;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 6px;
+        border-radius: 14px;
+        border: 1px solid var(--glass-rim);
+        background: var(--dialog-bg, var(--surface));
+        backdrop-filter: blur(22px);
+        -webkit-backdrop-filter: blur(22px);
+        box-shadow: var(--shadow-float);
+    }
+    .slash-option {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        min-height: 36px;
+        padding: 6px 10px;
+        border: 0;
+        border-radius: 9px;
+        background: transparent;
+        color: var(--content);
+        text-align: left;
+        cursor: pointer;
+        font: inherit;
+        font-size: 13px;
+    }
+    .slash-option:hover:not(:disabled),
+    .slash-option.highlighted:not(:disabled) {
+        background: var(--composer-pill-hover-bg);
+    }
+    .slash-option:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
+    .slash-command-name {
+        font-weight: 600;
+        color: var(--content);
+        flex: none;
+    }
+    .slash-command-desc {
+        color: var(--muted);
+        font-size: 12.5px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 </style>

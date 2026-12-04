@@ -748,7 +748,7 @@ private fun AppearanceChoices(selected: AppearancePreference, onSelect: (Appeara
     BoxWithConstraints(
         Modifier.fillMaxWidth()
             .background(NolaColors.segmentTrack, trackShape)
-            .then(if (isDark) Modifier.border(0.75.dp, NolaColors.hairlineBorder, trackShape) else Modifier)
+            .border(1.dp, NolaColors.glassBorder, trackShape)
             .padding(3.dp).selectableGroup()
     ) {
         val spacing = 2.dp

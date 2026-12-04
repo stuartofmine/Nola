@@ -120,7 +120,7 @@ struct MacHealthSummaryView: View {
                                 .frame(height: 190)
                                 .accessibilityLabel(macHealthText("mac.health.seven_day_steps", "Seven-day steps"))
                             }
-                            .padding(15)
+                            .padding(16)
                             .macPanel()
                         }
 
@@ -136,7 +136,7 @@ struct MacHealthSummaryView: View {
                                     workoutEnergy(workout)
                                 }
                             }
-                            .padding(14)
+                            .padding(16)
                             .macPanel()
                         }
                     }
@@ -162,7 +162,7 @@ struct MacHealthSummaryView: View {
 
     private func metric(_ title: String, value: String, unit: String, symbol: String, tint: Color) -> some View {
         HStack(spacing: 11) {
-            Image(systemName: symbol).foregroundStyle(tint).frame(width: 36, height: 36).background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+            Image(systemName: symbol).foregroundStyle(tint).frame(width: 36, height: 36).background(tint.opacity(0.10), in: Circle())
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 10.5)).foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -172,7 +172,7 @@ struct MacHealthSummaryView: View {
             }
             Spacer()
         }
-        .padding(13)
+        .padding(16)
         .macPanel()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
@@ -198,7 +198,7 @@ struct MacHealthSummaryView: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(.green)
                 .frame(width: 42, height: 42)
-                .background(MacDesignColor.success.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
+                .background(MacDesignColor.success.opacity(0.10), in: Circle())
             VStack(alignment: .leading, spacing: 3) {
                 Text(workout.name)
                     .font(.system(size: 12.5, weight: .semibold))

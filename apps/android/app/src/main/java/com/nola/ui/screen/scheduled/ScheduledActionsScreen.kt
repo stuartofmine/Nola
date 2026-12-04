@@ -6,7 +6,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.KeyboardActions
@@ -510,7 +512,8 @@ fun ScheduledActionsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("scheduled.recent.toggle"),
-                        shape = MaterialTheme.shapes.large,
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, NolaColors.glassBorder),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f)
                     ) {
                         Row(
@@ -585,6 +588,7 @@ private fun ScheduledActionsFilterBar(
             onValueChange = onSearchTextChange,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
+            shape = RoundedCornerShape(999.dp),
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
                 if (searchText.isNotEmpty()) {
@@ -625,6 +629,7 @@ private fun ScheduledActionsFilterBar(
                 FilterChip(
                     selected = isSelected,
                     onClick = { onFilterChange(filter) },
+                    shape = RoundedCornerShape(999.dp),
                     colors = com.nola.ui.components.nolaChoiceChipColors(),
                     border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
                     label = { Text("${stringResource(label)} ($count)") }
@@ -755,7 +760,8 @@ fun ScheduledActionCard(
 
             if (isRunning) {
                 Surface(
-                    shape = MaterialTheme.shapes.medium,
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, NolaColors.glassBorder),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
                 ) {
                     Row(
@@ -803,8 +809,9 @@ fun ScheduledActionCard(
                 Text(
                     action.format.uppercase(Locale.getDefault()),
                     modifier = Modifier
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), MaterialTheme.shapes.small)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                        .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -834,7 +841,8 @@ fun ScheduledActionCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("scheduled.result.${action.id}"),
-                        shape = MaterialTheme.shapes.medium,
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, NolaColors.glassBorder),
                         color = resultStatusColor(result.status).copy(alpha = 0.08f)
                     ) {
                         Column(
@@ -1422,6 +1430,7 @@ fun ScheduledActionEditorSheet(
                         FilterChip(
                             selected = freqSelected,
                             enabled = !isSaving,
+                            shape = RoundedCornerShape(999.dp),
                             colors = com.nola.ui.components.nolaChoiceChipColors(),
                             border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !isSaving, selected = freqSelected),
                             onClick = {
@@ -1457,6 +1466,7 @@ fun ScheduledActionEditorSheet(
                                 FilterChip(
                                     selected = daySelected,
                                     enabled = !isSaving,
+                                    shape = RoundedCornerShape(999.dp),
                                     colors = com.nola.ui.components.nolaChoiceChipColors(),
                                     border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !isSaving, selected = daySelected),
                                     onClick = { scheduledWeekday = day.toString() },

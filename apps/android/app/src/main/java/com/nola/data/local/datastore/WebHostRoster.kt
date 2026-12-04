@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.nola.data.local.datastore
 
+import com.nola.data.remote.api.isLocalOrPrivateWebHost
 import com.nola.data.remote.api.normalizeWebHostBaseUrl
+import com.nola.data.remote.dto.VerifiedHostTransport
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -18,7 +20,18 @@ data class SavedWebHostProfile(
     @SerialName("last_connected_at_ms") val lastConnectedAtMs: Long = 0L,
     @SerialName("last_workspace_root") val lastWorkspaceRoot: String? = null,
     @SerialName("last_model_names") val lastModelNames: List<String> = emptyList(),
+    @SerialName("last_latency_ms") val lastLatencyMs: Int? = null,
+    @SerialName("last_transport_tag") val lastTransportTag: String? = null,
 )
+
+fun inferWebHostTransportTag(
+    address: String,
+    verifiedTransport: VerifiedHostTransport? = null,
+): String = when {
+    verifiedTransport == VerifiedHostTransport.Tailcat -> "Tailcat"
+    isLocalOrPrivateWebHost(address) -> "LAN"
+    else -> "Direct"
+}
 
 data class WebHostRosterState(
     val hosts: List<SavedWebHostProfile> = emptyList(),
@@ -105,6 +118,8 @@ fun upsertWebHostInRoster(
         lastConnectedAtMs = if (profile.lastConnectedAtMs > 0L) profile.lastConnectedAtMs else existing?.lastConnectedAtMs ?: 0L,
         lastWorkspaceRoot = profile.lastWorkspaceRoot ?: existing?.lastWorkspaceRoot,
         lastModelNames = if (profile.lastModelNames.isNotEmpty()) profile.lastModelNames else existing?.lastModelNames.orEmpty(),
+        lastLatencyMs = profile.lastLatencyMs ?: existing?.lastLatencyMs,
+        lastTransportTag = profile.lastTransportTag ?: existing?.lastTransportTag,
     )
     val remaining = state.hosts.filterNot {
         it.id == finalId ||

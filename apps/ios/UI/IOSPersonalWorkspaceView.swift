@@ -422,11 +422,11 @@ struct IOSInformationView: View {
                     .background(
                         NolaSurfaceBackground(
                             fill: DesignTokens.surfaceColor,
-                            border: DesignTokens.hairlineBorderColor(for: colorScheme),
-                            cornerRadius: 14
+                            border: Color.primary.opacity(0.08),
+                            cornerRadius: DesignTokens.radius_card
                         )
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
 
                     if let directoryError {
                         NolaCard {
@@ -490,11 +490,11 @@ struct IOSInformationView: View {
                             .background(
                                 NolaSurfaceBackground(
                                     fill: DesignTokens.surfaceColor,
-                                    border: DesignTokens.hairlineBorderColor(for: colorScheme),
-                                    cornerRadius: 14
+                                    border: Color.primary.opacity(0.08),
+                                    cornerRadius: DesignTokens.radius_card
                                 )
                             )
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
                         }
                     }
                 }
@@ -805,8 +805,8 @@ struct IOSConversationActivityView: View {
                 .background(
                     NolaSurfaceBackground(
                         fill: DesignTokens.surfaceColor,
-                        border: DesignTokens.hairlineBorderColor(for: colorScheme),
-                        cornerRadius: 14
+                        border: Color.primary.opacity(0.08),
+                        cornerRadius: DesignTokens.radius_card
                     )
                 )
                 .contentShape(Rectangle())
@@ -950,8 +950,8 @@ private struct IOSActivityFeedView: View {
                 .background(
                     NolaSurfaceBackground(
                         fill: DesignTokens.surfaceColor,
-                        border: DesignTokens.hairlineBorderColor(for: colorScheme),
-                        cornerRadius: 12
+                        border: Color.primary.opacity(0.08),
+                        cornerRadius: DesignTokens.radius_card
                     )
                 )
 

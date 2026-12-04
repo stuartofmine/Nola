@@ -55,6 +55,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -97,6 +99,30 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
+internal data class PartitionedConversations(
+    val pinned: List<Conversation>,
+    val active: List<Conversation>,
+    val archived: List<Conversation>,
+)
+
+internal fun partitionConversations(
+    conversations: List<Conversation>,
+    pinnedIds: Set<String>,
+    archivedIds: Set<String>,
+): PartitionedConversations {
+    val pinned = mutableListOf<Conversation>()
+    val active = mutableListOf<Conversation>()
+    val archived = mutableListOf<Conversation>()
+    for (conversation in conversations) {
+        when {
+            conversation.id in archivedIds -> archived += conversation
+            conversation.id in pinnedIds -> pinned += conversation
+            else -> active += conversation
+        }
+    }
+    return PartitionedConversations(pinned = pinned, active = active, archived = archived)
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ConversationListScreen(
@@ -116,7 +142,11 @@ fun ConversationListScreen(
     error: String? = null,
     onRetry: () -> Unit = {},
     expertChildren: @Composable (Conversation) -> Unit = {},
-    onRenameConversation: (String, String) -> Unit = { _, _ -> }
+    onRenameConversation: (String, String) -> Unit = { _, _ -> },
+    pinnedConversationIds: Set<String> = emptySet(),
+    archivedConversationIds: Set<String> = emptySet(),
+    onTogglePinConversation: (String) -> Unit = {},
+    onToggleArchiveConversation: (String) -> Unit = {},
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -125,6 +155,7 @@ fun ConversationListScreen(
     var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameDraft by rememberSaveable { mutableStateOf("") }
     var needsResponseOnly by rememberSaveable { mutableStateOf(false) }
+    var archivedExpanded by rememberSaveable { mutableStateOf(false) }
     val deleteTarget = deleteTargetId?.let { id -> conversations.firstOrNull { it.id == id } }
     val timeFmt = remember(Locale.getDefault()) { DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()) }
     val dayFmt = remember(Locale.getDefault()) { DateFormat.getDateInstance(DateFormat.SHORT, Locale.getDefault()) }
@@ -273,6 +304,10 @@ fun ConversationListScreen(
                     (search.isBlank() || it.title.orEmpty().contains(search.trim(), true) || drafts[it.id].orEmpty().contains(search.trim(), true) ||
                         previews[it.id].orEmpty().contains(search.trim(), true))
             }
+            val partitioned = remember(visible, pinnedConversationIds, archivedConversationIds) {
+                partitionConversations(visible, pinnedConversationIds, archivedConversationIds)
+            }
+            val showArchivedItems = archivedExpanded || search.isNotBlank()
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(bottom = 88.dp),
@@ -285,94 +320,266 @@ fun ConversationListScreen(
                         title = stringResource(if (unfiltered) R.string.conversations_empty_message else R.string.conversations_no_results),
                     )
                 }
-                items(visible, key = { it.id }) { conv ->
-                    LaunchedEffect(conv.id, conv.lastActiveAt) { onLoadPreview(conv.id) }
-                    val displayedTitle = ConversationTitlePresentationPolicy.displayTitle(
-                        conv.title,
-                        conv.id,
-                        stringResource(R.string.chat_new_chat)
+                if (partitioned.pinned.isNotEmpty()) {
+                    item(key = "section.pinned") {
+                        Text(
+                            text = stringResource(R.string.conversations_section_pinned),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .padding(horizontal = nolaPageGutter(), vertical = 6.dp)
+                                .testTag("chat.conversations.section.pinned")
+                        )
+                    }
+                    items(partitioned.pinned, key = { it.id }) { conv ->
+                        ConversationListRow(
+                            conv = conv,
+                            isCurrent = currentConversationId != null && conv.id == currentConversationId,
+                            isPinned = true,
+                            isArchived = false,
+                            showDivider = conv.id != partitioned.pinned.lastOrNull()?.id || partitioned.active.isNotEmpty(),
+                            menuExpanded = menuTargetId == conv.id,
+                            onOpenMenu = { menuTargetId = conv.id },
+                            onDismissMenu = { menuTargetId = null },
+                            onSelect = { onConversationSelected(conv.id) },
+                            onLoadPreview = onLoadPreview,
+                            onTogglePin = { onTogglePinConversation(conv.id) },
+                            onToggleArchive = { onToggleArchiveConversation(conv.id) },
+                            onRename = { displayedTitle ->
+                                renameTargetId = conv.id
+                                renameDraft = displayedTitle
+                            },
+                            onDelete = { deleteTargetId = conv.id },
+                            live = activity[conv.id],
+                            draft = drafts[conv.id].orEmpty(),
+                            previewText = previews[conv.id].orEmpty(),
+                            timeFmt = timeFmt,
+                            dayFmt = dayFmt,
+                        )
+                    }
+                }
+                items(partitioned.active, key = { it.id }) { conv ->
+                    ConversationListRow(
+                        conv = conv,
+                        isCurrent = currentConversationId != null && conv.id == currentConversationId,
+                        isPinned = false,
+                        isArchived = false,
+                        showDivider = conv.id != partitioned.active.lastOrNull()?.id,
+                        menuExpanded = menuTargetId == conv.id,
+                        onOpenMenu = { menuTargetId = conv.id },
+                        onDismissMenu = { menuTargetId = null },
+                        onSelect = { onConversationSelected(conv.id) },
+                        onLoadPreview = onLoadPreview,
+                        onTogglePin = { onTogglePinConversation(conv.id) },
+                        onToggleArchive = { onToggleArchiveConversation(conv.id) },
+                        onRename = { displayedTitle ->
+                            renameTargetId = conv.id
+                            renameDraft = displayedTitle
+                        },
+                        onDelete = { deleteTargetId = conv.id },
+                        live = activity[conv.id],
+                        draft = drafts[conv.id].orEmpty(),
+                        previewText = previews[conv.id].orEmpty(),
+                        timeFmt = timeFmt,
+                        dayFmt = dayFmt,
                     )
-                    val isBusy = activity[conv.id]?.processingState?.blocksInput == true
-                    val isCurrent = currentConversationId != null && conv.id == currentConversationId
-                    Row(Modifier.fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 2.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isCurrent) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f) else Color.Transparent)
-                        .combinedClickable(onClick = { onConversationSelected(conv.id) }, onLongClick = { menuTargetId = conv.id })
-                        .testTag("chat.conversation.${conv.id}").padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(verticalAlignment = Alignment.Top) {
-                                Text(displayedTitle,
-                                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.Medium),
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Spacer(Modifier.width(8.dp))
-                                if (conv.lastActiveAt > 0L) {
-                                    Text((if (android.text.format.DateUtils.isToday(conv.lastActiveAt)) timeFmt else dayFmt).format(Date(conv.lastActiveAt)),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
-                                }
-                            }
-                            val live = activity[conv.id]
-                            val draft = drafts[conv.id].orEmpty()
-                            val status = when {
-                                draft.isNotBlank() -> stringResource(R.string.chat_draft)
-                                live?.isWaitingForUser == true -> stringResource(R.string.conversations_waiting)
-                                live?.processingState?.blocksInput == true -> stringResource(R.string.conversations_running)
-                                else -> null
-                            }
-                            val preview = draft.takeIf { it.isNotBlank() } ?: live?.currentResponse?.takeIf { it.isNotBlank() } ?: previews[conv.id].orEmpty()
-                            Text(buildAnnotatedString {
-                                if (status != null) {
-                                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)) { append(status) }
-                                    if (preview.isNotBlank()) append(" · ")
-                                }
-                                append(preview)
-                            }, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Box {
-                            IconButton(onClick = { menuTargetId = conv.id }) {
-                                Icon(
-                                    Icons.Filled.MoreVert,
-                                    contentDescription = stringResource(R.string.conversation_more_options, displayedTitle),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = menuTargetId == conv.id,
-                                onDismissRequest = { menuTargetId = null }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.chat_rename_conversation)) },
-                                    onClick = {
-                                        val targetId = conv.id
-                                        menuTargetId = null
-                                        renameTargetId = targetId
-                                        renameDraft = displayedTitle
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            stringResource(R.string.common_delete),
-                                            color = if (!isBusy) NolaColors.danger else NolaColors.danger.copy(alpha = 0.38f)
-                                        )
-                                    },
-                                    enabled = !isBusy,
-                                    onClick = {
-                                        menuTargetId = null
-                                        deleteTargetId = conv.id
-                                    }
-                                )
-                            }
+                }
+                if (partitioned.archived.isNotEmpty()) {
+                    item(key = "section.archived") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                                .clickable { archivedExpanded = !archivedExpanded }
+                                .padding(horizontal = nolaPageGutter(), vertical = 10.dp)
+                                .testTag("chat.conversations.archived.toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.conversations_section_archived, partitioned.archived.size),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Icon(
+                                imageVector = if (showArchivedItems) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
-                    if (conv.id != visible.lastOrNull()?.id) HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = nolaPageGutter()), thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant)
+                    if (showArchivedItems) {
+                        items(partitioned.archived, key = { it.id }) { conv ->
+                            ConversationListRow(
+                                conv = conv,
+                                isCurrent = currentConversationId != null && conv.id == currentConversationId,
+                                isPinned = false,
+                                isArchived = true,
+                                showDivider = conv.id != partitioned.archived.lastOrNull()?.id,
+                                menuExpanded = menuTargetId == conv.id,
+                                onOpenMenu = { menuTargetId = conv.id },
+                                onDismissMenu = { menuTargetId = null },
+                                onSelect = { onConversationSelected(conv.id) },
+                                onLoadPreview = onLoadPreview,
+                                onTogglePin = { onTogglePinConversation(conv.id) },
+                                onToggleArchive = { onToggleArchiveConversation(conv.id) },
+                                onRename = { displayedTitle ->
+                                    renameTargetId = conv.id
+                                    renameDraft = displayedTitle
+                                },
+                                onDelete = { deleteTargetId = conv.id },
+                                live = activity[conv.id],
+                                draft = drafts[conv.id].orEmpty(),
+                                previewText = previews[conv.id].orEmpty(),
+                                timeFmt = timeFmt,
+                                dayFmt = dayFmt,
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ConversationListRow(
+    conv: Conversation,
+    isCurrent: Boolean,
+    isPinned: Boolean,
+    isArchived: Boolean,
+    showDivider: Boolean,
+    menuExpanded: Boolean,
+    onOpenMenu: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onSelect: () -> Unit,
+    onLoadPreview: (String) -> Unit,
+    onTogglePin: () -> Unit,
+    onToggleArchive: () -> Unit,
+    onRename: (String) -> Unit,
+    onDelete: () -> Unit,
+    live: ChatUiState?,
+    draft: String,
+    previewText: String,
+    timeFmt: DateFormat,
+    dayFmt: DateFormat,
+) {
+    LaunchedEffect(conv.id, conv.lastActiveAt) { onLoadPreview(conv.id) }
+    val displayedTitle = ConversationTitlePresentationPolicy.displayTitle(
+        conv.title,
+        conv.id,
+        stringResource(R.string.chat_new_chat)
+    )
+    val isBusy = live?.processingState?.blocksInput == true
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isCurrent) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f) else Color.Transparent)
+            .combinedClickable(onClick = onSelect, onLongClick = onOpenMenu)
+            .testTag("chat.conversation.${conv.id}")
+            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    displayedTitle,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.Medium),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.width(8.dp))
+                if (conv.lastActiveAt > 0L) {
+                    Text(
+                        (if (android.text.format.DateUtils.isToday(conv.lastActiveAt)) timeFmt else dayFmt).format(Date(conv.lastActiveAt)),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 3.dp)
+                    )
+                }
+            }
+            val status = when {
+                draft.isNotBlank() -> stringResource(R.string.chat_draft)
+                live?.isWaitingForUser == true -> stringResource(R.string.conversations_waiting)
+                live?.processingState?.blocksInput == true -> stringResource(R.string.conversations_running)
+                else -> null
+            }
+            val preview = draft.takeIf { it.isNotBlank() } ?: live?.currentResponse?.takeIf { it.isNotBlank() } ?: previewText
+            Text(
+                buildAnnotatedString {
+                    if (status != null) {
+                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)) { append(status) }
+                        if (preview.isNotBlank()) append(" · ")
+                    }
+                    append(preview)
+                },
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Box {
+            IconButton(onClick = onOpenMenu) {
+                Icon(
+                    Icons.Filled.MoreVert,
+                    contentDescription = stringResource(R.string.conversation_more_options, displayedTitle),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = onDismissMenu
+            ) {
+                if (!isArchived) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(if (isPinned) R.string.conversation_unpin else R.string.conversation_pin)) },
+                        onClick = {
+                            onDismissMenu()
+                            onTogglePin()
+                        }
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_rename_conversation)) },
+                    onClick = {
+                        onDismissMenu()
+                        onRename(displayedTitle)
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(if (isArchived) R.string.conversation_unarchive else R.string.conversation_archive)) },
+                    onClick = {
+                        onDismissMenu()
+                        onToggleArchive()
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            stringResource(R.string.common_delete),
+                            color = if (!isBusy) NolaColors.danger else NolaColors.danger.copy(alpha = 0.38f)
+                        )
+                    },
+                    enabled = !isBusy,
+                    onClick = {
+                        onDismissMenu()
+                        onDelete()
+                    }
+                )
+            }
+        }
+    }
+    if (showDivider) {
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = nolaPageGutter()),
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant
+        )
     }
 }

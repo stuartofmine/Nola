@@ -19,6 +19,8 @@
     import { desktopPluginCatalog, desktopPluginPath } from './lib/desktopPluginPages';
     import { createWorkspaceDrafts, workspaceDraftsContext } from './lib/workspaceDrafts';
     import { initialWorkspaceLocation, workspaceClick, workspaceDestination, workspaceNavigationEvent, workspaceContentNavigationEvent } from './lib/workspaceNavigation';
+    import { api } from './lib/api';
+    import { extractAvailableUpdate, updateBannerDismissKey, type SoftwareUpdateBannerInfo } from './lib/softwareUpdateBanner';
     const drafts = createWorkspaceDrafts();
     setContext(workspaceDraftsContext, drafts);
     const initialLocation = initialWorkspaceLocation(window.location.href, window.innerWidth);
@@ -42,6 +44,24 @@
     const primaryRoot = $derived(['/today', '/conversations', '/activity', '/settings', '/data-sources'].includes(path));
     let page = $state(loadPage(initialLocation.pathname));
     let content: HTMLDivElement;
+    const UPDATE_BANNER_DISMISS_STORAGE_KEY = 'nola.web.dismissedUpdate';
+    let availableUpdate = $state<SoftwareUpdateBannerInfo | null>(null);
+    let dismissedUpdateKey = $state<string | null>(null);
+    const showUpdateBanner = $derived(
+        path !== '/login'
+        && !!availableUpdate
+        && updateBannerDismissKey(availableUpdate) !== dismissedUpdateKey,
+    );
+    function dismissUpdateBanner() {
+        if (!availableUpdate) return;
+        const key = updateBannerDismissKey(availableUpdate);
+        dismissedUpdateKey = key;
+        try { sessionStorage.setItem(UPDATE_BANNER_DISMISS_STORAGE_KEY, key); } catch { /* Optional browser preference. */ }
+    }
+    function openUpdateSettings() {
+        const event = new CustomEvent(workspaceNavigationEvent, { detail: '/settings?section=updates', cancelable: true });
+        if (window.dispatchEvent(event)) window.location.assign('/settings?section=updates');
+    }
     async function mayLeave() {
         // Preserve all existing editor guards when navigation no longer unloads
         // the document. The browser itself only prompts on trusted unload events.
@@ -81,6 +101,17 @@
     }
     onMount(() => {
         try { loadWorkspaceWidths(localStorage); } catch { /* Optional browser preference. */ }
+        try { dismissedUpdateKey = sessionStorage.getItem(UPDATE_BANNER_DISMISS_STORAGE_KEY); } catch { /* Optional browser preference. */ }
+        const updateController = new AbortController();
+        if (path !== '/login') {
+            void api<unknown>('/api/software-update', { signal: updateController.signal })
+                .then(snapshot => {
+                    if (!updateController.signal.aborted) {
+                        availableUpdate = extractAvailableUpdate(snapshot);
+                    }
+                })
+                .catch(() => { /* Never block workspace or fail noisily when update status is unavailable. */ });
+        }
         let index = 0;
         let restoring = false;
         history.replaceState({...history.state, nolaWorkspaceIndex: index}, '');
@@ -128,6 +159,7 @@
         window.addEventListener('popstate', pop);
         window.addEventListener('beforeunload', unload);
         return () => {
+            updateController.abort();
             document.removeEventListener('click', click);
             window.removeEventListener(workspaceNavigationEvent, requested);
             window.removeEventListener('popstate', pop);
@@ -151,7 +183,16 @@
 <ConfirmationDialog bind:this={confirmation} />
 <ToastHost hasMobileNav={path !== '/chat' && path !== '/login'} />
 <a class="skip-content" href="#page-main" onclick={event => { event.preventDefault(); (document.getElementById('page-main') ?? content)?.focus(); }}>{t($locale, 'shell.skipContent')}</a>
-<div bind:this={content} tabindex="-1" class="workspace-content" class:with-mobile-navigation={path !== '/chat' && path !== '/login'}>
+<div bind:this={content} tabindex="-1" class="workspace-content" class:chat-route={path === '/chat'} class:with-mobile-navigation={path !== '/chat' && path !== '/login'}>
+{#if showUpdateBanner && availableUpdate}
+<div class="software-update-banner" role="status" aria-live="polite">
+    <span class="software-update-banner-text">{t($locale, 'softwareUpdate.bannerAvailable', { version: availableUpdate.version })}</span>
+    <div class="software-update-banner-actions">
+        <button type="button" class="software-update-banner-link" onclick={openUpdateSettings}>{t($locale, 'softwareUpdate.bannerView')}</button>
+        <button type="button" class="software-update-banner-dismiss" aria-label={t($locale, 'softwareUpdate.bannerDismiss')} onclick={dismissUpdateBanner}><PrototypeIcon name="close" size={14} /></button>
+    </div>
+</div>
+{/if}
 {#if primaryRoot}<div class="mobile-brand-bar"><a href="/conversations" aria-label="Nola"><span class="nola-mark">n</span><strong>Nola</strong></a><button type="button" aria-label={t($locale, 'shell.toggleAppearance')} onclick={toggleAppearance}><svg aria-hidden="true" viewBox="0 0 24 24">{#if $darkAppearance}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>{:else}<path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10Z"/>{/if}</svg></button></div>{/if}
 {#if path === '/login' || path === '/chat' || path === '/conversations' || path === '/today'}
     {@render pageContent()}
@@ -271,6 +312,50 @@
     @media (max-width: 359px) { .mobile-primary-navigation { left: 10px; right: 10px; padding: 4px; } }
     .mobile-primary-navigation span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .workspace-content:focus, #page-main:focus { outline: none; }
+    .workspace-content.chat-route { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
+    .workspace-content.chat-route :global(.chat-shell) { flex: 1; height: auto; min-height: 0; }
+    .software-update-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 6px 14px;
+        background: var(--accent-subtle);
+        border-bottom: 1px solid var(--hairline);
+        color: var(--content);
+        font-size: 0.8125rem;
+        line-height: 1.4;
+        flex: none;
+    }
+    .software-update-banner-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+    .software-update-banner-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+    .software-update-banner-link {
+        min-height: 26px;
+        padding: 2px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--hairline);
+        background: var(--surface);
+        color: var(--content);
+        font-size: 0.75rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .software-update-banner-link:hover { background: var(--composer-pill-hover-bg); }
+    .software-update-banner-dismiss {
+        display: grid;
+        place-items: center;
+        width: 26px;
+        height: 26px;
+        min-width: 26px;
+        min-height: 26px;
+        padding: 0;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+    }
+    .software-update-banner-dismiss:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
     .management-shell { display: flex; flex-direction: column; min-height: 100dvh; }
     .management-shell > main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
     .management-navigation { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: env(safe-area-inset-top, 0px) 16px 0; border-bottom: 1px solid var(--hairline); }

@@ -48,9 +48,9 @@
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        padding: 10px 14px;
-        border: 1px solid var(--dialog-border);
-        border-radius: 14px;
+        padding: 12px 16px;
+        border: 1px solid var(--glass-rim);
+        border-radius: var(--radius-card);
         background: var(--dialog-bg, var(--surface));
         color: var(--content);
         font-size: .875rem;
@@ -63,7 +63,7 @@
         min-height: 28px;
         padding: 0;
         border: 0;
-        border-radius: 6px;
+        border-radius: 999px;
         background: transparent;
         color: var(--muted);
         font-size: 16px;

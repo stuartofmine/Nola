@@ -8,7 +8,9 @@ import java.util.TimeZone
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 
 @Serializable
@@ -29,9 +31,34 @@ data class HostWorkspaceDirectoryListing(
     @SerialName("recent_workspaces") val recentWorkspaces: List<String> = emptyList(),
 )
 
+@Serializable
+data class GitHubSkillSearchItem(
+    val repo: String = "",
+    val description: String? = null,
+    val stars: Int = 0,
+    val url: String = "",
+    @SerialName("default_branch") val defaultBranch: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null,
+)
+
+@Serializable
+data class GitHubSkillInstallResult(
+    val name: String = "",
+    @SerialName("load_name") val loadName: String? = null,
+    val description: String = "",
+    val repo: String = "",
+    val branch: String = "",
+    @SerialName("skill_path") val skillPath: String = "",
+    @SerialName("raw_url") val rawUrl: String = "",
+    val path: String = "",
+    @SerialName("base_directory") val baseDirectory: String = "",
+    @SerialName("manifest_loaded") val manifestLoaded: Boolean = false,
+)
+
 private val workspaceListingJson = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
+    coerceInputValues = true
 }
 
 fun parseHostWorkspaceDirectoryListing(raw: JsonObject): HostWorkspaceDirectoryListing =
@@ -39,6 +66,35 @@ fun parseHostWorkspaceDirectoryListing(raw: JsonObject): HostWorkspaceDirectoryL
 
 fun parseHostWorkspaceDirectoryListing(rawJson: String): HostWorkspaceDirectoryListing =
     workspaceListingJson.decodeFromString(rawJson)
+
+fun parseGitHubSkillSearchResults(raw: JsonObject): List<GitHubSkillSearchItem> {
+    val resultsArray = raw["results"] as? JsonArray ?: return emptyList()
+    return resultsArray.mapNotNull { element ->
+        runCatching { workspaceListingJson.decodeFromJsonElement<GitHubSkillSearchItem>(element) }.getOrNull()
+    }.filter { it.repo.isNotBlank() }
+}
+
+fun parseGitHubSkillInstallResult(raw: JsonObject): GitHubSkillInstallResult {
+    val installed = raw["installed"] as? JsonObject ?: raw
+    return workspaceListingJson.decodeFromJsonElement(installed)
+}
+
+fun extractGitHubSkillErrorMessage(rawMessage: String?): String? {
+    val text = rawMessage?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    val jsonStart = text.indexOf('{')
+    val jsonEnd = text.lastIndexOf('}')
+    if (jsonStart in 0 until jsonEnd) {
+        val obj = runCatching {
+            workspaceListingJson.parseToJsonElement(text.substring(jsonStart, jsonEnd + 1)) as? JsonObject
+        }.getOrNull()
+        val message = (obj?.get("message") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+        if (!message.isNullOrBlank()) return message
+        val error = (obj?.get("error") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+        if (!error.isNullOrBlank()) return error
+    }
+    return text
+}
 
 interface WebHostApiService {
     suspend fun expertMessageCommand(hostBaseUrl: String, token: String, operation: String, request: JsonObject,
@@ -290,4 +346,28 @@ interface WebHostApiService {
         workspaceRoot: String,
         pinnedCertificateSha256: String = "",
     ): Pair<String, Boolean> = error("Host conversation workspace update is unavailable")
+
+    suspend fun updateConversationModelOverride(
+        hostBaseUrl: String,
+        token: String,
+        conversationId: String,
+        modelOverride: String?,
+        pinnedCertificateSha256: String = "",
+    ): JsonObject = error("Host conversation runtime-state update is unavailable")
+
+    suspend fun searchGitHubSkills(
+        hostBaseUrl: String,
+        token: String,
+        query: String,
+        limit: Int = 10,
+        pinnedCertificateSha256: String = "",
+    ): List<GitHubSkillSearchItem> = error("GitHub skill search is unavailable")
+
+    suspend fun installGitHubSkill(
+        hostBaseUrl: String,
+        token: String,
+        source: String,
+        skillPath: String? = null,
+        pinnedCertificateSha256: String = "",
+    ): GitHubSkillInstallResult = error("GitHub skill install is unavailable")
 }

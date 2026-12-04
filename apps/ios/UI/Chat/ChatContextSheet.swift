@@ -430,6 +430,40 @@ struct ChatContextSheet: View {
                                     .foregroundColor(.secondary)
                             }
 
+                            Button {
+                                runCompact()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if isCompacting {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    } else {
+                                        Image(systemName: "rectangle.compress.vertical")
+                                            .font(.subheadline.weight(.medium))
+                                    }
+                                    Text(
+                                        isCompacting
+                                            ? String(localized: "chat.context.compact.running", defaultValue: "Compacting…")
+                                            : String(localized: "chat.context.compact.now", defaultValue: "Compact Context Now")
+                                    )
+                                }
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12))
+                            .disabled(isSavingMemoryProfile || isCompacting)
+                            .accessibilityIdentifier("chat.context.compact.now")
+
+                            if let errorMessage, !errorMessage.isEmpty {
+                                Text(errorMessage)
+                                    .font(.footnote)
+                                    .foregroundColor(.red)
+                            } else if let noticeMessage, !noticeMessage.isEmpty {
+                                Text(noticeMessage)
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                            }
+
                             if !contextUsage.suggestionDetails.isEmpty {
                                 VStack(alignment: .leading, spacing: 8) {
                                     ForEach(contextUsage.suggestionDetails) { suggestion in
@@ -621,32 +655,31 @@ struct ChatContextSheet: View {
                                 .accessibilityIdentifier("chat.context.maintenance.notice")
                         }
                         Button {
-                            isCompacting = true
-                            errorMessage = nil
-                            Task {
-                                do {
-                                    noticeMessage = try await onCompact()
-                                } catch {
-                                    errorMessage = error.localizedDescription
-                                }
-                                isCompacting = false
-                            }
+                            runCompact()
                         } label: {
                             HStack(spacing: 8) {
                                 ZStack {
                                     if isCompacting {
                                         ProgressView()
                                             .controlSize(.small)
+                                    } else {
+                                        Image(systemName: "rectangle.compress.vertical")
+                                            .font(.subheadline.weight(.medium))
                                     }
                                 }
                                 .frame(width: 20, height: 20)
-                                Text(String(localized: "chat.context.compact.run"))
+                                Text(
+                                    isCompacting
+                                        ? String(localized: "chat.context.compact.running", defaultValue: "Compacting…")
+                                        : String(localized: "chat.context.compact.now", defaultValue: "Compact Context Now")
+                                )
                             }
                             .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12))
                         .disabled(isSavingMemoryProfile || isCompacting)
+                        .accessibilityIdentifier("chat.context.compact.run")
 
                         Button(String(localized: "chat.context.reload")) {
                             guard !isReloading else { return }
@@ -989,6 +1022,22 @@ struct ChatContextSheet: View {
         )
     }
 
+    private func runCompact() {
+        guard !isCompacting else { return }
+        isCompacting = true
+        errorMessage = nil
+        noticeMessage = nil
+        Task {
+            do {
+                noticeMessage = try await onCompact()
+                NolaHaptics.success()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isCompacting = false
+        }
+    }
+
     private func runMemorySearch() {
         isSearchingMemory = true
         errorMessage = nil
@@ -1074,13 +1123,12 @@ struct ChatContextSheet: View {
                     .foregroundColor(.secondary)
             }
         }
-        .padding(10)
-        .background(tint.opacity(0.10))
+        .padding(14)
+        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(tint.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(tint.opacity(0.28), lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
     private func uploadedItemsList(items: Binding<[UserUploadedContextItem]>, emptyText: String) -> some View {
@@ -1218,12 +1266,12 @@ struct ChatContextSheet: View {
             }
             .buttonStyle(NolaActionButtonStyle())
         }
-        .padding(13)
+        .padding(14)
         .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
-        .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.secondary.opacity(0.10), lineWidth: 1)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         )
         .accessibilityElement(children: .contain)
     }
@@ -1257,12 +1305,12 @@ struct ChatContextSheet: View {
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.tertiary)
             }
-            .padding(13)
+            .padding(14)
             .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
-            .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Color.secondary.opacity(0.10), lineWidth: 1)
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
             )
             .contentShape(Rectangle())
         }
@@ -1520,8 +1568,12 @@ struct ChatContextSheet: View {
                     }
                 }
             }
-            .padding(12)
-            .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(14)
+            .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            }
         }
     }
 
@@ -1598,8 +1650,12 @@ struct ChatContextSheet: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                         }
-                        .padding(10)
-                        .background(DesignTokens.primaryColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(12)
+                        .background(DesignTokens.primaryColor.opacity(0.08), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                        }
                     }
                 }
                 .padding(.vertical, 4)
@@ -1636,8 +1692,12 @@ struct ChatContextSheet: View {
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
-                        .padding(10)
-                        .background(DesignTokens.primaryColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(12)
+                        .background(DesignTokens.primaryColor.opacity(0.08), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                        }
                     }
                 }
                 .padding(.vertical, 4)
@@ -1675,8 +1735,12 @@ struct ChatContextSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(10)
-                .background(DesignTokens.primaryColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(12)
+                .background(DesignTokens.primaryColor.opacity(0.06), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                }
             }
         }
         .padding(.vertical, 4)
@@ -1737,8 +1801,12 @@ struct ChatContextSheet: View {
                             .disclosureGroupStyle(NolaRowDisclosureStyle())
                             .font(.caption)
                         }
-                        .padding(10)
-                        .background(DesignTokens.primaryColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(12)
+                        .background(DesignTokens.primaryColor.opacity(0.08), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                        }
                     }
                 }
                 .padding(.vertical, 4)
@@ -1856,12 +1924,12 @@ struct ChatContextSheet: View {
                         }
                     }
                 }
-                .padding(12)
+                .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                        .stroke(activeTask?.isActive == true ? DesignTokens.actionColor.opacity(0.4) : DesignTokens.borderColor, lineWidth: 0.75)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                        .strokeBorder(activeTask?.isActive == true ? DesignTokens.actionColor.opacity(0.4) : Color.primary.opacity(0.08), lineWidth: 1)
                 )
                 .accessibilityIdentifier("ios-inspector-focus-card")
 
@@ -1896,9 +1964,9 @@ struct ChatContextSheet: View {
                                 .background(DesignTokens.rowFillColor, in: Capsule())
                         }
                     }
-                    .padding(10)
-                    .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
+                    .padding(12)
+                    .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
 
                     if !delegatedTasks.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {

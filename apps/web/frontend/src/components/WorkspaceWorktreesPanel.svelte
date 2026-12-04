@@ -242,19 +242,19 @@
     }
     .wt-form input {
         width: 100%;
-        padding: 6px 8px;
-        border: 1px solid var(--border);
-        border-radius: 7px;
-        background: var(--canvas);
+        padding: 8px 12px;
+        border: 1px solid var(--input-border);
+        border-radius: var(--radius-control);
+        background: var(--input-bg);
         color: var(--content);
         font-size: 12px;
     }
     .wt-btn {
         min-height: 28px;
         min-width: 0;
-        padding: 4px 10px;
+        padding: 4px 12px;
         font-size: 12px;
-        border-radius: 7px;
+        border-radius: 999px;
         align-self: flex-start;
     }
     .wt-list {
@@ -263,16 +263,16 @@
         padding: 0;
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 8px;
     }
     .wt-item {
         display: flex;
         flex-direction: column;
-        gap: 6px;
-        padding: 8px 10px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        background: var(--canvas);
+        gap: 8px;
+        padding: 12px 14px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 16px;
+        background: var(--surface);
         font-size: 12px;
     }
     .wt-meta {
@@ -292,9 +292,9 @@
         font-size: 12px;
     }
     .wt-badge {
-        padding: 1px 6px;
+        padding: 2px 8px;
         border-radius: 999px;
-        border: 1px solid var(--border);
+        border: 1px solid var(--glass-rim);
         font-size: 10px;
         color: var(--muted);
     }
@@ -320,17 +320,18 @@
     }
     .wt-notice {
         margin: 0;
-        padding: 6px 8px;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        background: var(--canvas);
+        padding: 10px 12px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 14px;
+        background: var(--surface);
         font-size: 12px;
     }
     .wt-error {
         margin: 0;
-        padding: 6px 8px;
-        border: 1px solid var(--danger);
-        border-radius: 6px;
+        padding: 10px 12px;
+        border: 1px solid var(--danger-border);
+        background: var(--danger-bg);
+        border-radius: 14px;
         color: var(--danger);
         font-size: 12px;
     }

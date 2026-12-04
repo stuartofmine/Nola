@@ -337,7 +337,7 @@
     .information-navigation { display: grid; gap: 0; overflow: visible; border-top: 1px solid var(--border); }
     .information-navigation a { display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 12px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; white-space: normal; }
     .information-navigation a:hover { background: var(--accent-subtle); }
-    .information-icon { width: 36px; height: 36px; flex: 0 0 36px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 9px; }
+    .information-icon { width: 36px; height: 36px; flex: 0 0 36px; display: grid; place-items: center; border: 1px solid var(--glass-rim); border-radius: var(--radius-control); }
     .information-icon svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linejoin: round; stroke-linecap: round; }
     .information-copy { flex: 1; min-width: 0; display: grid; gap: 3px; }
     .information-copy strong { font-size: 17px; line-height: 24px; font-weight: 600; }

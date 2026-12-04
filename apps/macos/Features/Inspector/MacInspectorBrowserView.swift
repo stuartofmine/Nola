@@ -37,7 +37,7 @@ struct MacInspectorBrowserView: View {
                         .frame(width: 30, height: 30)
                         .background(
                             MacDesignColor.brand.opacity(0.09),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            in: Circle()
                         )
                     VStack(alignment: .leading, spacing: 3) {
                         Text(String(localized: "One persistent browser session is shared by this conversation.", table: "Chat"))
@@ -86,16 +86,17 @@ struct MacInspectorBrowserView: View {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
                                 .font(.system(size: MacDesignTokens.Typography.inspectorDetail, weight: .semibold))
                                 .frame(width: 28, height: 28)
-                                .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 7))
+                                .background(MacDesignColor.panel, in: Circle())
+                                .overlay(Circle().strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
-                        .padding(9)
+                        .padding(10)
                         .help(String(localized: "Expand"))
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .stroke(Color.primary.opacity(0.09), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                            .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
                     }
                 }
 
@@ -200,17 +201,17 @@ struct MacInspectorBrowserView: View {
                                 .truncationMode(.tail)
                         }
                         .foregroundStyle(page.isActive ? MacDesignColor.brand : Color.secondary)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 12)
                         .frame(maxWidth: 190)
                         .frame(height: 29)
                         .background(
-                            page.isActive ? MacDesignColor.brand.opacity(0.11) : Color.primary.opacity(0.045),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            page.isActive ? MacDesignColor.brand.opacity(0.11) : MacDesignColor.subtleFill,
+                            in: Capsule(style: .continuous)
                         )
                         .overlay {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(
-                                    page.isActive ? MacDesignColor.brand.opacity(0.22) : Color.clear,
+                            Capsule(style: .continuous)
+                                .strokeBorder(
+                                    page.isActive ? MacDesignColor.brand.opacity(0.28) : MacDesignColor.glassRim,
                                     lineWidth: 1
                                 )
                         }
@@ -273,7 +274,7 @@ struct MacInspectorBrowserView: View {
                 .foregroundStyle(available ? Color.accentColor : Color.secondary)
                 .background(
                     (available ? Color.accentColor : Color.primary).opacity(available ? 0.075 : 0.028),
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    in: Circle()
                 )
             Text(title)
             Spacer()
@@ -381,13 +382,17 @@ private struct MacExpandedManagedBrowserView: View {
                                 }
                                 .font(.system(size: MacDesignTokens.Typography.inspectorDetail, weight: page.isActive ? .semibold : .medium))
                                 .foregroundStyle(page.isActive ? MacDesignColor.brand : Color.secondary)
-                                .padding(.horizontal, 11)
+                                .padding(.horizontal, 12)
                                 .frame(maxWidth: 240)
                                 .frame(height: 31)
                                 .background(
-                                    page.isActive ? MacDesignColor.brand.opacity(0.11) : Color.primary.opacity(0.045),
-                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    page.isActive ? MacDesignColor.brand.opacity(0.11) : MacDesignColor.subtleFill,
+                                    in: Capsule(style: .continuous)
                                 )
+                                .overlay {
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                                }
                             }
                             .buttonStyle(.plain)
                             .help(page.url)
@@ -401,7 +406,11 @@ private struct MacExpandedManagedBrowserView: View {
             if let browser, let previewURL = browser.previewURL.flatMap(URL.init(string:)) {
                 MacManagedBrowserSurface(url: previewURL, owner: model.selectedConversationID ?? "", sessionID: browser.sessionID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                            .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                    }
                     .padding([.horizontal, .bottom], 14)
             } else {
                 ContentUnavailableView(

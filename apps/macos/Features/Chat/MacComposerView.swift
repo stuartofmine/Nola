@@ -545,7 +545,7 @@ private struct MacCircularComposerButtonBody<Label: View>: View {
 
     var body: some View {
         label
-            .frame(width: 30, height: 30)
+            .frame(width: 32, height: 32)
             .background {
                 Circle()
                     .fill(baseFill)
@@ -566,6 +566,12 @@ private struct MacCircularComposerButtonBody<Label: View>: View {
     }
 }
 
+struct MacComposerQuotedMessage: Equatable {
+    let conversationID: String
+    let preview: String
+    let markdownBlock: String
+}
+
 struct MacComposerView: View {
     let state: MacComposerDisplayState
     let actions: MacComposerActionSink
@@ -577,6 +583,8 @@ struct MacComposerView: View {
     var mentionCommand: (String) -> Bool = { _ in false }
     var mentionEditor = AppleMentionEditor()
     var localCommand: () -> Bool = { false }
+    var quotedMessage: MacComposerQuotedMessage? = nil
+    var onDismissQuote: (() -> Void)? = nil
     @State private var fileImporterPresented = false
     @State private var fileImporterConversationID: String?
     @State private var fileImportFailure: (conversationID: String, message: String)?
@@ -639,8 +647,11 @@ struct MacComposerView: View {
     }
 
     private var inputSurface: some View {
-        let composerShape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.floating, style: .continuous)
+        let composerShape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
         return VStack(spacing: 0) {
+            if let quoted = quotedMessage, quoted.conversationID == state.conversationID {
+                quotedMessageBar(quoted)
+            }
             attachmentTray
             inputRow
             bottomToolbar
@@ -652,6 +663,7 @@ struct MacComposerView: View {
                     composerShape.fill(MacDesignColor.glassSurfaceStrong)
                 }
         }
+        .clipShape(composerShape)
         .overlay {
             composerShape
                 .strokeBorder(composerStrokeColor, lineWidth: (dropTargeted || composerFocused.wrappedValue) ? 1.25 : 1)
@@ -705,6 +717,51 @@ struct MacComposerView: View {
                 pasteboard: .general
             ))
         }
+    }
+
+    private func quotedMessageBar(_ quoted: MacComposerQuotedMessage) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "quote.opening")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+            HStack(spacing: 5) {
+                Text(String(localized: "Quote"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(verbatim: "·")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+                Text(quoted.preview)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                onDismissQuote?()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(MacInlineIconButtonStyle(size: 22))
+            .help(String(localized: "Dismiss", table: "Chat"))
+            .accessibilityLabel(String(localized: "Dismiss", table: "Chat"))
+            .accessibilityIdentifier("mac-composer-dismiss-quote")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(MacDesignColor.hairline)
+                .frame(height: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("mac-composer-quoted-bar")
     }
 
     @ViewBuilder

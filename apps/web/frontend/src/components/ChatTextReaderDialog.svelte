@@ -100,8 +100,8 @@
         padding: 20px;
         background: var(--dialog-bg, var(--surface));
         color: var(--content);
-        border: 1px solid var(--dialog-border);
-        border-radius: 20px;
+        border: 1px solid var(--glass-rim);
+        border-radius: var(--radius-card);
         box-shadow: var(--dialog-shadow);
         overflow: hidden;
     }
@@ -147,21 +147,21 @@
     }
     header button {
         min-height: 36px;
-        padding: 4px 12px;
-        border-radius: 8px;
+        padding: 4px 14px;
+        border-radius: 999px;
     }
     pre {
         min-height: 0;
         flex: 1;
         margin: 0;
-        padding: 14px;
+        padding: 16px;
         overflow: auto;
         overscroll-behavior: contain;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
         background: var(--canvas);
-        border: 1px solid var(--border);
-        border-radius: 8px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 14px;
         font-family: var(--font-code, monospace);
         font-size: 13px;
         line-height: 1.6;

@@ -888,10 +888,10 @@ private struct NolaSettingsStatusBanner: View {
             .accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close action"))
         }
         .padding(14)
-        .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(tint.opacity(0.20), lineWidth: 1)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(tint.opacity(0.22), lineWidth: 1)
         }
     }
 }
@@ -911,11 +911,11 @@ private struct NolaSettingsCard<Content: View>: View {
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(tint?.opacity(0.28) ?? DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(tint?.opacity(0.28) ?? Color.primary.opacity(0.08), lineWidth: 1)
         }
     }
 }

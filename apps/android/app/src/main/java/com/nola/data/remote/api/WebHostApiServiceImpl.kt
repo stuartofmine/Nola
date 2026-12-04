@@ -547,6 +547,99 @@ class WebHostApiServiceImpl @Inject constructor(
         return resolvedRoot to isScratch
     }
 
+    override suspend fun updateConversationModelOverride(
+        hostBaseUrl: String,
+        token: String,
+        conversationId: String,
+        modelOverride: String?,
+        pinnedCertificateSha256: String,
+    ): JsonObject {
+        val encodedId = java.net.URLEncoder.encode(conversationId, Charsets.UTF_8.name())
+        return patchV2Json(
+            hostBaseUrl = hostBaseUrl,
+            token = token,
+            path = "chat/conversations/$encodedId/runtime-state",
+            body = buildJsonObject {
+                put("model_override", modelOverride?.trim().orEmpty())
+            },
+            pinnedCertificateSha256 = pinnedCertificateSha256,
+        )
+    }
+
+    override suspend fun searchGitHubSkills(
+        hostBaseUrl: String,
+        token: String,
+        query: String,
+        limit: Int,
+        pinnedCertificateSha256: String,
+    ): List<GitHubSkillSearchItem> {
+        val encodedQuery = java.net.URLEncoder.encode(query.trim(), Charsets.UTF_8.name())
+        val clampedLimit = limit.coerceIn(1, 30)
+        val body = try {
+            getV2Json(
+                hostBaseUrl = hostBaseUrl,
+                token = token,
+                path = "skills/github/search?q=$encodedQuery&limit=$clampedLimit",
+                pinnedCertificateSha256 = pinnedCertificateSha256,
+            )
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            val detail = (error as? WebHostStatusException)?.canonicalError?.userMessage?.takeIf { it.isNotBlank() }
+                ?: extractGitHubSkillErrorMessage(error.message)
+                ?: error.localizedMessage
+                ?: "GitHub skill search failed"
+            throw IllegalStateException(detail, error)
+        }
+        if (body["ok"]?.jsonPrimitive?.booleanOrNull == false) {
+            val detail = body["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: body["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: "GitHub skill search failed"
+            throw IllegalStateException(detail)
+        }
+        return parseGitHubSkillSearchResults(body)
+    }
+
+    override suspend fun installGitHubSkill(
+        hostBaseUrl: String,
+        token: String,
+        source: String,
+        skillPath: String?,
+        pinnedCertificateSha256: String,
+    ): GitHubSkillInstallResult {
+        val normalizedPath = skillPath?.trim()?.takeIf { it.isNotEmpty() }
+        val requestBody = buildJsonObject {
+            put("source", source.trim())
+            if (normalizedPath != null) {
+                put("skill_path", normalizedPath)
+            }
+        }
+        val body = try {
+            postV2Json(
+                hostBaseUrl = hostBaseUrl,
+                token = token,
+                path = "skills/github/install",
+                body = requestBody,
+                pinnedCertificateSha256 = pinnedCertificateSha256,
+            )
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            val detail = (error as? WebHostStatusException)?.canonicalError?.userMessage?.takeIf { it.isNotBlank() }
+                ?: extractGitHubSkillErrorMessage(error.message)
+                ?: error.localizedMessage
+                ?: "GitHub skill install failed"
+            throw IllegalStateException(detail, error)
+        }
+        if (body["ok"]?.jsonPrimitive?.booleanOrNull == false) {
+            val detail = body["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: body["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: "GitHub skill install failed"
+            throw IllegalStateException(detail)
+        }
+        return parseGitHubSkillInstallResult(body)
+    }
+
     override suspend fun expertMessageCommand(hostBaseUrl: String, token: String, operation: String, request: JsonObject,
         pinnedCertificateSha256: String): JsonObject {
         require(operation in setOf("parent", "admit", "manifest"))

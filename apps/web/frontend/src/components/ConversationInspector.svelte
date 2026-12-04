@@ -38,16 +38,12 @@
     import WorkspaceWorktreesPanel from './WorkspaceWorktreesPanel.svelte';
     import { trapFocusTarget } from '../lib/workspaceLayout';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
-
-    type InspectorTab =
-        | 'tasks'
-        | 'artifacts'
-        | 'recall'
-        | 'diff'
-        | 'browser'
-        | 'context'
-        | 'data-sources'
-        | 'knowledge';
+    import {
+        INSPECTOR_REGIONS,
+        normalizeInspectorTab,
+        type InspectorRegion,
+        type LegacyInspectorTab,
+    } from '../lib/inspectorTabs';
 
     let {
         conversationId,
@@ -71,7 +67,7 @@
         streaming?: boolean;
         width?: number;
         overlay?: boolean;
-        initialTab?: InspectorTab;
+        initialTab?: LegacyInspectorTab;
         plan?: V2ConversationPlan | null;
         previewItem?: InspectorPreviewItem | null;
         onclearpreview?: () => void;
@@ -81,9 +77,20 @@
         onplanchange?: (next: V2ConversationPlan) => void;
     } = $props();
 
-    let activeTab = $state<InspectorTab>('tasks');
+    let activeTab = $state<InspectorRegion>('tasks');
+    let browserSectionOpen = $state(false);
+    let diffSectionOpen = $state(false);
+    let recallSectionOpen = $state(false);
+    let dataSourcesSectionOpen = $state(true);
+    let knowledgeSectionOpen = $state(false);
     $effect(() => {
-        if (initialTab) activeTab = initialTab;
+        if (!initialTab) return;
+        activeTab = normalizeInspectorTab(initialTab);
+        if (initialTab === 'browser') browserSectionOpen = true;
+        if (initialTab === 'diff') diffSectionOpen = true;
+        if (initialTab === 'recall') recallSectionOpen = true;
+        if (initialTab === 'data-sources') dataSourcesSectionOpen = true;
+        if (initialTab === 'knowledge') knowledgeSectionOpen = true;
     });
     let refreshToken = $state(0);
     let localPreview = $state<InspectorPreviewItem | null>(null);
@@ -150,16 +157,7 @@
         }, 1600);
     }
 
-    const inspectorTabs: ReadonlyArray<{ id: InspectorTab; labelKey: string; shortLabelKey: string }> = [
-        { id: 'tasks', labelKey: 'chatInspector.tabTasks', shortLabelKey: 'chatInspector.shortTabTasks' },
-        { id: 'artifacts', labelKey: 'chatInspector.tabArtifacts', shortLabelKey: 'chatInspector.shortTabArtifacts' },
-        { id: 'recall', labelKey: 'chatInspector.tabRecall', shortLabelKey: 'chatInspector.shortTabRecall' },
-        { id: 'diff', labelKey: 'chatInspector.tabDiff', shortLabelKey: 'chatInspector.shortTabDiff' },
-        { id: 'browser', labelKey: 'chatInspector.tabBrowser', shortLabelKey: 'chatInspector.shortTabBrowser' },
-        { id: 'context', labelKey: 'chatInspector.tabContext', shortLabelKey: 'chatInspector.shortTabContext' },
-        { id: 'data-sources', labelKey: 'chatInspector.tabDataSources', shortLabelKey: 'chatInspector.shortTabDataSources' },
-        { id: 'knowledge', labelKey: 'chatInspector.tabKnowledge', shortLabelKey: 'chatInspector.shortTabKnowledge' },
-    ];
+    const inspectorTabs = INSPECTOR_REGIONS;
 
     function handleTabKeydown(event: KeyboardEvent & { currentTarget: HTMLButtonElement }, index: number) {
         const nextIndex =
@@ -792,11 +790,10 @@
         if (activeTab === 'tasks') {
             void loadGoalAndPlan(conversationId, signal);
             connectTasksEvents(conversationId);
-        } else if (activeTab === 'diff') {
+        } else if (activeTab === 'artifacts') {
             void loadDiffAndCheckpoints(conversationId, signal);
-        } else if (activeTab === 'data-sources') {
+        } else if (activeTab === 'context') {
             void loadDataSources(conversationId, signal);
-        } else if (activeTab === 'knowledge') {
             void loadKnowledge(conversationId, signal);
         }
     }
@@ -839,9 +836,12 @@
         } else {
             tasksSseController?.abort();
             tasksSseController = null;
-            if (tab === 'diff') void loadDiffAndCheckpoints(convId, signal);
-            else if (tab === 'data-sources') void loadDataSources(convId, signal);
-            else if (tab === 'knowledge') void loadKnowledge(convId, signal);
+            if (tab === 'artifacts') {
+                void loadDiffAndCheckpoints(convId, signal);
+            } else if (tab === 'context') {
+                void loadDataSources(convId, signal);
+                void loadKnowledge(convId, signal);
+            }
         }
         return () => {
             tabController?.abort();
@@ -987,7 +987,7 @@
     <header class="inspector-header">
         <h2 class="inspector-title">{t($locale, 'chatPage.details')}</h2>
         <div class="inspector-header-actions">
-            {#if conversationId && activeTab !== 'context'}
+            {#if conversationId}
                 <button
                     type="button"
                     class="inspector-icon-btn"
@@ -1079,7 +1079,10 @@
                             <span class="task-meta-badge task-steps-badge">#{focusedTask.steps}</span>
                         {/if}
                         {#if focusedTask.branch}
-                            <span class="task-meta-badge task-branch-badge">⎇ {focusedTask.branch}</span>
+                            <span class="task-meta-badge task-branch-badge">
+                                <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></svg>
+                                {focusedTask.branch}
+                            </span>
                         {/if}
                         {#if selectedFocusTaskId}
                             <button type="button" class="link-mini" onclick={() => (selectedFocusTaskId = null)}>
@@ -1200,7 +1203,10 @@
                                                     <span class="task-meta-badge task-steps-badge">#{item.steps}</span>
                                                 {/if}
                                                 {#if item.branch}
-                                                    <span class="task-meta-badge task-branch-badge">⎇ {item.branch}</span>
+                                                    <span class="task-meta-badge task-branch-badge">
+                                                        <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></svg>
+                                                        {item.branch}
+                                                    </span>
                                                 {/if}
                                                 <span class="node-edge-tag">
                                                     {t($locale, 'chatInspector.delegatedFromMain')}
@@ -1230,7 +1236,13 @@
                                                 <li class="delegation-branch">
                                                     <div class="delegation-node sub" data-status={child.status}>
                                                         <span class="task-dot" aria-hidden="true">
-                                                            {child.status === 'completed' ? '✓' : child.status === 'failed' ? '!' : '•'}
+                                                            {#if child.status === 'completed'}
+                                                                <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+                                                            {:else if child.status === 'failed'}
+                                                                <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+                                                            {:else}
+                                                                <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none" /></svg>
+                                                            {/if}
                                                         </span>
                                                         <div class="task-copy">
                                                             <div class="task-title-row">
@@ -1248,7 +1260,10 @@
                                                                         <span class="task-meta-badge task-steps-badge">#{child.steps}</span>
                                                                     {/if}
                                                                     {#if child.branch}
-                                                                        <span class="task-meta-badge task-branch-badge">⎇ {child.branch}</span>
+                                                                        <span class="task-meta-badge task-branch-badge">
+                                                                            <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></svg>
+                                                                            {child.branch}
+                                                                        </span>
                                                                     {/if}
                                                                 </div>
                                                             {/if}
@@ -1402,100 +1417,119 @@
                     {/if}
                 {/if}
             </section>
+
+            <!-- 5. Browser & PDF Status (collapsible, loaded on expand) -->
+            <details class="inspector-collapsible" bind:open={browserSectionOpen} data-testid="inspector-browser-section">
+                <summary class="inspector-collapsible-summary">
+                    <span>{t($locale, 'chatInspector.tabBrowser')}</span>
+                </summary>
+                <div class="inspector-collapsible-body">
+                    {#if browserSectionOpen}
+                        <InspectorBrowserPdfPanel {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
+                    {/if}
+                </div>
+            </details>
         {:else if activeTab === 'artifacts'}
             <InspectorArtifactsPanel {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
-        {:else if activeTab === 'recall'}
-            <InspectorRecallPanel {conversationId} onjump={() => { if (overlay) onclose(); }} />
-        {:else if activeTab === 'diff'}
-            <section class="inspector-section">
-                <div class="section-row">
-                    <h3>{t($locale, 'chatInspector.review')}</h3>
-                    <div class="inspector-btn-row">
-                        <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('undo')}>
-                            {t($locale, 'chatInspector.undo')}
-                        </button>
-                        <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('redo')}>
-                            {t($locale, 'chatInspector.redo')}
-                        </button>
-                    </div>
-                </div>
-                {#if diffNotice}
-                    <p class="inspector-notice" role="status">{diffNotice}</p>
-                {/if}
-                {#if diffError}
-                    <p class="inspector-error" role="alert">{diffError}</p>
-                {/if}
-                {#if diffLoading}
-                    <p class="inspector-muted">{t($locale, 'rooms.loading')}</p>
-                {:else if diffSnapshot}
-                    {#if diffSnapshot.isGitRepository}
-                        {#if diffSnapshot.entries.length === 0 && !diffSnapshot.stagedText && !diffSnapshot.unstagedText && !diffSnapshot.rawDiffText}
-                            <p class="inspector-muted">{t($locale, 'chatInspector.noChanges')}</p>
-                        {:else}
-                            {#if diffSnapshot.entries.length > 0}
+
+            <!-- Workspace Git Diff, Checkpoints & Worktrees (collapsible) -->
+            <details class="inspector-collapsible" bind:open={diffSectionOpen} data-testid="inspector-diff-section">
+                <summary class="inspector-collapsible-summary">
+                    <span>{t($locale, 'chatInspector.review')}</span>
+                    {#if diffSnapshot?.entries.length}
+                        <span class="status-pill">{diffSnapshot.entries.length}</span>
+                    {/if}
+                </summary>
+                <div class="inspector-collapsible-body">
+                    <section class="inspector-section">
+                        <div class="section-row">
+                            <h3>{t($locale, 'chatInspector.tabDiff')}</h3>
+                            <div class="inspector-btn-row">
+                                <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('undo')}>
+                                    {t($locale, 'chatInspector.undo')}
+                                </button>
+                                <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('redo')}>
+                                    {t($locale, 'chatInspector.redo')}
+                                </button>
+                            </div>
+                        </div>
+                        {#if diffNotice}
+                            <p class="inspector-notice" role="status">{diffNotice}</p>
+                        {/if}
+                        {#if diffError}
+                            <p class="inspector-error" role="alert">{diffError}</p>
+                        {/if}
+                        {#if diffLoading}
+                            <p class="inspector-muted">{t($locale, 'rooms.loading')}</p>
+                        {:else if diffSnapshot}
+                            {#if diffSnapshot.isGitRepository}
+                                {#if diffSnapshot.entries.length === 0 && !diffSnapshot.stagedText && !diffSnapshot.unstagedText && !diffSnapshot.rawDiffText}
+                                    <p class="inspector-muted">{t($locale, 'chatInspector.noChanges')}</p>
+                                {:else}
+                                    {#if diffSnapshot.entries.length > 0}
+                                        <ul class="diff-file-list">
+                                            {#each diffSnapshot.entries as entry (entry.path)}
+                                                <li class="diff-file-item">
+                                                    <code class="diff-status">{(entry.index + entry.worktree).trim() || 'M'}</code>
+                                                    <span class="diff-path">{entry.path}</span>
+                                                </li>
+                                            {/each}
+                                        </ul>
+                                    {/if}
+                                    {#if diffSnapshot.unstagedText}
+                                        <details class="diff-details" open>
+                                            <summary>{t($locale, 'chatInspector.unstaged')}</summary>
+                                            <pre class="diff-pre">{diffSnapshot.unstagedText}</pre>
+                                        </details>
+                                    {/if}
+                                    {#if diffSnapshot.stagedText}
+                                        <details class="diff-details">
+                                            <summary>{t($locale, 'chatInspector.staged')}</summary>
+                                            <pre class="diff-pre">{diffSnapshot.stagedText}</pre>
+                                        </details>
+                                    {/if}
+                                    {#if !diffSnapshot.unstagedText && !diffSnapshot.stagedText && diffSnapshot.rawDiffText}
+                                        <pre class="diff-pre">{diffSnapshot.rawDiffText}</pre>
+                                    {/if}
+                                {/if}
+                            {:else if diffSnapshot.files.length > 0}
                                 <ul class="diff-file-list">
-                                    {#each diffSnapshot.entries as entry (entry.path)}
+                                    {#each diffSnapshot.files.slice(0, 40) as file (file.path)}
                                         <li class="diff-file-item">
-                                            <code class="diff-status">{(entry.index + entry.worktree).trim() || 'M'}</code>
-                                            <span class="diff-path">{entry.path}</span>
+                                            <span class="diff-path">{file.isDir ? `${file.path}/` : file.path}</span>
                                         </li>
                                     {/each}
                                 </ul>
-                            {/if}
-                            {#if diffSnapshot.unstagedText}
-                                <details class="diff-details" open>
-                                    <summary>{t($locale, 'chatInspector.unstaged')}</summary>
-                                    <pre class="diff-pre">{diffSnapshot.unstagedText}</pre>
-                                </details>
-                            {/if}
-                            {#if diffSnapshot.stagedText}
-                                <details class="diff-details">
-                                    <summary>{t($locale, 'chatInspector.staged')}</summary>
-                                    <pre class="diff-pre">{diffSnapshot.stagedText}</pre>
-                                </details>
-                            {/if}
-                            {#if !diffSnapshot.unstagedText && !diffSnapshot.stagedText && diffSnapshot.rawDiffText}
-                                <pre class="diff-pre">{diffSnapshot.rawDiffText}</pre>
+                            {:else}
+                                <p class="inspector-muted">{t($locale, 'chatInspector.emptyWorkspace')}</p>
                             {/if}
                         {/if}
-                    {:else if diffSnapshot.files.length > 0}
-                        <ul class="diff-file-list">
-                            {#each diffSnapshot.files.slice(0, 40) as file (file.path)}
-                                <li class="diff-file-item">
-                                    <span class="diff-path">{file.isDir ? `${file.path}/` : file.path}</span>
-                                </li>
-                            {/each}
-                        </ul>
-                    {:else}
-                        <p class="inspector-muted">{t($locale, 'chatInspector.emptyWorkspace')}</p>
-                    {/if}
-                {/if}
-            </section>
+                    </section>
 
-            <section class="inspector-section">
-                <h3>{t($locale, 'chatInspector.checkpoints')}</h3>
-                {#if checkpoints.length === 0}
-                    <p class="inspector-muted">{t($locale, 'chatInspector.noCheckpoints')}</p>
-                {:else}
-                    <ul class="checkpoint-list">
-                        {#each checkpoints as cp (cp.id)}
-                            <li class="checkpoint-item">
-                                <strong>{cp.label}</strong>
-                                {#if cp.createdAt}<small class="inspector-muted">{cp.createdAt}</small>{/if}
-                                {#if cp.summary}<small class="inspector-muted">{cp.summary}</small>{/if}
-                            </li>
-                        {/each}
-                    </ul>
-                {/if}
-            </section>
+                    <section class="inspector-section">
+                        <h3>{t($locale, 'chatInspector.checkpoints')}</h3>
+                        {#if checkpoints.length === 0}
+                            <p class="inspector-muted">{t($locale, 'chatInspector.noCheckpoints')}</p>
+                        {:else}
+                            <ul class="checkpoint-list">
+                                {#each checkpoints as cp (cp.id)}
+                                    <li class="checkpoint-item">
+                                        <strong>{cp.label}</strong>
+                                        {#if cp.createdAt}<small class="inspector-muted">{cp.createdAt}</small>{/if}
+                                        {#if cp.summary}<small class="inspector-muted">{cp.summary}</small>{/if}
+                                    </li>
+                                {/each}
+                            </ul>
+                        {/if}
+                    </section>
 
-            <WorkspaceWorktreesPanel
-                compact={true}
-                {refreshToken}
-                onchanged={() => conversationId && void loadDiffAndCheckpoints(conversationId, nextTabSignal())}
-            />
-        {:else if activeTab === 'browser'}
-            <InspectorBrowserPdfPanel {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
+                    <WorkspaceWorktreesPanel
+                        compact={true}
+                        {refreshToken}
+                        onchanged={() => conversationId && void loadDiffAndCheckpoints(conversationId, nextTabSignal())}
+                    />
+                </div>
+            </details>
         {:else if activeTab === 'context'}
             <section class="inspector-section">
                 <h3>{t($locale, 'chatInspector.tabContext')}</h3>
@@ -1538,125 +1572,154 @@
                     <p class="inspector-error" role="alert">{compactError}</p>
                 {/if}
             </section>
-        {:else if activeTab === 'data-sources'}
-            <section class="inspector-section">
-                <div class="section-row">
-                    <h3>{t($locale, 'chatDataSources.title')}</h3>
-                    {#if onopenPage}
-                        <button type="button" class="compact-btn" onclick={() => onopenPage?.('/data-sources')}>
-                            {t($locale, 'chatDataSources.manage')}
-                        </button>
+
+            <!-- Data Sources Toggles -->
+            <details class="inspector-collapsible" bind:open={dataSourcesSectionOpen} data-testid="inspector-data-sources-section">
+                <summary class="inspector-collapsible-summary">
+                    <span>{t($locale, 'chatDataSources.title')}</span>
+                    {#if dataSources.length}
+                        <span class="status-pill">{dataSources.filter(s => s.enabled && !s.blocked).length}/{dataSources.length}</span>
+                    {/if}
+                </summary>
+                <div class="inspector-collapsible-body">
+                    <section class="inspector-section">
+                        <div class="section-row">
+                            <p class="inspector-muted">{t($locale, 'chatDataSources.scope')}</p>
+                            {#if onopenPage}
+                                <button type="button" class="compact-btn" onclick={() => onopenPage?.('/data-sources')}>
+                                    {t($locale, 'chatDataSources.manage')}
+                                </button>
+                            {/if}
+                        </div>
+                        {#if dataSourcesNotice}
+                            <p class="inspector-notice" role="status">{dataSourcesNotice}</p>
+                        {/if}
+                        {#if dataSourcesLoading}
+                            <p class="inspector-muted">{t($locale, 'chatDataSources.loading')}</p>
+                        {:else if dataSources.length === 0}
+                            <p class="inspector-muted">{t($locale, 'chatDataSources.empty')}</p>
+                        {:else}
+                            <ul class="source-list">
+                                {#each dataSources as src (src.id)}
+                                    {@const isBlocked = src.blocked}
+                                    <li class="source-item" class:blocked={isBlocked}>
+                                        <div class="source-row">
+                                            <label class="source-toggle">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={!isBlocked && src.enabled}
+                                                    disabled={dataSourcesSaving || isBlocked}
+                                                    onchange={() => void toggleDataSource(src.id)}
+                                                />
+                                                <div class="source-meta">
+                                                    <div class="source-meta-head">
+                                                        <strong>{src.name}</strong>
+                                                        {#if isBlocked}
+                                                            <span class="source-blocked-badge">{t($locale, 'chatDataSources.blocked')}</span>
+                                                        {/if}
+                                                    </div>
+                                                    <small class="inspector-muted">
+                                                        {src.kind}{src.location ? ` · ${src.location}` : ''}
+                                                    </small>
+                                                </div>
+                                            </label>
+                                            {#if !isBlocked}
+                                                <button
+                                                    type="button"
+                                                    class="index-btn"
+                                                    disabled={Boolean(indexingSourceIds[src.id])}
+                                                    onclick={() => void handleIndexDataSource(src)}
+                                                >
+                                                    {indexingSourceIds[src.id]
+                                                        ? t($locale, 'chatInspector.indexing')
+                                                        : t($locale, 'chatInspector.indexNow')}
+                                                </button>
+                                            {/if}
+                                        </div>
+                                    </li>
+                                {/each}
+                            </ul>
+                        {/if}
+                        {#if dataSourcesError}
+                            <p class="inspector-error" role="alert">{dataSourcesError}</p>
+                        {/if}
+                    </section>
+                </div>
+            </details>
+
+            <!-- Session Recall & Document Search -->
+            <details class="inspector-collapsible" bind:open={recallSectionOpen} data-testid="inspector-recall-section">
+                <summary class="inspector-collapsible-summary">
+                    <span>{t($locale, 'chatInspector.tabRecall')}</span>
+                </summary>
+                <div class="inspector-collapsible-body">
+                    {#if recallSectionOpen}
+                        <InspectorRecallPanel {conversationId} onjump={() => { if (overlay) onclose(); }} />
                     {/if}
                 </div>
-                <p class="inspector-muted">{t($locale, 'chatDataSources.scope')}</p>
-                {#if dataSourcesNotice}
-                    <p class="inspector-notice" role="status">{dataSourcesNotice}</p>
-                {/if}
-                {#if dataSourcesLoading}
-                    <p class="inspector-muted">{t($locale, 'chatDataSources.loading')}</p>
-                {:else if dataSources.length === 0}
-                    <p class="inspector-muted">{t($locale, 'chatDataSources.empty')}</p>
-                {:else}
-                    <ul class="source-list">
-                        {#each dataSources as src (src.id)}
-                            {@const isBlocked = src.blocked}
-                            <li class="source-item" class:blocked={isBlocked}>
-                                <div class="source-row">
-                                    <label class="source-toggle">
-                                        <input
-                                            type="checkbox"
-                                            checked={!isBlocked && src.enabled}
-                                            disabled={dataSourcesSaving || isBlocked}
-                                            onchange={() => void toggleDataSource(src.id)}
-                                        />
-                                        <div class="source-meta">
-                                            <div class="source-meta-head">
-                                                <strong>{src.name}</strong>
-                                                {#if isBlocked}
-                                                    <span class="source-blocked-badge">{t($locale, 'chatDataSources.blocked')}</span>
-                                                {/if}
-                                            </div>
-                                            <small class="inspector-muted">
-                                                {src.kind}{src.location ? ` · ${src.location}` : ''}
-                                            </small>
-                                        </div>
-                                    </label>
-                                    {#if !isBlocked}
-                                        <button
-                                            type="button"
-                                            class="index-btn"
-                                            disabled={Boolean(indexingSourceIds[src.id])}
-                                            onclick={() => void handleIndexDataSource(src)}
-                                        >
-                                            {indexingSourceIds[src.id]
-                                                ? t($locale, 'chatInspector.indexing')
-                                                : t($locale, 'chatInspector.indexNow')}
-                                        </button>
-                                    {/if}
-                                </div>
-                            </li>
-                        {/each}
-                    </ul>
-                {/if}
-                {#if dataSourcesError}
-                    <p class="inspector-error" role="alert">{dataSourcesError}</p>
-                {/if}
-            </section>
-        {:else if activeTab === 'knowledge'}
-            <section class="inspector-section">
-                <h3>{t($locale, 'chatInspector.tabKnowledge')}</h3>
-                <p class="inspector-muted">{t($locale, 'chatKnowledge.hint')}</p>
-                {#if knowledgeLoading}
-                    <p class="inspector-muted">{t($locale, 'chatKnowledge.loading')}</p>
-                {:else}
-                    {#if !savedKeyPoints && !keyPointsDraft && !savedWiki && !wikiDraft}
-                        <p class="inspector-muted">{t($locale, 'chatInspector.knowledgeEmpty')}</p>
-                    {/if}
-                    <label class="knowledge-field">
-                        <span class="knowledge-field-label">{t($locale, 'chatKnowledge.knowledgePoints')}</span>
-                        <textarea
-                            class="knowledge-textarea"
-                            rows="6"
-                            bind:value={keyPointsDraft}
-                            placeholder={t($locale, 'chatInspector.knowledgeSummaryPlaceholder')}
-                            disabled={knowledgeSaving}
-                        ></textarea>
-                    </label>
-                    <label class="knowledge-field">
-                        <span class="knowledge-field-label">{t($locale, 'chatKnowledge.wiki')}</span>
-                        <textarea
-                            class="knowledge-textarea"
-                            rows="6"
-                            bind:value={wikiDraft}
-                            disabled={knowledgeSaving}
-                        ></textarea>
-                    </label>
-                    <div class="inspector-btn-row">
-                        <button
-                            type="button"
-                            class="primary compact-btn"
-                            disabled={knowledgeSaving || !knowledgeDirty}
-                            onclick={saveKnowledge}
-                        >
-                            {knowledgeSaving ? t($locale, 'rooms.saving') : t($locale, 'chatKnowledge.save')}
-                        </button>
-                        <button
-                            type="button"
-                            class="compact-btn"
-                            disabled={knowledgeSaving}
-                            onclick={() => conversationId && void loadKnowledge(conversationId, nextTabSignal())}
-                        >
-                            {t($locale, 'chatKnowledge.reload')}
-                        </button>
-                    </div>
-                    {#if knowledgeNotice}
-                        <p class="inspector-notice" role="status">{knowledgeNotice}</p>
-                    {/if}
-                    {#if knowledgeError}
-                        <p class="inspector-error" role="alert">{knowledgeError}</p>
-                    {/if}
-                {/if}
-            </section>
+            </details>
+
+            <!-- Session Knowledge & Wiki -->
+            <details class="inspector-collapsible" bind:open={knowledgeSectionOpen} data-testid="inspector-knowledge-section">
+                <summary class="inspector-collapsible-summary">
+                    <span>{t($locale, 'chatInspector.tabKnowledge')}</span>
+                </summary>
+                <div class="inspector-collapsible-body">
+                    <section class="inspector-section">
+                        <p class="inspector-muted">{t($locale, 'chatKnowledge.hint')}</p>
+                        {#if knowledgeLoading}
+                            <p class="inspector-muted">{t($locale, 'chatKnowledge.loading')}</p>
+                        {:else}
+                            {#if !savedKeyPoints && !keyPointsDraft && !savedWiki && !wikiDraft}
+                                <p class="inspector-muted">{t($locale, 'chatInspector.knowledgeEmpty')}</p>
+                            {/if}
+                            <label class="knowledge-field">
+                                <span class="knowledge-field-label">{t($locale, 'chatKnowledge.knowledgePoints')}</span>
+                                <textarea
+                                    class="knowledge-textarea"
+                                    rows="6"
+                                    bind:value={keyPointsDraft}
+                                    placeholder={t($locale, 'chatInspector.knowledgeSummaryPlaceholder')}
+                                    disabled={knowledgeSaving}
+                                ></textarea>
+                            </label>
+                            <label class="knowledge-field">
+                                <span class="knowledge-field-label">{t($locale, 'chatKnowledge.wiki')}</span>
+                                <textarea
+                                    class="knowledge-textarea"
+                                    rows="6"
+                                    bind:value={wikiDraft}
+                                    disabled={knowledgeSaving}
+                                ></textarea>
+                            </label>
+                            <div class="inspector-btn-row">
+                                <button
+                                    type="button"
+                                    class="primary compact-btn"
+                                    disabled={knowledgeSaving || !knowledgeDirty}
+                                    onclick={saveKnowledge}
+                                >
+                                    {knowledgeSaving ? t($locale, 'rooms.saving') : t($locale, 'chatKnowledge.save')}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="compact-btn"
+                                    disabled={knowledgeSaving}
+                                    onclick={() => conversationId && void loadKnowledge(conversationId, nextTabSignal())}
+                                >
+                                    {t($locale, 'chatKnowledge.reload')}
+                                </button>
+                            </div>
+                            {#if knowledgeNotice}
+                                <p class="inspector-notice" role="status">{knowledgeNotice}</p>
+                            {/if}
+                            {#if knowledgeError}
+                                <p class="inspector-error" role="alert">{knowledgeError}</p>
+                            {/if}
+                        {/if}
+                    </section>
+                </div>
+            </details>
         {/if}
     </div>
     {/if}
@@ -1703,8 +1766,8 @@
         align-items: center;
         justify-content: center;
         padding: 24px 16px 32px;
-        border: 1px solid var(--border);
-        border-radius: 10px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 16px;
         background-color: var(--surface-subtle);
         background-image:
             linear-gradient(45deg, color-mix(in srgb, var(--content) 6%, transparent) 25%, transparent 25%),
@@ -1719,7 +1782,7 @@
         max-width: 100%;
         max-height: calc(100dvh - 200px);
         object-fit: contain;
-        border-radius: 6px;
+        border-radius: 10px;
         box-shadow: 0 2px 12px rgb(0 0 0 / 0.14);
     }
     .inspector-image-full.pixel-crisp {
@@ -1731,9 +1794,9 @@
         position: absolute;
         right: 10px;
         bottom: 8px;
-        padding: 2px 8px;
+        padding: 2px 10px;
         border-radius: 999px;
-        border: 1px solid var(--border);
+        border: 1px solid var(--glass-rim);
         background: color-mix(in srgb, var(--surface-elevated) 88%, transparent);
         backdrop-filter: blur(6px);
         font-family: var(--font-code);
@@ -1771,15 +1834,15 @@
         width: 100%;
         flex: 1;
         min-height: 480px;
-        border: 1px solid var(--border);
-        border-radius: 10px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 16px;
         background: var(--surface-subtle);
     }
     .inspector-text-preview {
         margin: 0;
-        padding: 12px 14px;
-        border: 1px solid var(--border);
-        border-radius: 10px;
+        padding: 14px 16px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 16px;
         background: var(--surface);
         color: var(--content);
         font-family: var(--font-code);
@@ -1832,7 +1895,7 @@
         min-height: 32px;
         padding: 0;
         border: 1px solid transparent;
-        border-radius: 8px;
+        border-radius: 999px;
         background: transparent;
         box-shadow: none;
         color: var(--muted);
@@ -1855,24 +1918,24 @@
     }
     .inspector-tabs-wrap {
         padding: 8px 10px;
-        border-bottom: 1px solid var(--border);
+        border-bottom: 1px solid var(--hairline);
         background: var(--canvas);
     }
     .inspector-tabs {
         display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 2px;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 3px;
         padding: 3px;
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 10px;
+        background: var(--glass-track-bg);
+        border: 1px solid var(--glass-track-border);
+        border-radius: 999px;
     }
     .inspector-tab {
         min-width: 0;
-        min-height: 26px;
-        padding: 4px 3px;
+        min-height: 28px;
+        padding: 4px 6px;
         border: 1px solid transparent;
-        border-radius: 7px;
+        border-radius: 999px;
         background: transparent;
         box-shadow: none;
         color: var(--muted);
@@ -1919,6 +1982,34 @@
         letter-spacing: 0.03em;
         color: var(--muted);
     }
+    .inspector-collapsible {
+        border: 1px solid var(--glass-rim);
+        border-radius: var(--radius-card);
+        background: var(--surface);
+        overflow: hidden;
+    }
+    .inspector-collapsible-summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 12px 14px;
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+        user-select: none;
+    }
+    .inspector-collapsible[open] > .inspector-collapsible-summary {
+        color: var(--content);
+        border-bottom: 1px solid var(--hairline);
+    }
+    .inspector-collapsible-body {
+        padding: 12px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
     .section-row {
         display: flex;
         align-items: center;
@@ -1932,29 +2023,30 @@
     }
     .inspector-notice {
         margin: 0;
-        padding: 6px 8px;
-        border-radius: 6px;
-        border: 1px solid var(--border);
-        background: var(--canvas);
+        padding: 10px 12px;
+        border-radius: 14px;
+        border: 1px solid var(--glass-rim);
+        background: var(--surface);
         font-size: 12px;
     }
     .inspector-error {
         margin: 0;
-        padding: 6px 8px;
-        border-radius: 6px;
-        border: 1px solid var(--danger);
+        padding: 10px 12px;
+        border-radius: 14px;
+        border: 1px solid var(--danger-border);
+        background: var(--danger-bg);
         color: var(--danger);
         font-size: 12px;
     }
     .plan-card,
     .goal-active-card {
-        padding: 8px 10px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        background: var(--canvas);
+        padding: 14px 16px;
+        border: 1px solid var(--glass-rim);
+        border-radius: var(--radius-card);
+        background: var(--surface);
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 8px;
         font-size: 12px;
     }
     .plan-card[data-status='awaiting_approval'] {
@@ -2009,10 +2101,10 @@
     .inspector-form textarea,
     .knowledge-textarea {
         width: 100%;
-        padding: 7px 9px;
-        border: 1px solid var(--border);
-        border-radius: 7px;
-        background: var(--canvas);
+        padding: 8px 12px;
+        border: 1px solid var(--input-border);
+        border-radius: var(--radius-control);
+        background: var(--input-bg);
         color: var(--content);
         font-size: 12px;
     }
@@ -2040,9 +2132,9 @@
     .compact-btn {
         min-height: 30px;
         min-width: 0;
-        padding: 4px 10px;
+        padding: 4px 12px;
         font-size: 12px;
-        border-radius: 7px;
+        border-radius: 999px;
         white-space: nowrap;
         flex-shrink: 0;
     }
@@ -2054,7 +2146,7 @@
         padding: 0;
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 8px;
     }
     .task-title-row {
         display: flex;
@@ -2064,15 +2156,28 @@
     }
     .task-stop-btn {
         margin-inline-start: auto;
-        min-height: 24px;
-        padding: 2px 7px;
+        min-height: 26px;
+        padding: 2px 10px;
         font-size: 11px;
-        border-radius: 6px;
+        border-radius: 999px;
         flex: none;
     }
     .task-dot {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         font-weight: 700;
         color: var(--muted);
+    }
+    .meta-inline-icon {
+        width: 12px;
+        height: 12px;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
     }
     .delegation-node[data-status='completed'] .task-dot {
         color: var(--success);
@@ -2099,10 +2204,10 @@
         display: flex;
         align-items: center;
         gap: 6px;
-        padding: 4px 6px;
-        border-radius: 6px;
-        background: var(--canvas);
-        border: 1px solid var(--border);
+        padding: 8px 10px;
+        border-radius: 12px;
+        background: var(--surface);
+        border: 1px solid var(--glass-rim);
         font-size: 12px;
     }
     .diff-status {
@@ -2115,10 +2220,10 @@
         font-family: var(--font-code, monospace);
     }
     .diff-details {
-        border: 1px solid var(--border);
-        border-radius: 7px;
-        background: var(--canvas);
-        padding: 6px 8px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 14px;
+        background: var(--surface);
+        padding: 8px 12px;
         font-size: 12px;
     }
     .diff-details summary {
@@ -2135,11 +2240,11 @@
     .checkpoint-item {
         display: flex;
         flex-direction: column;
-        gap: 2px;
-        padding: 6px 8px;
-        border-radius: 7px;
-        border: 1px solid var(--border);
-        background: var(--canvas);
+        gap: 3px;
+        padding: 10px 12px;
+        border-radius: 14px;
+        border: 1px solid var(--glass-rim);
+        background: var(--surface);
         font-size: 12px;
     }
     .metrics-grid {
@@ -2150,11 +2255,11 @@
     .metric-card {
         display: flex;
         flex-direction: column;
-        gap: 2px;
-        padding: 8px 10px;
-        border-radius: 8px;
-        border: 1px solid var(--border);
-        background: var(--canvas);
+        gap: 3px;
+        padding: 12px 14px;
+        border-radius: 16px;
+        border: 1px solid var(--glass-rim);
+        background: var(--surface);
     }
     .metric-card.full-row {
         flex-direction: row;
@@ -2170,10 +2275,10 @@
         font-variant-numeric: tabular-nums;
     }
     .source-item {
-        padding: 7px 9px;
-        border-radius: 8px;
-        border: 1px solid var(--border);
-        background: var(--canvas);
+        padding: 12px 14px;
+        border-radius: 16px;
+        border: 1px solid var(--glass-rim);
+        background: var(--surface);
     }
     .source-row {
         display: flex;
@@ -2183,10 +2288,10 @@
     }
     .index-btn {
         flex: none;
-        min-height: 26px;
-        padding: 2px 8px;
+        min-height: 28px;
+        padding: 2px 10px;
         font-size: 11px;
-        border-radius: 6px;
+        border-radius: 999px;
         white-space: nowrap;
     }
     .source-item.blocked {
@@ -2241,9 +2346,9 @@
         display: flex;
         flex-direction: column;
         gap: 8px;
-        padding: 12px;
-        border-radius: 12px;
-        border: 1px solid var(--border);
+        padding: 14px 16px;
+        border-radius: var(--radius-card);
+        border: 1px solid var(--glass-rim);
         background: var(--surface);
         box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
     }
@@ -2300,18 +2405,19 @@
     .task-meta-badge {
         display: inline-flex;
         align-items: center;
-        max-width: 140px;
+        gap: 4px;
+        max-width: 150px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        padding: 1px 6px;
+        padding: 2px 8px;
         border-radius: 999px;
         font-size: 10.5px;
         font-weight: 500;
         font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
         background: var(--surface-elevated);
         color: var(--muted);
-        border: 1px solid var(--border);
+        border: 1px solid var(--glass-rim);
     }
     .task-tool-badge {
         color: var(--content);
@@ -2366,18 +2472,18 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        padding: 10px;
-        border-radius: 10px;
-        border: 1px solid var(--border);
+        padding: 12px 14px;
+        border-radius: var(--radius-card);
+        border: 1px solid var(--glass-rim);
         background: var(--surface);
     }
     .main-session-root.active {
-        border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
+        border-color: color-mix(in srgb, var(--accent) 38%, var(--glass-rim));
     }
     .root-monogram {
         width: 28px;
         height: 28px;
-        border-radius: 8px;
+        border-radius: 999px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -2429,15 +2535,15 @@
         display: flex;
         align-items: flex-start;
         gap: 9px;
-        padding: 9px 10px;
-        border-radius: 10px;
-        border: 1px solid var(--border);
+        padding: 12px 14px;
+        border-radius: 16px;
+        border: 1px solid var(--glass-rim);
         background: var(--surface);
         cursor: pointer;
         transition: border-color 140ms ease, background 140ms ease;
     }
     .delegation-node:hover {
-        border-color: color-mix(in srgb, var(--action) 45%, var(--border));
+        border-color: color-mix(in srgb, var(--action) 45%, var(--glass-rim));
     }
     .delegation-node.focused {
         border-color: var(--action);
@@ -2445,19 +2551,19 @@
     }
     .delegation-node.sub {
         cursor: default;
-        padding: 7px 9px;
+        padding: 10px 12px;
     }
     .node-avatar {
         width: 24px;
         height: 24px;
-        border-radius: 7px;
+        border-radius: 999px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         font-size: 11px;
         font-weight: 700;
         background: var(--accent-subtle);
-        border: 1px solid var(--border);
+        border: 1px solid var(--glass-rim);
         color: var(--content);
         flex-shrink: 0;
         margin-top: 1px;

@@ -118,6 +118,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import com.nola.core.AndroidChildPermissions
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -1469,6 +1470,24 @@ class ChatViewModel @Inject constructor(
     val conversationPreviews = MutableStateFlow<Map<String, String>>(emptyMap())
     val conversationExperts = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     val conversationActivity = MutableStateFlow<Map<String, ChatUiState>>(emptyMap())
+    val pinnedConversationIds: StateFlow<Set<String>> = prefs.pinnedConversationIds.stateIn(
+        viewModelScope,
+        kotlinx.coroutines.flow.SharingStarted.Eagerly,
+        emptySet(),
+    )
+    val archivedConversationIds: StateFlow<Set<String>> = prefs.archivedConversationIds.stateIn(
+        viewModelScope,
+        kotlinx.coroutines.flow.SharingStarted.Eagerly,
+        emptySet(),
+    )
+
+    fun toggleConversationPinned(convId: String) {
+        viewModelScope.launch { prefs.toggleConversationPinned(convId) }
+    }
+
+    fun toggleConversationArchived(convId: String) {
+        viewModelScope.launch { prefs.toggleConversationArchived(convId) }
+    }
     private suspend fun loadConversationExpertReplies(conversationId: String) {
         if (withContext(Dispatchers.IO) { conversationRepo.getConversation(conversationId)?.executionHostBinding != null }) {
             startRemoteExpertObservation(conversationId); return
@@ -3065,6 +3084,7 @@ class ChatViewModel @Inject constructor(
                 conversationActivity.update { it - convId }
                 conversationCatalog.update { rows -> rows.filterNot { it.id == convId } }
                 _uiState.update { state -> state.copy(conversations = state.conversations.filterNot { it.id == convId }) }
+                prefs.removeConversationOrganization(convId)
                 if (displayedState.value.conversationId == convId) newConversation()
             }.onFailure { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
@@ -3522,7 +3542,9 @@ class ChatViewModel @Inject constructor(
         fun current() = hostSettingsOwnership.accepts(request, _uiState.value.conversationId,
             modelSelectionGeneration, webAgentProvider.config)
         try {
+            val probeStartMs = android.os.SystemClock.elapsedRealtime()
             val settings = webAgentProvider.fetchHostAgentSettings(request.configuration) ?: return
+            val latencyMs = (android.os.SystemClock.elapsedRealtime() - probeStartMs).coerceAtLeast(1L).toInt()
             if (!current()) return
             if (settings.hostIdentity?.permissionProtocolVersion != HOST_PERMISSION_PROTOCOL_VERSION) {
                 _uiState.update { it.copy(error = context.getString(R.string.chat_error_host_permission_protocol)) }
@@ -3610,9 +3632,32 @@ class ChatViewModel @Inject constructor(
             }
             if (!current()) return
             if (identity != null) webAgentProvider.config = configuredHost.copy(expectedHostId = identity)
+            val savedHosts = runCatching { prefs.listSavedWebHosts() }.getOrDefault(emptyList())
+            val activeProfile = savedHosts.firstOrNull {
+                (identity != null && it.identity == identity) ||
+                    it.address.equals(configuredHost.hostBaseUrl, ignoreCase = true)
+            }
+            val resolvedHostName = activeProfile?.displayName?.takeIf { it.isNotBlank() }
+                ?: com.nola.data.local.datastore.defaultWebHostDisplayName(configuredHost.hostBaseUrl)
+            val resolvedTransportTag = com.nola.data.local.datastore.inferWebHostTransportTag(
+                configuredHost.hostBaseUrl,
+                settings.verifiedTransport,
+            )
+            val defaultProfileId = settings.defaultChatModelResolution?.profileId?.takeIf { it.isNotBlank() }
+            val resolvedDefaultModel = settings.modelProfiles
+                .firstOrNull { defaultProfileId != null && it.profileId == defaultProfileId }
+                ?.let { it.displayName.ifBlank { it.modelName.ifBlank { it.profileId } } }
+                ?: settings.agentLlmModel?.takeIf { it.isNotBlank() }
+                ?: settings.modelProfiles.firstOrNull()?.let { it.displayName.ifBlank { it.modelName.ifBlank { it.profileId } } }
             _uiState.update {
                 it.copy(
                     pairedHostIdentity = identity ?: configuredHost.expectedHostId,
+                    hostDisplayName = resolvedHostName,
+                    hostOnline = true,
+                    hostLatencyMs = latencyMs,
+                    hostTransportTag = resolvedTransportTag,
+                    hostModels = settings.modelProfiles,
+                    hostDefaultModelName = resolvedDefaultModel,
                     hostUploadedSkills = hostSkills,
                     hostUploadedDocuments = hostDocuments,
                     hostMcpServers = hostMcpServers,
@@ -3640,6 +3685,8 @@ class ChatViewModel @Inject constructor(
             if (!current()) return
             _uiState.update {
                 it.copy(
+                    hostOnline = false,
+                    hostLatencyMs = null,
                     hostUploadedSkills = emptyList(),
                     hostUploadedDocuments = emptyList(),
                     hostMcpServers = emptyList(),
@@ -4079,6 +4126,67 @@ class ChatViewModel @Inject constructor(
 
     fun clearHostWorkspaceError() {
         _uiState.update { it.copy(hostWorkspaceError = null) }
+    }
+
+    fun switchConversationHostModel(modelOverride: String?, onSuccess: () -> Unit = {}) {
+        val state = _uiState.value
+        val normalized = modelOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val convId = state.v2SessionId?.takeIf { it.isNotBlank() } ?: state.conversationId
+        if (convId == null) {
+            _uiState.update {
+                it.copy(
+                    activeHostModelOverride = normalized,
+                    hostModelSwitching = false,
+                    hostWorkspaceError = null,
+                )
+            }
+            onSuccess()
+            return
+        }
+        _uiState.update { it.copy(hostModelSwitching = true, hostWorkspaceError = null) }
+        viewModelScope.launch {
+            try {
+                val cfg = withContext(Dispatchers.IO) {
+                    state.executionHostBinding?.let { resolveBoundHost(it) }
+                        ?: remoteObservationConfiguration
+                        ?: webAgentProvider.config
+                }
+                if (cfg == null) {
+                    _uiState.update {
+                        it.copy(
+                            hostModelSwitching = false,
+                            hostWorkspaceError = context.getString(R.string.chat_v2_workspace_review_host_required),
+                        )
+                    }
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    webAgentProvider.updateConversationModelOverride(
+                        conversationId = convId,
+                        modelOverride = normalized,
+                        configuration = cfg,
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        activeHostModelOverride = normalized,
+                        hostModelSwitching = false,
+                        hostWorkspaceError = null,
+                    )
+                }
+                onSuccess()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(
+                        hostModelSwitching = false,
+                        hostWorkspaceError = error.localizedMessage ?: error.message
+                            ?: context.getString(R.string.host_model_switch_failed),
+                    )
+                }
+            }
+        }
     }
 
     suspend fun truncateAndResendV2Message(message: ConversationMessage, editedText: String): Boolean {

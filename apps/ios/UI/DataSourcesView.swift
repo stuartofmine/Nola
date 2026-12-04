@@ -481,11 +481,11 @@ struct DataSourcesView: View {
                             .buttonStyle(NolaPressableButtonStyle())
                             .accessibilityIdentifier("data.center.source.health")
                         }
-                        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                         }
                     }
                     DataSourcesCardSection(title: NSLocalizedString("data_sources.readable_sources.title", value: "Readable sources", comment: "Readable sources section title")) {
@@ -806,10 +806,10 @@ private struct DataSourceCapabilityIntro: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.cardBackgroundColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(DesignTokens.cardBackgroundColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(DesignTokens.borderColor, lineWidth: 1)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         )
     }
 }
@@ -834,10 +834,14 @@ struct OverviewPill: View {
                 .font(.system(.title3, design: .rounded, weight: .bold))
                 .monospacedDigit()
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint.opacity(0.075), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .background(tint.opacity(0.075), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        }
     }
 }
 
@@ -1130,9 +1134,13 @@ private struct InlineURLSourcesList: View {
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 11)
-                    .background(DesignTokens.dangerColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(DesignTokens.dangerColor.opacity(0.09), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                            .strokeBorder(DesignTokens.dangerColor.opacity(0.22), lineWidth: 1)
+                    }
                 }
                 .buttonStyle(.plain)
                 .padding(.bottom, 10)
@@ -1152,9 +1160,13 @@ private struct InlineURLSourcesList: View {
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 11)
-                    .background(DesignTokens.successColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(DesignTokens.successColor.opacity(0.09), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                            .strokeBorder(DesignTokens.successColor.opacity(0.22), lineWidth: 1)
+                    }
                 }
                 .buttonStyle(.plain)
                 .padding(.bottom, 10)

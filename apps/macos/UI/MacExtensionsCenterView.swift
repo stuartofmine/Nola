@@ -140,6 +140,7 @@ struct MacExtensionsCenterView: View {
     }
     @State private var pendingRemoval: MacExtensionItem?
     @State private var mcpEditorMode: MacMCPServerEditorMode?
+    @State private var isGitHubSkillInstallPresented = false
     private var hasRemovedBuiltInSkills: Bool { catalog.hasRemovedBuiltInSkills }
     @State private var workspaceURL: URL?
     @State private var chromeSnapshot = MacChromeMessagingService.shared.snapshot()
@@ -254,6 +255,17 @@ struct MacExtensionsCenterView: View {
                 onCancel: { mcpEditorMode = nil }
             )
         }
+        .sheet(isPresented: $isGitHubSkillInstallPresented) {
+            MacGitHubSkillInstallSheet(
+                store: store,
+                onInstalled: {
+                    refresh()
+                },
+                onClose: {
+                    isGitHubSkillInstallPresented = false
+                }
+            )
+        }
         .onDisappear {
             catalog.invalidate()
         }
@@ -335,6 +347,9 @@ struct MacExtensionsCenterView: View {
     private var localCatalogActions: some View {
         if sourceFilter != .connectedHost {
             scopeMenu
+            if visibleKinds.contains(.skill) {
+                installGitHubSkillButton
+            }
             if visibleKinds.contains(.mcp) {
                 addMCPButton
             }
@@ -424,6 +439,22 @@ struct MacExtensionsCenterView: View {
         .foregroundStyle(workspaceURL == nil ? Color.secondary : MacDesignColor.brand)
         .help(macExtensionsText("mac.extensions.action.choose_workspace", "Choose Workspace"))
         .accessibilityLabel(macExtensionsText("mac.extensions.action.choose_workspace", "Choose Workspace"))
+    }
+
+    private var installGitHubSkillButton: some View {
+        Button {
+            isGitHubSkillInstallPresented = true
+        } label: {
+            Label(
+                macExtensionsText("mac.extensions.action.install_github_skill", "Install from GitHub…"),
+                systemImage: "arrow.down.circle"
+            )
+            .font(.system(size: 12, weight: .medium))
+        }
+        .buttonStyle(MacActionButtonStyle())
+        .controlSize(.small)
+        .disabled(isLoading)
+        .accessibilityIdentifier("mac.extensions.action.install_github_skill")
     }
 
     private var addMCPButton: some View {
@@ -980,8 +1011,8 @@ private struct MacExtensionGalleryCard: View {
                     }
                     .frame(minHeight: 28)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
@@ -1000,23 +1031,23 @@ private struct MacExtensionGalleryCard: View {
                 .toggleStyle(.macSwitchControl)
                 .accessibilityLabel(item.title)
                 .accessibilityIdentifier("mac.extensions.toggle.\(item.id)")
-                .padding(.trailing, 14)
-                .padding(.bottom, 12)
+                .padding(.trailing, 16)
+                .padding(.bottom, 14)
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
-            isHovering ? MacDesignColor.brand.opacity(0.065) : Color.primary.opacity(0.03),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            isHovering ? MacDesignColor.surfaceRaised : MacDesignColor.panel,
+            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(
-                    isHovering ? MacDesignColor.brand.opacity(0.32) : Color.primary.opacity(0.075),
-                    lineWidth: 0.75
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(
+                    isHovering ? MacDesignColor.brand.opacity(0.38) : MacDesignColor.glassRim,
+                    lineWidth: 1
                 )
         }
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                 isHovering = hovering
@@ -1139,11 +1170,11 @@ private struct MacChromeExtensionManagerView: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(playwright.isAvailable ? MacDesignColor.success : MacDesignColor.warning)
                     }
-                    .padding(17)
-                    .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(16)
+                    .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 0.75)
+                        RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                            .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
                     )
 
                     HStack(alignment: .firstTextBaseline, spacing: 9) {
@@ -1188,8 +1219,12 @@ private struct MacChromeExtensionManagerView: View {
                         .buttonStyle(.nolaProminent)
                         .disabled(isPerformingAction)
                     }
-                    .padding(17)
-                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
+                    .padding(16)
+                    .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                            .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                    )
 
                     HStack(spacing: 0) {
                         connectionStage(
@@ -1227,7 +1262,11 @@ private struct MacChromeExtensionManagerView: View {
                         )
                         }
                         .padding(16)
-                        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12))
+                        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                        )
                     } else if !snapshot.capabilities.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(macExtensionsText("mac.extensions.chrome.available_actions", "Available actions"))
@@ -2287,6 +2326,296 @@ private struct MacMCPServerEditorSheet: View {
                     isSaving = false
                     errorMessage = error.localizedDescription
                 }
+            }
+        }
+    }
+}
+
+@MainActor
+private struct MacGitHubSkillInstallSheet: View {
+    let store: MacApplicationPort
+    let onInstalled: () -> Void
+    let onClose: () -> Void
+
+    @State private var searchQuery = ""
+    @State private var searchResults: [MacGitHubSkillSearchResult] = []
+    @State private var isSearching = false
+    @State private var hasSearched = false
+    @State private var searchTask: Task<Void, Never>?
+
+    @State private var directSource = ""
+    @State private var directSkillPath = ""
+
+    @State private var installingTarget: String?
+    @State private var installedTargets: Set<String> = []
+    @State private var errorMessage: String?
+    @State private var successMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center) {
+                Text(macExtensionsText("mac.extensions.github_skill.title", "Install Skill from GitHub"))
+                    .font(.system(size: 16, weight: .semibold))
+                Spacer()
+                Button(macExtensionsText("mac.extensions.action.close", "Close")) {
+                    onClose()
+                }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("mac.extensions.github_skill.close")
+            }
+
+            if let errorMessage {
+                MacInlineNotice(
+                    title: macExtensionsText("mac.extensions.github_skill.error_title", "GitHub Skill Error"),
+                    message: errorMessage,
+                    kind: .failure,
+                    dismiss: { self.errorMessage = nil }
+                )
+            }
+
+            if let successMessage {
+                MacInlineNotice(
+                    title: macExtensionsText("mac.extensions.github_skill.installed_title", "Skill Installed"),
+                    message: successMessage,
+                    kind: .success,
+                    dismiss: { self.successMessage = nil }
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text(macExtensionsText("mac.extensions.github_skill.search_section", "Search GitHub Skills"))
+                    .font(.system(size: 13, weight: .semibold))
+
+                HStack(spacing: 8) {
+                    TextField(
+                        macExtensionsText("mac.extensions.github_skill.search_placeholder", "Search GitHub Skills"),
+                        text: $searchQuery
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { performSearch() }
+                    .accessibilityIdentifier("mac.extensions.github_skill.search_input")
+
+                    Button(action: performSearch) {
+                        if isSearching {
+                            ProgressView()
+                                .controlSize(.small)
+                                .frame(width: 48)
+                        } else {
+                            Text(macExtensionsText("mac.extensions.github_skill.search_action", "Search"))
+                        }
+                    }
+                    .buttonStyle(MacActionButtonStyle())
+                    .disabled(isSearching || searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("mac.extensions.github_skill.search_button")
+                }
+
+                Group {
+                    if isSearching && searchResults.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(macExtensionsText("mac.extensions.github_skill.searching", "Searching GitHub…"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 120)
+                    } else if hasSearched && searchResults.isEmpty {
+                        Text(macExtensionsText("mac.extensions.github_skill.no_results", "No matching GitHub skills found."))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 120)
+                    } else if !searchResults.isEmpty {
+                        ScrollView {
+                            LazyVStack(spacing: 8) {
+                                ForEach(searchResults) { result in
+                                    searchResultRow(result)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .frame(minHeight: 150, maxHeight: 220)
+                    } else {
+                        Text(macExtensionsText("mac.extensions.github_skill.search_hint", "Search GitHub repositories for Nola skills or install directly by repository below."))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 90, alignment: .leading)
+                    }
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text(macExtensionsText("mac.extensions.github_skill.direct_section", "Direct Install"))
+                    .font(.system(size: 13, weight: .semibold))
+
+                TextField(
+                    macExtensionsText("mac.extensions.github_skill.source_placeholder", "owner/repo or https://github.com/owner/repo"),
+                    text: $directSource
+                )
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { installDirect() }
+                .accessibilityIdentifier("mac.extensions.github_skill.source_input")
+
+                HStack(spacing: 8) {
+                    TextField(
+                        macExtensionsText("mac.extensions.github_skill.path_placeholder", "Skill path (optional, e.g. skills/audit)"),
+                        text: $directSkillPath
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { installDirect() }
+                    .accessibilityIdentifier("mac.extensions.github_skill.path_input")
+
+                    Button(action: installDirect) {
+                        if installingTarget == "__direct__" {
+                            ProgressView()
+                                .controlSize(.small)
+                                .frame(width: 56)
+                        } else {
+                            Text(macExtensionsText("mac.extensions.github_skill.install_action", "Install"))
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(installingTarget != nil || directSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("mac.extensions.github_skill.direct_install_button")
+                }
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 540, idealWidth: 600, minHeight: 460, idealHeight: 540)
+        .background(MacDesignColor.canvas)
+        .onDisappear {
+            searchTask?.cancel()
+            searchTask = nil
+        }
+    }
+
+    private func searchResultRow(_ result: MacGitHubSkillSearchResult) -> some View {
+        let isInstallingThis = installingTarget == result.repo
+        let isInstalled = installedTargets.contains(result.repo)
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(result.repo)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    if let stars = result.stars {
+                        HStack(spacing: 3) {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.orange)
+                            Text("\(stars)")
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let description = result.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !description.isEmpty {
+                    Text(description)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            Spacer(minLength: 8)
+            Button {
+                install(source: result.repo, skillPath: nil, targetKey: result.repo)
+            } label: {
+                if isInstallingThis {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 52)
+                } else if isInstalled {
+                    Label(
+                        macExtensionsText("mac.extensions.github_skill.installed_badge", "Installed"),
+                        systemImage: "checkmark"
+                    )
+                    .font(.system(size: 12, weight: .medium))
+                } else {
+                    Text(macExtensionsText("mac.extensions.github_skill.install_action", "Install"))
+                        .font(.system(size: 12, weight: .medium))
+                }
+            }
+            .buttonStyle(MacActionButtonStyle())
+            .controlSize(.small)
+            .disabled(installingTarget != nil)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func performSearch() {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        searchTask?.cancel()
+        isSearching = true
+        errorMessage = nil
+        let store = self.store
+        let cancellation = MacApplicationQueryCancellation()
+        searchTask = Task {
+            do {
+                let worker = Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    return try store.searchGitHubSkills(query: trimmed, limit: 10, cancellation: cancellation)
+                }
+                let results = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    cancellation.cancel()
+                    worker.cancel()
+                }
+                guard !Task.isCancelled else { return }
+                searchResults = results
+                hasSearched = true
+                isSearching = false
+            } catch is CancellationError {
+                isSearching = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                isSearching = false
+                hasSearched = true
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func installDirect() {
+        let trimmedSource = directSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSource.isEmpty else { return }
+        let trimmedPath = directSkillPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        install(
+            source: trimmedSource,
+            skillPath: trimmedPath.isEmpty ? nil : trimmedPath,
+            targetKey: "__direct__"
+        )
+    }
+
+    private func install(source: String, skillPath: String?, targetKey: String) {
+        guard installingTarget == nil else { return }
+        installingTarget = targetKey
+        errorMessage = nil
+        successMessage = nil
+        let store = self.store
+        Task {
+            do {
+                let installed = try await Task.detached(priority: .userInitiated) {
+                    try store.installGitHubSkill(source: source, skillPath: skillPath)
+                }.value
+                installingTarget = nil
+                installedTargets.insert(source)
+                if let repo = installed.repo, !repo.isEmpty {
+                    installedTargets.insert(repo)
+                }
+                let displayName = installed.loadName ?? installed.name
+                successMessage = String(
+                    format: macExtensionsText("mac.extensions.github_skill.installed_message", "Installed %1$@."),
+                    displayName
+                )
+                onInstalled()
+            } catch {
+                installingTarget = nil
+                errorMessage = error.localizedDescription
             }
         }
     }

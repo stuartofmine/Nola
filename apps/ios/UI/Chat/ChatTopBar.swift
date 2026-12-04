@@ -92,8 +92,9 @@ struct ChatTopBar: View {
             icon()
                 .foregroundStyle(DesignTokens.contentColor)
         }
-        .frame(width: 44, height: 44)
+        .frame(width: 42, height: 42)
         .glassSurface(in: Circle())
+        .frame(width: 44, height: 44)
         .contentShape(Circle())
     }
 
@@ -112,73 +113,79 @@ struct ChatTopBar: View {
     }
 
     private var fullBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             if let onBack {
                 Button(action: onBack) {
                     topBarIconCircle {
-                        Image("nola-back").renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 17, height: 17)
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
                     }
                 }
                 .buttonStyle(.nolaTactileControl)
                 .accessibilityLabel(Text(L10n.chatTitle))
                 .accessibilityIdentifier("chat.navigation.back")
-            }
-            if showsHistoryToggle {
+            } else if showsHistoryToggle {
                 sidebarToggleButton
+            } else {
+                Color.clear
+                    .frame(width: 44, height: 44)
+                    .accessibilityHidden(true)
             }
+
+            Spacer(minLength: 4)
+
             if let roomTitle {
                 Button(action: onShowRooms) {
                     HStack(spacing: 6) {
-                        Text(roomTitle).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
-                        Text("room.members").font(.caption).foregroundStyle(DesignTokens.secondaryContentColor)
+                        Circle()
+                            .fill(DesignTokens.successColor)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                        Text(roomTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DesignTokens.contentColor)
+                            .lineLimit(1)
+                        Text("room.members")
+                            .font(.caption)
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                            .lineLimit(1)
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
                     }
                     .padding(.horizontal, 14)
-                    .frame(minHeight: 38)
+                    .frame(minHeight: 40)
                     .glassSurface(in: Capsule(style: .continuous))
                     .contentShape(Capsule(style: .continuous))
                 }
                 .buttonStyle(.nolaTactileControl)
                 .accessibilityIdentifier("chat.room.members")
-                Spacer(minLength: 4)
             } else {
                 modelPicker
                     .layoutPriority(1)
-                Spacer(minLength: 4)
-                ReasoningEffortMenu(efforts: reasoningEfforts, preference: reasoningPreference,
-                    disabled: !reasoningSelectionEnabled, select: onSelectReasoning)
             }
-            Button(action: onShowAccess) {
-                topBarIconCircle {
-                    Image(systemName: "hand.raised")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(DesignTokens.contentColor)
-                }
-            }
-            .buttonStyle(.nolaTactileControl)
-            .accessibilityLabel(String(localized: "chat.access.title"))
-            .accessibilityIdentifier("chat.access.open")
-            if let onSearch {
-                Button(action: onSearch) {
+
+            Spacer(minLength: 4)
+
+            if roomTitle == nil {
+                actionsMenu
+            } else {
+                Button(action: onShowAccess) {
                     topBarIconCircle {
-                        Image("nola-search").renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 17, height: 17)
+                        Image(systemName: "hand.raised")
+                            .font(.system(size: 15, weight: .medium))
                     }
                 }
                 .buttonStyle(.nolaTactileControl)
-                .accessibilityLabel(Text("chat.search.loaded.title"))
-                .accessibilityIdentifier("chat.topbar.search")
+                .accessibilityLabel(String(localized: "chat.access.title"))
+                .accessibilityIdentifier("chat.access.open")
             }
-            if roomTitle == nil { actionsMenu }
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
         .padding(.top, 6)
-        .padding(.bottom, 12)
+        .padding(.bottom, 10)
         .background(topBarScrim)
     }
 
@@ -295,6 +302,13 @@ struct ChatTopBar: View {
 
     var actionsMenu: some View {
         Menu {
+            if let onSearch {
+                Button(String(localized: "chat.search.loaded.title"), systemImage: "magnifyingglass", action: onSearch)
+                    .accessibilityIdentifier("chat.topbar.search")
+            }
+            Button(String(localized: "chat.access.title"), systemImage: "hand.raised", action: onShowAccess)
+                .accessibilityIdentifier("chat.access.open")
+            Divider()
             Button(String(localized: "work.tools.title"), systemImage: "square.grid.2x2", action: onShowWorkTools)
                 .accessibilityIdentifier("chat.work_tools.open")
             Button(String(localized: "inspector.progress", table: "ConversationInspector"), systemImage: "checklist", action: onShowProgress)
@@ -304,6 +318,32 @@ struct ChatTopBar: View {
                     .accessibilityIdentifier("chat.experts.open")
                 Button(String(localized: "inspector.resources", table: "ConversationInspector"), systemImage: "folder", action: onShowResources)
                     .accessibilityIdentifier("chat.inspector.resources")
+            }
+            if !reasoningEfforts.isEmpty {
+                Divider()
+                Menu {
+                    Button {
+                        onSelectReasoning("automatic")
+                    } label: {
+                        Label(
+                            ReasoningEffortPresentation.label("automatic"),
+                            systemImage: reasoningPreference == "automatic" ? "checkmark.circle.fill" : "sparkles"
+                        )
+                    }
+                    ForEach(reasoningEfforts, id: \.self) { effort in
+                        Button {
+                            onSelectReasoning(effort)
+                        } label: {
+                            Label(
+                                ReasoningEffortPresentation.label(effort),
+                                systemImage: reasoningPreference == effort ? "checkmark.circle.fill" : "brain"
+                            )
+                        }
+                    }
+                } label: {
+                    Label(ReasoningEffortPresentation.title, systemImage: "brain")
+                }
+                .disabled(!reasoningSelectionEnabled)
             }
             if !executionBackends.isEmpty {
                 Divider()
@@ -315,8 +355,8 @@ struct ChatTopBar: View {
                 .accessibilityIdentifier("chat.conversation.settings")
         } label: {
             topBarIconCircle {
-                Image("nola-more").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 17, height: 17)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .semibold))
             }
         }
         .accessibilityLabel(Text(NSLocalizedString("chat.more_settings.title", value: "Conversation Settings", comment: "Conversation actions")))
@@ -448,7 +488,8 @@ struct ChatTopBar: View {
     private var sidebarToggleButton: some View {
         Button(action: onToggleHistory) {
             topBarIconCircle {
-                ChatSidebarGlyph()
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 16, weight: .semibold))
             }
         }
         .buttonStyle(.nolaTactileControl)

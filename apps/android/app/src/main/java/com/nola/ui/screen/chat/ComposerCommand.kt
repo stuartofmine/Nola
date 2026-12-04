@@ -6,6 +6,7 @@ import com.nola.R
 internal enum class ComposerCommand(val label: Int, val acceptsArgument: Boolean = false) {
     model(R.string.tab_models), experts(R.string.chat_experts), resources(R.string.inspector_resources),
     permissions(R.string.chat_permission_mode), plan(R.string.workspace_plans),
+    goal(R.string.composer_command_goal, true), compact(R.string.composer_command_compact),
     search(R.string.common_search, true), stop(R.string.chat_stop), help(R.string.composer_commands);
 
     companion object {

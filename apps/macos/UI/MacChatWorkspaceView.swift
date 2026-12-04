@@ -288,6 +288,7 @@ struct MacChatWorkspaceView: View {
     @State private var pendingPickerReintroduction: (agent: MacPersistentAgent, owner: String)?
     @State private var messageEditSession: MacMessageEditSession?
     @State private var messageEditError: String?
+    @State private var quotedMessage: MacComposerQuotedMessage?
     private var expertSelection: Set<String> { Set((model.selectedConversationID.map(model.draftMentions) ?? []).map { $0.expert.agentID }) }
     private func appendMention(_ expert: AppleMainExpertSelectionEntry, name: String, owner: String) {
         let insertion = AppleDraftMention.insertion(text: model.draft, range: NSRange(location: model.draft.utf16.count, length: 0),
@@ -432,6 +433,12 @@ struct MacChatWorkspaceView: View {
     @State private var localExecutionBackendDiscoveryError: String?
     @State private var remoteExecutionBackends: [MacRemoteExecutionBackend] = []
     @State private var remoteHostVerificationRevision = 0
+    @State private var showsRemoteHostWorkspacePopover = false
+    @State private var showsRemoteWorkspaceBrowserSheet = false
+    @State private var activeRemoteWorkspaceRoot: String?
+    @State private var activeRemoteWorkspaceIsScratch = false
+    @State private var isSwitchingRemoteWorkspace = false
+    @State private var remoteWorkspaceSwitchError: String?
     @FocusState private var composerFocused: Bool
     @State private var composerFocusRequest = 0
     @State private var composerFocusTask: Task<Void, Never>?
@@ -444,6 +451,8 @@ struct MacChatWorkspaceView: View {
     @State private var liveSidebarDragWidth: CGFloat?
     @State private var liveInspectorDragWidth: CGFloat?
     @State private var leadingTrafficLightInset: CGFloat = 76
+    @State private var availableSoftwareUpdate: SoftwareUpdateOffer?
+    @AppStorage("nola.mac.dismissedSoftwareUpdateReleaseID") private var dismissedSoftwareUpdateReleaseID = ""
     @FocusState private var titleFocused: Bool
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
@@ -514,6 +523,10 @@ struct MacChatWorkspaceView: View {
 
                 VStack(spacing: 0) {
                 workspaceHeader(availableWidth: geometry.size.width, resolvedLayoutMode: resolvedLayoutMode)
+                if let update = availableSoftwareUpdate,
+                   dismissedSoftwareUpdateReleaseID != update.release_id {
+                    softwareUpdateBanner(for: update)
+                }
                 HStack(spacing: 0) {
                     if resolvedLayoutMode != .compactOverlay,
                        columnVisibility != .detailOnly {
@@ -594,7 +607,67 @@ struct MacChatWorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
             model.remoteObservationForegroundChanged(false)
         }
+        .task {
+            guard !MacProcessRuntimePolicy.isRunningTests,
+                  ProcessInfo.processInfo.environment["NOLA_CAPTURE_UI"] == nil,
+                  availableSoftwareUpdate == nil else { return }
+            do {
+                let snapshot: SoftwareUpdateSnapshot = try await AppleSoftwareUpdateClient.call("check")
+                guard !Task.isCancelled else { return }
+                if snapshot.status == "available", let release = snapshot.release {
+                    availableSoftwareUpdate = release
+                }
+            } catch {
+                // Background update check is best-effort and non-blocking.
+            }
+        }
         .background(MacDesignColor.canvas.ignoresSafeArea())
+    }
+
+    private func softwareUpdateBanner(for update: SoftwareUpdateOffer) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(MacDesignColor.brand)
+                    .accessibilityHidden(true)
+
+                Text(
+                    "\(String(localized: "softwareUpdate.status.available")) · Nola \(update.version) (\(update.build))"
+                )
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Button(String(localized: "Settings")) {
+                    openSettings()
+                }
+                .buttonStyle(MacActionButtonStyle())
+                .controlSize(.small)
+                .accessibilityIdentifier("workspace.softwareUpdate.openSettings")
+
+                Button {
+                    dismissedSoftwareUpdateReleaseID = update.release_id
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(MacInlineIconButtonStyle(size: 22))
+                .help(String(localized: "Dismiss"))
+                .accessibilityLabel(String(localized: "Dismiss"))
+                .accessibilityIdentifier("workspace.softwareUpdate.dismiss")
+            }
+            .padding(.horizontal, MacDesignTokens.Spacing.lg)
+            .padding(.vertical, 7)
+            .background(MacDesignColor.brand.opacity(0.08))
+
+            Divider().opacity(0.5)
+        }
+        .transition(.move(edge: .top).combined(with: .opacity))
+        .accessibilityIdentifier("workspace.softwareUpdate.banner")
     }
 
     private var mentionProfile: AppleMentionProfileActions {
@@ -655,15 +728,93 @@ struct MacChatWorkspaceView: View {
         }
     }
 
+    private var contextualComposerPlaceholder: String {
+        if model.executionHost == .remote {
+            return String(format: String(localized: "Message %@…"), hostSelectorTitle)
+        }
+        return String(localized: "Message Nola")
+    }
+
     private var configuredWorkspace: some View {
         workspaceCanvas
         .environment(\.expertMentionProfile, mentionProfile)
+        .environment(\.macComposerEditorPlaceholder, contextualComposerPlaceholder)
         .environment(\.macMessageEditAction, MacMessageEditAction(sourceAllowsEditing: canReadLocalConversationFiles, enabled: !model.isRunning && !roomWorkspace.hasUnsettledExpertWork(conversationID: model.selectedConversationID)) { conversation, message in
             Task { @MainActor in
                 do { messageEditSession = .init(draft: try await model.editedResendDraft(conversationID: conversation, message: message)) }
                 catch { messageEditError = error.localizedDescription }
             }
         })
+        .environment(\.macMessageRegenerateAction, MacMessageRegenerateAction(
+            sourceAllowsRegenerating: canReadLocalConversationFiles,
+            latestAssistantMessageID: model.selectedMessages.last(where: { $0.role == .assistant })?.id,
+            enabled: !model.isRunning && !roomWorkspace.hasUnsettledExpertWork(conversationID: model.selectedConversationID)
+        ) { conversation, assistantMessage in
+            Task { @MainActor in
+                let messages = model.selectedMessages
+                guard let assistantIndex = messages.lastIndex(where: { $0.id == assistantMessage.id }),
+                      let precedingUser = messages[..<assistantIndex].last(where: { $0.role == .user }) else {
+                    return
+                }
+                do {
+                    let draft = try await model.editedResendDraft(conversationID: conversation, message: precedingUser)
+                    try await model.performEditedResend(draft, expertWorkspace: roomWorkspace)
+                } catch {
+                    messageEditError = error.localizedDescription
+                }
+            }
+        })
+        .environment(\.macMessageQuoteAction, MacMessageQuoteAction(
+            enabled: model.selectedConversationID != nil
+        ) { conversation, message in
+            Task { @MainActor in
+                let rawText: String
+                if let reference = message.journalReference {
+                    rawText = (try? await MacJournalTextRead.markdown(reference, historicalFallback: message.text)) ?? message.text
+                } else {
+                    rawText = message.text
+                }
+                let plain = message.role == .assistant ? MacMarkdownTextParser.plainText(rawText) : rawText
+                let lines = plain
+                    .components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    .prefix(3)
+                guard !lines.isEmpty else { return }
+                let preview = lines.joined(separator: " ")
+                let quotedBlock = lines.map { "> \($0)" }.joined(separator: "\n") + "\n\n"
+                let targetID = conversation.isEmpty ? (model.selectedConversationID ?? "") : conversation
+                guard !targetID.isEmpty else { return }
+                quotedMessage = MacComposerQuotedMessage(
+                    conversationID: targetID,
+                    preview: preview,
+                    markdownBlock: quotedBlock
+                )
+                if model.selectedConversationID == targetID {
+                    requestComposerFocus()
+                }
+            }
+        })
+        .sheet(isPresented: $showsRemoteWorkspaceBrowserSheet) {
+            if let activeConfig = MacRemoteHostConfigurationStore.shared.load() {
+                MacRemoteWorkspaceBrowserSheet(
+                    configuration: activeConfig,
+                    initialWorkspaceRoot: effectiveRemoteWorkspacePath,
+                    initialConversationID: model.selectedConversationID
+                ) { updatedPath, isScratch in
+                    activeRemoteWorkspaceRoot = updatedPath
+                    activeRemoteWorkspaceIsScratch = isScratch
+                    if let activeID = MacRemoteHostConfigurationStore.shared.activeHostID() {
+                        MacRemoteHostConfigurationStore.shared.updateHostMetadata(
+                            id: activeID,
+                            workspaceRoot: updatedPath,
+                            modelCount: nil
+                        )
+                    }
+                    Task { await refreshRemoteHostConnection() }
+                }
+            }
+        }
         .sheet(item: $messageEditSession) { session in
             MacMessageEditSheet(draft: session.draft, candidates: roomWorkspace.directory.filter { $0.availability == "active" }.map { agent in
                 let member = roomWorkspace.conversationAssociation.flatMap { $0.conversationID == session.draft.sourceConversationID ? $0.room.room.participants.first { $0.active && $0.agentID == agent.id } : nil }
@@ -1284,6 +1435,13 @@ struct MacChatWorkspaceView: View {
                     leadingComposerControls: AnyView(composerLeadingControls),
                     trailingComposerControls: AnyView(composerTrailingControls),
                     modelControls: AnyView(composerModelControls),
+                    quotedMessage: quotedMessage?.conversationID == model.selectedConversationID ? quotedMessage : nil,
+                    onDismissQuote: { quotedMessage = nil },
+                    consumeQuoteForSend: { conversationID in
+                        guard let active = quotedMessage, active.conversationID == conversationID else { return nil }
+                        quotedMessage = nil
+                        return active.markdownBlock
+                    },
                     onCommand: { command, argument in
                         let trimmedArgument = argument.trimmingCharacters(in: .whitespacesAndNewlines)
                         switch command {
@@ -1356,6 +1514,9 @@ struct MacChatWorkspaceView: View {
                     }
                 }
                 Spacer(minLength: 8)
+                if selectedSection == .chat && model.executionHost == .remote {
+                    headerRemoteHostStatusPill
+                }
                 if selectedSection == .chat && inspectorColumnOpen {
                     searchConversationButton
                 }
@@ -1611,33 +1772,137 @@ struct MacChatWorkspaceView: View {
     }
 
     @ViewBuilder
+    private var headerRemoteHostStatusPill: some View {
+        let isOnline: Bool = {
+            if case .connected = remoteHostConnectionState { return true }
+            return false
+        }()
+        let pillTint: Color = {
+            switch remoteHostConnectionState {
+            case .connected: return .green
+            case .checking: return .orange
+            case .failed: return MacDesignColor.danger
+            case .notConfigured, .unverified: return .secondary
+            }
+        }()
+        let statusSuffix: String = {
+            switch remoteHostConnectionState {
+            case .connected: return String(localized: "Online")
+            case .checking: return String(localized: "Connecting…")
+            case .failed: return String(localized: "Offline")
+            case .notConfigured: return String(localized: "Not Configured")
+            case .unverified: return String(localized: "Unverified")
+            }
+        }()
+        Button {
+            if remoteHostConnectionState.isConfigured {
+                showsRemoteHostWorkspacePopover = true
+            } else {
+                openSettings.openHostConnections()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("\(hostSelectorTitle) · \(statusSuffix)")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isOnline ? Color.green : pillTint)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(pillTint.opacity(0.12), in: Capsule(style: .continuous))
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(pillTint.opacity(0.32), lineWidth: 0.75)
+            }
+        }
+        .buttonStyle(.plain)
+        .help(hostConnectionStatusTitle)
+        .accessibilityIdentifier("workspace.remoteHostStatusPill")
+    }
+
+    private var effectiveRemoteWorkspacePath: String? {
+        if let active = activeRemoteWorkspaceRoot, !active.isEmpty { return active }
+        if case .connected(let report) = remoteHostConnectionState {
+            return report.workspaceRoot ?? report.defaultWorkspaceDir
+        }
+        return nil
+    }
+
+    private var effectiveRemoteWorkspaceIsScratch: Bool {
+        if activeRemoteWorkspaceRoot != nil { return activeRemoteWorkspaceIsScratch }
+        if case .connected(let report) = remoteHostConnectionState {
+            return report.isScratchWorkspace
+        }
+        return false
+    }
+
+    private var shortRemoteWorkspaceLabel: String {
+        guard let raw = effectiveRemoteWorkspacePath, !raw.isEmpty else {
+            return String(localized: "Default Workspace")
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if raw.hasPrefix(home) {
+            return "~" + raw.dropFirst(home.count)
+        }
+        let parts = raw.split(separator: "/")
+        if parts.count >= 2 {
+            return "…/" + parts.suffix(2).joined(separator: "/")
+        }
+        return raw
+    }
+
+    @ViewBuilder
     private var workspaceSelector: some View {
         if model.executionHost != .local {
-            HStack(spacing: 5) {
-                Image(systemName: "server.rack")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                Text(String(localized: "Remote Workspace"))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 168, alignment: .leading)
+            Button {
+                showsRemoteHostWorkspacePopover.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "desktopcomputer")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(MacDesignColor.brand)
+                        .accessibilityHidden(true)
+                    Text(hostSelectorTitle)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 96, alignment: .leading)
+                    Text("·")
+                        .foregroundStyle(.tertiary)
+                    Image(systemName: "folder")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(effectiveRemoteWorkspaceIsScratch ? Color.orange : MacDesignColor.brand)
+                        .accessibilityHidden(true)
+                    Text(shortRemoteWorkspaceLabel)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 140, alignment: .leading)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(
+                    MacDesignColor.brand.opacity(0.09),
+                    in: Capsule(style: .continuous)
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(MacDesignColor.brand.opacity(0.32), lineWidth: 1)
+                )
             }
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .background(
-                Color.primary.opacity(0.045),
-                in: Capsule(style: .continuous)
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            )
+            .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
-            .help(String(localized: "This conversation runs on a remote Host. Its workspace is managed on that Host."))
-            .accessibilityLabel(String(localized: "Remote Workspace"))
+            .help(effectiveRemoteWorkspacePath ?? String(localized: "Switch Host or Host Workspace Directory"))
+            .accessibilityLabel("\(hostSelectorTitle) · \(shortRemoteWorkspaceLabel)")
+            .accessibilityIdentifier("chat.remoteHostWorkspaceSelector")
+            .popover(isPresented: $showsRemoteHostWorkspacePopover, arrowEdge: .top) {
+                remoteHostWorkspacePopoverContent
+            }
         } else {
             Menu {
                 Section(String(localized: "Working Environment")) {
@@ -1891,14 +2156,15 @@ struct MacChatWorkspaceView: View {
             }
             if !model.configuredModelOptions.isEmpty {
                 Section(model.executionHost == .remote
-                    ? String(localized: "Connected Host") : String(localized: "Provider Model")) {
+                    ? String(format: String(localized: "Host: %@ (%lld)"), hostSelectorTitle, Int64(model.configuredModelOptions.count))
+                    : String(format: String(localized: "Provider Models (%lld)"), Int64(model.configuredModelOptions.count))) {
                     ForEach(model.configuredModelOptions) { option in
                         modelOptionButton(option)
                     }
                 }
             }
             if !model.downloadedModelOptions.isEmpty {
-                Section(String(localized: "Local Model")) {
+                Section(String(format: String(localized: "Local Models (%lld)"), Int64(model.downloadedModelOptions.count))) {
                     ForEach(model.downloadedModelOptions) { option in
                         modelOptionButton(option)
                     }
@@ -2126,6 +2392,8 @@ struct MacChatWorkspaceView: View {
             let (resolvedBackends, resolvedProfiles) = try await (backends, profiles)
             guard revision == remoteHostVerificationRevision else { return }
             remoteHostConnectionState = .connected(report)
+            activeRemoteWorkspaceRoot = report.workspaceRoot ?? report.defaultWorkspaceDir
+            activeRemoteWorkspaceIsScratch = report.isScratchWorkspace
             remoteExecutionBackends = resolvedBackends
             model.updateRemoteModelCatalog(resolvedProfiles)
         } catch {
@@ -2154,8 +2422,229 @@ struct MacChatWorkspaceView: View {
         }
     }
 
+    private var remoteHostWorkspacePopoverContent: some View {
+        let savedHosts = MacRemoteHostConfigurationStore.shared.listSavedHosts()
+        let activeHostID = MacRemoteHostConfigurationStore.shared.activeHostID()
+        let connectedReport: MacRemoteHostConnectionReport? = {
+            if case .connected(let report) = remoteHostConnectionState { return report }
+            return nil
+        }()
+        let currentWorkspace = effectiveRemoteWorkspacePath ?? ""
+        let isScratch = effectiveRemoteWorkspaceIsScratch
+        let workspaceChoices: [String] = {
+            var seen = Set<String>()
+            var result: [String] = []
+            for path in (connectedReport?.recentWorkspaces ?? []) + (connectedReport?.sharedRootDirs ?? []) {
+                let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, seen.insert(trimmed).inserted {
+                    result.append(trimmed)
+                }
+            }
+            if !currentWorkspace.isEmpty, seen.insert(currentWorkspace).inserted {
+                result.insert(currentWorkspace, at: 0)
+            }
+            return result
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(String(localized: "Switch Host"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Button {
+                    model.selectExecutionHost(.local)
+                    showsRemoteHostWorkspacePopover = false
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: model.executionHost == .local ? "checkmark" : "desktopcomputer")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 14)
+                        Text(String(localized: "Local"))
+                            .font(.callout)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        model.executionHost == .local ? MacDesignColor.brand.opacity(0.14) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                ForEach(savedHosts) { host in
+                    let isSelected = model.executionHost == .remote && host.id == activeHostID
+                    Button {
+                        _ = MacRemoteHostConfigurationStore.shared.selectActiveHost(id: host.id)
+                        model.selectExecutionHost(.remote)
+                        activeRemoteWorkspaceRoot = host.lastWorkspaceRoot
+                        activeRemoteWorkspaceIsScratch = false
+                        showsRemoteHostWorkspacePopover = false
+                        Task { await refreshRemoteHostConnection() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(MacDesignColor.brand)
+                                    .frame(width: 14)
+                            } else {
+                                Circle()
+                                    .fill(Color.green.opacity(0.85))
+                                    .frame(width: 7, height: 7)
+                                    .frame(width: 14)
+                            }
+                            Text(host.displayName)
+                                .font(.callout.weight(isSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                            Spacer()
+                            if let ms = host.lastLatencyMs {
+                                Text("\(ms)ms")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            isSelected ? MacDesignColor.brand.opacity(0.14) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Divider()
+
+            HStack {
+                Text(String(localized: "Host Workspace Directory"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if isSwitchingRemoteWorkspace {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+
+            if let error = remoteWorkspaceSwitchError {
+                Text(error)
+                    .font(.caption2)
+                    .foregroundStyle(MacDesignColor.danger)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(workspaceChoices.prefix(6), id: \.self) { path in
+                    let isCurrent = path == currentWorkspace
+                    Button {
+                        Task { await switchRemoteConversationWorkspace(to: path) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: isCurrent ? "checkmark" : "folder")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(isCurrent ? MacDesignColor.brand : .secondary)
+                                .frame(width: 14)
+                            Text(path)
+                                .font(.system(.caption, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            isCurrent ? MacDesignColor.brand.opacity(0.10) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSwitchingRemoteWorkspace)
+                }
+            }
+
+            if isScratch {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    Text(String(localized: "Sandbox directory notice: temporary sandbox files are not synced across hosts."))
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+            }
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Button {
+                    showsRemoteHostWorkspacePopover = false
+                    showsRemoteWorkspaceBrowserSheet = true
+                } label: {
+                    Label(String(localized: "Browse…"), systemImage: "folder.badge.gearshape")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!remoteHostConnectionState.isConfigured)
+
+                Spacer()
+
+                Button {
+                    showsRemoteHostWorkspacePopover = false
+                    openSettings.openHostConnections()
+                } label: {
+                    Label(String(localized: "Hosts…"), systemImage: "gearshape")
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .frame(width: 300)
+    }
+
+    private func switchRemoteConversationWorkspace(to path: String) async {
+        guard let conversationID = model.selectedConversationID, !conversationID.isEmpty else {
+            showsRemoteHostWorkspacePopover = false
+            showsRemoteWorkspaceBrowserSheet = true
+            return
+        }
+        isSwitchingRemoteWorkspace = true
+        remoteWorkspaceSwitchError = nil
+        defer { isSwitchingRemoteWorkspace = false }
+        do {
+            let result = try await MacRemoteHostService.shared.updateRemoteConversationWorkspace(
+                conversationId: conversationID,
+                workspaceRoot: path
+            )
+            activeRemoteWorkspaceRoot = result.workspaceRoot
+            activeRemoteWorkspaceIsScratch = result.isScratch
+            if let activeID = MacRemoteHostConfigurationStore.shared.activeHostID() {
+                MacRemoteHostConfigurationStore.shared.updateHostMetadata(
+                    id: activeID,
+                    workspaceRoot: result.workspaceRoot,
+                    modelCount: nil
+                )
+            }
+            showsRemoteHostWorkspacePopover = false
+        } catch {
+            remoteWorkspaceSwitchError = macRemoteHostUserFacingError(error)
+        }
+    }
+
     private func modelOptionButton(_ option: MacChatModelOption) -> some View {
-        Button {
+        let isHostDefault = model.executionHost == .remote
+            && model.remoteDefaultModelResolution.profileID == option.configurationID
+        let labelTitle = isHostDefault
+            ? "\(option.displayName) · \(String(localized: "Default"))"
+            : option.displayName
+        return Button {
             if !usesNolaModelBackend {
                 model.selectExecutionBackend(
                     MacExecutionBackendOption(id: "nola", displayName: "Nola"),
@@ -2165,7 +2654,7 @@ struct MacChatWorkspaceView: View {
             model.selectModel(option)
         } label: {
             Label(
-                option.displayName,
+                labelTitle,
                 systemImage: usesNolaModelBackend && model.selectedModelOption?.id == option.id ? "checkmark" : option.symbol
             )
         }

@@ -210,10 +210,10 @@ struct PersonalIntelligenceDashboardView: View {
                 }
             }
             .padding(16)
-            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(DesignTokens.borderColor, lineWidth: 1)
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
             }
         }
         .buttonStyle(NolaPressableStyle())
@@ -324,15 +324,15 @@ struct PersonalIntelligenceDashboardView: View {
             Text(filterTitle(filter))
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Color.primary)
-                .padding(.horizontal, 13)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .frame(minHeight: 44)
                 .background {
-                    RoundedRectangle(cornerRadius: 12)
+                    Capsule()
                         .fill(selected ? DesignTokens.accentSubtleColor : Color.clear)
                         .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: selected)
                 }
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(DesignTokens.borderColor, lineWidth: 1))
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
         }
         .buttonStyle(NolaPressableStyle())
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -401,10 +401,10 @@ struct PersonalIntelligenceDashboardView: View {
             }
         }
         .padding(16)
-        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.primary.opacity(0.055), lineWidth: 1)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         }
     }
 
@@ -454,7 +454,11 @@ struct PersonalIntelligenceDashboardView: View {
             }
         }
         .padding(15)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        }
     }
 
     private var howItWorks: some View {
@@ -628,12 +632,14 @@ struct PersonalCapabilitiesLibraryView: View {
         case pairPluginHost
         case pluginManagement(PluginManagementPage)
         case editor(PersonalCapabilityEditorItem)
+        case githubSkillInstall
 
         var id: String {
             switch self {
             case .pairPluginHost: return "pair-plugin-host"
             case .pluginManagement(let page): return "plugin-management-\(page.id)"
             case .editor(let item): return "editor-\(item.id)"
+            case .githubSkillInstall: return "github-skill-install"
             }
         }
     }
@@ -693,6 +699,21 @@ struct PersonalCapabilitiesLibraryView: View {
                     }
                     .accessibilityIdentifier("intelligence.capabilities.importSkill")
                     .disabled(!libraryLoaded || libraryReadFailed)
+
+                    Button {
+                        notice = nil
+                        errorMessage = nil
+                        activeSheet = .githubSkillInstall
+                    } label: {
+                        Label(
+                            piText("personal.capabilities.github.install_button", "Install from GitHub"),
+                            systemImage: "arrow.down.circle"
+                        )
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("intelligence.capabilities.installGitHubSkill")
 
                     if let onUseSkill {
                         ForEach(profile.uploadedSkills.filter(\.enabled)) { skill in
@@ -801,6 +822,20 @@ struct PersonalCapabilitiesLibraryView: View {
                 PersonalCapabilityEditorView(item: item, errorMessage: errorMessage, isSaving: isSaving) { name, detail, primary in
                     saveEditor(item, name: name, detail: detail, primary: primary)
                 }
+            case .githubSkillInstall:
+                GitHubSkillInstallSheet(
+                    onInstalled: { installed in
+                        let displayName = installed.loadName ?? (installed.name.isEmpty ? installed.repo : installed.name)
+                        notice = String(
+                            format: piText("personal.capabilities.github.installed_notice", "Installed %@ on Host"),
+                            displayName
+                        )
+                        Task { await reloadAsync() }
+                    },
+                    onConnectHost: {
+                        activeSheet = .pairPluginHost
+                    }
+                )
             }
         }
         .confirmationDialog(
@@ -1375,10 +1410,10 @@ private struct PersonalCapabilityCard: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, minHeight: 154, alignment: .topLeading)
-        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
@@ -1599,5 +1634,303 @@ private struct PluginManagementBrowser: UIViewControllerRepresentable {
         let close: () -> Void
         init(close: @escaping () -> Void) { self.close = close }
         func safariViewControllerDidFinish(_ controller: SFSafariViewController) { close() }
+    }
+}
+
+private struct GitHubSkillInstallSheet: View {
+    let onInstalled: (IOSHostGitHubSkillInstallResult) -> Void
+    let onConnectHost: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var activeHost: WebAgentProvider.ActivePairedHostCredentials?
+    @State private var searchQuery = ""
+    @State private var searchResults: [IOSHostGitHubSkillSearchResult] = []
+    @State private var hasSearched = false
+    @State private var isSearching = false
+    @State private var directSource = ""
+    @State private var directSkillPath = ""
+    @State private var installingTarget: String?
+    @State private var installedRepos: Set<String> = []
+    @State private var successMessage: String?
+    @State private var errorMessage: String?
+
+    private var hasPairedHost: Bool { activeHost != nil }
+    private var isInstalling: Bool { installingTarget != nil }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let host = activeHost {
+                    Section {
+                        Label {
+                            Text(String(
+                                format: piText("personal.capabilities.github.active_host", "Installing on Host: %@"),
+                                host.displayName
+                            ))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        } icon: {
+                            Image(systemName: "desktopcomputer")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label {
+                                Text(piText(
+                                    "personal.capabilities.github.no_host",
+                                    "Connect a desktop Host to search and install skills from GitHub."
+                                ))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            } icon: {
+                                Image(systemName: "desktopcomputer.trianglebadge.exclamationmark")
+                                    .foregroundStyle(.orange)
+                            }
+
+                            Button {
+                                dismiss()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                    onConnectHost()
+                                }
+                            } label: {
+                                Label(
+                                    piText("harness.connect", "Connect a desktop Host"),
+                                    systemImage: "plus.circle"
+                                )
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("intelligence.capabilities.github.connectHost")
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                if let errorMessage, !errorMessage.isEmpty {
+                    Section {
+                        Label {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .textSelection(.enabled)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                        }
+                        .accessibilityIdentifier("intelligence.capabilities.github.error")
+                    }
+                }
+
+                if let successMessage, !successMessage.isEmpty {
+                    Section {
+                        Label {
+                            Text(successMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.green)
+                        } icon: {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        }
+                        .accessibilityIdentifier("intelligence.capabilities.github.success")
+                    }
+                }
+
+                Section(piText("personal.capabilities.github.search_section", "Search GitHub")) {
+                    HStack(spacing: 8) {
+                        TextField(
+                            piText("personal.capabilities.github.search_placeholder", "Search GitHub skills (e.g. code review)"),
+                            text: $searchQuery
+                        )
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                        .disabled(!hasPairedHost || isSearching)
+                        .onSubmit {
+                            Task { await performSearch() }
+                        }
+                        .accessibilityIdentifier("intelligence.capabilities.github.searchField")
+
+                        Button {
+                            Task { await performSearch() }
+                        } label: {
+                            if isSearching {
+                                ProgressView()
+                            } else {
+                                Text(piText("personal.capabilities.github.search_action", "Search"))
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                        }
+                        .disabled(!hasPairedHost || isSearching || searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("intelligence.capabilities.github.searchButton")
+                    }
+
+                    if hasSearched && !isSearching && searchResults.isEmpty {
+                        Text(piText("personal.capabilities.github.no_results", "No matching GitHub repositories found."))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    ForEach(searchResults) { item in
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(item.repo)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Label(item.stars.formatted(), systemImage: "star.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !item.description.isEmpty {
+                                    Text(item.description)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(3)
+                                }
+                            }
+
+                            Button {
+                                Task { await performInstall(source: item.repo, skillPath: nil, trackingKey: item.repo) }
+                            } label: {
+                                if installingTarget == item.repo {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else if installedRepos.contains(item.repo) {
+                                    Label(
+                                        piText("personal.capabilities.github.installed_badge", "Installed"),
+                                        systemImage: "checkmark"
+                                    )
+                                    .font(.caption.weight(.semibold))
+                                } else {
+                                    Text(piText("personal.capabilities.github.install_action", "Install"))
+                                        .font(.caption.weight(.semibold))
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(!hasPairedHost || isInstalling)
+                            .accessibilityIdentifier("intelligence.capabilities.github.install.\(item.repo)")
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
+                Section(piText("personal.capabilities.github.direct_section", "Direct Install")) {
+                    TextField(
+                        piText("personal.capabilities.github.source_placeholder", "owner/repo or https://github.com/owner/repo"),
+                        text: $directSource
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .disabled(!hasPairedHost || isInstalling)
+                    .accessibilityIdentifier("intelligence.capabilities.github.sourceField")
+
+                    TextField(
+                        piText("personal.capabilities.github.skill_path_placeholder", "Skill path (optional, e.g. skills/audit)"),
+                        text: $directSkillPath
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .disabled(!hasPairedHost || isInstalling)
+                    .accessibilityIdentifier("intelligence.capabilities.github.skillPathField")
+
+                    Button {
+                        Task {
+                            await performInstall(
+                                source: directSource,
+                                skillPath: directSkillPath,
+                                trackingKey: "__direct__"
+                            )
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if installingTarget == "__direct__" {
+                                ProgressView()
+                            } else {
+                                Text(piText("personal.capabilities.github.install_action", "Install"))
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            Spacer()
+                        }
+                        .frame(minHeight: 36)
+                    }
+                    .disabled(
+                        !hasPairedHost
+                            || isInstalling
+                            || directSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
+                    .accessibilityIdentifier("intelligence.capabilities.github.directInstallButton")
+                }
+            }
+            .nolaGroupedSurface()
+            .navigationTitle(piText("personal.capabilities.github.title", "Install Skill from GitHub"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(piText("personal.capabilities.github.close", "Done")) {
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("intelligence.capabilities.github.close")
+                }
+            }
+            .onAppear {
+                activeHost = WebAgentProvider.activePairedHostCredentials()
+            }
+        }
+        .accessibilityIdentifier("intelligence.capabilities.github.sheet")
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    @MainActor
+    private func performSearch() async {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, hasPairedHost else { return }
+        isSearching = true
+        errorMessage = nil
+        defer { isSearching = false }
+        do {
+            searchResults = try await WebAgentProvider.searchHostGitHubSkills(query: trimmed, limit: 10)
+            hasSearched = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func performInstall(source: String, skillPath: String?, trackingKey: String) async {
+        let trimmedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSource.isEmpty, hasPairedHost else { return }
+        let trimmedPath = skillPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        installingTarget = trackingKey
+        errorMessage = nil
+        successMessage = nil
+        defer { installingTarget = nil }
+        do {
+            let installed = try await WebAgentProvider.installHostGitHubSkill(
+                source: trimmedSource,
+                skillPath: (trimmedPath?.isEmpty == false) ? trimmedPath : nil
+            )
+            if !installed.repo.isEmpty {
+                installedRepos.insert(installed.repo)
+            }
+            if trackingKey != "__direct__" {
+                installedRepos.insert(trackingKey)
+            }
+            let displayName = installed.loadName ?? (installed.name.isEmpty ? installed.repo : installed.name)
+            successMessage = String(
+                format: piText("personal.capabilities.github.installed_notice", "Installed %@ on Host"),
+                displayName
+            )
+            onInstalled(installed)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }

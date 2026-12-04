@@ -380,11 +380,11 @@
     .section-heading h2 { font-size: 1rem; font-weight: 600; margin: 0; }
     .model-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .model-title h3 { font-size: .9375rem; font-weight: 600; margin: 0; }
-    .status-pill { font-size: .75rem; padding: 2px 8px; border-radius: 999px; background: var(--panel); color: var(--muted); }
+    .status-pill { font-size: .75rem; padding: 2px 10px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--panel); color: var(--muted); }
     .status-pill[data-running] { background: var(--accent-subtle); color: var(--content); font-weight: 600; }
     .tabular { font-variant-numeric: tabular-nums; }
-    .models { display: grid; gap: 10px; }
-    .model-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 20px; row-gap: 6px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); min-width: 0; }
+    .models { display: grid; gap: 12px; }
+    .model-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 20px; row-gap: 6px; padding: 16px 20px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); min-width: 0; }
     .model-row > :not(.actions) { grid-column: 1; min-width: 0; overflow-wrap: anywhere; }
     .model-row > .actions { grid-column: 2; grid-row: 1 / span 5; align-content: center; align-items: center; max-width: 320px; }
     .model-row .actions button:not(.primary) { border-color: transparent; background: transparent; }

@@ -400,9 +400,9 @@ internal fun ExpertManagementPanel(
             if (editorOwnerKey != null && editorOwnerKey != sourceKey) Text(stringResource(R.string.expert_editor_source_changed), color = MaterialTheme.colorScheme.error)
             // Live Identity & Bubble Color Preview Card
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = androidx.compose.foundation.BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -586,6 +586,7 @@ internal fun ExpertManagementPanel(
                         FilterChip(
                             selected = selectedRole,
                             enabled = !busy,
+                            shape = RoundedCornerShape(999.dp),
                             colors = com.nola.ui.components.nolaChoiceChipColors(),
                             border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !busy, selected = selectedRole),
                             onClick = {
@@ -694,9 +695,9 @@ internal fun ExpertManagementPanel(
                 (ANDROID_EXPERT_STANDARD_TOOLS + (activeRoleTemplate?.toolPack?.tools.orEmpty()) + selectedTools).distinct()
             }
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = androidx.compose.foundation.BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -730,6 +731,7 @@ internal fun ExpertManagementPanel(
                             FilterChip(
                                 selected = checked,
                                 enabled = !busy,
+                                shape = RoundedCornerShape(999.dp),
                                 colors = com.nola.ui.components.nolaChoiceChipColors(),
                                 border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !busy, selected = checked),
                                 onClick = {
@@ -749,9 +751,9 @@ internal fun ExpertManagementPanel(
 
             // Callable as Subagent Switch
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = androidx.compose.foundation.BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -885,7 +887,7 @@ internal fun ExpertManagementPanel(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(999.dp),
                     placeholder = { Text(stringResource(R.string.common_search)) },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     trailingIcon = {
@@ -909,9 +911,9 @@ internal fun ExpertManagementPanel(
                         val roleTitle = expertRoleText(role.name, language)
                         val roleDesc = expertRoleText(role.description, language)
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                             modifier = Modifier
                                 .width(190.dp)
                                 .clickable(enabled = !busy) { startCreateFromRole(role, tint) }
@@ -1009,9 +1011,9 @@ internal fun ExpertManagementPanel(
                                 ?: templateCatalog?.templates?.firstOrNull { it.id == id }?.name
                         }
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("expert.row.${agent.id}")

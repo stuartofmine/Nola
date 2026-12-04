@@ -129,15 +129,15 @@ struct MacMemoryCenterView: View {
                     .accessibilityLabel(macMemoryText("mac.memory.search.clear", "Clear Search"))
                 }
             }
-            .padding(.horizontal, 11)
-            .frame(height: 34)
+            .padding(.horizontal, 14)
+            .frame(height: 36)
             .background(
-                Color.primary.opacity(0.045),
-                in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field, style: .continuous)
+                MacDesignColor.subtleFill,
+                in: Capsule(style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field, style: .continuous)
-                    .stroke(MacDesignColor.borderSubtle, lineWidth: 0.5)
+                Capsule(style: .continuous)
+                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
             }
 
             if let notice {
@@ -273,8 +273,8 @@ struct MacMemoryCenterView: View {
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
         }
-        .padding(14)
-        .macPanel(cornerRadius: 13)
+        .padding(16)
+        .macPanel()
         .opacity(isSuperseded ? 0.72 : 1)
     }
 
@@ -404,11 +404,11 @@ private struct MacMemoryEditor: View {
                     .font(.system(size: 13))
                     .scrollContentBackground(.hidden)
                     .frame(minHeight: 150)
-                    .padding(8)
-                    .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 9))
+                    .padding(12)
+                    .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.09))
+                        RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                            .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
                     }
             }
 

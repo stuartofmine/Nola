@@ -36,6 +36,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -48,6 +50,8 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,6 +77,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -88,6 +93,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -101,6 +107,7 @@ import com.nola.ui.components.NolaEmptyState
 import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.NolaSwitch
 import java.net.URI
+import kotlinx.coroutines.launch
 
 private data class IntelligenceEditor(
     val kind: IntelligenceEntryKind,
@@ -154,12 +161,23 @@ fun IntelligenceScreen(
         profile.mcpServers[index].enabled && state.mcpAccess.getOrNull(index)?.canReadContent == true
     }
     var pairingHost by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var showGitHubSkillSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingGitHubAfterPairing by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     if (pairingHost) {
         HostPairingSheet(
-            onDismiss = { pairingHost = false },
+            onDismiss = {
+                pairingHost = false
+                pendingGitHubAfterPairing = false
+            },
             onVerified = { address ->
                 pairingHost = false
-                viewModel.openPlugins(address, { pairingHost = true }, uriHandler::openUri)
+                if (pendingGitHubAfterPairing) {
+                    pendingGitHubAfterPairing = false
+                    showGitHubSkillSheet = true
+                } else {
+                    viewModel.openPlugins(address, { pairingHost = true }, uriHandler::openUri)
+                }
             }
         )
     }
@@ -416,6 +434,14 @@ fun IntelligenceScreen(
                                 )
                             )
                         },
+                        onInstallFromGitHub = {
+                            if (pluginHost.isBlank()) {
+                                pendingGitHubAfterPairing = true
+                                pairingHost = true
+                            } else {
+                                showGitHubSkillSheet = true
+                            }
+                        },
                         onEdit = { index, skill ->
                             val permission = state.skillAccess.getOrNull(index)
                             val editable = permission?.canEditContent == true
@@ -585,6 +611,26 @@ fun IntelligenceScreen(
         )
     }
 
+    if (showGitHubSkillSheet) {
+        val installedToastFormat = stringResource(R.string.skill_github_installed_success)
+        GitHubSkillInstallSheet(
+            state = state.gitHubSkillState,
+            onDismiss = {
+                showGitHubSkillSheet = false
+                viewModel.clearGitHubSkillState()
+            },
+            onSearch = { query -> viewModel.searchGitHubSkills(query) },
+            onInstall = { source, skillPath ->
+                viewModel.installGitHubSkill(source, skillPath) { installed ->
+                    val label = installed.name.ifBlank { source }
+                    scope.launch {
+                        snackbarHostState.showSnackbar(String.format(installedToastFormat, label))
+                    }
+                }
+            },
+        )
+    }
+
     state.errorMessage?.takeIf { editor == null && skillEditor == null && mcpEditor == null }?.let { message ->
         com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = viewModel::clearError,
@@ -605,7 +651,7 @@ private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (Capab
         modifier = Modifier
             .fillMaxWidth()
             .background(com.nola.ui.components.NolaColors.segmentTrack, trackShape)
-            .then(if (isDark) Modifier.border(0.75.dp, com.nola.ui.components.NolaColors.hairlineBorder, trackShape) else Modifier)
+            .border(1.dp, com.nola.ui.components.NolaColors.glassBorder, trackShape)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
@@ -655,13 +701,14 @@ private fun IntelligenceSectionSwitcher(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = Color.Transparent
+        shape = RoundedCornerShape(999.dp),
+        color = com.nola.ui.components.NolaColors.segmentTrack,
+        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(4.dp),
+                .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             IntelligenceSectionChoice(
@@ -692,8 +739,8 @@ private fun IntelligenceSectionChoice(
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
-        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.heightIn(min = 44.dp),
+        shape = RoundedCornerShape(999.dp),
         color = selectionBackground(selected),
         tonalElevation = 0.dp
     ) {
@@ -733,7 +780,11 @@ private fun selectionBackground(selected: Boolean): Color {
 
 @Composable
 private fun IntelligenceHero(preferences: Int, memories: Int, knowledge: Int) {
-    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
+    ) {
         Column(
             modifier = Modifier
                 .padding(16.dp),
@@ -806,6 +857,7 @@ private fun MemorySectionCard(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
         modifier = Modifier.animateContentSize(
             animationSpec = com.nola.ui.components.nolaTween(NolaMotion.base, reduceMotion)
         )
@@ -881,7 +933,11 @@ private fun IntelligenceEntryRow(text: String, onEdit: () -> Unit, onDelete: () 
 
 @Composable
 private fun KnowledgeAssetsCard(documentCount: Int) {
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
+    ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
             Text(stringResource(R.string.intelligence_knowledge_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             KnowledgeAssetRow(Icons.Filled.Description, stringResource(R.string.intelligence_documents_title), stringResource(R.string.intelligence_documents_count, documentCount))
@@ -894,6 +950,7 @@ private fun SkillLibraryCard(
     skills: List<UploadedContent>,
     access: List<com.nola.core.AndroidManagedResourceAccessProjection>,
     onAdd: () -> Unit,
+    onInstallFromGitHub: () -> Unit,
     onEdit: (Int, UploadedContent) -> Unit,
     onToggle: (UploadedContent, Boolean) -> Unit,
     onDelete: (Int, UploadedContent) -> Unit
@@ -903,6 +960,15 @@ private fun SkillLibraryCard(
         detail = stringResource(R.string.chat_skill_library_desc),
         addLabel = stringResource(R.string.chat_create_template_skill),
         onAdd = onAdd,
+        secondaryAction = {
+            OutlinedButton(
+                onClick = onInstallFromGitHub,
+                shape = CircleShape,
+                modifier = Modifier.heightIn(min = 44.dp).testTag("intelligence.skills.github.open"),
+            ) {
+                Text(stringResource(R.string.skill_github_install_button))
+            }
+        },
         isEmpty = skills.indices.none { access.getOrNull(it)?.canReadMetadata == true },
         emptyTitle = stringResource(R.string.intelligence_capability_empty_title),
         emptyText = stringResource(R.string.chat_no_skill_help)
@@ -980,6 +1046,7 @@ private fun CapabilityLibraryCard(
     isEmpty: Boolean,
     emptyTitle: String,
     emptyText: String,
+    secondaryAction: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -993,20 +1060,33 @@ private fun CapabilityLibraryCard(
                 title = emptyTitle,
                 message = emptyText,
                 action = {
-                    Button(
-                        onClick = onAdd,
-                        shape = CircleShape,
-                        colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                        border = com.nola.ui.components.nolaPrimaryButtonBorder(),
-                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(addLabel) }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = onAdd,
+                            shape = CircleShape,
+                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                            border = com.nola.ui.components.nolaPrimaryButtonBorder(),
+                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text(addLabel) }
+                        secondaryAction?.invoke()
+                    }
                 },
             )
         } else {
             content()
-            TextButton(onClick = onAdd) { Text(addLabel) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onAdd) { Text(addLabel) }
+                secondaryAction?.invoke()
+            }
         }
     }
 }
@@ -1060,10 +1140,10 @@ private fun CapabilityTile(
         onClick = { if (canReadContent) onEdit() },
         enabled = canReadContent,
         modifier = modifier.heightIn(min = 132.dp),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -1359,7 +1439,11 @@ private fun KnowledgeAssetRow(icon: ImageVector, title: String, detail: String) 
 
 @Composable
 private fun HowLearningWorksCard() {
-    Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
+    ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
@@ -1433,4 +1517,279 @@ private fun IntelligenceEditorDialog(
             }
         }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GitHubSkillInstallSheet(
+    state: GitHubSkillSheetState,
+    onDismiss: () -> Unit,
+    onSearch: (String) -> Unit,
+    onInstall: (source: String, skillPath: String?) -> Unit,
+) {
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var directSource by rememberSaveable { mutableStateOf("") }
+    var directSkillPath by rememberSaveable { mutableStateOf("") }
+    val busy = state.isSearching || state.isInstalling
+
+    ModalBottomSheet(
+        modifier = Modifier.dismissImeOnBlankTap(),
+        onDismissRequest = { if (!state.isInstalling) onDismiss() },
+        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.9f)
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.skill_github_sheet_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = stringResource(R.string.skill_github_sheet_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+            )
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                state.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth().testTag("skill.github.error"),
+                    ) {
+                        Text(
+                            text = message,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
+
+                state.installedMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
+                        modifier = Modifier.fillMaxWidth().testTag("skill.github.success"),
+                    ) {
+                        Text(
+                            text = message,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
+
+                Text(
+                    text = stringResource(R.string.skill_github_search_section),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.weight(1f).testTag("skill.github.search.input"),
+                        shape = RoundedCornerShape(999.dp),
+                        placeholder = { Text(stringResource(R.string.skill_github_search_placeholder)) },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        singleLine = true,
+                        enabled = !state.isSearching,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (searchQuery.isNotBlank() && !state.isSearching) {
+                                    onSearch(searchQuery)
+                                }
+                            }
+                        ),
+                    )
+                    Button(
+                        onClick = { onSearch(searchQuery) },
+                        enabled = !state.isSearching && searchQuery.isNotBlank(),
+                        shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                        colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                        border = com.nola.ui.components.nolaPrimaryButtonBorder(
+                            enabled = !state.isSearching && searchQuery.isNotBlank(),
+                        ),
+                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("skill.github.search.submit"),
+                    ) {
+                        Text(stringResource(R.string.skill_github_search_action))
+                    }
+                }
+
+                if (state.isSearching) {
+                    androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                if (state.results.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state.results.forEach { item ->
+                            val isThisInstalling = state.isInstalling && state.installingSource == item.repo
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = item.repo,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Star,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp),
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                                Text(
+                                                    text = item.stars.toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        item.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                            Text(
+                                                text = desc,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onInstall(item.repo, null) },
+                                        enabled = !state.isInstalling,
+                                        shape = CircleShape,
+                                        modifier = Modifier.heightIn(min = 40.dp),
+                                    ) {
+                                        if (isThisInstalling) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                        } else {
+                                            Text(stringResource(R.string.skill_github_install_action))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (state.hasSearched && !state.isSearching) {
+                    Text(
+                        text = stringResource(R.string.skill_github_search_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+
+                Text(
+                    text = stringResource(R.string.skill_github_direct_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                OutlinedTextField(
+                    value = directSource,
+                    onValueChange = { directSource = it },
+                    modifier = Modifier.fillMaxWidth().testTag("skill.github.direct.source"),
+                    label = { Text(stringResource(R.string.skill_github_source_label)) },
+                    placeholder = { Text(stringResource(R.string.skill_github_source_placeholder)) },
+                    singleLine = true,
+                    enabled = !state.isInstalling,
+                )
+                OutlinedTextField(
+                    value = directSkillPath,
+                    onValueChange = { directSkillPath = it },
+                    modifier = Modifier.fillMaxWidth().testTag("skill.github.direct.path"),
+                    label = { Text(stringResource(R.string.skill_github_path_label)) },
+                    placeholder = { Text(stringResource(R.string.skill_github_path_placeholder)) },
+                    singleLine = true,
+                    enabled = !state.isInstalling,
+                )
+                val directInstallEnabled = !state.isInstalling && directSource.isNotBlank()
+                Button(
+                    onClick = { onInstall(directSource, directSkillPath.takeIf { it.isNotBlank() }) },
+                    enabled = directInstallEnabled,
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = directInstallEnabled),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("skill.github.direct.install"),
+                ) {
+                    if (state.isInstalling && state.installingSource == directSource.trim()) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Text(stringResource(R.string.skill_github_install_action))
+                    }
+                }
+                Spacer(Modifier.size(8.dp))
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss, enabled = !busy) {
+                    Text(stringResource(R.string.common_close))
+                }
+            }
+        }
+    }
 }

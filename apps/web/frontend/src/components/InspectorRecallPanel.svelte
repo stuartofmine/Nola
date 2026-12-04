@@ -259,18 +259,18 @@
     }
     .search-form input {
         width: 100%;
-        padding: 7px 9px;
-        border: 1px solid var(--border);
-        border-radius: 7px;
-        background: var(--canvas);
+        padding: 8px 12px;
+        border: 1px solid var(--input-border);
+        border-radius: var(--radius-control);
+        background: var(--input-bg);
         color: var(--content);
         font-size: 12px;
     }
     .search-btn {
         min-height: 30px;
-        padding: 4px 10px;
+        padding: 4px 14px;
         font-size: 12px;
-        border-radius: 7px;
+        border-radius: 999px;
         align-self: flex-start;
     }
     .hit-list {
@@ -279,17 +279,17 @@
         padding: 0;
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 8px;
     }
     .hit-card {
         display: flex;
         flex-direction: column;
         gap: 4px;
         width: 100%;
-        padding: 8px 10px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        background: var(--canvas);
+        padding: 12px 14px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 16px;
+        background: var(--surface);
         color: var(--content);
         text-align: start;
         cursor: pointer;
@@ -304,11 +304,11 @@
     .doc-hit-card {
         display: flex;
         flex-direction: column;
-        gap: 4px;
-        padding: 8px 10px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        background: var(--canvas);
+        gap: 6px;
+        padding: 12px 14px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 16px;
+        background: var(--surface);
         font-size: 12px;
     }
     .doc-hit-head {
@@ -318,9 +318,9 @@
         gap: 6px;
     }
     .doc-badge {
-        padding: 1px 6px;
+        padding: 2px 8px;
         border-radius: 999px;
-        border: 1px solid var(--border);
+        border: 1px solid var(--glass-rim);
         font-size: 10px;
         color: var(--muted);
     }
@@ -337,10 +337,10 @@
     }
     .reader-btn {
         align-self: flex-start;
-        min-height: 26px;
-        padding: 2px 8px;
+        min-height: 28px;
+        padding: 3px 12px;
         font-size: 11px;
-        border-radius: 6px;
+        border-radius: 999px;
     }
     .search-muted {
         margin: 0;
@@ -349,9 +349,10 @@
     }
     .search-error {
         margin: 0;
-        padding: 6px 8px;
-        border-radius: 6px;
-        border: 1px solid var(--danger);
+        padding: 10px 12px;
+        border-radius: 14px;
+        border: 1px solid var(--danger-border);
+        background: var(--danger-bg);
         color: var(--danger);
         font-size: 12px;
     }

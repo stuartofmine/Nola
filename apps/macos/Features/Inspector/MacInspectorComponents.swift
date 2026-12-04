@@ -87,12 +87,12 @@ struct MacInspectorDocumentEditor: View {
             }
             .frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: minHeight)
             .background(
-                colorScheme == .dark ? Color.white.opacity(0.03) : MacDesignColor.canvas,
-                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                MacDesignColor.panel,
+                in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(borderColor, lineWidth: colorScheme == .dark ? 0.75 : 1)
+                RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                    .strokeBorder(isFocused ? borderColor : MacDesignColor.glassRim, lineWidth: 1)
             }
             .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection), value: isFocused)
         }
@@ -204,7 +204,7 @@ struct MacInspectorToggleRow: View {
                         .foregroundStyle(isOn ? MacDesignColor.brand : Color.secondary)
                         .background(
                             (isOn ? MacDesignColor.brand : Color.primary).opacity(isOn ? 0.085 : 0.035),
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            in: Circle()
                         )
 
                     VStack(alignment: .leading, spacing: 3) {
@@ -234,7 +234,7 @@ struct MacInspectorToggleRow: View {
             )
             .background(
                 isEnabled && isHovered ? Color.primary.opacity(0.055) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
             )
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
@@ -254,20 +254,20 @@ struct MacInspectorEmptyState: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
                 .frame(width: 28, height: 28)
-                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(Color.primary.opacity(0.055), in: Circle())
             Text(message)
                 .font(.system(size: MacDesignTokens.Typography.inspectorBody))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.028), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
     }
 }
@@ -285,7 +285,7 @@ struct MacInspectorRow: View {
                     .foregroundStyle(.secondary)
                     .background(
                         Color.primary.opacity(0.04),
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        in: Circle()
                     )
 
                 Text(title)

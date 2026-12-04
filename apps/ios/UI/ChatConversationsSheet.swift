@@ -128,6 +128,31 @@ nonisolated struct IOSConversationListPreview: Sendable {
     }
 }
 
+nonisolated enum IOSConversationOrganizationStore {
+    static let pinnedKey = "nola.ios.pinnedConversations"
+    static let archivedKey = "nola.ios.archivedConversations"
+
+    static func normalizedKey(for id: UUID) -> String {
+        id.uuidString.lowercased()
+    }
+
+    static func loadPinned(defaults: UserDefaults = .standard) -> Set<String> {
+        Set((defaults.stringArray(forKey: pinnedKey) ?? []).map { $0.lowercased() })
+    }
+
+    static func loadArchived(defaults: UserDefaults = .standard) -> Set<String> {
+        Set((defaults.stringArray(forKey: archivedKey) ?? []).map { $0.lowercased() })
+    }
+
+    static func savePinned(_ ids: Set<String>, defaults: UserDefaults = .standard) {
+        defaults.set(Array(ids).sorted(), forKey: pinnedKey)
+    }
+
+    static func saveArchived(_ ids: Set<String>, defaults: UserDefaults = .standard) {
+        defaults.set(Array(ids).sorted(), forKey: archivedKey)
+    }
+}
+
 /// The Chat tab's root list. It owns search/scroll state while a conversation is pushed.
 struct ChatConversationsList: View {
     @EnvironmentObject private var container: ServiceContainer
@@ -159,6 +184,9 @@ struct ChatConversationsList: View {
     @State private var previewRefreshRevision = 0
     @State private var needsResponseOnly = false
     @State private var persistedWaitingIDs: Set<UUID> = []
+    @State private var pinnedIDs: Set<String> = IOSConversationOrganizationStore.loadPinned()
+    @State private var archivedIDs: Set<String> = IOSConversationOrganizationStore.loadArchived()
+    @State private var isArchivedSectionExpanded = false
 
     private struct PreviewLoadIdentity: Hashable {
         let lastActiveAt: Date
@@ -180,6 +208,64 @@ struct ChatConversationsList: View {
         return candidates.filter {
             title($0).localizedStandardContains(term) || previews[$0.id]?.matches(term) == true
         }
+    }
+
+    private func isPinned(_ id: UUID) -> Bool {
+        pinnedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: id))
+    }
+
+    private func isArchived(_ id: UUID) -> Bool {
+        archivedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: id))
+    }
+
+    private func togglePin(_ id: UUID) {
+        let key = IOSConversationOrganizationStore.normalizedKey(for: id)
+        if pinnedIDs.contains(key) {
+            pinnedIDs.remove(key)
+        } else {
+            pinnedIDs.insert(key)
+            if archivedIDs.remove(key) != nil {
+                IOSConversationOrganizationStore.saveArchived(archivedIDs)
+            }
+        }
+        IOSConversationOrganizationStore.savePinned(pinnedIDs)
+        NolaHaptics.selection()
+    }
+
+    private func toggleArchive(_ id: UUID) {
+        let key = IOSConversationOrganizationStore.normalizedKey(for: id)
+        if archivedIDs.contains(key) {
+            archivedIDs.remove(key)
+        } else {
+            archivedIDs.insert(key)
+            if pinnedIDs.remove(key) != nil {
+                IOSConversationOrganizationStore.savePinned(pinnedIDs)
+            }
+        }
+        IOSConversationOrganizationStore.saveArchived(archivedIDs)
+        NolaHaptics.selection()
+    }
+
+    private func removeOrganizationState(for id: UUID) {
+        let key = IOSConversationOrganizationStore.normalizedKey(for: id)
+        if pinnedIDs.remove(key) != nil {
+            IOSConversationOrganizationStore.savePinned(pinnedIDs)
+        }
+        if archivedIDs.remove(key) != nil {
+            IOSConversationOrganizationStore.saveArchived(archivedIDs)
+        }
+    }
+
+    private var pinnedConversations: [IOSConversationDirectoryEntry] {
+        visibleConversations.filter { isPinned($0.id) && !isArchived($0.id) }
+    }
+
+    private var regularConversations: [IOSConversationDirectoryEntry] {
+        visibleConversations.filter { !isPinned($0.id) && !isArchived($0.id) }
+    }
+
+    private var archivedConversations: [IOSConversationDirectoryEntry] {
+        visibleConversations.filter { isArchived($0.id) }
     }
 
     var body: some View {
@@ -220,9 +306,68 @@ struct ChatConversationsList: View {
                         .listRowBackground(DesignTokens.backgroundColor)
                 }
             }
-            Section {
-                ForEach(visibleConversations, id: \.id) { conversation in
-                    conversationRow(conversation)
+            if !pinnedConversations.isEmpty {
+                Section {
+                    ForEach(pinnedConversations, id: \.id) { conversation in
+                        conversationRow(conversation)
+                    }
+                } header: {
+                    Label(
+                        String(localized: "chat.conversations.section.pinned", defaultValue: "Pinned"),
+                        systemImage: "pin.fill"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                    .textCase(nil)
+                }
+            }
+            if !regularConversations.isEmpty {
+                Section {
+                    ForEach(regularConversations, id: \.id) { conversation in
+                        conversationRow(conversation)
+                    }
+                }
+            }
+            if !archivedConversations.isEmpty {
+                Section {
+                    Button {
+                        withAnimation(reduceMotion ? nil : DesignTokens.disclosureAnimation) {
+                            isArchivedSectionExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "archivebox")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                            Text(String(
+                                format: NSLocalizedString(
+                                    "chat.conversations.section.archived_count",
+                                    value: "Archived (%d)",
+                                    comment: "Collapsible archived conversations section header"
+                                ),
+                                archivedConversations.count
+                            ))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                            Spacer()
+                            Image(systemName: (isArchivedSectionExpanded || !query.isEmpty) ? "chevron.down" : "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(DesignTokens.backgroundColor)
+                    .listRowInsets(EdgeInsets(top: 10, leading: pageInset, bottom: 4, trailing: pageInset))
+                    .accessibilityIdentifier("chat.conversations.archived.toggle")
+
+                    if isArchivedSectionExpanded || !query.isEmpty {
+                        ForEach(archivedConversations, id: \.id) { conversation in
+                            conversationRow(conversation)
+                        }
+                    }
                 }
             }
 
@@ -254,6 +399,7 @@ struct ChatConversationsList: View {
                 Task {
                     do {
                         try await container.chatManager.clearConversation(conversation.id)
+                        removeOrganizationState(for: conversation.id)
                         await refresh()
                     } catch {
                         await refresh()
@@ -305,6 +451,12 @@ struct ChatConversationsList: View {
                                                     .frame(width: 7, height: 7)
                                                     .accessibilityHidden(true)
                                             }
+                                            if isPinned(conversation.id) {
+                                                Image(systemName: "pin.fill")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(DesignTokens.primaryColor)
+                                                    .accessibilityHidden(true)
+                                            }
                                             Text(title(conversation)).font(.body.weight(isActive ? .semibold : .medium))
                                                 .foregroundStyle(DesignTokens.contentColor).lineLimit(1)
                                                 .layoutPriority(1)
@@ -346,11 +498,11 @@ struct ChatConversationsList: View {
                                     .padding(.vertical, isActive ? 10 : 4)
                                     .background {
                                         if isActive {
-                                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                                                 .fill(DesignTokens.activePillColor)
                                                 .overlay {
-                                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                                        .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                                                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                                                 }
                                         }
                                     }
@@ -362,6 +514,24 @@ struct ChatConversationsList: View {
                                 if query.isEmpty { await loadPreview(conversation) }
                             }
                             .contextMenu {
+                                let pinned = isPinned(conversation.id)
+                                let archived = isArchived(conversation.id)
+                                Button(
+                                    pinned
+                                        ? String(localized: "chat.conversations.unpin", defaultValue: "Unpin")
+                                        : String(localized: "chat.conversations.pin", defaultValue: "Pin"),
+                                    systemImage: pinned ? "pin.slash" : "pin"
+                                ) {
+                                    togglePin(conversation.id)
+                                }
+                                Button(
+                                    archived
+                                        ? String(localized: "chat.conversations.unarchive", defaultValue: "Unarchive")
+                                        : String(localized: "chat.conversations.archive", defaultValue: "Archive"),
+                                    systemImage: archived ? "tray.and.arrow.up" : "archivebox"
+                                ) {
+                                    toggleArchive(conversation.id)
+                                }
                                 if conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame {
                                     Button(String(localized: "chat.conversations.rename", defaultValue: "Rename"),
                                            systemImage: "pencil") {
@@ -398,6 +568,20 @@ struct ChatConversationsList: View {
                     .listRowSeparatorTint(DesignTokens.hairlineBorderColor(for: colorScheme))
                     .listRowBackground(DesignTokens.backgroundColor)
                     .listRowInsets(EdgeInsets(top: 6, leading: pageInset - 4, bottom: 6, trailing: pageInset - 4))
+                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                        let pinned = isPinned(conversation.id)
+                        Button {
+                            togglePin(conversation.id)
+                        } label: {
+                            Label(
+                                pinned
+                                    ? String(localized: "chat.conversations.unpin", defaultValue: "Unpin")
+                                    : String(localized: "chat.conversations.pin", defaultValue: "Pin"),
+                                systemImage: pinned ? "pin.slash" : "pin"
+                            )
+                        }
+                        .tint(DesignTokens.primaryColor)
+                    }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         if conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame {
                             let isRunning = container.chatManager.executionForConversation(conversation.id)?.processingState.blocksInput == true
@@ -417,6 +601,19 @@ struct ChatConversationsList: View {
                             }
                             .tint(DesignTokens.choiceSelectedFillColor)
                         }
+
+                        let archived = isArchived(conversation.id)
+                        Button {
+                            toggleArchive(conversation.id)
+                        } label: {
+                            Label(
+                                archived
+                                    ? String(localized: "chat.conversations.unarchive", defaultValue: "Unarchive")
+                                    : String(localized: "chat.conversations.archive", defaultValue: "Archive"),
+                                systemImage: archived ? "tray.and.arrow.up" : "archivebox"
+                            )
+                        }
+                        .tint(.indigo)
                     }
     }
 

@@ -139,6 +139,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -389,9 +390,11 @@ internal fun ChatScreen(
     val v2EditTarget = v2EditTargetId?.let { id -> state.messages.firstOrNull { it.id == id } }
     var showExecutionBackendMenu by remember { mutableStateOf(false) }
     var showHostWorkspaceSheet by rememberSaveable(state.conversationId) { mutableStateOf(false) }
+    var hostSheetInitialTab by rememberSaveable(state.conversationId) { mutableIntStateOf(0) }
     // Opening an inspector is navigation within this conversation. Its panel reloads
     // the authoritative content when the asynchronous Host binding becomes available.
     var inspector by rememberSaveable(state.conversationId) { mutableStateOf<ConversationInspector?>(null) }
+    var initialGoalObjective by rememberSaveable(state.conversationId) { mutableStateOf("") }
     var inspectorPreview by remember(state.conversationId) { mutableStateOf<AndroidInlinePreviewRequest?>(null) }
     val showMoreSettings = inspector == ConversationInspector.Settings
     var showContextSheet by rememberSaveable { mutableStateOf(ContextDisplayMode.Context) }
@@ -567,6 +570,11 @@ internal fun ChatScreen(
             ComposerCommand.resources -> inspector = ConversationInspector.Resources
             ComposerCommand.permissions -> inspector = ConversationInspector.Settings
             ComposerCommand.plan -> onOpenPlans()
+            ComposerCommand.goal -> {
+                initialGoalObjective = parsed.second.trim()
+                inspector = ConversationInspector.Progress
+            }
+            ComposerCommand.compact -> scope.launch { viewModel.compactNow() }
             ComposerCommand.search -> { conversationSearch = parsed.second; showConversations = true; dismissNavigationKeyboard() }
             ComposerCommand.stop -> if (state.processingState.isGenerating) {
                 viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), state.activeResponseId)
@@ -978,8 +986,12 @@ internal fun ChatScreen(
                     load = viewModel::loadConversationProgress,
                     pendingControl = viewModel::pendingGoalControl,
                     submitControl = viewModel::submitGoalControl,
-                    onClose = { inspector = null },
+                    onClose = {
+                        initialGoalObjective = ""
+                        inspector = null
+                    },
                     discardControl = viewModel::discardPendingGoalControl,
+                    initialObjective = initialGoalObjective,
                     expertChildren = { convId ->
                         androidx.compose.runtime.key(convId, state.executionHostBinding) {
                             ExpertChildTree(
@@ -1186,6 +1198,8 @@ internal fun ChatScreen(
         transition.using(null)
     }) { showingList ->
     if (showingList) {
+        val pinnedConversationIds by viewModel.pinnedConversationIds.collectAsStateWithLifecycle()
+        val archivedConversationIds by viewModel.archivedConversationIds.collectAsStateWithLifecycle()
         ConversationListScreen(
             conversations = conversationCatalog,
             currentConversationId = state.conversationId,
@@ -1201,6 +1215,10 @@ internal fun ChatScreen(
             },
             onDeleteConversation = { viewModel.deleteConversation(it) },
             onRenameConversation = viewModel::renameConversation,
+            pinnedConversationIds = pinnedConversationIds,
+            archivedConversationIds = archivedConversationIds,
+            onTogglePinConversation = viewModel::toggleConversationPinned,
+            onToggleArchiveConversation = viewModel::toggleConversationArchived,
             search = conversationSearch,
             onSearchChange = { conversationSearch = it },
             listState = conversationListState,
@@ -1225,6 +1243,12 @@ internal fun ChatScreen(
             stringResource(R.string.chat_new_chat)
         )
         val topBarCanvas = MaterialTheme.colorScheme.background
+        val statusDotColor = when {
+            state.processingState == ProcessingState.AwaitingRecovery -> NolaColors.danger
+            isWebHostModel && !state.hostOnline -> NolaColors.danger
+            state.permissionRequest != null -> NolaColors.warning
+            else -> NolaColors.success
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1235,7 +1259,7 @@ internal fun ChatScreen(
                         1f to Color.Transparent,
                     )
                 )
-                .padding(horizontal = NolaSpacing.sm, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val backInteraction = remember { MutableInteractionSource() }
@@ -1243,11 +1267,11 @@ internal fun ChatScreen(
                 label = stringResource(R.string.common_back),
                 onClick = { dismissNavigationKeyboard(); viewModel.loadConversations(); setShowConversations(true) },
                 interactionSource = backInteraction,
-                modifier = Modifier.testTag("chat.conversation.back")
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("chat.conversation.back")
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(42.dp)
                         .nolaTactilePress(interactionSource = backInteraction)
                         .nolaGlassSurface(radius = NolaRadius.pill, strong = false),
                     contentAlignment = Alignment.Center,
@@ -1255,234 +1279,289 @@ internal fun ChatScreen(
                     Icon(
                         painterResource(R.drawable.nola_back),
                         contentDescription = stringResource(R.string.common_back),
-                        modifier = Modifier.size(19.dp),
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-            }
-            val titleInteraction = remember { MutableInteractionSource() }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 6.dp)
-                    .heightIn(min = 42.dp)
-                    .nolaTactilePress(
-                        interactionSource = titleInteraction,
-                        pressedScale = NolaMotion.tactileRowScale,
-                    )
-                    .testTag("chat.topbar.title")
-                    .nolaGlassSurface(radius = NolaRadius.pill, strong = false)
-                    .clickable(
-                        interactionSource = titleInteraction,
-                        indication = null,
-                    ) { showActions = true }
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    conversationTitle,
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, lineHeight = 19.sp),
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    when {
-                        !presentationReady && state.processingState == ProcessingState.BuildingContext -> stringResource(R.string.chat_loading_conversation)
-                        state.permissionRequest != null -> stringResource(R.string.conversations_waiting)
-                        state.processingState == ProcessingState.AwaitingRecovery -> stringResource(R.string.chat_awaiting_recovery)
-                        state.processingState.blocksInput -> stringResource(R.string.conversations_running)
-                        else -> state.currentModel?.name ?: stringResource(R.string.app_name)
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                val accessInteraction = remember { MutableInteractionSource() }
-                NolaIconButton(
-                    label = stringResource(R.string.chat_access_title),
-                    onClick = { showAccess = true },
-                    enabled = presentationReady && !composerDrafts.initializing.value,
-                    interactionSource = accessInteraction,
-                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("chat.topbar.access")
+                val titleInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .nolaTactilePress(
+                            interactionSource = titleInteraction,
+                            pressedScale = NolaMotion.tactileRowScale,
+                        )
+                        .testTag("chat.topbar.title")
+                        .nolaGlassSurface(radius = NolaRadius.pill, strong = false)
+                        .clickable(
+                            interactionSource = titleInteraction,
+                            indication = null,
+                        ) { showActions = true }
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
-                            .nolaTactilePress(interactionSource = accessInteraction)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor),
+                    )
+                    Text(
+                        text = when {
+                            !presentationReady && state.processingState == ProcessingState.BuildingContext -> stringResource(R.string.chat_loading_conversation)
+                            state.permissionRequest != null -> stringResource(R.string.conversations_waiting)
+                            state.processingState == ProcessingState.AwaitingRecovery -> stringResource(R.string.chat_awaiting_recovery)
+                            else -> conversationTitle
+                        },
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Box {
+                val moreInteraction = remember { MutableInteractionSource() }
+                NolaIconButton(
+                    label = stringResource(R.string.common_more),
+                    onClick = { showActions = true },
+                    interactionSource = moreInteraction,
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("chat.topbar.more")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .nolaTactilePress(interactionSource = moreInteraction)
                             .nolaGlassSurface(radius = NolaRadius.pill, strong = false),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            Icons.Outlined.Shield,
-                            contentDescription = stringResource(R.string.chat_access_title),
-                            modifier = Modifier.size(18.dp),
+                            Icons.Filled.MoreHoriz,
+                            contentDescription = stringResource(R.string.common_more),
+                            modifier = Modifier.size(19.dp),
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }
-                val searchInteraction = remember { MutableInteractionSource() }
-                NolaIconButton(
-                    label = stringResource(R.string.chat_search_loaded_title),
-                    onClick = { showIMSearch = true },
-                    interactionSource = searchInteraction,
-                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("chat.topbar.search")
+                DropdownMenu(
+                    expanded = showActions,
+                    onDismissRequest = { showActions = false }
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .nolaTactilePress(interactionSource = searchInteraction)
-                            .nolaGlassSurface(radius = NolaRadius.pill, strong = false),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.nola_search),
-                            contentDescription = stringResource(R.string.chat_search_loaded_title),
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-                Box {
-                    val moreInteraction = remember { MutableInteractionSource() }
-                    NolaIconButton(
-                        label = stringResource(R.string.common_more),
-                        onClick = { showActions = true },
-                        interactionSource = moreInteraction,
-                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("chat.topbar.more")
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .nolaTactilePress(interactionSource = moreInteraction)
-                                .nolaGlassSurface(radius = NolaRadius.pill, strong = false),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_search_loaded_title)) },
+                        leadingIcon = {
                             Icon(
-                                Icons.Filled.MoreVert,
-                                contentDescription = stringResource(R.string.common_more),
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurface,
+                                painterResource(R.drawable.nola_search),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
                             )
+                        },
+                        modifier = Modifier.testTag("chat.topbar.search"),
+                        onClick = {
+                            showActions = false
+                            showIMSearch = true
                         }
-                    }
-                    DropdownMenu(
-                        expanded = showActions,
-                        onDismissRequest = { showActions = false }
-                    ) {
-                        state.conversationId?.let { activeConversationId ->
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.chat_rename_conversation)) },
-                                enabled = draftWritable,
-                                onClick = {
-                                    renameTargetId = activeConversationId
-                                    renameDraft = conversationTitle
-                                    showActions = false
-                                }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_access_title)) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.Shield,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
                             )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.chat_v2_branch_conversation)) },
-                                modifier = Modifier.testTag("chat.v2.branch"),
-                                enabled = draftWritable && !state.processingState.blocksInput,
-                                onClick = {
-                                    showActions = false
-                                    viewModel.branchConversation()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.chat_v2_workspace_review)) },
-                                modifier = Modifier.testTag("chat.v2.workspace_review"),
-                                enabled = presentationReady,
-                                onClick = {
-                                    showActions = false
-                                    viewModel.openWorkspaceReview()
-                                }
-                            )
-                            HorizontalDivider(
-                                modifier = Modifier.padding(vertical = 4.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                            )
+                        },
+                        modifier = Modifier.testTag("chat.topbar.access"),
+                        enabled = presentationReady && !composerDrafts.initializing.value,
+                        onClick = {
+                            showActions = false
+                            showAccess = true
                         }
-                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_experts)) },
-                            modifier = Modifier.testTag("chat.experts.open"),
-                            enabled = draftWritable && !preparingExpertPicker,
-                            onClick = { showActions = false; openExpertPicker() })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.expert_manage)) },
-                            modifier = Modifier.testTag("chat.experts.manage.local"),
-                            onClick = { showActions = false; showExpertManagement = true; showExpertPicker = true; viewModel.refreshConversationExperts(restoreSelection = false) })
+                    )
+                    if (isWebHostModel && state.executionBackends.isNotEmpty()) {
                         HorizontalDivider(
                             modifier = Modifier.padding(vertical = 4.dp),
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                         )
-                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_open_context_settings)) },
-                            modifier = Modifier.testTag("chat.context.open"),
+                        state.executionBackends.forEach { backend ->
+                            val isSelected = backend.id == state.currentExecutionBackend
+                            DropdownMenuItem(
+                                text = { Text(backend.displayName) },
+                                trailingIcon = if (isSelected) {
+                                    { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                onClick = {
+                                    viewModel.selectExecutionBackend(backend.id)
+                                    showActions = false
+                                }
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                    )
+                    state.conversationId?.let { activeConversationId ->
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_rename_conversation)) },
+                            enabled = draftWritable,
+                            onClick = {
+                                renameTargetId = activeConversationId
+                                renameDraft = conversationTitle
+                                showActions = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_v2_branch_conversation)) },
+                            modifier = Modifier.testTag("chat.v2.branch"),
+                            enabled = draftWritable && !state.processingState.blocksInput,
+                            onClick = {
+                                showActions = false
+                                viewModel.branchConversation()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_v2_workspace_review)) },
+                            modifier = Modifier.testTag("chat.v2.workspace_review"),
                             enabled = presentationReady,
                             onClick = {
                                 showActions = false
-                                inspector = null
-                                showContextSheet = ContextDisplayMode.Context
-                                showContextSheetOpen = true
-                            })
-                        ConversationInspector.entries.forEach { target ->
-                            DropdownMenuItem(text = { Text(stringResource(target.label)) }, onClick = {
-                                showActions = false
-                                if (target == ConversationInspector.Settings && inspector != target) {
-                                    viewModel.beginParameterEditing()
-                                }
-                                if (target == ConversationInspector.Resources) showContextSheet = ContextDisplayMode.Context
-                                showContextSheetOpen = false
-                                inspector = toggleInspector(inspector, target)
-                            })
-                        }
+                                viewModel.openWorkspaceReview()
+                            }
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                        )
+                    }
+                    DropdownMenuItem(text = { Text(stringResource(R.string.chat_experts)) },
+                        modifier = Modifier.testTag("chat.experts.open"),
+                        enabled = draftWritable && !preparingExpertPicker,
+                        onClick = { showActions = false; openExpertPicker() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.expert_manage)) },
+                        modifier = Modifier.testTag("chat.experts.manage.local"),
+                        onClick = { showActions = false; showExpertManagement = true; showExpertPicker = true; viewModel.refreshConversationExperts(restoreSelection = false) })
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                    )
+                    DropdownMenuItem(text = { Text(stringResource(R.string.chat_open_context_settings)) },
+                        modifier = Modifier.testTag("chat.context.open"),
+                        enabled = presentationReady,
+                        onClick = {
+                            showActions = false
+                            inspector = null
+                            showContextSheet = ContextDisplayMode.Context
+                            showContextSheetOpen = true
+                        })
+                    ConversationInspector.entries.forEach { target ->
+                        DropdownMenuItem(text = { Text(stringResource(target.label)) }, onClick = {
+                            showActions = false
+                            if (target == ConversationInspector.Settings && inspector != target) {
+                                viewModel.beginParameterEditing()
+                            }
+                            if (target == ConversationInspector.Resources) showContextSheet = ContextDisplayMode.Context
+                            showContextSheetOpen = false
+                            inspector = toggleInspector(inspector, target)
+                        })
                     }
                 }
+            }
+        }
 
-                if (isWebHostModel) {
-                    HostWorkspacePill(
-                        workspaceRoot = state.hostWorkspaceRoot,
-                        isScratchWorkspace = state.hostWorkspaceIsScratch,
-                        onClick = {
-                            showHostWorkspaceSheet = true
-                            viewModel.browseHostWorkspaceDirectories(null)
-                        },
-                    )
+        // Centered green online status pill below the title when connected to a remote Host
+        if (isWebHostModel) {
+            val hostName = state.hostDisplayName?.takeIf { it.isNotBlank() }
+                ?: stringResource(R.string.models_web_host)
+            val statusColor = if (state.hostOnline) com.nola.ui.components.HostOnlineGreen else MaterialTheme.colorScheme.onSurfaceVariant
+            val pillBg = if (state.hostOnline) {
+                com.nola.ui.components.HostOnlineGreen.copy(alpha = if (NolaColors.isDark) 0.14f else 0.10f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+            val pillBorder = if (state.hostOnline) {
+                com.nola.ui.components.HostOnlineGreen.copy(alpha = if (NolaColors.isDark) 0.35f else 0.30f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp, bottom = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    onClick = {
+                        hostSheetInitialTab = 0
+                        showHostWorkspaceSheet = true
+                        viewModel.browseHostWorkspaceDirectories(null)
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = pillBg,
+                    border = BorderStroke(1.dp, pillBorder),
+                    modifier = Modifier.testTag("chat.host.status.pill"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.nola_host),
+                            contentDescription = null,
+                            tint = statusColor,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "$hostName · ${stringResource(if (state.hostOnline) R.string.host_status_online else R.string.host_status_offline)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = statusColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 220.dp),
+                        )
+                    }
                 }
-
-                if (isWebHostModel && state.executionBackends.isNotEmpty()) {
-                    ExecutionBackendSelector(
-                        backends = state.executionBackends,
-                        selectedBackendId = state.currentExecutionBackend,
-                        expanded = showExecutionBackendMenu,
-                        onExpandedChange = { showExecutionBackendMenu = it },
-                        onSelect = { backendId ->
-                            viewModel.selectExecutionBackend(backendId)
-                            showExecutionBackendMenu = false
-                        },
-                    )
-                }
-
             }
         }
 
         if (showHostWorkspaceSheet && isWebHostModel) {
-            HostWorkspaceDirectorySheet(
+            val hostName = state.hostDisplayName?.takeIf { it.isNotBlank() }
+                ?: stringResource(R.string.models_web_host)
+            com.nola.ui.components.HostWorkspaceAndModelsSheet(
+                hostDisplayName = hostName,
+                hostOnline = state.hostOnline,
+                initialTab = hostSheetInitialTab,
                 currentWorkspaceRoot = state.hostWorkspaceRoot,
                 isScratchWorkspace = state.hostWorkspaceIsScratch,
                 listing = state.hostWorkspaceListing,
                 loading = state.hostWorkspaceLoading,
                 switching = state.hostWorkspaceSwitching,
                 error = state.hostWorkspaceError,
+                hostModels = state.hostModels,
+                hostDefaultModelName = state.hostDefaultModelName,
+                activeHostModelOverride = state.activeHostModelOverride,
+                modelSwitching = state.hostModelSwitching,
                 onBrowse = { path -> viewModel.browseHostWorkspaceDirectories(path) },
                 onSelectWorkspace = { workspacePath ->
                     viewModel.switchConversationHostWorkspace(workspacePath) {
+                        showHostWorkspaceSheet = false
+                    }
+                },
+                onSelectModel = { modelId ->
+                    viewModel.switchConversationHostModel(modelId) {
                         showHostWorkspaceSheet = false
                     }
                 },
@@ -1669,9 +1748,9 @@ internal fun ChatScreen(
                         .fillMaxWidth()
                         .heightIn(max = 180.dp)
                         .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(MaterialTheme.colorScheme.surface)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
+                        .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp)),
                     contentPadding = PaddingValues(6.dp)
                 ) {
                     items(commandCandidates, key = { it.name }) { command ->
@@ -1706,9 +1785,9 @@ internal fun ChatScreen(
                         .fillMaxWidth()
                         .heightIn(max = 180.dp)
                         .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(MaterialTheme.colorScheme.surface)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
+                        .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp)),
                     state = mentionListState,
                     contentPadding = PaddingValues(6.dp)
                 ) {
@@ -1772,33 +1851,161 @@ internal fun ChatScreen(
                     Text(stringResource(R.string.chat_task_return_parent))
                 }
             } else key(composerDraft) {
+                val activeHostModelLabel = state.activeHostModelOverride?.takeIf { it.isNotBlank() }
+                    ?: state.hostDefaultModelName?.takeIf { it.isNotBlank() }
+                    ?: state.currentModel?.name
+                    ?: stringResource(R.string.models_web_host)
+                val hostPlaceholder = if (isWebHostModel) {
+                    state.hostDisplayName?.takeIf { it.isNotBlank() }?.let { hostName ->
+                        stringResource(R.string.chat_ask_host_placeholder, hostName)
+                    }
+                } else {
+                    null
+                }
                 ChatComposerBar(
                 modifier = Modifier
                     .widthIn(max = 760.dp)
                     .align(Alignment.CenterHorizontally),
-                modelControl = {
+                placeholderText = hostPlaceholder,
+                topToolbar = {
                     val efforts = remember(state.currentModel) { state.currentModel?.let(viewModel::reasoningEfforts).orEmpty() }
                     val savingReasoning by viewModel.savingReasoningPreference.collectAsState()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            TextButton(
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isWebHostModel) {
+                            // Workspace pill (vector folder icon, zero raw emoji)
+                            val wsFallback = stringResource(
+                                if (state.hostWorkspaceIsScratch) R.string.host_workspace_sandbox_badge
+                                else R.string.host_workspace_pill_default
+                            )
+                            val wsLabel = com.nola.ui.components.hostWorkspaceCompactPath(
+                                state.hostWorkspaceRoot,
+                                wsFallback,
+                            )
+                            Surface(
+                                onClick = {
+                                    hostSheetInitialTab = 0
+                                    showHostWorkspaceSheet = true
+                                    viewModel.browseHostWorkspaceDirectories(null)
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = NolaColors.glassFill,
+                                border = BorderStroke(1.dp, NolaColors.glassBorder),
+                                modifier = Modifier.testTag("chat.host.workspace.pill"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.nola_folder),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = wsLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 150.dp),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.ExpandMore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+
+                            // Host model pill with subtle host monitor badge
+                            Surface(
+                                onClick = {
+                                    hostSheetInitialTab = 1
+                                    showHostWorkspaceSheet = true
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = NolaColors.glassFill,
+                                border = BorderStroke(1.dp, NolaColors.glassBorder),
+                                modifier = Modifier.testTag("chat.host.model.pill"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.nola_models),
+                                        contentDescription = null,
+                                        tint = com.nola.ui.components.HostAccentBlue,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = activeHostModelLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 150.dp),
+                                    )
+                                    Icon(
+                                        painter = painterResource(R.drawable.nola_host),
+                                        contentDescription = null,
+                                        tint = com.nola.ui.components.HostAccentBlue.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.ExpandMore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Box {
+                            Surface(
                                 onClick = { showModelMenu = true },
                                 shape = RoundedCornerShape(999.dp),
-                                border = androidx.compose.foundation.BorderStroke(
-                                    0.5.dp,
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                ),
-                                colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (NolaColors.isDark) 0.07f else 0.045f),
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.heightIn(min = 38.dp).testTag("chat.modelPicker"),
+                                color = NolaColors.glassFill,
+                                border = BorderStroke(1.dp, NolaColors.glassBorder),
+                                modifier = Modifier.testTag("chat.modelPicker"),
                             ) {
-                                Text(state.currentModel?.name ?: stringResource(R.string.chat_no_model_configured), maxLines = 1,
-                                    modifier = Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, overflow = TextOverflow.Ellipsis)
-                                Spacer(Modifier.width(4.dp))
-                                Icon(Icons.Filled.ExpandMore, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.nola_models),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = state.currentModel?.name ?: stringResource(R.string.chat_no_model_configured),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 160.dp),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.ExpandMore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
                             }
                         DropdownMenu(
                             expanded = showModelMenu,
@@ -1903,6 +2110,7 @@ internal fun ChatScreen(
                         )
                     }
                 },
+                modelControl = {},
                 inputText = inputText,
                 draftWritable = draftWritable,
                 onInputChange = {},
@@ -3025,7 +3233,9 @@ internal fun ChatComposerBar(
     controlledEditor: TextFieldValue? = null,
     inlineMentions: List<InlineExpertMention> = emptyList(),
     onEditorChange: ((TextFieldValue) -> Unit)? = null,
-    undoMention: () -> Boolean = { false }
+    undoMention: () -> Boolean = { false },
+    topToolbar: (@Composable () -> Unit)? = null,
+    placeholderText: String? = null,
 ) {
     val haptics = rememberNolaHaptics()
     var inputFocused by remember { mutableStateOf(false) }
@@ -3064,15 +3274,15 @@ internal fun ChatComposerBar(
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        topToolbar?.invoke()
+        val composerShape = RoundedCornerShape(24.dp)
         Column(
             Modifier
                 .fillMaxWidth()
-                .nolaGlassSurface(
-                    radius = NolaRadius.floating,
-                    strong = true,
-                    border = composerBorder,
-                )
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .clip(composerShape)
+                .background(NolaColors.glassStrongFill, composerShape)
+                .border(1.dp, composerBorder, composerShape)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             if (attachments.isNotEmpty() || !attachmentMessage.isNullOrBlank()) {
                 Column(
@@ -3112,86 +3322,15 @@ internal fun ChatComposerBar(
                     color = NolaColors.hairlineBorder,
                 )
             }
-            BasicTextField(
-                value = currentEditor,
-                onValueChange = { value -> if (draftWritable) {
-                    if (onEditorChange != null) onEditorChange(value) else { editorValue = value; onInputChange(value.text) }
-                } },
-                visualTransformation = expertMentionStyle(inlineMentions),
-                modifier = Modifier
-                    .focusRequester(editorFocus)
-                    .testTag("chat.composer.input")
-                    .onFocusChanged { inputFocused = it.isFocused; onFocusChange(it.isFocused) }
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp, max = 192.dp)
-                    .contentReceiver(attachmentContentReceiver)
-                    .onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown && event.key == Key.Z && (event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed && currentEditor.composition == null && undoMention()) true
-                        else if (event.type == KeyEventType.KeyDown && event.key in setOf(Key.DirectionLeft, Key.DirectionRight) &&
-                            !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed && !event.isShiftPressed &&
-                            currentEditor.selection.collapsed && currentEditor.composition == null && onEditorChange != null &&
-                            inlineMentions.any { if (event.key == Key.DirectionLeft) it.end == currentEditor.selection.start else it.start == currentEditor.selection.start }) {
-                            val ref = inlineMentions.first { if (event.key == Key.DirectionLeft) it.end == currentEditor.selection.start else it.start == currentEditor.selection.start }
-                            onEditorChange(currentEditor.copy(selection = TextRange(if (event.key == Key.DirectionLeft) ref.start else ref.end))); true
-                        } else if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isShiftPressed && !event.isAltPressed && currentEditor.composition == null && onMentionKey(event.key)) true
-                        else if (event.type == KeyEventType.KeyDown &&
-                            (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
-                            !event.isShiftPressed &&
-                            !event.isAltPressed &&
-                            currentEditor.composition == null &&
-                            event.nativeKeyEvent.repeatCount == 0
-                        ) {
-                            if (canKeyboardSend) {
-                                haptics.primaryAction()
-                                onSendOrStop()
-                                true
-                            } else {
-                                false
-                            }
-                        } else event.type == KeyEventType.KeyDown &&
-                            event.key == Key.V &&
-                            (event.isCtrlPressed || event.isMetaPressed) &&
-                            !event.isAltPressed && !event.isShiftPressed &&
-                            currentEditor.composition == null &&
-                            event.nativeKeyEvent.repeatCount == 0 &&
-                            onPasteAttachments(null)
-                    },
-                enabled = draftWritable,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = MaterialTheme.colorScheme.onSurface
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                maxLines = 6,
-                decorationBox = { innerTextField ->
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (inputText.isEmpty()) {
-                            Text(
-                                stringResource(R.string.chat_ask_placeholder),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        innerTextField()
-                    }
-                }
-            )
-
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 val attachEnabled = enabled && !isImportingAttachments
                 ComposerCircleButton(
                     enabled = attachEnabled,
-                    background = if (attachEnabled) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f) else Color.Transparent,
+                    background = if (attachEnabled) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f) else Color.Transparent,
                     contentColor = if (attachEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                     onClick = onAttach
                 ) {
@@ -3202,7 +3341,74 @@ internal fun ChatComposerBar(
                     }
                 }
 
-                Box(Modifier.weight(1f)) { modelControl() }
+                BasicTextField(
+                    value = currentEditor,
+                    onValueChange = { value -> if (draftWritable) {
+                        if (onEditorChange != null) onEditorChange(value) else { editorValue = value; onInputChange(value.text) }
+                    } },
+                    visualTransformation = expertMentionStyle(inlineMentions),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(editorFocus)
+                        .testTag("chat.composer.input")
+                        .onFocusChanged { inputFocused = it.isFocused; onFocusChange(it.isFocused) }
+                        .heightIn(min = 48.dp, max = 180.dp)
+                        .contentReceiver(attachmentContentReceiver)
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && event.key == Key.Z && (event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed && currentEditor.composition == null && undoMention()) true
+                            else if (event.type == KeyEventType.KeyDown && event.key in setOf(Key.DirectionLeft, Key.DirectionRight) &&
+                                !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed && !event.isShiftPressed &&
+                                currentEditor.selection.collapsed && currentEditor.composition == null && onEditorChange != null &&
+                                inlineMentions.any { if (event.key == Key.DirectionLeft) it.end == currentEditor.selection.start else it.start == currentEditor.selection.start }) {
+                                val ref = inlineMentions.first { if (event.key == Key.DirectionLeft) it.end == currentEditor.selection.start else it.start == currentEditor.selection.start }
+                                onEditorChange(currentEditor.copy(selection = TextRange(if (event.key == Key.DirectionLeft) ref.start else ref.end))); true
+                            } else if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isShiftPressed && !event.isAltPressed && currentEditor.composition == null && onMentionKey(event.key)) true
+                            else if (event.type == KeyEventType.KeyDown &&
+                                (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                                !event.isShiftPressed &&
+                                !event.isAltPressed &&
+                                currentEditor.composition == null &&
+                                event.nativeKeyEvent.repeatCount == 0
+                            ) {
+                                if (canKeyboardSend) {
+                                    haptics.primaryAction()
+                                    onSendOrStop()
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else event.type == KeyEventType.KeyDown &&
+                                event.key == Key.V &&
+                                (event.isCtrlPressed || event.isMetaPressed) &&
+                                !event.isAltPressed && !event.isShiftPressed &&
+                                currentEditor.composition == null &&
+                                event.nativeKeyEvent.repeatCount == 0 &&
+                                onPasteAttachments(null)
+                        },
+                    enabled = draftWritable,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    maxLines = 6,
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (inputText.isEmpty()) {
+                                Text(
+                                    placeholderText ?: stringResource(R.string.chat_ask_placeholder),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            innerTextField()
+                        }
+                    }
+                )
 
                 val sendEnabled = showGoalProgress || isGenerating || (draftWritable && (inputText.startsWith("/") || (enabled && !isImportingAttachments && canSend)))
                 val sendBackground = when {
@@ -3247,6 +3453,7 @@ internal fun ChatComposerBar(
                     }
                 }
             }
+            modelControl()
         }
     }
 }
@@ -3372,79 +3579,65 @@ fun ChatEmptyState(
     onSuggestion: (String) -> Unit,
     onPrimaryAction: () -> Unit
 ) {
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(horizontal = 20.dp, vertical = 32.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Column(
             modifier = Modifier
                 .widthIn(max = 600.dp)
-                .padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.lg),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .fillMaxWidth(),
+            horizontalAlignment = Alignment.Start
         ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 4.dp,
-                border = androidx.compose.foundation.BorderStroke(
-                    0.5.dp,
-                    MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
-                ),
-                modifier = Modifier.size(48.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "n",
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 24.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-            Spacer(Modifier.height(14.dp))
             Text(
-                stringResource(R.string.chat_empty_title),
-                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 25.sp, lineHeight = 31.sp),
-                fontWeight = FontWeight.SemiBold,
+                text = stringResource(R.string.chat_empty_title),
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontSize = 30.sp,
+                    lineHeight = 36.sp,
+                    letterSpacing = (-0.6).sp,
+                ),
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Start
             )
             val guidance = when {
                 !hasModels -> R.string.chat_empty_no_models
                 currentModel == null -> R.string.chat_empty_has_models
                 currentModel.source == ModelInfo.ModelSource.WebHost ->
                     if (hybridEnabled) R.string.chat_empty_mode_hybrid else R.string.chat_empty_mode_host
-                else -> null
+                currentModel.source == ModelInfo.ModelSource.Local -> R.string.chat_empty_mode_device
+                else -> R.string.chat_empty_mode_cloud
             }
-            if (guidance != null) {
-                Spacer(Modifier.height(8.dp))
-                Text(stringResource(guidance), style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(guidance),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.5.sp,
+                    lineHeight = 22.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Start,
+            )
             if (hasModels) {
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(24.dp))
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    suggestions.forEach { (title, prompt) ->
+                    suggestions.take(3).forEach { (title, prompt) ->
                         Surface(
                             onClick = { onSuggestion(prompt) },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            border = androidx.compose.foundation.BorderStroke(
-                                0.5.dp,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                            ),
+                            border = BorderStroke(1.dp, NolaColors.glassBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 54.dp),
+                                .heightIn(min = 56.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
@@ -3462,7 +3655,7 @@ fun ChatEmptyState(
                                     )
                                     Text(
                                         prompt,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -3479,7 +3672,7 @@ fun ChatEmptyState(
                     }
                 }
             } else {
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(20.dp))
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
@@ -5752,296 +5945,6 @@ private fun ConversationBackGestureHandler(
                 if (reduceMotion) navigationState.snapTo(false) else navigationState.animateTo(false)
             }
             throw cancelled
-        }
-    }
-}
-
-private fun hostWorkspaceFolderLabel(workspaceRoot: String?, fallback: String): String {
-    val trimmed = workspaceRoot?.trim()?.trimEnd('/', '\\').orEmpty()
-    if (trimmed.isEmpty()) return fallback
-    val last = trimmed.substringAfterLast('/').substringAfterLast('\\')
-    return last.ifBlank { trimmed }
-}
-
-@Composable
-private fun HostWorkspacePill(
-    workspaceRoot: String?,
-    isScratchWorkspace: Boolean,
-    onClick: () -> Unit,
-) {
-    val fallback = stringResource(
-        if (isScratchWorkspace) R.string.host_workspace_sandbox_badge else R.string.host_workspace_pill_default
-    )
-    val label = hostWorkspaceFolderLabel(workspaceRoot, fallback)
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-        modifier = Modifier.testTag("chat.host.workspace.pill"),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Text(
-                text = "📁",
-                style = MaterialTheme.typography.labelMedium,
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 120.dp),
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-private fun HostWorkspaceDirectorySheet(
-    currentWorkspaceRoot: String?,
-    isScratchWorkspace: Boolean,
-    listing: com.nola.data.remote.api.HostWorkspaceDirectoryListing?,
-    loading: Boolean,
-    switching: Boolean,
-    error: String?,
-    onBrowse: (String?) -> Unit,
-    onSelectWorkspace: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .verticalScroll(rememberScrollState())
-                .testTag("chat.host.workspace.sheet"),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = stringResource(R.string.host_workspace_sheet_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (isScratchWorkspace) {
-                    NolaBadge(
-                        text = stringResource(R.string.host_workspace_sandbox_badge),
-                        tint = MaterialTheme.colorScheme.tertiary,
-                    )
-                }
-            }
-
-            currentWorkspaceRoot?.takeIf { it.isNotBlank() }?.let { root ->
-                Text(
-                    text = root,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            error?.let { err ->
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-
-            OutlinedButton(
-                onClick = { onSelectWorkspace("default") },
-                enabled = !switching,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.host_workspace_use_default))
-            }
-
-            if (loading && listing == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                }
-            }
-
-            listing?.let { dir ->
-                if (dir.sharedRootDirs.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.host_workspace_shared_roots),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        dir.sharedRootDirs.forEach { rootDir ->
-                            FilterChip(
-                                selected = dir.path == rootDir,
-                                onClick = { onBrowse(rootDir) },
-                                enabled = !loading && !switching,
-                                label = {
-                                    Text(
-                                        text = hostWorkspaceFolderLabel(rootDir, rootDir),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                            )
-                        }
-                    }
-                }
-
-                if (dir.recentWorkspaces.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.host_workspace_recent),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        dir.recentWorkspaces.forEach { recent ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = !switching) { onSelectWorkspace(recent) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(text = "📁", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    text = recent,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = NolaColors.hairlineBorder)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(R.string.host_workspace_browse),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (loading || switching) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    }
-                }
-
-                if (dir.path.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = dir.path,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            onClick = { onSelectWorkspace(dir.path) },
-                            enabled = !switching,
-                            modifier = Modifier.heightIn(min = 36.dp),
-                        ) {
-                            Text(stringResource(R.string.host_workspace_use_current))
-                        }
-                    }
-                }
-
-                dir.parent?.takeIf { it.isNotBlank() }?.let { parentPath ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = !loading && !switching) { onBrowse(parentPath) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(text = "⬆️", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = stringResource(R.string.host_workspace_parent),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-
-                if (dir.entries.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.host_workspace_empty),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 6.dp),
-                    )
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        dir.entries.forEach { entry ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = !loading && !switching) { onBrowse(entry.path) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(text = "📁", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    text = entry.name.ifBlank { hostWorkspaceFolderLabel(entry.path, entry.path) },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = { onSelectWorkspace(entry.path) },
-                                    enabled = !switching,
-                                ) {
-                                    Text(stringResource(R.string.host_roster_switch))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 }

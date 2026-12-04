@@ -26,7 +26,7 @@
     <details open={status === 'failed'}><summary>{t($locale, 'a2ui.diagramSource')}</summary><pre><code>{source}</code></pre></details>
 </section>
 <style>
-    .diagram { min-width: 0; border: 1px solid var(--outline); border-radius: 12px; overflow: hidden; }
+    .diagram { min-width: 0; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); overflow: hidden; }
     iframe { display: block; width: 100%; border: 0; background: var(--surface); }
     summary { min-height: var(--control-hit-size, 44px); padding: 10px 12px; cursor: pointer; }
     p { margin: 0; padding: 10px 12px; color: var(--muted); }
