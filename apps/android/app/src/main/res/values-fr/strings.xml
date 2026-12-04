@@ -1641,4 +1641,6 @@
     <string name="skill_github_source_required">Saisissez un dépôt ou une URL GitHub.</string>
     <string name="skill_github_host_required">Connectez d\'abord un hôte Nola pour rechercher et installer des compétences GitHub.</string>
     <string name="skill_github_installed_success">Compétence « %1$s » installée.</string>
+    <string name="expert_host_expert_worker_unavailable">Cet hôte ne peut pas exécuter cet expert. Continuez dans la conversation principale ou choisissez un hôte compatible.</string>
+    <string name="expert_host_configuration_unavailable">Choisissez un modèle disponible dans la bibliothèque des experts, puis ajoutez à nouveau cet expert à la conversation.</string>
 </resources>

@@ -186,7 +186,7 @@ struct MacLocalModelManagerView: View {
                         try downloader.deleteModel(model)
                         if selectedModelID == model.rawValue {
                             let fallback = MacLocalModelProfile.recommended
-                            try? MacLocalModelConfigurationStore.shared.select(fallback)
+                            try MacLocalModelConfigurationStore.shared.select(fallback)
                             selectedModelID = fallback.id
                         }
                         if inspectedModelID == model.rawValue {

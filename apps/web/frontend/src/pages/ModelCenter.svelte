@@ -184,9 +184,10 @@
         try {
             await change();
         } catch (cause) {
-            if (!disposed) actionError = { name: model.displayName || model.name || model.id, message: errorMessage(cause) };
+            const message = errorMessage(cause);
+            if (!disposed) actionError = { name: model.displayName || model.name || model.id, message: ['local_model_not_ready', 'local_model_not_running', 'local_model_stopped'].includes(message) ? t($locale, 'models.runtimeNotReady') : message };
         } finally {
-            // Selection can succeed before startup fails. Re-read the durable state for either outcome.
+            // Refresh both process state and the saved model selection.
             if (!disposed) {
                 await refresh();
                 window.dispatchEvent(new CustomEvent('nola:models-updated'));
@@ -196,8 +197,8 @@
     }
     function switchAndUse(model: Model) {
         return changeModel(model, async () => {
-            if (!model.selected) await api(`/api/local-models/${encodeURIComponent(model.id)}/select`, { method: 'POST' });
-            if (!disposed && !model.running) await api(`/api/local-models/${encodeURIComponent(model.id)}/start`, { method: 'POST' });
+            if (!model.running) await api(`/api/local-models/${encodeURIComponent(model.id)}/start`, { method: 'POST' });
+            if (!disposed) await api(`/api/local-models/${encodeURIComponent(model.id)}/select`, { method: 'POST', body: JSON.stringify({ waitReady: true }) });
         });
     }
     async function action(model: Model, name: string) {

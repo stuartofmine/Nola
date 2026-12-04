@@ -1155,7 +1155,7 @@ public final class DefaultContextManager {
         }
     }
 
-    private func systemDataSourceComponents(for conversation: Conversation, allowed: Set<String>) async -> [AgentCoreContextComponent] {
+    private func systemDataSourceComponents(for conversation: Conversation, allowed: Set<String>) async throws -> [AgentCoreContextComponent] {
         let permissionManager = DataSourcePermissionManager.shared
         let now = Date()
         let future = Calendar.current.date(byAdding: .day, value: 30, to: now) ?? now
@@ -1163,6 +1163,7 @@ public final class DefaultContextManager {
         var components: [AgentCoreContextComponent] = []
 
         for type in DataSourceType.systemSources {
+            try Task.checkCancellation()
             let overrideKey = type.conversationSourceKey
             guard allowed.contains(overrideKey) else { continue }
             if type != .health, permissionManager.getPermissionStatus(for: type) != .authorized { continue }
@@ -1170,6 +1171,7 @@ public final class DefaultContextManager {
             let range = type == .health
                 ? DateInterval(start: recent, end: now)
                 : DateInterval(start: now, end: future)
+            var sourceError: String?
             let events: [RawEvent]?
             switch type {
             case .contacts:
@@ -1182,14 +1184,19 @@ public final class DefaultContextManager {
                 // HealthKit only returns samples that are currently readable. A new
                 // turn must not reuse dashboard data cached before a permission change.
                 guard let health = dataSources?.first(where: { $0 is HealthDataSource }) as? HealthDataSource else { continue }
-                events = try? await health.loadEvents(in: range)
+                do { events = try await health.loadEvents(in: range) }
+                catch is CancellationError { throw CancellationError() }
+                catch {
+                    events = []
+                    sourceError = error.localizedDescription
+                }
             case .url:
                 continue
             }
             guard let events, type == .health || !events.isEmpty else { continue }
 
             var lines = ["[DataSource: \(type.displayName)]"]
-            if events.isEmpty { lines.append(String(localized: "health.dashboard.no_readable_data")) }
+            if events.isEmpty { lines.append(sourceError ?? String(localized: "health.dashboard.no_readable_data")) }
             for (index, event) in events.prefix(24).enumerated() {
                 var line = "\(index + 1). \(normalizedDataSourceText(event.title, maxLength: 180) ?? event.title)"
                 if let date = event.date {
@@ -1455,7 +1462,7 @@ public final class DefaultContextManager {
             allowLiveFetch: allowLiveFetch, disclosesToCloud: disclosesToCloud ?? (conversation.selectedModelInfo?.isLocal != true)
         ))
         let allowedSystemSources = try (store as? LocalConversationStore)?.allowedSystemSources(for: conversation.id) ?? []
-        components.append(contentsOf: await systemDataSourceComponents(for: conversation, allowed: allowedSystemSources))
+        components.append(contentsOf: try await systemDataSourceComponents(for: conversation, allowed: allowedSystemSources))
         if let language = conversation.language {
             append(.system, "conversation:\(conversation.id.uuidString):language", "Conversation language: \(language)")
         }

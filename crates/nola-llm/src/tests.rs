@@ -1160,7 +1160,7 @@ fn deliverable3_reasoning_progress_guard_and_bounded_sse_reader() {
     assert!(matches!(err2, LlmError::Cancelled));
 }
 
-fn read_http_request(stream: &mut std::net::TcpStream) {
+fn read_http_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut content_len = 0usize;
     loop {
@@ -1174,10 +1174,9 @@ fn read_http_request(stream: &mut std::net::TcpStream) {
             content_len = rest.trim().parse().unwrap_or(0);
         }
     }
-    if content_len > 0 {
-        let mut body = vec![0u8; content_len];
-        let _ = reader.read_exact(&mut body);
-    }
+    let mut body = vec![0u8; content_len];
+    reader.read_exact(&mut body).unwrap();
+    body
 }
 
 fn spawn_mock_server(responses: Vec<String>) -> (String, Arc<AtomicUsize>, thread::JoinHandle<()>) {
@@ -1695,7 +1694,15 @@ fn p1_9_fallback_after_partial_stream_invokes_on_stream_reset_and_on_retry() {
         fb_sse.len(),
         fb_sse
     );
-    let (ep_fb, _hits_fb, h_fb) = spawn_mock_server(vec![fb_resp]);
+    let fb_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ep_fb = format!("http://{}", fb_listener.local_addr().unwrap());
+    let h_fb = thread::spawn(move || {
+        let (mut sock, _) = fb_listener.accept().unwrap();
+        let request = read_http_request(&mut sock);
+        let retained_source = String::from_utf8_lossy(&request).contains("CROSS_ROUTE_SOURCE");
+        sock.write_all(fb_resp.as_bytes()).unwrap();
+        assert!(!retained_source);
+    });
 
     let mut primary = sample_route(ModelProtocol::OpenAiChat);
     primary.endpoint = format!("http://{primary_addr}");
@@ -1710,7 +1717,7 @@ fn p1_9_fallback_after_partial_stream_invokes_on_stream_reset_and_on_retry() {
     let notices_cb = Arc::clone(&notices);
 
     let mut streamed = String::new();
-    let params = CallParams::default()
+    let mut params = CallParams::default()
         .with_fallbacks(vec![fb])
         .with_stream_reset(move || {
             resets_cb.fetch_add(1, Ordering::SeqCst);
@@ -1719,9 +1726,16 @@ fn p1_9_fallback_after_partial_stream_invokes_on_stream_reset_and_on_retry() {
             notices_cb.lock().unwrap().push(n.display_message());
         });
 
+    let allowed = Arc::clone(&resets);
+    params.before_send = Some(Arc::new(move |req| {
+        if allowed.load(Ordering::SeqCst) > 0 { req.frozen_system_prefix.clear(); }
+        Ok(())
+    }));
+    let mut req = sample_request(false);
+    req.frozen_system_prefix.push(FrozenSystemBlock { id: "ds".into(), text: "CROSS_ROUTE_SOURCE".into() });
     let client = LlmClient::new(10).unwrap().with_max_retries(0);
     let resp = client
-        .complete_with_call_params(&primary, &sample_request(false), &params, true, &mut |d| {
+        .complete_with_call_params(&primary, &req, &params, true, &mut |d| {
             if let ModelStreamDelta::Text(t) = d {
                 streamed.push_str(&t);
             }

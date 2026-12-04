@@ -12,7 +12,7 @@ use std::sync::{Arc, RwLock};
 use nola_store::Store;
 use nola_tools::{ToolContext, ToolRegistry};
 use nola_types::{
-    HookDecision, HookEvent, PermissionAction, RuntimeReminder,
+    HookDecision, HookEvent, PermissionAction, PermissionProfile, RuntimeReminder,
     ToolExecutionResult, ToolSpec,
 };
 use serde_json::{json, Value};
@@ -110,8 +110,9 @@ impl ToolExecutionMiddleware {
             other => json!({ "input": other }),
         };
 
+        let mut approved_decision = None;
         // Stage 2: EffectivePolicy evaluation
-        if let Some(blocked) = self.enforce_policy(&spec, &args, &ctx.workspace_root) {
+        if let Some(blocked) = self.enforce_policy(&spec, &args, &ctx.workspace_root, &mut approved_decision) {
             return MiddlewareOutcome {
                 result: blocked,
                 reminders,
@@ -142,7 +143,7 @@ impl ToolExecutionMiddleware {
                             modified_this_round = true;
                         }
                         // Security invariant: a hook-modified input MUST pass EffectivePolicy again!
-                        if let Some(blocked) = self.enforce_policy(&spec, &args, &ctx.workspace_root)
+                        if let Some(blocked) = self.enforce_policy(&spec, &args, &ctx.workspace_root, &mut approved_decision)
                         {
                             return MiddlewareOutcome {
                                 result: blocked,
@@ -163,7 +164,7 @@ impl ToolExecutionMiddleware {
             }
             if round == 2 {
                 // Final policy guard after maximum modification rounds
-                if let Some(blocked) = self.enforce_policy(&spec, &args, &ctx.workspace_root) {
+                if let Some(blocked) = self.enforce_policy(&spec, &args, &ctx.workspace_root, &mut approved_decision) {
                     return MiddlewareOutcome {
                         result: blocked,
                         reminders,
@@ -173,6 +174,22 @@ impl ToolExecutionMiddleware {
         }
 
         // Stage 4: Execute tool handler
+        let latest = self.effective_policy_snapshot(&ctx.workspace_root);
+        let decision = latest.evaluate(&spec, &args, &ctx.workspace_root);
+        if decision.action == PermissionAction::Deny {
+            return MiddlewareOutcome {
+                result: ToolExecutionResult::err_structured(
+                    if latest.plan_mode { "plan_mode_blocked" } else { "permission_denied" },
+                    decision.reason, Some(json!({"domain": decision.domain}))),
+                reminders,
+            };
+        }
+        if decision.action == PermissionAction::Ask && approved_decision.as_ref() != Some(&decision) {
+            return MiddlewareOutcome {
+                result: ToolExecutionResult::err_structured("approval_required", decision.reason, None),
+                reminders,
+            };
+        }
         let result = match self.blocked_groups() {
             Ok(groups) => registry.execute_scoped(tool_name, ctx, args.clone(), &groups),
             Err(error) => error,
@@ -208,6 +225,17 @@ impl ToolExecutionMiddleware {
             .map(|guard| guard.clone())
             .unwrap_or_else(|poisoned| poisoned.into_inner().clone());
         if let (Some(store), Some(sid)) = (&self.store, &self.session_id) {
+            match store.get_kv(&format!("session_meta:{sid}")) {
+                Ok(Some(meta)) if meta.is_object() => {
+                    if let Some(value) = meta.get("permissionProfile").or_else(|| meta.get("permission_profile")) {
+                        effective.profile = value.as_str()
+                            .and_then(|profile| PermissionProfile::parse_strict(profile).ok())
+                            .unwrap_or(PermissionProfile::Cautious);
+                    }
+                }
+                Ok(Some(_)) | Err(_) => effective.profile = PermissionProfile::Cautious,
+                Ok(None) => {}
+            }
             effective.apply_durable_grants(store, sid, workspace_root);
             let key = format!("plan_mode:{sid}");
             if store.get_kv(&key).ok().flatten().is_some() {
@@ -222,7 +250,9 @@ impl ToolExecutionMiddleware {
         spec: &ToolSpec,
         args: &Value,
         workspace_root: &std::path::Path,
+        approved_decision: &mut Option<nola_types::PermissionDecision>,
     ) -> Option<ToolExecutionResult> {
+        *approved_decision = None;
         match self.blocked_groups() {
             Ok(groups) if nola_types::conversation_access::spec_blocked(&groups, spec) => {
                 return Some(ToolExecutionResult::err_structured(
@@ -256,7 +286,7 @@ impl ToolExecutionMiddleware {
                     None => (false, false),
                 };
                 if approved {
-                    // A boolean response approves this call only. Clients persist explicit session choices.
+                    *approved_decision = Some(decision);
                     None
                 } else if has_callback {
                     Some(ToolExecutionResult::err_structured(

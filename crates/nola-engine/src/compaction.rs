@@ -113,7 +113,7 @@ pub fn compact_history(
     fixed_overhead_tokens: usize,
     summarizer: Option<HistorySummarizer<'_>>,
 ) -> CompactionReport {
-    compact_history_inner(history, budget, fixed_overhead_tokens, summarizer, false)
+    compact_history_budgeted(history, budget, fixed_overhead_tokens, &|slice, _| summarizer.and_then(|f| f(slice)), false)
 }
 
 /// Force immediate compaction regardless of local token estimate (used for reactive HTTP 400
@@ -124,14 +124,14 @@ pub fn compact_history_force(
     fixed_overhead_tokens: usize,
     summarizer: Option<HistorySummarizer<'_>>,
 ) -> CompactionReport {
-    compact_history_inner(history, budget, fixed_overhead_tokens, summarizer, true)
+    compact_history_budgeted(history, budget, fixed_overhead_tokens, &|slice, _| summarizer.and_then(|f| f(slice)), true)
 }
 
-fn compact_history_inner(
+pub(crate) fn compact_history_budgeted(
     history: &mut Vec<HistoryMessage>,
     budget: ContextBudget,
     fixed_overhead_tokens: usize,
-    summarizer: Option<HistorySummarizer<'_>>,
+    summarizer: &dyn Fn(&[HistoryMessage], usize) -> Option<String>,
     force: bool,
 ) -> CompactionReport {
     let tokens_before = estimate_history_tokens(history);
@@ -260,15 +260,18 @@ fn compact_history_inner(
     if split_idx >= 2 && !matches!(history.get(split_idx), Some(HistoryMessage::Tool { .. })) {
         let old_slice = &history[..split_idx];
         let meta = CompactionSummaryMetadata::from_slice(0, old_slice);
-        let summary_text = summarizer
-            .and_then(|f| f(old_slice))
+        let total_target = tokens_before.saturating_add(fixed_overhead_tokens) / 2;
+        let retained = summarized_history(history, split_idx, &meta, "");
+        let summary_budget = total_target.saturating_sub(fixed_overhead_tokens)
+            .saturating_sub(estimate_history_tokens(&retained)).clamp(1, 2048);
+        let summary_text = summarizer(old_slice, summary_budget)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| deterministic_ledger_summary(old_slice));
 
         let candidate = summarized_history(history, split_idx, &meta, &summary_text);
 
         let after_tier2 = estimate_history_tokens(&candidate);
-        if after_tier2 < after_tier1 || (force && candidate.len() < history.len()) {
+        if after_tier2 < after_tier1 {
             *history = candidate;
             summary_compacted_messages = split_idx;
             lineage = Some(meta);

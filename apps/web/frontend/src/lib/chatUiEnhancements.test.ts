@@ -73,7 +73,7 @@ test('inspectorTabs exposes exactly 3 prototype regions and maps legacy tabs cle
         ['tasks', 'artifacts', 'context'],
     );
     assert.equal(normalizeInspectorTab('tasks'), 'tasks');
-    assert.equal(normalizeInspectorTab('browser'), 'tasks');
+    assert.equal(normalizeInspectorTab('browser'), 'context');
     assert.equal(normalizeInspectorTab('artifacts'), 'artifacts');
     assert.equal(normalizeInspectorTab('diff'), 'artifacts');
     assert.equal(normalizeInspectorTab('context'), 'context');

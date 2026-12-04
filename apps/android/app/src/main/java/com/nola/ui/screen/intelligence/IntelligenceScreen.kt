@@ -558,7 +558,10 @@ fun IntelligenceScreen(
     mcpEditor?.let { activeEditor ->
         McpEditorDialog(
             editor = activeEditor,
-            revisionChanged = activeEditor.index != null && activeEditor.server.canonicalRevision != savedMcpRevision,
+            revisionChanged = activeEditor.index != null && (
+                activeEditor.server.canonicalRevision != savedMcpRevision ||
+                    state.rejectedMcpDraft == (activeEditor.server.serverId to savedMcpRevision)
+                ),
             isSaving = state.isSaving,
             errorMessage = state.errorMessage,
             onDismiss = {

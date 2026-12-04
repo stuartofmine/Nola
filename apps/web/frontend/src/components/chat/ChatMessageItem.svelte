@@ -15,8 +15,8 @@
         isLast,
         streaming,
         sending,
-        truncating,
         copied,
+        activeError = '',
         confirmingEdit,
         reasoningOpen,
         resolveAccent,
@@ -34,8 +34,8 @@
         isLast: boolean;
         streaming: boolean;
         sending: boolean;
-        truncating: boolean;
         copied: boolean;
+        activeError?: string;
         confirmingEdit: boolean;
         reasoningOpen: boolean;
         resolveAccent: (expertId?: string, expertName?: string, explicitColor?: string) => {
@@ -45,7 +45,7 @@
         };
         oncopy: () => void;
         onrequestEdit: () => void;
-        onconfirmEdit: () => void;
+        onconfirmEdit: (text: string) => void;
         oncancelEdit: () => void;
         onregenerate: () => void;
         onopenAttachment: (att: V2Attachment) => void;
@@ -69,6 +69,8 @@
     const visibleSources = $derived(
         sourcesExpanded ? messageSources : messageSources.slice(0, 3),
     );
+    let editText = $state('');
+    $effect(() => { if (confirmingEdit) editText = msg.content; });
 </script>
 
 <article
@@ -93,7 +95,7 @@
                 <button
                     type="button"
                     class="msg-action"
-                    disabled={sending || truncating}
+                    disabled={sending}
                     onclick={onrequestEdit}
                 >
                     {t($locale, 'chatInspector.edit')}
@@ -123,7 +125,7 @@
                     <button
                         type="button"
                         class="msg-action"
-                        disabled={sending || truncating}
+                        disabled={sending}
                         onclick={onregenerate}
                     >
                         {t($locale, 'chatInspector.regenerate')}
@@ -135,13 +137,13 @@
 
     {#if confirmingEdit && msg.role === 'user'}
         <div class="inline-confirm" role="alertdialog" aria-label={t($locale, 'chatInspector.editTruncateConfirm')}>
-            <span>{t($locale, 'chatInspector.editTruncateConfirm')}</span>
+            <label>{t($locale, 'chatInspector.editTruncateConfirm')}<textarea bind:value={editText} disabled={sending}></textarea></label>
             <div class="inline-confirm-actions">
                 <button
                     type="button"
                     class="primary compact-action"
-                    disabled={sending || truncating}
-                    onclick={onconfirmEdit}
+                    disabled={sending || (!editText.trim() && !msg.attachments?.length)}
+                    onclick={() => onconfirmEdit(editText)}
                 >
                     {t($locale, 'shell.confirm')}
                 </button>
@@ -269,7 +271,7 @@
             {:else}
                 {t($locale, `activity.status.${msg.outcome.status}`)}
             {/if}
-            {#if msg.outcome.error}<span>{msg.outcome.error}</span>{/if}
+            {#if msg.outcome.error && msg.outcome.error.trim() !== activeError.trim()}<span>{msg.outcome.error}</span>{/if}
         </p>
     {/if}
 </article>

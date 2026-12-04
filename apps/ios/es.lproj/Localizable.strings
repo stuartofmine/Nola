@@ -3594,3 +3594,7 @@
 "personal.capabilities.github.installed_badge" = "Instalado";
 "personal.capabilities.github.installed_notice" = "Se instaló %@ en el Host";
 "personal.capabilities.github.close" = "Listo";
+
+"host.permission.review_missing" = "El host no proporcionó detalles para revisar. Puedes denegar la solicitud.";
+"expert.host.expert_worker_unavailable" = "Este anfitrión no puede ejecutar al experto. Continúa en la conversación principal o cambia a un anfitrión compatible.";
+"expert.host.configuration_unavailable" = "Elige un modelo disponible en la biblioteca de expertos y vuelve a añadir al experto a la conversación.";

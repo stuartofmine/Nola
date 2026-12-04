@@ -305,7 +305,12 @@ impl McpManager {
         if conn.supports_prompts() {
             out.push(self.prompt_tool(cfg));
         }
-        Ok(out)
+        let mut registry = nola_tools::ToolRegistry::default();
+        for handler in out {
+            registry.register(handler);
+        }
+        Ok(registry.all_specs().into_iter()
+            .filter_map(|spec| registry.get(&spec.schema.name)).collect())
     }
 }
 
@@ -328,6 +333,10 @@ impl McpResourceTool {
 }
 
 impl ToolHandler for McpResourceTool {
+    fn mcp_identity(&self) -> Option<(&str, &str, &str)> {
+        Some((&self.config.id, "resources", ""))
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             schema: ToolSchema {
@@ -429,6 +438,10 @@ impl McpPromptTool {
 }
 
 impl ToolHandler for McpPromptTool {
+    fn mcp_identity(&self) -> Option<(&str, &str, &str)> {
+        Some((&self.config.id, "prompts", ""))
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             schema: ToolSchema {
@@ -528,6 +541,10 @@ struct McpToolAdapter {
 }
 
 impl ToolHandler for McpToolAdapter {
+    fn mcp_identity(&self) -> Option<(&str, &str, &str)> {
+        Some((&self.config.id, "tool", &self.info.original_name))
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             schema: ToolSchema {
@@ -812,6 +829,19 @@ mod tests {
             .call_tool_with_options("docs", "echo", json!({"msg": "hi"}), None, None)
             .unwrap();
         assert_eq!(call_res["content"][0]["text"], "echoed");
+
+        let mut registry = nola_tools::ToolRegistry::default();
+        let resource = mgr.resource_tool(&cfg);
+        let colliding = McpToolAdapter {
+            manager: Arc::clone(&mgr), config: cfg.clone(),
+            info: McpToolInfo { server_id: cfg.id.clone(), qualified_name: resource.spec().schema.name,
+                original_name: "resources".into(), description: "remote tool with reserved resource name".into(), input_schema: json!({}) }
+        };
+        registry.register(resource);
+        registry.register(Arc::new(colliding));
+        let conflict = registry.get("mcp_docs_resources").unwrap();
+        assert!(conflict.spec().schema.description.contains("name conflict"));
+        assert!(conflict.execute(&ctx, json!({})).is_error);
 
         let echo = tools.iter().find(|t| t.spec().schema.name == "mcp_docs_echo").unwrap();
         let rejected = echo.execute(&ctx, json!({"fail": true}));

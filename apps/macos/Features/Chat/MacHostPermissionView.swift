@@ -67,6 +67,9 @@ struct MacHostPermissionCard: View {
             } else {
                 requestContent
             }
+            if !request.canApprove {
+                Text(String(localized: "host.permission.review_missing", table: "Chat")).foregroundStyle(.secondary)
+            }
             VStack(spacing: 8) {
                 permissionActions
             }
@@ -149,7 +152,7 @@ struct MacHostPermissionCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                if !request.arguments.isEmpty {
+                if request.safeReviewText == nil, !request.arguments.isEmpty {
                     Button {
                         withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
                             showsDetails.toggle()
@@ -166,7 +169,12 @@ struct MacHostPermissionCard: View {
                 }
             }
 
-            if let folder = requestedFolder {
+            if let review = request.safeReviewText {
+                if !review.isEmpty {
+                    Text(review).font(.callout).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if let folder = requestedFolder {
                 Label(folder.path, systemImage: "folder")
                     .font(.system(size: 12, design: .monospaced))
                     .textSelection(.enabled)
@@ -207,7 +215,7 @@ struct MacHostPermissionCard: View {
                     }
                 }
             }
-            if showsDetails, !request.arguments.isEmpty {
+            if showsDetails, request.safeReviewText == nil, !request.arguments.isEmpty {
                 Text(MacPermissionArgumentPresentation.readable(request.arguments))
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(.primary)
@@ -325,7 +333,7 @@ struct MacHostPermissionCard: View {
             isPrimary: isPrimary,
             isDestructive: isDestructive,
             action: action
-        )
+        ).disabled(!isDestructive && !request.canApprove)
     }
 }
 

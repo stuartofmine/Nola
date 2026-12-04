@@ -201,8 +201,8 @@ nonisolated struct IOSRoomDraft: Codable, Equatable, Sendable {
                     expected_revision: conversation.revision, room_id: association.roomID,
                     expected_room_revision: association.room.revision, submission_id: input.messageID,
                     user_message_id: input.messageID, text: input.text,
-                    selected_participants: participants.map { .init(participant_id: $0.id,
-                        agent_id: $0.agentID, agent_revision: $0.agentRevision,
+                    selected_participants: try participants.map { .init(participant_id: $0.id,
+                        agent_id: $0.agentID, agent_revision: try $0.executionRevision(),
                         context_conversation_id: $0.contextConversationID) }, created_at_ms: input.createdAtMs)
                 let frozen = IOSAgentRoomService.ExpertAdmissionDraft(conversationID: conversationID,
                     input: input, expertIDs: pendingExpertIDs, plan: pendingExpertPlan, expertRevisions: pendingExpertRevisions)

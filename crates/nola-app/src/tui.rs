@@ -87,6 +87,7 @@ const SLASH_COMMANDS: &[&str] = &[
     "/config",
     "/verbose",
     "/edit",
+    "/cancel-edit",
     "/skills",
     "/tools",
     "/room",
@@ -306,21 +307,7 @@ impl InteractiveTerminalGuard {
         }
     }
 
-    fn resume(&mut self) -> io::Result<()> {
-        if !self.active {
-            enable_raw_mode()?;
-            let mut out = io::stdout();
-            out.queue(EnterAlternateScreen)?;
-            if self.mouse_capture {
-                out.queue(EnableMouseCapture)?;
-            }
-            out.queue(EnableBracketedPaste)?;
-            out.queue(Hide)?;
-            out.flush()?;
-            self.active = true;
-        }
-        Ok(())
-    }
+
 }
 
 impl Drop for InteractiveTerminalGuard {
@@ -1883,8 +1870,6 @@ enum ApprovalChoice {
     Deny,
 }
 
-const SESSION_ALLOW_ALL_TOOL: &str = "*";
-const SESSION_ALLOW_ALL_TARGET: &str = "__session_allow_all__";
 
 #[derive(Debug, Clone)]
 struct PendingQuestionRecord {
@@ -2166,7 +2151,7 @@ struct TuiApp {
     sidebar_user_dismissed: bool,
     focused_task_id: Option<String>,
     should_exit: bool,
-    pending_editor_prompt: bool,
+    editing_turn: Option<(i64, i64, String)>,
     interactive: bool,
     mouse_capture_enabled: bool,
     pending_mouse_capture: Option<bool>,
@@ -2196,15 +2181,6 @@ impl TuiApp {
 
         Arc::new(
             move |spec: &nola_types::ToolSpec, args: &Value, reason: &str| {
-                {
-                    let guard = grants.lock().unwrap();
-                    if guard.contains(&(
-                        SESSION_ALLOW_ALL_TOOL.to_string(),
-                        SESSION_ALLOW_ALL_TARGET.to_string(),
-                    )) {
-                        return true;
-                    }
-                }
                 let approval_meta =
                     nola_engine::classify_approval_metadata(&spec.schema.name, args, reason);
                 let target_key = extract_target_key(&spec.schema.name, args);
@@ -2260,16 +2236,11 @@ impl TuiApp {
                         true
                     }
                     ApprovalChoice::AllowAllInSession => {
-                        grants.lock().unwrap().insert((
-                            SESSION_ALLOW_ALL_TOOL.to_string(),
-                            SESSION_ALLOW_ALL_TARGET.to_string(),
-                        ));
                         persist_session_profile(
                             &store_for_grant,
                             &sid_for_grant,
                             PermissionProfile::AllowAll,
-                        );
-                        true
+                        ).is_ok()
                     }
                     ApprovalChoice::ReturnToInput => {
                         cancel_for_prompt.store(true, Ordering::SeqCst);
@@ -2864,6 +2835,7 @@ impl TuiApp {
 
     fn switch_session_draft(&mut self, next: &str) {
         if next != self.session_id {
+            self.cancel_message_edit();
             let next_draft = self.session_drafts.remove(next).unwrap_or_default();
             let previous = SessionDraft {
                 attachments: std::mem::replace(&mut self.pending_attachments, next_draft.attachments),
@@ -2923,7 +2895,7 @@ impl TuiApp {
 
         // Restore saved permission profile from session_state unless CLI explicitly overrode it.
         if !keep_permission {
-            self.permission_profile = self
+            self.permission_profile = stored_permission_profile(&self.store, &sess.id).unwrap_or(Some(PermissionProfile::Cautious)).unwrap_or_else(|| self
                 .store
                 .get_kv(&format!("session_state:{}", sess.id))
                 .ok()
@@ -2931,7 +2903,7 @@ impl TuiApp {
                 .and_then(|v| {
                     PermissionProfile::parse_strict(v.pointer("/policy/profile")?.as_str()?).ok()
                 })
-                .unwrap_or(self.default_permission);
+                .unwrap_or(self.default_permission));
         }
         self.ctx.permission_profile = self.permission_profile;
         self.base_policy = EffectivePolicy::load(
@@ -3095,8 +3067,15 @@ impl TuiApp {
         }
     }
 
-    fn start_turn(&mut self, raw_prompt: String) {
+    fn start_turn(&mut self, raw_prompt: String) { self.submit_turn(raw_prompt, None); }
+
+    fn submit_turn(&mut self, raw_prompt: String, edit: Option<(i64,i64)>) {
         self.sync_workspace_from_store();
+        match crate::runtime_state::permission_profile_for_turn(&self.store, &self.session_id, self.permission_profile) {
+            Ok(profile) if profile != self.permission_profile => self.sync_permission_profile(profile, false),
+            Err(error) => { self.push_error(error.to_string()); return; }
+            _ => {}
+        }
         if let Some(message) = self.turn_blocker() {
             self.push_error(message);
             return;
@@ -3105,7 +3084,23 @@ impl TuiApp {
             Ok(selected) => selected,
             Err(error) => { self.push_error(error); return; }
         };
-        if let Err(err) = self.store.append_event(
+        if let Some((from, latest)) = edit {
+            match self.store.replace_user_turn(&self.session_id, from, latest, json!({"content": raw_prompt})) {
+                Ok(true) => {
+                    self.cancel_message_edit();
+                    self.clear_transcript();
+                    let mut history = self.read_tail_events(&self.session_id, 400).unwrap_or_default();
+                    history.retain(|event| event.seq < from);
+                    let restored = reconstruct_session_transcript(&self.store, &self.session_id, &self.route_snapshot().model, &history);
+                    for entry in restored { self.push_entry(entry.kind, entry.title, entry.body); }
+                }
+                Ok(false) => {
+                    self.cancel_message_edit();
+                    self.push_error(self.locale.pick(["Conversation changed. Reopen the message.", "会话已更新，请重新打开要编辑的消息。", "對話已更新，請重新開啟訊息。", "会話が更新されました。メッセージを開き直してください。", "대화가 변경되었습니다. 메시지를 다시 여세요.", "Unterhaltung geändert. Nachricht erneut öffnen.", "La conversación cambió. Vuelve a abrir el mensaje.", "La conversation a changé. Rouvrez le message.", "Диалог изменился. Откройте сообщение снова."])); return;
+                }
+                Err(error) => { self.push_error(error.to_string()); return; }
+            }
+        } else if let Err(err) = self.store.append_event(
             &self.session_id,
             "chat_user",
             json!({"content": raw_prompt}),
@@ -3628,6 +3623,14 @@ impl TuiApp {
         dirty
     }
 
+    fn cancel_message_edit(&mut self) {
+        if let Some((_, _, draft)) = self.editing_turn.take() {
+            self.composer.buffer = draft;
+            self.composer.cursor = self.composer.buffer.len();
+            self.completion_hint = None;
+        }
+    }
+
     fn execute_input(&mut self, raw: &str) {
         match parse_user_input(raw) {
             ParsedInput::Empty => {}
@@ -3710,29 +3713,25 @@ impl TuiApp {
             }
             "/mouse" => self.cmd_mouse(rest),
             "/copy" => self.cmd_copy(),
+            "/cancel-edit" => self.cancel_message_edit(),
             "/edit" => {
-                if self.interactive {
-                    self.pending_editor_prompt = true;
-                } else {
-                    match compose_prompt_in_editor() {
-                        Ok(Some(composed)) => {
-                            let n = composed.chars().count();
-                            self.push_system(if self.locale == TuiLocale::ZhHans {
-                                format!("正在提交外部编辑器内容（{n} 字）...")
-                            } else {
-                                format!("Submitting composed prompt ({n} chars)...")
-                            });
-                            self.start_turn(composed);
-                        }
-                        Ok(None) => self.push_system(self.locale.t(
-                            "Editor closed with empty prompt; nothing sent.",
-                            "外部编辑器未输入内容，已取消发送。",
-                        )),
-                        Err(e) => self.push_error(format!(
-                            "{}: {e}",
-                            self.locale.t("edit error", "编辑器错误")
-                        )),
+                if let Some(message) = self.turn_blocker() { self.push_error(message); return; }
+                let seq = if rest.is_empty() { None } else if let Ok(value) = rest.parse::<i64>() { Some(value) } else {
+                    self.push_error("/edit [seq]"); return;
+                };
+                match self.store.user_turn_for_edit(&self.session_id, seq) {
+                    Ok(Some((from, latest, text))) if self.interactive => {
+                        let draft = std::mem::replace(&mut self.composer.buffer, text);
+                        self.composer.cursor = self.composer.buffer.len();
+                        self.editing_turn = Some((from, latest, draft));
                     }
+                    Ok(Some((from, latest, text))) => match compose_prompt_in_editor(&text) {
+                        Ok(Some(input)) => self.submit_turn(input, Some((from, latest))),
+                        Ok(None) => {}
+                        Err(error) => self.push_error(error),
+                    },
+                    Ok(None) => self.push_error(self.locale.pick(["No matching message.", "未找到对应消息。", "找不到對應訊息。", "該当するメッセージがありません。", "해당 메시지가 없습니다.", "Keine passende Nachricht.", "Mensaje no encontrado.", "Message introuvable.", "Сообщение не найдено."])),
+                    Err(error) => self.push_error(error.to_string()),
                 }
             }
             "/new" => {
@@ -4726,6 +4725,14 @@ impl TuiApp {
     }
 
     fn apply_permission_profile(&mut self, next: PermissionProfile, announce: bool) {
+        if let Err(error) = persist_session_profile(&self.store, &self.session_id, next) {
+            self.push_error(error);
+            return;
+        }
+        self.sync_permission_profile(next, announce);
+    }
+
+    fn sync_permission_profile(&mut self, next: PermissionProfile, announce: bool) {
         self.permission_profile = next;
         self.base_policy = EffectivePolicy::load(
             &self.workspace,
@@ -4737,20 +4744,6 @@ impl TuiApp {
         // Switching the permission profile must not silently drop Plan Mode.
         self.base_policy.plan_mode = self.cached_plan_mode;
         self.ctx.permission_profile = self.permission_profile;
-        {
-            let mut guard = self.session_grants.lock().unwrap();
-            let key = (
-                SESSION_ALLOW_ALL_TOOL.to_string(),
-                SESSION_ALLOW_ALL_TARGET.to_string(),
-            );
-            if self.permission_profile == PermissionProfile::AllowAll {
-                guard.insert(key);
-            } else {
-                guard.remove(&key);
-            }
-        }
-        // Persist so /resume keeps the profile.
-        persist_session_profile(&self.store, &self.session_id, self.permission_profile);
         self.subagents
             .configure_parent(self.route_snapshot(), self.base_policy.clone());
         if announce {
@@ -7227,7 +7220,9 @@ impl TuiApp {
         if self.scroll_offset > 0 {
             left_parts.push(format!("↑{}", self.scroll_offset));
         }
-        let left_status = if let Some(ref hint) = self.completion_hint {
+        let left_status = if self.editing_turn.is_some() {
+            format!("  {}", self.locale.pick(["Enter to resend · Esc to cancel", "回车重发 · Esc 取消", "按 Enter 重送 · Esc 取消", "Enter で再送 · Esc で取消", "Enter 재전송 · Esc 취소", "Enter zum Senden · Esc zum Abbrechen", "Enter para reenviar · Esc para cancelar", "Entrée pour renvoyer · Échap pour annuler", "Enter — отправить · Esc — отменить"]))
+        } else if let Some(ref hint) = self.completion_hint {
             format!("  {hint}")
         } else {
             format!("  {}", left_parts.join(" · "))
@@ -7651,21 +7646,27 @@ impl TuiApp {
                     };
                     if let Some(c) = choice {
                         if c == ApprovalChoice::AllowAllInSession {
-                            self.apply_permission_profile(PermissionProfile::AllowAll, true);
+                            if let Err(error) = persist_session_profile(&self.store, &self.session_id, PermissionProfile::AllowAll) {
+                                self.push_error(error);
+                                let _ = reply.send(ApprovalChoice::Deny);
+                                self.advance_modal_queue();
+                                return;
+                            }
+                            self.sync_permission_profile(PermissionProfile::AllowAll, true);
                             // Immediately approve all currently queued approval modals so a parallel
                             // subagent approval burst clears in one keypress.
                             let mut remaining = VecDeque::new();
                             while let Some(queued) = self.pending_modals.pop_front() {
                                 match queued {
                                     ActiveModal::Approval { reply: qreply, .. } => {
-                                        let _ = qreply.send(ApprovalChoice::AllowAllInSession);
+                                        let _ = qreply.send(ApprovalChoice::AllowOnce);
                                     }
                                     other => remaining.push_back(other),
                                 }
                             }
                             self.pending_modals = remaining;
                         }
-                        let _ = reply.send(c);
+                        let _ = reply.send(if c == ApprovalChoice::AllowAllInSession { ApprovalChoice::AllowOnce } else { c });
                         self.advance_modal_queue();
                     } else {
                         self.active_modal = Some(ActiveModal::Approval {
@@ -7973,10 +7974,11 @@ impl TuiApp {
         }
 
         let slash_candidates = self.slash_menu_candidates();
-        let slash_menu_open = !slash_candidates.is_empty();
+        let slash_menu_open = self.editing_turn.is_none() && !slash_candidates.is_empty();
 
         match key.code {
             KeyCode::Esc => {
+                if self.editing_turn.is_some() { self.cancel_message_edit(); return; }
                 if slash_menu_open {
                     self.slash_menu_dismissed = true;
                     self.slash_menu_selected = 0;
@@ -8071,6 +8073,13 @@ impl TuiApp {
                 self.slash_menu_selected = 0;
             }
             KeyCode::Enter => {
+                if let Some((from, latest, _)) = self.editing_turn.as_ref() {
+                    if self.composer.buffer.trim() == "/cancel-edit" { self.cancel_message_edit(); return; }
+                    if !self.composer.buffer.trim().is_empty() {
+                        self.submit_turn(self.composer.buffer.clone(),Some((*from,*latest)));
+                    }
+                    return;
+                }
                 if slash_menu_open {
                     let sel = self.slash_menu_selected.min(slash_candidates.len() - 1);
                     let chosen = slash_candidates[sel].to_string();
@@ -8449,7 +8458,7 @@ pub fn run_tui(
         sidebar_user_dismissed: false,
         focused_task_id: None,
         should_exit: false,
-        pending_editor_prompt: false,
+        editing_turn: None,
         interactive,
         mouse_capture_enabled: true,
         pending_mouse_capture: None,
@@ -8516,30 +8525,12 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
                 .set_mouse_capture(enabled)
                 .map_err(|e| e.to_string())?;
         }
-        if app.pending_editor_prompt {
-            app.pending_editor_prompt = false;
-            guard.suspend();
-            let edit_res = compose_prompt_in_editor();
-            guard.resume().map_err(|e| e.to_string())?;
-            match edit_res {
-                Ok(Some(composed)) => app.start_turn(composed),
-                Ok(None) => app.push_system(app.locale.t(
-                    "Editor closed with empty prompt; nothing sent.",
-                    "外部编辑器未输入内容，已取消发送。",
-                )),
-                Err(e) => {
-                    app.push_error(format!("{}: {e}", app.locale.t("edit error", "编辑器错误")))
-                }
-            }
-            dirty = true;
-        }
-
         if app.drain_worker_messages() {
             dirty = true;
         }
 
         // Slash commands may contain credentials and are never saved as a draft.
-        let visible_draft = if app.composer.buffer.starts_with('/') {
+        let visible_draft = if let Some((_, _, draft)) = &app.editing_turn { draft.as_str() } else if app.composer.buffer.starts_with('/') {
             ""
         } else {
             &app.composer.buffer
@@ -8742,7 +8733,7 @@ impl Drop for TempFileCleanupGuard {
     }
 }
 
-fn compose_prompt_in_editor() -> Result<Option<String>, String> {
+fn compose_prompt_in_editor(original: &str) -> Result<Option<String>, String> {
     let editor_cmd = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
         .ok()
@@ -8771,13 +8762,14 @@ fn compose_prompt_in_editor() -> Result<Option<String>, String> {
         use std::os::unix::fs::OpenOptionsExt;
         open_opts.mode(0o600);
     }
-    let file = open_opts.open(&tmp_path).map_err(|e| {
+    let mut file = open_opts.open(&tmp_path).map_err(|e| {
         format!(
             "failed to create temp prompt file '{}': {e}",
             tmp_path.display()
         )
     })?;
     let _cleanup_guard = TempFileCleanupGuard(tmp_path.clone());
+    file.write_all(original.as_bytes()).map_err(|e| e.to_string())?;
     drop(file);
 
     let status = Command::new(program)
@@ -8786,14 +8778,14 @@ fn compose_prompt_in_editor() -> Result<Option<String>, String> {
         .status()
         .map_err(|e| format!("failed to launch editor '{program}': {e}"))?;
 
-    let content = fs::read_to_string(&tmp_path).unwrap_or_default();
+    let content = fs::read_to_string(&tmp_path).map_err(|e| e.to_string())?;
 
     if !status.success() {
         return Err(format!("editor '{program}' exited with status {status}"));
     }
 
     let trimmed = content.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed == original.trim() {
         Ok(None)
     } else {
         Ok(Some(trimmed.to_string()))
@@ -8914,15 +8906,6 @@ pub(crate) fn build_line_mode_approval_callback(
             if cancel.load(Ordering::SeqCst) {
                 return false;
             }
-            {
-                let guard = grants.lock().unwrap();
-                if guard.contains(&(
-                    SESSION_ALLOW_ALL_TOOL.to_string(),
-                    SESSION_ALLOW_ALL_TARGET.to_string(),
-                )) {
-                    return true;
-                }
-            }
             let approval_meta =
                 nola_engine::classify_approval_metadata(&spec.schema.name, args, reason);
             let target_key = extract_target_key(&spec.schema.name, args);
@@ -8957,12 +8940,7 @@ pub(crate) fn build_line_mode_approval_callback(
                     true
                 }
                 ApprovalChoice::AllowAllInSession => {
-                    grants.lock().unwrap().insert((
-                        SESSION_ALLOW_ALL_TOOL.to_string(),
-                        SESSION_ALLOW_ALL_TARGET.to_string(),
-                    ));
-                    persist_session_profile(&store, &session_id, PermissionProfile::AllowAll);
-                    true
+                    persist_session_profile(&store, &session_id, PermissionProfile::AllowAll).is_ok()
                 }
                 ApprovalChoice::ReturnToInput => {
                     cancel.store(true, Ordering::SeqCst);
@@ -10210,17 +10188,15 @@ fn compact_outcome_notice(res: Result<Value, String>, locale: TuiLocale) -> (boo
     }
 }
 
-/// Persist the active permission profile into `session_state:{sid}` (`/policy/profile`) so a
-/// later `/resume` restores it. No-op when the session has no persisted state yet (the engine
-/// writes the policy on its first step).
-fn persist_session_profile(store: &Store, session_id: &str, profile: PermissionProfile) {
-    let key = format!("session_state:{session_id}");
-    if let Ok(Some(mut val)) = store.get_kv(&key) {
-        if let Some(policy) = val.get_mut("policy").and_then(|p| p.as_object_mut()) {
-            policy.insert("profile".into(), json!(profile.as_canonical_str()));
-            let _ = store.set_kv(&key, &val);
-        }
-    }
+fn stored_permission_profile(store: &Store, sid: &str) -> Result<Option<PermissionProfile>, String> {
+    let meta = store.get_kv(&crate::web_api::session_meta_key(sid)).map_err(|e| e.to_string())?;
+    meta.as_ref().and_then(|v| v.get("permissionProfile").or_else(|| v.get("permission_profile")))
+        .map(|value| PermissionProfile::parse_strict(value.as_str().unwrap_or_default()).map_err(|e| e.to_string())).transpose()
+}
+
+fn persist_session_profile(store: &Store, session_id: &str, profile: PermissionProfile) -> Result<(), String> {
+    crate::runtime_state::patch_conversation_control_state(store, &crate::shared_conversation_runtime(),
+        session_id, &json!({"permission_profile": profile.as_canonical_str()})).map(|_| ()).map_err(|(_, message)| message)
 }
 
 pub(crate) fn incomplete_turn_notice(reason: &str, lang: Option<&str>) -> &'static str {

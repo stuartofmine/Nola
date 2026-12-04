@@ -3,7 +3,6 @@
 import Foundation
 
 nonisolated private struct IOSReceiptShape: Decodable {
-    struct Failure: Decodable { let code: String; let message: String; let recoverable: Bool }
     struct Conflict: Decodable { let scope_id: String; let expected_revision: UInt64; let actual_revision: UInt64 }
     let protocol_version: UInt32
     let client_id: String
@@ -12,7 +11,7 @@ nonisolated private struct IOSReceiptShape: Decodable {
     let status: String
     let completed_at: String?
     let committed_revision: UInt64?
-    let error: Failure?
+    let error: AppleApplicationErrorReceipt?
     let conflict: Conflict?
 }
 
@@ -93,10 +92,7 @@ extension IOSApplicationRuntime {
                 && receipt["result"] != nil // JSON null is a valid command result.
         case "rejected":
             allowed = common.union(["completed_at", "error"])
-            guard let error = receipt["error"] as? [String: Any],
-                  Set(error.keys).isSubset(of: ["code", "message", "recoverable", "details"]),
-                  error["details"] == nil || error["details"] is [String: Any],
-                  shape.error?.code.range(of: "^[a-z][a-z0-9_]*$", options: .regularExpression) != nil else {
+            guard AppleApplicationErrorReceipt.validated(receipt["error"]) != nil else {
                 throw IOSApplicationRuntimeError.outcomePending(requestID)
             }
             valid = shape.completed_at?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -115,7 +111,7 @@ extension IOSApplicationRuntime {
                 && shape.error == nil && receipt["result"] == nil
         default: allowed = []; valid = false
         }
-        let text = [shape.received_at, shape.completed_at, shape.error?.message, shape.conflict?.scope_id].compactMap { $0 }
+        let text = [shape.received_at, shape.completed_at, shape.conflict?.scope_id].compactMap { $0 }
         guard valid, Set(receipt.keys).isSubset(of: allowed),
               text.allSatisfy({ $0.rangeOfCharacter(from: .controlCharacters) == nil }) else {
             throw IOSApplicationRuntimeError.outcomePending(requestID)

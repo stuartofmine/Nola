@@ -209,14 +209,15 @@ fn ffi_open_execute_redact_and_mobile_roundtrip() {
     assert_eq!(snap_val["memories"].as_array().unwrap().len(), 1);
     assert_eq!(snap_val["outcomes"].as_array().unwrap().len(), 1);
 
-    // 8. Software update contract matches AppleSoftwareUpdateClient (truthful unconfigured!)
-    let su_req = json!({"operation": "check", "target": "ios"}).to_string();
+    // 8. Software update status exposes bundled metadata without a network request
+    let su_req = json!({"operation": "status", "target": "ios"}).to_string();
     let su_ptr = unsafe { nola_core_software_update_json(su_req.as_ptr(), su_req.len()) };
     let su_val: Value =
         serde_json::from_str(unsafe { CStr::from_ptr(su_ptr) }.to_str().unwrap()).unwrap();
     unsafe { nola_core_free_c_string(su_ptr) };
     assert_eq!(su_val["ok"], true);
-    assert_eq!(su_val["value"]["status"], "unconfigured");
+    assert_eq!(su_val["value"]["status"], "idle");
+    assert_eq!(su_val["value"]["current_build"], nola_modules::updater::UpdateSource::bundled().unwrap().build);
     assert_eq!(su_val["value"]["target"], "ios");
     assert!(nola_core_application_last_open_error().is_null());
 
@@ -1004,7 +1005,7 @@ fn ffi_second_pass_contracts_context_expert_updater_mcp_and_child_pump() {
 
     let exp_bad = json!({
         "request_id": "exp-req-2",
-        "operation": {"kind": "nonexistent_op_xyz"}
+        "operation": {"kind": "health"}
     })
     .to_string();
     let eb_ptr = unsafe {
@@ -1032,11 +1033,14 @@ fn ffi_second_pass_contracts_context_expert_updater_mcp_and_child_pump() {
     assert_eq!(su_val["value"]["target"], "android-store");
 
     let fake_update = nola_modules::UpdateCheckResult {
+        current_build: 200,
+        channel: "stable".into(),
         status: "update_available".into(),
         current_version: "2.0.0".into(),
         target: "android-store".into(),
         update_available: true,
         latest: Some(nola_modules::UpdateManifest {
+            kind: "store".into(),
             version: "2.1.0".into(),
             download_url: "https://play.google.com/store/apps/details?id=com.nola".into(),
             sha256: "a".repeat(64),

@@ -451,8 +451,6 @@ struct MacChatWorkspaceView: View {
     @State private var liveSidebarDragWidth: CGFloat?
     @State private var liveInspectorDragWidth: CGFloat?
     @State private var leadingTrafficLightInset: CGFloat = 76
-    @State private var availableSoftwareUpdate: SoftwareUpdateOffer?
-    @AppStorage("nola.mac.dismissedSoftwareUpdateReleaseID") private var dismissedSoftwareUpdateReleaseID = ""
     @FocusState private var titleFocused: Bool
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
@@ -523,10 +521,6 @@ struct MacChatWorkspaceView: View {
 
                 VStack(spacing: 0) {
                 workspaceHeader(availableWidth: geometry.size.width, resolvedLayoutMode: resolvedLayoutMode)
-                if let update = availableSoftwareUpdate,
-                   dismissedSoftwareUpdateReleaseID != update.release_id {
-                    softwareUpdateBanner(for: update)
-                }
                 HStack(spacing: 0) {
                     if resolvedLayoutMode != .compactOverlay,
                        columnVisibility != .detailOnly {
@@ -607,67 +601,7 @@ struct MacChatWorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
             model.remoteObservationForegroundChanged(false)
         }
-        .task {
-            guard !MacProcessRuntimePolicy.isRunningTests,
-                  ProcessInfo.processInfo.environment["NOLA_CAPTURE_UI"] == nil,
-                  availableSoftwareUpdate == nil else { return }
-            do {
-                let snapshot: SoftwareUpdateSnapshot = try await AppleSoftwareUpdateClient.call("check")
-                guard !Task.isCancelled else { return }
-                if snapshot.status == "available", let release = snapshot.release {
-                    availableSoftwareUpdate = release
-                }
-            } catch {
-                // Background update check is best-effort and non-blocking.
-            }
-        }
         .background(MacDesignColor.canvas.ignoresSafeArea())
-    }
-
-    private func softwareUpdateBanner(for update: SoftwareUpdateOffer) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(MacDesignColor.brand)
-                    .accessibilityHidden(true)
-
-                Text(
-                    "\(String(localized: "softwareUpdate.status.available")) · Nola \(update.version) (\(update.build))"
-                )
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-
-                Spacer(minLength: 8)
-
-                Button(String(localized: "Settings")) {
-                    openSettings()
-                }
-                .buttonStyle(MacActionButtonStyle())
-                .controlSize(.small)
-                .accessibilityIdentifier("workspace.softwareUpdate.openSettings")
-
-                Button {
-                    dismissedSoftwareUpdateReleaseID = update.release_id
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(MacInlineIconButtonStyle(size: 22))
-                .help(String(localized: "Dismiss"))
-                .accessibilityLabel(String(localized: "Dismiss"))
-                .accessibilityIdentifier("workspace.softwareUpdate.dismiss")
-            }
-            .padding(.horizontal, MacDesignTokens.Spacing.lg)
-            .padding(.vertical, 7)
-            .background(MacDesignColor.brand.opacity(0.08))
-
-            Divider().opacity(0.5)
-        }
-        .transition(.move(edge: .top).combined(with: .opacity))
-        .accessibilityIdentifier("workspace.softwareUpdate.banner")
     }
 
     private var mentionProfile: AppleMentionProfileActions {

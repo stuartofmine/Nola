@@ -97,7 +97,14 @@ internal fun HistoricalPartDetail(
                 if (loading) CircularProgressIndicator()
                 failure?.let { Text(it) }
                 result?.let { projection ->
-                    Text(projection.statusLabel)
+                    val status = when (projection.status) {
+                        ConversationProjectionV1.HistoricalStatus.Supported -> R.string.inspector_status_ready
+                        ConversationProjectionV1.HistoricalStatus.Deferred -> R.string.historical_field_deferred
+                        ConversationProjectionV1.HistoricalStatus.NotLoaded -> R.string.historical_unavailable
+                        ConversationProjectionV1.HistoricalStatus.Unsupported -> R.string.ui_version_unavailable
+                    }
+                    Text(stringResource(status))
+                    projection.canonicalText?.let { Text(it) }
                     if (projection.status == ConversationProjectionV1.HistoricalStatus.NotLoaded ||
                         projection.status == ConversationProjectionV1.HistoricalStatus.Deferred) {
                         Text(stringResource(R.string.historical_limited))

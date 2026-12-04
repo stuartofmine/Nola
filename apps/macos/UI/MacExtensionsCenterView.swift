@@ -642,12 +642,18 @@ struct MacExtensionsCenterView: View {
                 )
                 Divider()
             }
-            Button(macExtensionsText("mac.extensions.action.open", "Open")) { NSWorkspace.shared.open(url) }
+            Button(macExtensionsText("mac.extensions.action.open", "Open")) {
+                NSWorkspace.shared.open(url, configuration: .init()) { _, error in
+                    if let error { Task { @MainActor in errorMessage = error.localizedDescription } }
+                }
+            }
             Button(macExtensionsText("mac.extensions.action.reveal", "Reveal in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             Divider()
             Button(macExtensionsText("mac.extensions.action.copy_path", "Copy Path")) {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(path, forType: .string)
+                if !NSPasteboard.general.setString(path, forType: .string) {
+                    errorMessage = String(localized: "Nola could not update the clipboard.")
+                }
             }
         } else {
             Text(macExtensionsText("mac.extensions.context.managed_host", "Managed by Connected Host"))
@@ -1732,12 +1738,16 @@ private struct MacExtensionDetail: View {
                     Spacer()
                     Button(document.url.isFileURL ? macExtensionsText("mac.extensions.action.copy_path", "Copy Path") : String(localized: "Copy")) {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(document.url.isFileURL ? document.url.path : document.url.absoluteString, forType: .string)
+                        if !NSPasteboard.general.setString(document.url.isFileURL ? document.url.path : document.url.absoluteString, forType: .string) {
+                            errorMessage = String(localized: "Nola could not update the clipboard.")
+                        }
                     }
                     .buttonStyle(.borderless)
                     if !item.id.hasPrefix("managed-mcp:") {
                         Button {
-                            NSWorkspace.shared.open(document.url)
+                            NSWorkspace.shared.open(document.url, configuration: .init()) { _, error in
+                                if let error { Task { @MainActor in errorMessage = error.localizedDescription } }
+                            }
                         } label: {
                             Label(macExtensionsText("mac.extensions.detail.open_externally", "Open Externally"), systemImage: "arrow.up.forward.app")
                         }

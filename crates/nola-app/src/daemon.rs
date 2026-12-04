@@ -3702,7 +3702,6 @@ pub fn dispatch_command(
                 .or_else(|| args.get("conversation_id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            crate::runtime_state::cleanup_conversation_durable_tasks(store, id);
             let rt = crate::shared_conversation_runtime();
             crate::runtime_state::delete_conversation_control_state(store, &rt, id)
                 .map_err(|e| ("storage_error", e.to_string()))?;

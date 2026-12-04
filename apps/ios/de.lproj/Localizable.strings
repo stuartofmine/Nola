@@ -3595,3 +3595,7 @@
 "personal.capabilities.github.installed_badge" = "Installiert";
 "personal.capabilities.github.installed_notice" = "%@ auf dem Host installiert";
 "personal.capabilities.github.close" = "Fertig";
+
+"host.permission.review_missing" = "Der Host hat keine Details zur Prüfung bereitgestellt. Du kannst die Anfrage ablehnen.";
+"expert.host.expert_worker_unavailable" = "Dieser Host kann den Experten nicht ausführen. Setze die Hauptunterhaltung fort oder wechsle zu einem Host mit Expertenunterstützung.";
+"expert.host.configuration_unavailable" = "Wähle in der Expertenbibliothek ein verfügbares Modell und füge den Experten erneut zur Unterhaltung hinzu.";

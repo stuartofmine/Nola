@@ -38,7 +38,7 @@ Treat compaction, an outstanding question, a denied permission and an inference 
 | `REQ-ARCH-011` | Restore through Application. A client-side checkpoint file cannot reconstruct the canonical conversation. |
 | `REQ-ARCH-012` | Verify new data sources with an actual read and store the read recipe, content format and validation state. Persist selected snapshots explicitly. |
 | `REQ-ARCH-013` | Discover Rust build outputs with cargo metadata, including under a custom target directory. |
-| `REQ-ARCH-014` | Support the reissued 1.0.0 baseline, negotiate incompatible changes, test released fixtures and reject unknown commands before writes. |
+| `REQ-ARCH-014` | Support the 2.0.0 baseline, negotiate incompatible changes, test released fixtures and reject unknown commands before writes. |
 | `REQ-ARCH-015` | Exercise serialization across Rust and native bindings, unknown fields, replay, conflicts, leases and cold recovery. Use real multi-turn inference for model-selected routing. |
 | `REQ-ARCH-016` | Verify visible behavior with actual runtime evidence and inspection of screenshots or recordings on the target surface. |
 | `REQ-ARCH-017` | Rebuild canonical parts after branch, rebase or revert from ledger entries and ownership. Test identity, order and cold recovery. |

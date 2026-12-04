@@ -8,8 +8,8 @@ nonisolated struct IOSExpertHistoryContinuation: Equatable, Sendable {
     let child: AppleExpertChildConversation
 
     func participant(in association: IOSConversationRoomAssociation) throws -> IOSRoomParticipant {
-        guard association.conversationID == parentID.uuidString,
-              association.roomID == roomID, child.isCurrent, child.active,
+        guard UUID(uuidString: association.conversationID) == parentID,
+              association.roomID == roomID, child.isCurrent, child.active, child.agentRevision != nil,
               let member = association.room.room.participants.first(where: {
                   $0.id == child.participantID && $0.agentID == child.agentID && $0.active &&
                   $0.contextConversationID == child.conversationID && $0.agentRevision == child.agentRevision
@@ -173,7 +173,7 @@ struct IOSExpertChildHistory: View {
                     else { IOSAgentRoomTimeline(workspace: workspace, showsOwnerControls: false, allowsLiveExecution: false, peerInputAuthors: peerAuthors, loadOlderHistory: loadOlder) }
                     if canContinue {
                         Button("expert.history.continue") {
-                            if let id = UUID(uuidString: parentID), id.uuidString == parentID {
+                            if let id = UUID(uuidString: parentID) {
                                 onContinue(.init(parentID: id, roomID: roomID, child: child))
                             }
                         }
@@ -204,11 +204,11 @@ struct IOSExpertChildHistory: View {
             let parentSource: AppleConversationSourceOwner
             if remoteSource != nil { parentSource = .local } // The paired Host owns both sides of its scoped history.
             else { parentSource = try validatedLocalSource() }
-            guard UUID(uuidString: child.conversationID)?.uuidString == child.conversationID else {
+            guard UUID(uuidString: child.conversationID) != nil else {
                 throw IOSApplicationRuntimeError.rejected(String(localized: "expert.history.unsupportedParent"))
             }
             let participant = IOSRoomParticipant(id: child.participantID, agentID: child.agentID,
-                agentRevision: child.agentRevision ?? 0, displayName: child.title, description: "",
+                agentRevision: child.agentRevision, displayName: child.title, description: "",
                 contextConversationID: child.conversationID, active: child.active)
             let response = try await readScopedWindow(beforeOrdinal: nil)
             guard !Task.isCancelled, openRequest == request else { return }
@@ -223,7 +223,7 @@ struct IOSExpertChildHistory: View {
             for message in journal { workspace.applyJournalContent(message, owner: child.conversationID) }
             historyBeforeOrdinal = response.window.hasMore ? response.window.beforeOrdinal : nil
             historySourceOwner = response.sourceOwner
-            if remoteSource == nil, parentSource == .local, let id = UUID(uuidString: parentID), id.uuidString == parentID,
+            if remoteSource == nil, parentSource == .local, let id = UUID(uuidString: parentID),
                let fresh = try? IOSAgentRoomService(runtime: runtime).forConversation(parentID) {
                 canContinue = (try? IOSExpertHistoryContinuation(parentID: id, roomID: roomID, child: child).participant(in: fresh)) != nil
             }
@@ -253,7 +253,7 @@ struct IOSExpertChildHistory: View {
 
     @MainActor private func readScopedWindow(beforeOrdinal: Int64?) async throws -> AppleExpertChildHistory<IOSConversationProjectionWindowV1> {
         if let remoteSource {
-            guard let owner = UUID(uuidString: parentID), owner.uuidString == parentID else { throw IOSApplicationRuntimeError.invalidResponse }
+            guard let owner = UUID(uuidString: parentID) else { throw IOSApplicationRuntimeError.invalidResponse }
             let page: AppleExpertChildHistory<IOSConversationProjectionWindowV1> = try await container.chatManager.scopedExpertHistoryCommand(
                 owner: owner, source: remoteSource, command: ["type": .string("child_history"), "conversation_id": .string(parentID),
                     "child_conversation_id": .string(child.conversationID), "before_ordinal": beforeOrdinal.map(AgentCoreJSONValue.signedInteger) ?? .null,

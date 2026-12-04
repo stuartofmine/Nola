@@ -431,6 +431,122 @@ fn load_room_participants(store: &Store, room: &AgentRoom) -> Vec<Value> {
     Vec::new()
 }
 
+fn expert_worker_unavailable() -> (&'static str, String) {
+    ("expert_worker_unavailable", "This host cannot run this expert. Continue in the main conversation or use a host that supports expert tasks.".into())
+}
+
+/// Peer dispatch is scoped to the main conversation's active roster.
+fn peer_roster(
+    suite: &ModulesSuite,
+    source: &str,
+) -> Result<(Option<AgentRoom>, Vec<Value>), (&'static str, String)> {
+    if source.is_empty() {
+        return Err(("invalid_argument", "missing source_context_id".into()));
+    }
+    let rooms: Vec<AgentRoom> = suite
+        .list_records("agent_room")
+        .map_err(|e| ("storage_error", e.to_string()))?;
+    let Some(room) = rooms.into_iter().find(|room| room.session_id == source) else {
+        return Ok((None, Vec::new()));
+    };
+    let rows = suite
+        .store
+        .get_kv(&format!("room_participants:{}", room.id))
+        .map_err(|e| ("storage_error", e.to_string()))?;
+    let members = match rows {
+        None => Vec::new(),
+        Some(Value::Array(rows)) => rows.into_iter().filter(|p| p["active"] == true).collect(),
+        Some(_) => return Err(("storage_error", "invalid room roster".into())),
+    };
+    Ok((Some(room), members))
+}
+
+fn peer_preview(
+    suite: &ModulesSuite,
+    input: &Value,
+) -> Result<(String, Value), (&'static str, String)> {
+    let target = input["target_participant_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or((
+            "invalid_argument",
+            "missing target_participant_id".to_string(),
+        ))?;
+    let (room, members) = peer_roster(suite, input["source_context_id"].as_str().unwrap_or(""))?;
+    let missing = || {
+        (
+            "not_found",
+            "active participant not found in the source conversation".to_string(),
+        )
+    };
+    let room = room.ok_or_else(missing)?;
+    let member = members
+        .iter()
+        .find(|p| p["id"] == target)
+        .ok_or_else(missing)?;
+    let incomplete = || {
+        (
+            "configuration_unavailable",
+            "expert configuration or model declaration is unavailable".to_string(),
+        )
+    };
+    let agent = member["agent_id"].as_str().ok_or_else(incomplete)?;
+    let revision = member["agent_revision"].as_i64().ok_or_else(incomplete)?;
+    let context = member["context_conversation_id"]
+        .as_str()
+        .ok_or_else(incomplete)?;
+    let expert = suite
+        .get_record::<Value>("expert_peer", agent)
+        .map_err(|e| ("storage_error", e.to_string()))?
+        .filter(|e| e["revision"] == revision && e["availability"] == "active")
+        .ok_or_else(incomplete)?;
+    let session = suite
+        .store
+        .get_session(context)
+        .map_err(|e| ("storage_error", e.to_string()))?
+        .ok_or_else(incomplete)?;
+    let meta = suite
+        .store
+        .get_kv(&crate::web_api::session_meta_key(context))
+        .map_err(|e| ("storage_error", e.to_string()))?
+        .ok_or_else(incomplete)?;
+    let config_revision = meta["configurationRevision"]
+        .as_i64()
+        .ok_or_else(incomplete)?;
+    let profile_id = expert["model_override"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or(session.model_id.as_deref())
+        .ok_or_else(incomplete)?;
+    let model = suite
+        .get_record::<Value>("model", profile_id)
+        .map_err(|e| ("storage_error", e.to_string()))?
+        .filter(|p| p["enabled"] == true && p["deleted_at_ms"].is_null())
+        .ok_or_else(incomplete)?;
+    let parameters = model["parameters_json"]
+        .as_str()
+        .and_then(|v| serde_json::from_str::<Value>(v).ok())
+        .filter(Value::is_object)
+        .ok_or_else(incomplete)?;
+    let defaults = expert["defaults"].as_object().ok_or_else(incomplete)?;
+    Ok((
+        room.id,
+        json!({
+            "participant": {"participant_id": target, "agent_id": agent, "agent_revision": revision, "context_conversation_id": context},
+            "context_configuration_revision": config_revision,
+            "defaults": defaults,
+            "client_model_presentation": null,
+            "model_declaration": {
+                "profile_id": profile_id, "profile_revision": model["revision"].as_i64().ok_or_else(incomplete)?,
+                "provider": model["provider"].as_str().ok_or_else(incomplete)?,
+                "model_name": model["model_name"].as_str().ok_or_else(incomplete)?,
+                "runtime": model["runtime"].as_str().ok_or_else(incomplete)?, "parameters": parameters
+            },
+            "effective_parameters": null
+        }),
+    ))
+}
+
 fn canonical_room_snapshot(store: &Store, room: &AgentRoom) -> Value {
     let rev = room_revision(store, &room.id);
     let participants = load_room_participants(store, room);
@@ -636,11 +752,12 @@ pub(crate) fn dispatch_agent_room_command(
                         .unwrap_or("Expert");
                     all_children.push(json!({
                         "conversation_id": lookup_id,
-                        "revision": 1i64,
+                        "revision": store.get_kv(&crate::web_api::session_meta_key(lookup_id))
+                            .map_err(|e| ("storage_error", e.to_string()))?.and_then(|m| m["revision"].as_i64()),
                         "title": title,
                         "participant_id": p.get("id").cloned().unwrap_or(Value::Null),
                         "agent_id": p.get("agent_id").cloned().unwrap_or(Value::Null),
-                        "agent_revision": p.get("agent_revision").cloned().unwrap_or(json!(1)),
+                        "agent_revision": p.get("agent_revision"),
                         "display_name": title,
                         "is_current": active,
                         "active": active,
@@ -1953,77 +2070,43 @@ pub(super) fn dispatch_expert_template_command(
                 .or_else(|| args.get("source_context_id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let rooms: Vec<Value> = suite
-                .list_records::<Value>("agent_room")
-                .unwrap_or_default();
-            let mut peers = Vec::new();
-            for room in rooms {
-                if let Some(parts) = room.get("participants").and_then(|v| v.as_array()) {
-                    let belongs = source_ctx.is_empty()
-                        || parts.iter().any(|p| {
-                            p.get("context_conversation_id").and_then(|v| v.as_str())
-                                == Some(source_ctx)
-                        });
-                    if belongs {
-                        for p in parts {
-                            if p.get("context_conversation_id").and_then(|v| v.as_str())
-                                != Some(source_ctx)
-                            {
-                                peers.push(p.clone());
-                            }
-                        }
-                    }
+            let (room, peers) = peer_roster(suite, source_ctx)?;
+            let revision = if let Some(room) = room {
+                suite
+                    .store
+                    .get_kv(&format!("room_revision:{}", room.id))
+                    .map_err(|e| ("storage_error", e.to_string()))?
+            } else {
+                None
+            };
+            Ok(json!({"revision": revision, "peers": peers, "participants": peers}))
+        }
+        "prepare_peer_task" => Err(expert_worker_unavailable()),
+        "abort_peer_task_preparation" => {
+            let id = payload["exchange_id"].as_str().filter(|s| !s.is_empty())
+                .ok_or(("invalid_argument", "missing exchange_id".to_string()))?;
+            let parent = payload.pointer("/request/session_id").and_then(Value::as_str)
+                .filter(|s| !s.is_empty()).ok_or(("invalid_argument", "missing source session".to_string()))?;
+            let task = suite.get_record::<Value>("runtime_task", id).map_err(|e| ("storage_error", e.to_string()))?;
+            if task.as_ref().is_some_and(|task| task["owner_session_id"] != parent) {
+                return Err(("not_found", "no expert task in the source conversation".into()));
+            }
+            let prepared = suite.store.get_kv(&format!("peer_task:{id}")).map_err(|e| ("storage_error", e.to_string()))?
+                .filter(|value| !value.is_null());
+            if let Some(legacy) = prepared.as_ref() {
+                if legacy.pointer("/request/session_id").and_then(Value::as_str) != Some(parent) {
+                    return Err(("not_found", "no expert preparation in the source conversation".into()));
                 }
             }
-            Ok(json!({
-                "revision": 1,
-                "peers": peers,
-                "participants": peers
-            }))
-        }
-        "prepare_peer_task" => {
-            let exchange_id = payload
-                .get("exchange_id")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
-            let ts = now_ms();
-            let rec = json!({
-                "exchange_id": exchange_id,
-                "status": "prepared",
-                "request": payload.get("request").cloned().unwrap_or(Value::Null),
-                "target_configuration": payload.get("target_configuration").cloned().unwrap_or(Value::Null),
-                "target_invocation": payload.get("target_invocation").cloned().unwrap_or(Value::Null),
-                "project_root": payload.get("project_root").cloned().unwrap_or(Value::Null),
-                "prepared_at_ms": ts
-            });
-            suite
-                .store
-                .set_kv(&format!("peer_task:{exchange_id}"), &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
-            Ok(json!({
-                "ok": true,
-                "exchange_id": exchange_id,
-                "status": "prepared",
-                "task": rec
-            }))
-        }
-        "abort_peer_task_preparation" => {
-            let exchange_id = payload
-                .get("exchange_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if !exchange_id.is_empty() {
-                let _ = suite
-                    .store
-                    .set_kv(&format!("peer_task:{exchange_id}"), &Value::Null);
-            }
-            Ok(json!({
-                "ok": true,
-                "exchange_id": exchange_id,
-                "aborted": true
-            }))
+            // A persisted task belongs to its worker. Only discard an unchanged,
+            // never-promoted legacy preparation from this same conversation.
+            let aborted = task.is_none() && match prepared {
+                Some(value) => suite.store.delete_kv_if_unchanged(&format!("peer_task:{id}"), &value)
+                    .map_err(|e| ("storage_error", e.to_string()))?,
+                None => true,
+            };
+            Ok(json!({"exchange_id": id, "preparation_aborted": aborted,
+                "execution_started": if aborted { Some(false) } else { None }, "task_may_exist": !aborted}))
         }
         "load_peer_for_effect" => {
             let req = payload.get("request").unwrap_or(payload);
@@ -2036,13 +2119,20 @@ pub(super) fn dispatch_expert_template_command(
             if exchange_id.is_empty() {
                 return Ok(Value::Null);
             }
-            let found = suite
-                .store
-                .get_kv(&format!("peer_exchange:{exchange_id}"))
-                .ok()
-                .flatten()
-                .filter(|v| !v.is_null());
-            Ok(found.unwrap_or(Value::Null))
+            let found = suite.store.get_kv(&format!("peer_exchange:{exchange_id}"))
+                .map_err(|e| ("storage_error", e.to_string()))?.filter(|v| !v.is_null());
+            let Some(record) = found else { return Ok(Value::Null) };
+            let Some(source) = req["session_id"].as_str() else { return Ok(Value::Null) };
+            if record.pointer("/view/parent_conversation_id").and_then(Value::as_str) == Some(source)
+                && record.pointer("/view/source_run_id") == req.get("turn_id")
+                && record.pointer("/view/source_call_id") == req.pointer("/payload/call_id") {
+                return Ok(record);
+            }
+            if record.pointer("/input/source_context_id").and_then(Value::as_str) == Some(source) {
+                // A legacy admission without execution material is a definite failure.
+                return Err(expert_worker_unavailable());
+            }
+            Ok(Value::Null)
         }
         "peer_task_action" => {
             let req = payload.get("request").unwrap_or(payload);
@@ -2057,140 +2147,73 @@ pub(super) fn dispatch_expert_template_command(
                 .unwrap_or("");
             match action {
                 "directory" => {
-                    let peers: Vec<Value> = suite
-                        .list_records::<Value>("agent_room")
-                        .unwrap_or_default()
-                        .into_iter()
-                        .flat_map(|r| {
-                            r.get("participants")
-                                .and_then(|v| v.as_array())
-                                .cloned()
-                                .unwrap_or_default()
-                        })
-                        .collect();
-                    Ok(json!({"action": "directory", "peers": peers, "participants": peers}))
+                    let source = req.get("session_id").and_then(Value::as_str).unwrap_or("");
+                    let (_, peers) = peer_roster(suite, source)?;
+                    let call = req.pointer("/payload/call_id").and_then(Value::as_str)
+                        .filter(|s| !s.is_empty()).ok_or(("invalid_argument", "missing call_id".into()))?;
+                    Ok(json!({"action": "directory", "peers": peers, "participants": peers,
+                        "terminal":true, "wait_ms":0,
+                        "response":{"type":"tool_completed","call_id":call,"output":{"participants":peers}}}))
                 }
-                _ => {
-                    let found = if !exchange_id.is_empty() {
-                        suite
-                            .store
-                            .get_kv(&format!("peer_exchange:{exchange_id}"))
-                            .ok()
-                            .flatten()
-                            .filter(|v| !v.is_null())
-                    } else {
-                        None
-                    };
-                    Ok(json!({
-                        "action": action,
-                        "exchange_id": exchange_id,
-                        "status": found.as_ref().and_then(|v| v.get("status").and_then(|s| s.as_str())).unwrap_or("idle"),
-                        "exchange": found.unwrap_or(Value::Null)
-                    }))
+                "read" | "wait" | "cancel" => {
+                    let owner = req["session_id"].as_str().filter(|s| !s.is_empty())
+                        .ok_or(("invalid_argument", "missing source session".to_string()))?;
+                    let call = req.pointer("/payload/call_id").and_then(Value::as_str).filter(|s| !s.is_empty())
+                        .ok_or(("invalid_argument", "missing call_id".to_string()))?;
+                    let task = suite.get_record::<Value>("runtime_task", exchange_id)
+                        .map_err(|e| ("storage_error", e.to_string()))?
+                        .filter(|task| task["owner_session_id"] == owner && task["id"] == exchange_id)
+                        .ok_or(("not_found", "no expert task in the source conversation".to_string()))?;
+                    let material = suite.store.get_kv(&format!("peer_exchange:{exchange_id}"))
+                        .map_err(|e| ("storage_error", e.to_string()))?.ok_or_else(expert_worker_unavailable)?;
+                    let view = &material["view"];
+                    if view["parent_conversation_id"] != owner || view["exchange_id"] != exchange_id
+                        || view.pointer("/target/context_conversation_id") != task.get("child_session_id") {
+                        return Err(expert_worker_unavailable());
+                    }
+                    if action == "cancel" { return Err(expert_worker_unavailable()); }
+                    let status = task["status"].as_str().ok_or_else(expert_worker_unavailable)?;
+                    let terminal = matches!(status, "completed" | "failed" | "cancelled");
+                    let wait_ms = if action == "wait" && !terminal {
+                        input["timeout_ms"].as_u64().unwrap_or(300_000).min(300_000)
+                    } else { 0 };
+                    Ok(json!({"action":action,"terminal":terminal,"wait_ms":wait_ms,"response":{
+                        "type":"tool_completed","call_id":call,"output":{"exchange":view,"task":task}
+                    }}))
                 }
+                _ => Err(("invalid_argument", "unknown expert task action".into())),
             }
         }
         "preview_peer" => {
             let input = payload.get("input").unwrap_or(payload);
-            let target_pid = input
-                .get("target_participant_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let source_ctx = input
-                .get("source_context_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let rooms: Vec<Value> = suite
-                .list_records::<Value>("agent_room")
-                .unwrap_or_default();
-            let mut matched_part: Option<Value> = None;
-            for room in rooms {
-                if let Some(parts) = room.get("participants").and_then(|v| v.as_array()) {
-                    if let Some(p) = parts
-                        .iter()
-                        .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(target_pid))
-                    {
-                        matched_part = Some(p.clone());
-                        break;
-                    }
-                }
-            }
-            let part = matched_part.unwrap_or_else(|| {
-                json!({
-                    "id": target_pid,
-                    "agent_id": target_pid,
-                    "agent_revision": 1,
-                    "context_conversation_id": if source_ctx.is_empty() { target_pid } else { source_ctx }
-                })
-            });
-            let pid = part
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or(target_pid);
-            let aid = part.get("agent_id").and_then(|v| v.as_str()).unwrap_or(pid);
-            let arev = part
-                .get("agent_revision")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(1);
-            let ctx_cid = part
-                .get("context_conversation_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or(pid);
-            Ok(json!({
-                "participants": [{
-                    "participant": {
-                        "participant_id": pid,
-                        "agent_id": aid,
-                        "agent_revision": arev,
-                        "context_conversation_id": ctx_cid
-                    },
-                    "context_configuration_revision": 1,
-                    "defaults": {},
-                    "client_model_presentation": {},
-                    "model_declaration": {
-                        "profile_id": "default",
-                        "profile_revision": 1,
-                        "provider": "openai-compatible",
-                        "model_name": "default",
-                        "runtime": "remote",
-                        "parameters": {}
-                    },
-                    "effective_parameters": {}
-                }]
-            }))
+            let (_, entry) = peer_preview(suite, input)?;
+            Ok(json!({"participants": [entry]}))
         }
         "admit_peer" => {
             let input = payload.get("input").unwrap_or(payload);
-            let exchange_id = input
-                .get("exchange_id")
-                .or_else(|| input.get("call_id"))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
-            let room_id = input
-                .get("room_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("default");
-            let ts = now_ms();
-            let rec = json!({
-                "exchange_id": exchange_id,
-                "room_id": room_id,
-                "status": "admitted",
-                "input": input,
-                "context": payload.get("context").cloned().unwrap_or(Value::Null),
-                "clarifications": [],
-                "admitted_at_ms": ts
-            });
-            suite
-                .store
-                .set_kv(&format!("peer_exchange:{exchange_id}"), &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
-            suite
-                .store
-                .set_kv(&format!("peer_exchange:{room_id}:{exchange_id}"), &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
-            Ok(rec)
+            let (_, entry) = peer_preview(suite, input)?;
+            let selections = payload
+                .pointer("/context/selections")
+                .and_then(Value::as_array);
+            let selection = selections.filter(|s| s.len() == 1).and_then(|s| s.first());
+            if !selection.is_some_and(|s| {
+                s["context_conversation_id"] == entry["participant"]["context_conversation_id"]
+                    && s["context_configuration_revision"]
+                        == entry["context_configuration_revision"]
+                    && s.pointer("/model_profile/profile_id")
+                        == entry.pointer("/model_declaration/profile_id")
+                    && s.pointer("/model_profile/admitted_revision")
+                        == entry.pointer("/model_declaration/profile_revision")
+            }) {
+                return Err((
+                    "revision_conflict",
+                    "expert selection changed since preview".into(),
+                ));
+            }
+            // The common worker has no native peer capture producer in this
+            // build. A definite rejection lets the client discard its journal
+            // intent and continue the main turn without an orphaned task.
+            Err(expert_worker_unavailable())
         }
         "load_peer_for_submission" | "load_peer" => {
             let room_id = payload
@@ -2206,25 +2229,15 @@ pub(super) fn dispatch_expert_template_command(
             if exchange_id.is_empty() {
                 return Ok(Value::Null);
             }
-            let found = if !room_id.is_empty() {
-                suite
-                    .store
-                    .get_kv(&format!("peer_exchange:{room_id}:{exchange_id}"))
-                    .ok()
-                    .flatten()
-                    .filter(|v| !v.is_null())
-            } else {
-                None
+            if room_id.is_empty() { return Ok(Value::Null); }
+            let record = suite.store.get_kv(&format!("peer_exchange:{room_id}:{exchange_id}"))
+                .map_err(|e| ("storage_error", e.to_string()))?.filter(|v| !v.is_null());
+            match record {
+                Some(record) if record.pointer("/view/room_id").and_then(Value::as_str) == Some(room_id)
+                    && record.pointer("/view/exchange_id").and_then(Value::as_str) == Some(exchange_id) => Ok(record),
+                Some(_) => Err(expert_worker_unavailable()),
+                None => Ok(Value::Null),
             }
-            .or_else(|| {
-                suite
-                    .store
-                    .get_kv(&format!("peer_exchange:{exchange_id}"))
-                    .ok()
-                    .flatten()
-                    .filter(|v| !v.is_null())
-            });
-            Ok(found.unwrap_or(Value::Null))
         }
         "clarify_peer" => {
             let exchange_id = payload

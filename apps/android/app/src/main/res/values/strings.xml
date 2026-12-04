@@ -1652,4 +1652,6 @@
     <string name="skill_github_source_required">Enter a GitHub repository or URL.</string>
     <string name="skill_github_host_required">Connect to a Nola Host first to search and install GitHub skills.</string>
     <string name="skill_github_installed_success">Installed skill “%1$s”.</string>
+    <string name="expert_host_expert_worker_unavailable">This host cannot run this expert. Continue in the main conversation or switch to a host that supports expert tasks.</string>
+    <string name="expert_host_configuration_unavailable">Open the expert library and select an available model for this expert. Then add the expert to the conversation again.</string>
 </resources>

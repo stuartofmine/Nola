@@ -260,8 +260,9 @@ pub fn parse_automation_value(raw: &Value, default_workspace: &Path) -> Option<A
         .and_then(|v| v.as_i64());
     let updated_at_ms = raw
         .get("updated_at_ms")
+        .or_else(|| raw.get("updatedAtMs"))
         .and_then(|v| v.as_i64())
-        .unwrap_or_else(now_ms);
+        .unwrap_or_default();
 
     Some(AutomationRecord {
         id,
@@ -598,6 +599,111 @@ fn is_unapproved_script_automation(raw: &Value) -> bool {
     !approved
 }
 
+/// A queued occurrence retains exactly the definition and clock tick selected at admission.
+#[derive(Clone, Serialize, Deserialize)]
+struct ScheduledOccurrence {
+    id: String,
+    definition: AutomationRecord,
+    definition_revision: i64,
+    at: DateTime<Utc>,
+    workspace: PathBuf,
+}
+
+const PENDING_OCCURRENCE: &str = "automation_pending_dispatch";
+
+fn admit_occurrence(
+    suite: &ModulesSuite,
+    rec: &AutomationRecord,
+    at: DateTime<Utc>,
+) -> Result<(), nola_store::StoreError> {
+    suite.store.with_write_tx(|tx| {
+        let Some(mut raw) = tx.get_module_record::<Value>(KIND_AUTOMATION, &rec.id)? else {
+            return Ok(());
+        };
+        let Some(current) = parse_automation_value(&raw, &suite.workspace_root) else {
+            return Ok(());
+        };
+        let tick = at.timestamp_millis();
+        if !current.enabled
+            || is_unapproved_script_automation(&raw)
+            || current != *rec
+            || current
+                .last_run_ms
+                .is_some_and(|last| last.div_euclid(60_000) >= tick.div_euclid(60_000))
+        {
+            return Ok(());
+        }
+        // Admitting an unversioned tool-created definition establishes its first
+        // canonical revision in the same transaction as the frozen occurrence.
+        let revision = raw.get("revision").and_then(Value::as_i64).unwrap_or(1);
+        raw["revision"] = Value::from(revision);
+        let occurrence = ScheduledOccurrence {
+            id: format!("{}:{}", rec.id, tick.div_euclid(60_000)),
+            definition: rec.clone(),
+            definition_revision: revision,
+            at,
+            workspace: suite.workspace_root.clone(),
+        };
+        raw["last_run_ms"] = Value::from(tick);
+        if raw.get("lastRunMs").is_some() {
+            raw["lastRunMs"] = Value::from(tick);
+        }
+        tx.put_module_record(KIND_AUTOMATION, &rec.id, &raw)?;
+        tx.put_module_record(PENDING_OCCURRENCE, &occurrence.id, &occurrence)
+    })
+}
+
+/// Move the queued occurrence to its run atomically. A restarted scheduler may dispatch
+/// queued work, but a run with unknown external effects must never be replayed blindly.
+fn start_occurrence(
+    store: &Store,
+    occurrence: &ScheduledOccurrence,
+) -> Result<bool, nola_store::StoreError> {
+    store.with_write_tx(|tx| {
+        if !tx.delete_module_record(PENDING_OCCURRENCE, &occurrence.id)? {
+            return Ok(false);
+        }
+        if tx
+            .get_module_record::<Value>("automation_run", &occurrence.id)?
+            .is_some()
+            || tx
+                .automation_occurrence(&occurrence.definition.id, &occurrence.id)?
+                .is_some()
+        {
+            return Ok(false);
+        }
+        let at = occurrence.at.timestamp_millis();
+        tx.put_module_record(
+            "automation_run",
+            &occurrence.id,
+            &serde_json::json!({
+                "id": occurrence.id, "automation_id": occurrence.definition.id,
+                "status": "running", "trigger": "scheduled", "scheduled_for_ms": at,
+                "created_at_ms": at, "started_at_ms": now_ms(), "updated_at_ms": now_ms(),
+                "occurrence_key": occurrence.id, "definition": occurrence.definition,
+                "definition_revision": occurrence.definition_revision, "attempt": 1,
+                "session_id": format!("auto_{}", occurrence.id),
+            }),
+        )?;
+        Ok(true)
+    })
+}
+
+fn pending_occurrences(
+    suite: &ModulesSuite,
+    at: DateTime<Utc>,
+) -> Result<Vec<ScheduledOccurrence>, nola_store::StoreError> {
+    for rec in AutomationScheduler::find_due(suite, at) {
+        admit_occurrence(suite, &rec, at)?;
+    }
+    let mut queued = suite
+        .store
+        .list_module_records::<ScheduledOccurrence>(PENDING_OCCURRENCE)?;
+    queued.retain(|occurrence| occurrence.workspace == suite.workspace_root);
+    queued.sort_by_key(|occurrence| occurrence.at);
+    Ok(queued)
+}
+
 impl AutomationScheduler {
     pub fn find_due(suite: &ModulesSuite, at: DateTime<Utc>) -> Vec<AutomationRecord> {
         let now = at.timestamp_millis();
@@ -671,11 +777,16 @@ impl AutomationScheduler {
         at: DateTime<Utc>,
         cancel: Arc<AtomicBool>,
     ) -> Vec<(String, Result<String, String>)> {
-        let due = Self::find_due(suite, at);
+        let due = match pending_occurrences(suite, at) {
+            Ok(due) => due,
+            Err(e) => return vec![(String::new(), Err(e.to_string()))],
+        };
         let mut results = Vec::new();
-        let mut runnable: Vec<(AutomationRecord, InFlightGuard)> = Vec::new();
+        let mut runnable: Vec<(ScheduledOccurrence, InFlightGuard)> = Vec::new();
         let running_ids = in_flight_registry();
-        for rec in due {
+        for occurrence in due {
+            let rec = &occurrence.definition;
+            let at = occurrence.at;
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
@@ -693,6 +804,7 @@ impl AutomationScheduler {
                     false,
                     Some(&err),
                 );
+                let _ = suite.store.delete_module_record(PENDING_OCCURRENCE, &occurrence.id);
                 results.push((rec.id.clone(), Err(err)));
                 continue;
             }
@@ -700,17 +812,14 @@ impl AutomationScheduler {
             else {
                 continue;
             };
-            // Stamp last_run_ms BEFORE execution by patching only timestamp fields on the raw
-            // stored JSON so Web-normalized fields (`userPrompt`, `frequency`, `time`, etc.) are preserved!
-            patch_automation_timestamps(suite, &rec, Some(at.timestamp_millis()), now_ms());
-            runnable.push((rec, guard));
+            runnable.push((occurrence, guard));
         }
 
         if !runnable.is_empty() {
             let parallel_results: Mutex<Vec<(usize, String, Result<String, String>)>> =
                 Mutex::new(Vec::with_capacity(runnable.len()));
             std::thread::scope(|scope| {
-                for (idx, (rec, guard)) in runnable.into_iter().enumerate() {
+                for (idx, (occurrence, guard)) in runnable.into_iter().enumerate() {
                     let caller_c = Arc::clone(&caller);
                     let route_c = route.clone();
                     let policy_c = policy.clone();
@@ -718,6 +827,9 @@ impl AutomationScheduler {
                     let parallel_results_ref = &parallel_results;
                     scope.spawn(move || {
                         let _in_flight = guard;
+                        if !matches!(start_occurrence(&suite.store, &occurrence), Ok(true)) { return; }
+                        let rec = occurrence.definition;
+                        let at = occurrence.at;
                         let outcome = execute_automation_turn(
                             suite,
                             &caller_c,
@@ -754,10 +866,12 @@ impl AutomationScheduler {
         at: DateTime<Utc>,
         cancel: Arc<AtomicBool>,
     ) -> Vec<std::thread::JoinHandle<()>> {
-        let due = Self::find_due(suite, at);
+        let Ok(due) = pending_occurrences(suite, at) else { return Vec::new() };
         let mut handles = Vec::new();
         let running_ids = in_flight_registry();
-        for rec in due {
+        for occurrence in due {
+            let rec = &occurrence.definition;
+            let at = occurrence.at;
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
@@ -775,13 +889,14 @@ impl AutomationScheduler {
                     false,
                     Some(&err),
                 );
+                let _ = suite.store.delete_module_record(PENDING_OCCURRENCE, &occurrence.id);
                 continue;
             }
             let Some(guard) = try_acquire_in_flight(running_ids, in_flight_key(suite, &rec.id))
             else {
                 continue;
             };
-            patch_automation_timestamps(suite, &rec, Some(at.timestamp_millis()), now_ms());
+
 
             let suite_c = Arc::clone(suite);
             let caller_c = Arc::clone(&caller);
@@ -792,6 +907,8 @@ impl AutomationScheduler {
                 .name(format!("nola-automation-{}", rec.id))
                 .spawn(move || {
                     let _in_flight = guard;
+                    if !matches!(start_occurrence(&suite_c.store, &occurrence), Ok(true)) { return; }
+                    let rec = occurrence.definition;
                     let _ = execute_automation_turn(
                         &suite_c,
                         &caller_c,
@@ -834,8 +951,9 @@ fn execute_automation_turn(
         suite.user_home.as_deref(),
         policy.workspace_trusted,
     );
+    let occurrence_id = format!("{}:{}", rec.id, at.timestamp_millis().div_euclid(60_000));
     let cfg = AgentRunConfig {
-        session_id: Some(format!("auto_{}", rec.id)),
+        session_id: Some(format!("auto_{occurrence_id}")),
         resume: false,
         route: route.clone(),
         frozen_system_blocks: vec![FrozenSystemBlock {
@@ -859,8 +977,19 @@ fn execute_automation_turn(
     };
     let outcome = engine
         .run(&ctx, &rec.prompt, cfg, |_| {})
-        .map(|r| r.final_text)
-        .map_err(|e| e.to_string());
+        .map_err(|e| e.to_string())
+        .and_then(|r| {
+            if r.cancelled { return Err("cancelled".to_owned()); }
+            if let Some(reason) = r.stop_reason { return Err(reason); }
+            Ok(r.final_text)
+        });
+    suite.store.update_module_record("automation_run", &occurrence_id, |r: &mut Value| {
+        if r["status"] != "running" { return false; }
+        r["status"] = Value::from(if outcome.is_ok() { "succeeded" } else { "failed" });
+        r["finished_at_ms"] = Value::from(now_ms());
+        r["updated_at_ms"] = r["finished_at_ms"].clone();
+        true
+    }).map_err(|e| e.to_string())?;
 
     match &outcome {
         Ok(_) => {
@@ -885,35 +1014,7 @@ fn execute_automation_turn(
         }
     }
 
-    patch_automation_timestamps(suite, rec, Some(at.timestamp_millis()), now_ms());
     outcome
-}
-
-fn patch_automation_timestamps(
-    suite: &ModulesSuite,
-    rec: &AutomationRecord,
-    last_run_ms: Option<i64>,
-    updated_at_ms: i64,
-) {
-    if let Ok(Some(mut raw)) = suite.get_record::<Value>(KIND_AUTOMATION, &rec.id) {
-        if let Some(obj) = raw.as_object_mut() {
-            if let Some(ts) = last_run_ms {
-                obj.insert("last_run_ms".into(), Value::Number(ts.into()));
-                if obj.contains_key("lastRunMs") {
-                    obj.insert("lastRunMs".into(), Value::Number(ts.into()));
-                }
-            }
-            obj.insert("updated_at_ms".into(), Value::Number(updated_at_ms.into()));
-            let _ = suite.upsert_record(KIND_AUTOMATION, &rec.id, &raw);
-            return;
-        }
-    }
-    let mut fallback = rec.clone();
-    if let Some(ts) = last_run_ms {
-        fallback.last_run_ms = Some(ts);
-    }
-    fallback.updated_at_ms = updated_at_ms;
-    let _ = suite.upsert_record(KIND_AUTOMATION, &rec.id, &fallback);
 }
 
 #[cfg(test)]
@@ -1017,7 +1118,13 @@ mod tests {
             dir.path(),
         )
         .unwrap();
-        patch_automation_timestamps(&suite, &rec, Some(1_700_000_000_000), 1_700_000_001_000);
+        let at = DateTime::from_timestamp_millis(1_700_000_000_000).unwrap();
+        admit_occurrence(&suite, &rec, at).unwrap();
+        admit_occurrence(&suite, &rec, at).unwrap();
+        let queued = suite.store.list_module_records::<ScheduledOccurrence>(PENDING_OCCURRENCE).unwrap();
+        assert_eq!(queued.len(), 1);
+        assert!(start_occurrence(&suite.store, &queued[0]).unwrap());
+        assert!(!start_occurrence(&suite.store, &queued[0]).unwrap());
         let patched: Value = store
             .get_module_record(KIND_AUTOMATION, "web-preserve")
             .unwrap()

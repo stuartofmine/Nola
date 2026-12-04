@@ -1294,6 +1294,20 @@ impl SubagentManager {
         stopped_ids.len()
     }
 
+    /// Evict workers only after the store has committed deletion of the session tree.
+    pub fn forget_deleted_parent(&self, parent: &str) {
+        self.clear_parent_for(parent);
+        self.tasks.lock().unwrap().retain(|_, entry| {
+            let owned = entry.snapshot.lock().unwrap().parent_session_id.as_deref() == Some(parent);
+            if owned { entry.cancel.store(true, Ordering::SeqCst); }
+            !owned
+        });
+        let (lock, wake) = &*self.completion_signal;
+        let mut seq = lock.lock().unwrap();
+        *seq = seq.wrapping_add(1);
+        wake.notify_all();
+    }
+
     /// Stop all running subagent tasks for `parent_session_id`, remove them from memory,
     /// and delete all `durable_task` records and child `sub_*` sessions belonging to that parent.
     pub fn cleanup_parent_session(&self, parent_session_id: &str) -> usize {

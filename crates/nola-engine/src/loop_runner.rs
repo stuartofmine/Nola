@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use thiserror::Error;
 
 use crate::catalog::{ForceToolSet, ToolCatalog};
-use crate::compaction::{compact_history, compact_history_force, CompactionLoopBreaker};
+use crate::compaction::{compact_history_budgeted, compact_history_force, CompactionLoopBreaker};
 use crate::hooks::HookRunner;
 use crate::loop_guard::{LoopGuard, LoopGuardVerdict};
 use crate::middleware::{ApprovalCallback, MiddlewareOutcome, ToolExecutionMiddleware};
@@ -563,10 +563,10 @@ pub fn compact_session_now(
     };
 
     let report = if let (Some(client), Some(r)) = (llm, route) {
-        let summarizer = |slice: &[HistoryMessage]| -> Option<String> {
-            summarize_history_with_llm_client(client, r, slice)
+        let summarizer = |slice: &[HistoryMessage], limit| -> Option<String> {
+            summarize_history_with_llm_client(client, r, slice, limit)
         };
-        compact_history_force(&mut state.history, budget, 0, Some(&summarizer))
+        compact_history_budgeted(&mut state.history, budget, 0, &summarizer, true)
     } else {
         compact_history_force(&mut state.history, budget, 0, None)
     };
@@ -1091,11 +1091,12 @@ impl AgentEngine {
 
             // Real LLM-assisted Tier-2 summarizer closure with automatic deterministic fallback
             // if the summarization call fails or returns empty content.
-            let llm_summarizer = |slice: &[HistoryMessage]| -> Option<String> {
+            let llm_summarizer = |slice: &[HistoryMessage], limit| -> Option<String> {
                 summarize_history_with_caller(
                     self.caller.as_ref(),
                     &cfg.route,
                     slice,
+                    limit,
                     Some(Arc::clone(&cfg.cancel)),
                 )
             };
@@ -1108,11 +1109,11 @@ impl AgentEngine {
                     .history_budget(raw_overhead, calibrated_budget.auto_compact_threshold());
                 let pre_tokens = crate::compaction::estimate_history_tokens(&history);
                 if pre_tokens > trigger {
-                    let comp = compact_history(
+                    let comp = compact_history_budgeted(
                         &mut history,
                         calibrated_budget,
                         raw_overhead,
-                        Some(&llm_summarizer),
+                        &llm_summarizer, false,
                     );
                     compaction_breaker.record_attempt(comp.tokens_before, comp.tokens_after);
                     if comp.saved_tokens() > 0 {
@@ -1141,35 +1142,44 @@ impl AgentEngine {
             };
             // Compaction and approvals can take time. Read the effective parent/child
             // restrictions immediately before each outbound request, including retries.
-            let restrict = |request: &mut StructuredModelRequest| -> Result<(), StoreError> {
+            let store = self.store.clone();
+            let owner = session_id.clone();
+            let check_source = self.check_source;
+            let registry = Arc::clone(&self.registry);
+            let disclosure_caller = Arc::clone(&self.caller);
+            let disclosure_route = cfg.route.clone();
+            let restrict = Arc::new(move |request: &mut StructuredModelRequest| -> Result<(), StoreError> {
                 // Frozen source text is an upper bound. Revocation may remove a
                 // block, but this turn must not acquire newly enabled sources.
                 let external = std::cell::OnceCell::new();
                 for block in std::mem::take(&mut request.frozen_system_prefix) {
                     if let Some(source) = block.conversation_source_id() {
-                        let Some(check) = self.check_source else { continue };
-                        let route_is_external = external.get_or_init(|| run_ctx.model_discloses_externally());
-                        if !check(&self.store, &session_id, source, *route_is_external)? {
+                        let Some(check) = check_source else { continue };
+                        let route_is_external = external.get_or_init(|| disclosure_caller.discloses_externally(&disclosure_route));
+                        if !check(&store, &owner, source, *route_is_external)? {
                             continue;
                         }
                     }
                     request.frozen_system_prefix.push(block);
                 }
-                let groups = nola_store::conversation_access::blocked(&self.store, &session_id)?;
+                let groups = nola_store::conversation_access::blocked(&store, &owner)?;
                 if !groups.is_empty() {
-                    request.prefix_stable_tools.retain(|schema| self.registry.get(&schema.name).is_some_and(|h| !nola_types::conversation_access::spec_blocked(&groups,&h.spec())));
+                    request.prefix_stable_tools.retain(|schema| registry.get(&schema.name).is_some_and(|h| !nola_types::conversation_access::spec_blocked(&groups,&h.spec())));
                     if groups.contains("memory") {
                         request.ephemeral_tail_reminders.retain(|reminder| reminder.tag != "recalled_memory");
                     }
                 }
                 Ok(())
-            };
+            });
             restrict(&mut request)?;
             let estimated_req_tokens = estimate_request_tokens(&request);
 
             let stream_reset_flag = Arc::new(AtomicBool::new(false));
             let stream_reset_cb = Arc::clone(&stream_reset_flag);
+            let physical_check = Arc::clone(&restrict);
             let call_params = CallParams {
+                before_send: Some(Arc::new(move |request| physical_check(request)
+                    .map_err(|error| LlmError::Wire(error.to_string())))),
                 generation: GenerationParams::default(),
                 fallbacks: Vec::new(),
                 cancel: Some(Arc::clone(&cfg.cancel)),
@@ -1275,11 +1285,11 @@ impl AgentEngine {
                 match response {
                     Ok(response) => break response,
                     Err(error) if !retried_overflow && is_context_overflow_error(&error) => {
-                        let forced = compact_history_force(
+                        let forced = compact_history_budgeted(
                             &mut history,
                             calibrated_budget,
                             raw_overhead,
-                            Some(&llm_summarizer),
+                            &llm_summarizer, true,
                         );
                         if forced.saved_tokens() == 0 {
                             checkpoint(&mut history, &partial_text, &partial_reasoning)?;
@@ -2160,6 +2170,7 @@ fn recall_scoped_memories(
 fn build_compaction_summary_request(
     slice: &[HistoryMessage],
     concise_retry: bool,
+    limit: usize,
 ) -> StructuredModelRequest {
     let max_transcript_chars = if concise_retry { 12_000 } else { 24_000 };
     let mut lines = Vec::new();
@@ -2209,7 +2220,7 @@ fn build_compaction_summary_request(
     StructuredModelRequest {
         frozen_system_prefix: vec![FrozenSystemBlock {
             id: "compaction_summarizer".into(),
-            text: sys_text.into(),
+            text: format!("{sys_text} Aim to halve the entire prior request including its fixed instructions, tools and retained messages. Limit the summary to {limit} tokens."),
         }],
         prefix_stable_tools: Vec::new(),
         history: vec![HistoryMessage::User {
@@ -2220,7 +2231,7 @@ fn build_compaction_summary_request(
             media: Vec::new(),
         }],
         ephemeral_tail_reminders: Vec::new(),
-        max_output_tokens: 2_048,
+        max_output_tokens: limit,
         json_schema: None,
     }
 }
@@ -2242,6 +2253,7 @@ fn compaction_summary_call_params(cancel: Option<Arc<AtomicBool>>) -> CallParams
         cancel,
         on_stream_reset: None,
         on_retry: None,
+        before_send: None,
     }
 }
 
@@ -2261,6 +2273,7 @@ fn summarize_history_with_caller(
     caller: &dyn ModelCaller,
     route: &ModelRouteConfig,
     slice: &[HistoryMessage],
+    limit: usize,
     cancel: Option<Arc<AtomicBool>>,
 ) -> Option<String> {
     if slice.is_empty() {
@@ -2268,7 +2281,7 @@ fn summarize_history_with_caller(
     }
     let summary_route = compaction_summary_route(route);
     for concise_retry in [false, true] {
-        let req = build_compaction_summary_request(slice, concise_retry);
+        let req = build_compaction_summary_request(slice, concise_retry, limit);
         let params = compaction_summary_call_params(cancel.clone());
         let resp = caller
             .call_cancellable(&summary_route, &req, &params, false, &mut |_| {})
@@ -2284,13 +2297,14 @@ fn summarize_history_with_llm_client(
     client: &LlmClient,
     route: &ModelRouteConfig,
     slice: &[HistoryMessage],
+    limit: usize,
 ) -> Option<String> {
     if slice.is_empty() || route.model.trim().is_empty() || route.endpoint.trim().is_empty() {
         return None;
     }
     let summary_route = compaction_summary_route(route);
     for concise_retry in [false, true] {
-        let req = build_compaction_summary_request(slice, concise_retry);
+        let req = build_compaction_summary_request(slice, concise_retry, limit);
         let params = compaction_summary_call_params(None);
         let resp = client
             .complete_with_call_params(&summary_route, &req, &params, false, &mut |_| {})

@@ -72,8 +72,9 @@ struct IOSMessageEditSheet: View {
                 do {
                     let (directory, room) = try await Task.detached { (try service.directory(), try service.forConversation(owner)) }.value
                     guard !Task.isCancelled else { return }
-                    candidates = directory.agents.filter { $0.availability == "active" }.map { agent in
+                    candidates = directory.agents.filter { $0.availability == "active" }.compactMap { agent in
                         let member = room?.room.room.participants.first { $0.active && $0.agentID == agent.id }
+                        if let member, member.agentRevision == nil { return nil }
                         return .init(expert: .init(agentID: agent.id, agentRevision: member?.agentRevision ?? agent.revision,
                             participantID: member?.id, contextConversationID: member?.contextConversationID), name: member?.displayName ?? agent.name, detail: agent.description)
                     }

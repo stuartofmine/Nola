@@ -3768,3 +3768,7 @@
 "personal.capabilities.github.installed_badge" = "Installed";
 "personal.capabilities.github.installed_notice" = "Installed %@ on Host";
 "personal.capabilities.github.close" = "Done";
+
+"host.permission.review_missing" = "The host did not provide review details. You can deny this request.";
+"expert.host.expert_worker_unavailable" = "This host cannot run this expert. Continue in the main conversation or switch to a host that supports expert tasks.";
+"expert.host.configuration_unavailable" = "Open the expert library and select an available model for this expert. Then add the expert to the conversation again.";

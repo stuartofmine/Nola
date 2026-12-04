@@ -44,7 +44,7 @@ nonisolated struct AppleExpertChildConversations: Codable, Equatable, Sendable {
               children.isEmpty || roomID != nil,
               offset >= 0, Set(children.map(\.conversationID)).count == children.count,
               children.allSatisfy({ validID($0.conversationID) && $0.conversationID != parentID
-                  && validID($0.participantID) && validID($0.agentID) && $0.revision >= 0
+                  && validID($0.participantID) && validID($0.agentID) && ($0.revision.map { $0 >= 0 } ?? true)
                   && ($0.agentRevision.map { $0 >= 0 } ?? true) && $0.createdAtMs >= 0
                   && $0.updatedAtMs >= 0 && $0.messageCount >= 0 }),
               (hasMore ? (nextOffset.map { $0 > offset } == true && !children.isEmpty) : nextOffset == nil) else {
@@ -55,7 +55,7 @@ nonisolated struct AppleExpertChildConversations: Codable, Equatable, Sendable {
 
 nonisolated struct AppleExpertChildConversation: Codable, Equatable, Identifiable, Sendable {
     let conversationID: String
-    let revision: Int64
+    let revision: Int64?
     let title: String
     let participantID: String
     let agentID: String

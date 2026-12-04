@@ -423,11 +423,11 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
             let result = response["result"] ?? NSNull()
             return try JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed])
         case "rejected":
-            let error = response["error"] as? [String: Any]
-            throw MacApplicationServiceError.rejected(
-                error?["message"] as? String
-                    ?? String(localized: "The Nola Application Service rejected the operation.")
-            )
+            guard let error = AppleApplicationErrorReceipt.validated(response["error"]) else {
+                if isProjectionQuery { throw MacApplicationServiceError.invalidResponse }
+                throw MacApplicationServiceError.outcomePending(requestID: requestID)
+            }
+            throw MacApplicationServiceError.rejected(error.message)
         case "conflict":
             guard let conflict = response["conflict"] as? [String: Any],
                   let scope = conflict["scope_id"] as? String,
@@ -460,6 +460,13 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         guard let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(operation)) as? [String: Any] else {
             throw MacApplicationServiceError.invalidResponse
         }
+        func rejected(_ error: [String: Any]?) -> MacApplicationServiceError {
+            switch error?["code"] as? String {
+            case "expert_worker_unavailable": return .rejected(String(localized: "expert.host.expert_worker_unavailable", table: "Chat"))
+            case "configuration_unavailable": return .rejected(String(localized: "expert.host.configuration_unavailable", table: "Chat"))
+            default: return .rejected(error?["message"] as? String ?? "Expert Host operation rejected")
+            }
+        }
         func decode(_ response: [String: Any], requestID: String) throws -> Result {
             guard response["request_id"] as? String == requestID,
                   response["client_id"] as? String == clientID,
@@ -481,7 +488,12 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
             let id = UUID().uuidString.lowercased()
             let response = try send(request(id))
             if response["status"] as? String == "rejected" {
-                throw MacApplicationServiceError.rejected((response["error"] as? [String: Any])?["message"] as? String ?? "Expert Host read rejected")
+                guard response["request_id"] as? String == id, response["client_id"] as? String == clientID,
+                      response["protocol_version"] as? Int == Self.protocolVersion,
+                      AppleApplicationErrorReceipt.validated(response["error"]) != nil else {
+                    throw MacApplicationServiceError.invalidResponse
+                }
+                throw rejected(response["error"] as? [String: Any])
             }
             return try decode(response, requestID: id)
         }
@@ -530,11 +542,12 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
             return value
         case "rejected":
             let failure = response["error"] as? [String: Any]
-            if Self.expertOutcomeNeedsReopen(failure?["code"] as? String ?? "") {
+            guard let checked = AppleApplicationErrorReceipt.validated(failure),
+                  !Self.expertOutcomeNeedsReopen(checked.code) else {
                 throw MacApplicationServiceError.outcomePending(requestID: id)
             }
             pending[id] = nil; try scope.save(pending)
-            throw MacApplicationServiceError.rejected(failure?["message"] as? String ?? "Expert Host operation rejected")
+            throw rejected(failure)
         default:
             throw MacApplicationServiceError.outcomePending(requestID: id)
         }

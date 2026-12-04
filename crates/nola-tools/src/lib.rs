@@ -140,8 +140,24 @@ impl ToolContext {
 
 /// Trait implemented by every built-in, module, or MCP tool.
 pub trait ToolHandler: Send + Sync {
+    /// Original server, capability kind and name, before provider name normalization.
+    fn mcp_identity(&self) -> Option<(&str, &str, &str)> { None }
     fn spec(&self) -> ToolSpec;
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult;
+}
+
+struct AmbiguousMcpTool(ToolSpec);
+
+impl ToolHandler for AmbiguousMcpTool {
+    fn mcp_identity(&self) -> Option<(&str, &str, &str)> {
+        Some(("", "conflict", &self.0.schema.description))
+    }
+
+    fn spec(&self) -> ToolSpec { self.0.clone() }
+
+    fn execute(&self, _: &ToolContext, _: Value) -> ToolExecutionResult {
+        ToolExecutionResult::err_structured("ambiguous_mcp_tool", &self.0.schema.description, None)
+    }
 }
 
 /// Authoritative tool registry maintaining deterministic registration order
@@ -150,6 +166,7 @@ pub trait ToolHandler: Send + Sync {
 pub struct ToolRegistry {
     order: Vec<String>,
     handlers: BTreeMap<String, Arc<dyn ToolHandler>>,
+    ambiguous_mcp: BTreeSet<String>,
 }
 
 impl ToolRegistry {
@@ -192,7 +209,19 @@ impl ToolRegistry {
     }
 
     pub fn register(&mut self, handler: Arc<dyn ToolHandler>) {
-        let name = handler.spec().schema.name;
+        let mut spec = handler.spec();
+        let name = spec.schema.name.clone();
+        if self.ambiguous_mcp.contains(&name) { return; }
+        if let Some(existing) = self.handlers.get(&name) {
+            let old = existing.mcp_identity();
+            let new = handler.mcp_identity();
+            if old != new {
+                spec.schema.description = format!("MCP tool name conflict for {name} between {old:?} and {new:?}. Rename a server or tool before calling.");
+                self.ambiguous_mcp.insert(name.clone());
+                self.handlers.insert(name, Arc::new(AmbiguousMcpTool(spec)));
+                return;
+            }
+        }
         if !self.handlers.contains_key(&name) {
             self.order.push(name.clone());
         }
@@ -200,6 +229,7 @@ impl ToolRegistry {
     }
 
     pub fn unregister(&mut self, name: &str) {
+        self.ambiguous_mcp.remove(name);
         self.handlers.remove(name);
         self.order.retain(|n| n != name);
     }

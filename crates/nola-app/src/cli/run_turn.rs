@@ -674,10 +674,33 @@ pub(super) fn execute_agent_turn(
         route.capabilities.tool_calls = false;
     }
 
+    let mut session_id = overrides
+        .as_ref()
+        .and_then(|o| o.session_id.clone())
+        .or_else(|| opts.session_id.clone());
+    let mut resume = overrides
+        .as_ref()
+        .and_then(|o| o.resume)
+        .unwrap_or(opts.resume || opts.continue_last || opts.session_id.is_some());
+    if session_id.is_none() && opts.continue_last {
+        let git_root = crate::tui::detect_git_root_for_resume(workspace);
+        if let Some(last) =
+            crate::tui::pick_best_resume_session(store, workspace, git_root.as_deref())
+        {
+            session_id = Some(last.id);
+            resume = true;
+        } else {
+            resume = false;
+        }
+    }
+    let effective_session_id = session_id.unwrap_or_else(new_id);
+
     let profile = overrides
         .as_ref()
         .and_then(|o| o.permission_profile)
         .unwrap_or_else(|| resolve_profile(opts));
+    let profile = crate::runtime_state::permission_profile_for_turn(store, &effective_session_id, profile)
+        .map_err(|error| error.to_string())?;
     let network_allowed = resolve_network_allowed(opts, &cfg);
 
     let fallbacks = resolve_fallback_routes(&cfg);
@@ -726,27 +749,6 @@ pub(super) fn execute_agent_turn(
     let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancel));
     let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancel));
     let hooks = HookRunner::load(workspace, home.as_deref(), workspace_trusted);
-
-    let mut session_id = overrides
-        .as_ref()
-        .and_then(|o| o.session_id.clone())
-        .or_else(|| opts.session_id.clone());
-    let mut resume = overrides
-        .as_ref()
-        .and_then(|o| o.resume)
-        .unwrap_or(opts.resume || opts.continue_last || opts.session_id.is_some());
-    if session_id.is_none() && opts.continue_last {
-        let git_root = crate::tui::detect_git_root_for_resume(workspace);
-        if let Some(last) =
-            crate::tui::pick_best_resume_session(store, workspace, git_root.as_deref())
-        {
-            session_id = Some(last.id);
-            resume = true;
-        } else {
-            resume = false;
-        }
-    }
-    let effective_session_id = session_id.unwrap_or_else(new_id);
 
     if opts.debug {
         let fallback_count = resolve_fallback_routes(&cfg).len();

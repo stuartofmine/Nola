@@ -326,6 +326,7 @@ pub(super) fn handle_plugin_cmd(
                     .list_records::<PluginRecord>(KIND_PLUGIN)
                     .unwrap_or_default()
                     .into_iter()
+                    .filter(|r| r.capabilities.contains(&format!("runtime:{runtime}")) && r.capabilities.contains(&format!("profile:{profile}")))
                     .find(|r| {
                         r.id == target_trimmed
                             || r.name == target_trimmed
@@ -368,7 +369,7 @@ pub(super) fn handle_plugin_cmd(
                         nola_modules::local_models_plugins::remove_plugin_package(suite, &rec.id)
                             .map_err(|e| e.to_string())?;
                     } else {
-                        let _ = suite.delete_record(KIND_PLUGIN, target);
+                        return Err(format!("plugin '{target}' not found in {runtime}/{profile}"));
                     }
                 }
                 "list" | "reconcile" | "update" => {}

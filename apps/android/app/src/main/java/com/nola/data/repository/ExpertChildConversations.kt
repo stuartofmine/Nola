@@ -7,7 +7,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class ExpertChildConversation(
     @SerialName("conversation_id") val conversationId: String,
-    val revision: Long, val title: String,
+    val revision: Long? = null, val title: String,
     @SerialName("participant_id") val participantId: String,
     @SerialName("agent_id") val agentId: String,
     @SerialName("agent_revision") val agentRevision: Long?,
@@ -36,7 +36,7 @@ data class ExpertChildConversationPage(
         require(children.map { it.conversationId }.distinct().size == children.size)
         children.forEach {
             require(it.conversationId.isNotBlank() && it.conversationId != parent && it.participantId.isNotBlank() && it.agentId.isNotBlank())
-            require(it.revision >= 0 && (it.agentRevision == null || it.agentRevision >= 0) && it.messageCount >= 0)
+            require((it.revision == null || it.revision >= 0) && (it.agentRevision == null || it.agentRevision >= 0) && it.messageCount >= 0)
         }
         require(if (hasMore) children.isNotEmpty() && nextOffset == offset + children.size else nextOffset == null)
     }

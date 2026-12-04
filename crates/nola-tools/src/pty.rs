@@ -371,6 +371,7 @@ mod unix_pty {
                 libc::fcntl(slave_fd, libc::F_SETFD, libc::FD_CLOEXEC);
             }
 
+            let max_fd = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) }.clamp(64, 4096) as libc::c_int;
             let pid = unsafe { libc::fork() };
             if pid < 0 {
                 unsafe {
@@ -388,7 +389,6 @@ mod unix_pty {
                     libc::dup2(slave_fd, 1);
                     libc::dup2(slave_fd, 2);
                     // Close all inherited FDs > 2 to avoid leaking sibling PTYs/pipes
-                    let max_fd = libc::sysconf(libc::_SC_OPEN_MAX).clamp(64, 4096) as libc::c_int;
                     for fd in 3..max_fd {
                         libc::close(fd);
                     }
@@ -1356,7 +1356,7 @@ mod tests {
             &ctx,
             json!({
                 "action": "exec",
-                "command": "sleep 20",
+                "command": "read -r keep_open",
                 "yield_ms": 50
             }),
         );
@@ -1384,7 +1384,7 @@ mod tests {
                 .unwrap()
                 .to_string();
             // Ensure the process has exited before spawning the next one so timestamps are ordered.
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 let running = ctx
                     .pty

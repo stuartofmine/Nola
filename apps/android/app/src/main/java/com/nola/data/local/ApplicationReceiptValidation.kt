@@ -55,9 +55,16 @@ internal object ApplicationReceiptValidation {
                 val code = (error["code"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: pending()
                 val recoverable = error["recoverable"] as? JsonPrimitive ?: pending()
                 if (!text(receipt["completed_at"]) || !Regex("[a-z][a-z0-9_]*").matches(code)
-                    || !text(error["message"]) || recoverable.isString || recoverable.booleanOrNull == null
-                    || error.keys.any { it !in setOf("code", "message", "recoverable", "details") }
+                    || !displayText(error["message"]) || recoverable.isString || recoverable.booleanOrNull == null
                     || (error.containsKey("details") && error["details"] !is JsonObject)) pending()
+                val extensions = error.keys - setOf("code", "message", "recoverable", "details")
+                if (extensions.isNotEmpty()) {
+                    val fields = setOf("schema_version", "category", "retryable", "recovery_action", "user_message")
+                    val retryable = error["retryable"] as? JsonPrimitive
+                    if (extensions != fields || unsigned(error["schema_version"]) != 1uL ||
+                        !text(error["category"]) || !text(error["recovery_action"]) || !displayText(error["user_message"]) ||
+                        retryable == null || retryable.isString || retryable.booleanOrNull == null) pending()
+                }
                 common + setOf("completed_at", "error")
             }
             "conflict" -> {
@@ -75,6 +82,10 @@ internal object ApplicationReceiptValidation {
 
     private fun text(value: JsonElement?): Boolean = (value as? JsonPrimitive)?.let {
         it.isString && it.content.isNotBlank() && it.content.none(Char::isISOControl)
+    } == true
+
+    private fun displayText(value: JsonElement?): Boolean = (value as? JsonPrimitive)?.let {
+        it.isString && it.content.isNotBlank() && it.content.none { char -> char.isISOControl() && char !in "\r\n\t" }
     } == true
 
     private fun unsigned(value: JsonElement?): ULong? = (value as? JsonPrimitive)

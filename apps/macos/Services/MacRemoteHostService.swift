@@ -703,6 +703,8 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
     static let supportedProtocolVersion = 1
     let id: String
     let allowConversation: Bool
+    let safeReviewText: String?
+    var canApprove: Bool { safeReviewText?.isEmpty != true }
     let callID: String?
     let protocolVersion: Int?
     let nonce: String
@@ -743,12 +745,14 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
         manifestDigest: String? = nil,
         manifestValidUntilMs: Int64? = nil,
         toolCatalogEvidence: MacRemotePermissionToolEvidence? = nil,
+        safeReviewText: String? = nil,
         mcpDescriptorData: Data? = nil,
         taskID: String? = nil,
         subagentName: String? = nil
     ) {
         self.id = id
         self.allowConversation = allowConversation
+        self.safeReviewText = safeReviewText
         self.protocolVersion = protocolVersion
         self.nonce = nonce
         self.hostID = hostID
@@ -3550,6 +3554,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     private func sendPermissionDecision(request permissionRequest: MacRemotePermissionRequest, decision: MacRemotePermissionDecision) async throws {
+        guard !decision.resolution.isAllowed || permissionRequest.canApprove else { throw MacRemoteHostError.invalidResponse }
         let observed = observedPermissions[permissionRequest.nonce]
         guard observed == nil || observed?.request == permissionRequest else { throw MacRemoteHostError.invalidResponse }
         guard let configuration = observed?.target.configuration ?? configuration(for: permissionRequest.sessionID) else {
@@ -4111,12 +4116,10 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
               let toolCatalogEvidence = MacRemotePermissionToolEvidence.decode(object["tool_catalog_evidence"], toolName: toolName) else {
             return nil
         }
-        let arguments: String = {
-            guard let value = object["args"], JSONSerialization.isValidJSONObject(value),
-                  let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
-                  let text = String(data: data, encoding: .utf8) else { return "" }
-            return text
-        }()
+        let text = object["safe_review_text"] as? String ?? ""
+        let review = text.utf8.count <= 32_768 ? text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let rawArgs = object["args"] as? [String: Any]
+        let arguments = rawArgs.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
         return MacRemotePermissionRequest(
             id: id,
             allowConversation: allowConversation,
@@ -4126,18 +4129,18 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             clientID: clientID,
             sessionID: sessionID,
             toolName: toolName,
-            arguments: arguments,
+            arguments: arguments.flatMap { String(data: $0, encoding: .utf8) } ?? "",
             permissionInstructions: instructions,
             supportsIntervention: object["supports_intervention"] as? Bool,
             callID: object["call_id"] as? String,
-            reason: [object["reason"] as? String, object["safe_review_text"] as? String]
-                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
+            reason: object["reason"] as? String ?? "",
             message: object["message"] as? String ?? "Allow this host tool once?",
             expiresAt: (object["expires_at"] as? NSNumber)?.int64Value,
             policyDigest: object["policy_digest"] as? String,
             manifestDigest: object["manifest_digest"] as? String,
             manifestValidUntilMs: (object["manifest_valid_until_ms"] as? NSNumber)?.int64Value,
             toolCatalogEvidence: toolCatalogEvidence,
+            safeReviewText: review,
             taskID: (object["task_id"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             subagentName: ((object["subagent_name"] as? String) ?? (object["agent_name"] as? String)).flatMap { $0.isEmpty ? nil : $0 }
         )

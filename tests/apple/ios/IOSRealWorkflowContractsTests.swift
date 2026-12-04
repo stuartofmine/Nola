@@ -812,6 +812,21 @@ final class IOSRealWorkflowContractsTests: XCTestCase {
 
     @MainActor
     func testExpertPeerAndAgentRoomLifecycleWithSubmissionsAcrossColdReopen() throws {
+        let request: [String: Any] = ["request_id": "test-1", "client_id": "ios-application"]
+        let canonicalError: [String: Any] = [
+            "code": "expert_worker_unavailable", "message": "Worker unavailable.\nChoose a different host.", "recoverable": true,
+            "schema_version": 1, "category": "upstream", "retryable": true,
+            "recovery_action": "reconnect_host", "user_message": "Choose a different host."
+        ]
+        var rejection: [String: Any] = ["protocol_version": IOSApplicationRuntime.expectedServiceProtocol,
+            "request_id": "test-1", "client_id": "ios-application", "received_at": "now",
+            "status": "rejected", "completed_at": "now", "error": canonicalError]
+        XCTAssertNoThrow(try IOSApplicationRuntime.validateApplicationReceipt(rejection, input: request))
+        for (key, invalid) in [("schema_version", false as Any), ("retryable", "true" as Any),
+                               ("recovery_action", NSNull() as Any), ("user_message", "\u{0000}" as Any)] {
+            rejection["error"] = canonicalError.merging([key: invalid]) { _, changed in changed }
+            XCTAssertThrowsError(try IOSApplicationRuntime.validateApplicationReceipt(rejection, input: request))
+        }
         let root = try makeTempDirectory("expert-room")
         let db = root.appendingPathComponent("expert-room.db")
         let roomID = "room-ios-review"

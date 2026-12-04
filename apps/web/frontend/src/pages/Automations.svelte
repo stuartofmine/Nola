@@ -170,7 +170,7 @@
                 // retry the same occurrence, never manufacture another run.
                 sessionStorage.setItem(storageKey, JSON.stringify(intent));
             }
-            const options = operation === 'delete' ? { method: 'DELETE' } : operation === 'toggle' ? { method: 'PATCH', body: JSON.stringify({ enabled: !captured.enabled, expectedRevision: captured.revision }) } : operation === 'approve' ? { method: 'POST', body: JSON.stringify(automationApprovalRequest(captured)) } : { method: 'POST', body: JSON.stringify({ occurrenceKey: intent!.occurrenceKey, expectedRevision: intent!.expectedRevision }) };
+            const options = operation === 'delete' ? { method: 'DELETE', body: JSON.stringify({ expectedRevision: captured.revision }) } : operation === 'toggle' ? { method: 'PATCH', body: JSON.stringify({ enabled: !captured.enabled, expectedRevision: captured.revision }) } : operation === 'approve' ? { method: 'POST', body: JSON.stringify(automationApprovalRequest(captured)) } : { method: 'POST', body: JSON.stringify({ occurrenceKey: intent!.occurrenceKey, expectedRevision: intent!.expectedRevision }) };
             const result = await api<{ success?: boolean }>(path + (operation === 'approve' ? '/approve-script' : operation === 'run' ? '/run-now' : ''), options);
             if (!disposed) {
                 if (operation === 'run') {

@@ -5603,17 +5603,6 @@ fn dispatch_automation_run(
                 .get("occurrence_key")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if !automation_id.is_empty() && !occurrence_key.is_empty() {
-                let existing_runs: Vec<Value> = suite
-                    .list_records("automation_run")
-                    .map_err(|e| ("storage_error", e.to_string()))?;
-                if let Some(dup) = existing_runs.into_iter().find(|r| {
-                    r.get("automation_id").and_then(|v| v.as_str()) == Some(automation_id)
-                        && r.get("occurrence_key").and_then(|v| v.as_str()) == Some(occurrence_key)
-                }) {
-                    return Ok(dup);
-                }
-            }
             let id = input
                 .get("run_id")
                 .or_else(|| input.get("id"))
@@ -5621,37 +5610,51 @@ fn dispatch_automation_run(
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let def_rev = input
-                .get("definition_revision")
-                .and_then(|v| v.as_i64())
-                .or_else(|| {
-                    suite
-                        .get_record::<Value>("automation", automation_id)
-                        .ok()
-                        .flatten()
-                        .and_then(|d| d.get("revision").and_then(|v| v.as_i64()))
+            let record = suite
+                .store
+                .with_write_tx(|tx| {
+                    if !automation_id.is_empty() && !occurrence_key.is_empty() {
+                        if let Some(existing) =
+                            tx.automation_occurrence(automation_id, occurrence_key)?
+                        {
+                            return Ok(Some(existing));
+                        }
+                    }
+                    if tx
+                        .get_module_record::<Value>("automation_run", &id)?
+                        .is_some()
+                    {
+                        return Ok(None);
+                    }
+                    let definition = tx.get_module_record::<Value>("automation", automation_id)?;
+                    let def_rev = input["definition_revision"]
+                        .as_i64()
+                        .or_else(|| definition.as_ref().and_then(|d| d["revision"].as_i64()))
+                        .unwrap_or(1);
+                    let ts = input
+                        .get("created_at_ms")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or_else(now_ms);
+                    let mut rec = input.clone();
+                    if let Some(obj) = rec.as_object_mut() {
+                        obj.insert("id".into(), json!(id));
+                        obj.insert("definition_revision".into(), json!(def_rev));
+                        obj.entry("status".to_string())
+                            .or_insert_with(|| json!("queued"));
+                        obj.entry("attempt".to_string()).or_insert_with(|| json!(0));
+                        obj.entry("created_at_ms".to_string())
+                            .or_insert_with(|| json!(ts));
+                        obj.entry("updated_at_ms".to_string())
+                            .or_insert_with(|| json!(ts));
+                    }
+                    tx.put_module_record("automation_run", &id, &rec)?;
+                    Ok(Some(rec))
                 })
-                .unwrap_or(1);
-            let ts = input
-                .get("created_at_ms")
-                .and_then(|v| v.as_i64())
-                .unwrap_or_else(now_ms);
-            let mut rec = input.clone();
-            if let Some(obj) = rec.as_object_mut() {
-                obj.insert("id".into(), json!(id));
-                obj.insert("definition_revision".into(), json!(def_rev));
-                obj.entry("status".to_string())
-                    .or_insert_with(|| json!("queued"));
-                obj.entry("attempt".to_string()).or_insert_with(|| json!(0));
-                obj.entry("created_at_ms".to_string())
-                    .or_insert_with(|| json!(ts));
-                obj.entry("updated_at_ms".to_string())
-                    .or_insert_with(|| json!(ts));
-            }
-            suite
-                .upsert_record("automation_run", &id, &rec)
                 .map_err(|e| ("storage_error", e.to_string()))?;
-            Ok(rec)
+            record.ok_or((
+                "conflict",
+                "Run ID belongs to an existing occurrence".into(),
+            ))
         }
         "claim" => {
             let worker_id = input
@@ -5670,216 +5673,115 @@ fn dispatch_automation_run(
             let lease_until = input
                 .get("lease_until_ms")
                 .and_then(|v| v.as_i64())
-                .unwrap_or(now + 60_000);
+                .unwrap_or_else(|| now.saturating_add(60_000));
+            if lease_until <= now || lease_token.is_empty() {
+                return Ok(json!(false));
+            }
             let target_id = input
                 .get("run_id")
                 .or_else(|| input.get("id"))
                 .or_else(|| payload.get("id"))
                 .and_then(|v| v.as_str());
-            let runs: Vec<Value> = suite
-                .list_records("automation_run")
-                .map_err(|e| ("storage_error", e.to_string()))?;
-            let candidate = runs.into_iter().find(|r| {
-                let id_ok =
-                    target_id.is_none_or(|tid| r.get("id").and_then(|v| v.as_str()) == Some(tid));
-                if !id_ok {
-                    return false;
-                }
-                let st = r.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                if matches!(st, "queued" | "pending") {
-                    let next_retry = r
-                        .get("next_retry_at_ms")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0);
-                    return now >= next_retry;
-                }
-                if st == "running" {
-                    // Lease expiry alone must never replay a running occurrence.
-                    return false;
-                }
-                false
-            });
-            let Some(mut rec) = candidate else {
-                return Ok(json!(false));
-            };
-            let rid = rec
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let attempt = rec.get("attempt").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
-            if let Some(obj) = rec.as_object_mut() {
-                obj.insert("status".into(), json!("running"));
-                obj.insert("attempt".into(), json!(attempt));
-                obj.insert("worker_id".into(), json!(worker_id));
-                obj.insert("lease_token".into(), json!(lease_token));
-                obj.insert("lease_until_ms".into(), json!(lease_until));
-                obj.entry("started_at_ms".to_string())
-                    .or_insert_with(|| json!(now));
-                obj.insert("updated_at_ms".into(), json!(now));
-            }
             suite
-                .upsert_record("automation_run", &rid, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
-            Ok(json!(true))
+                .store
+                .with_write_tx(|tx| {
+                    let Some(mut rec) = tx.next_queued_automation(target_id, now)? else {
+                        return Ok(json!(false));
+                    };
+                    let rid = rec
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let attempt = rec["attempt"].as_i64().unwrap_or(0).saturating_add(1);
+                    if let Some(obj) = rec.as_object_mut() {
+                        obj.insert("status".into(), json!("running"));
+                        obj.insert("attempt".into(), json!(attempt));
+                        obj.insert("worker_id".into(), json!(worker_id));
+                        obj.insert("lease_token".into(), json!(lease_token));
+                        obj.insert("lease_until_ms".into(), json!(lease_until));
+                        obj.entry("started_at_ms".to_string())
+                            .or_insert_with(|| json!(now));
+                        obj.insert("updated_at_ms".into(), json!(now));
+                    }
+                    tx.put_module_record("automation_run", &rid, &rec)?;
+                    Ok(json!(true))
+                })
+                .map_err(|e| ("storage_error", e.to_string()))
         }
-        "heartbeat" => {
+        "heartbeat" | "complete" | "fail" | "retry" => {
             let id = input
                 .get("run_id")
                 .or_else(|| input.get("id"))
                 .or_else(|| payload.get("id"))
                 .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let Some(mut rec) = suite
-                .get_record::<Value>("automation_run", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+            let Some(token) = input["lease_token"]
+                .as_str()
+                .filter(|token| !token.is_empty())
             else {
                 return Ok(json!(false));
             };
-            let status = rec.get("status").and_then(|v| v.as_str()).unwrap_or("");
-            if status != "running" {
-                return Ok(json!(false));
-            }
-            if let Some(req_token) = input.get("lease_token").and_then(|v| v.as_str()) {
-                if rec.get("lease_token").and_then(|v| v.as_str()) != Some(req_token) {
-                    return Ok(json!(false));
-                }
-            }
-            let now = input
-                .get("now_ms")
-                .and_then(|v| v.as_i64())
-                .unwrap_or_else(now_ms);
-            let existing_until = rec
-                .get("lease_until_ms")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(i64::MAX);
-            if now > existing_until {
-                return Ok(json!(false));
-            }
-            let next_until = input
-                .get("lease_until_ms")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(now + 60_000);
-            if let Some(obj) = rec.as_object_mut() {
-                obj.insert("lease_until_ms".into(), json!(next_until));
-                obj.insert("updated_at_ms".into(), json!(now));
-            }
-            suite
-                .upsert_record("automation_run", id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
-            Ok(json!(true))
-        }
-        "complete" | "fail" => {
-            let id = input
-                .get("run_id")
-                .or_else(|| input.get("id"))
-                .or_else(|| payload.get("id"))
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let Some(mut rec) = suite
-                .get_record::<Value>("automation_run", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
-            else {
-                return Ok(json!(false));
+            let timestamp_field = match op {
+                "retry" => "updated_at_ms",
+                "heartbeat" => "now_ms",
+                _ => "finished_at_ms",
             };
-            if rec.get("status").and_then(|v| v.as_str()) != Some("running") {
-                return Ok(json!(false));
-            }
-            if let Some(req_token) = input.get("lease_token").and_then(|v| v.as_str()) {
-                if rec.get("lease_token").and_then(|v| v.as_str()) != Some(req_token) {
-                    return Ok(json!(false));
-                }
-            }
-            let finished_at = input
-                .get("finished_at_ms")
+            let timestamp = input
+                .get(timestamp_field)
                 .or_else(|| input.get("now_ms"))
-                .and_then(|v| v.as_i64())
+                .and_then(Value::as_i64)
                 .unwrap_or_else(now_ms);
-            let existing_until = rec
-                .get("lease_until_ms")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(i64::MAX);
-            if finished_at > existing_until {
-                return Ok(json!(false));
-            }
-            if let Some(obj) = rec.as_object_mut() {
-                obj.insert(
-                    "status".into(),
-                    json!(if op == "complete" {
-                        "succeeded"
+            let updated = suite
+                .store
+                .update_module_record("automation_run", id, |rec: &mut Value| {
+                    if rec["status"] != "running"
+                        || rec["lease_token"].as_str() != Some(token)
+                        || rec["lease_until_ms"]
+                            .as_i64()
+                            .is_none_or(|end| timestamp > end)
+                    {
+                        return false;
+                    }
+                    if op == "heartbeat" {
+                        let next = input["lease_until_ms"]
+                            .as_i64()
+                            .unwrap_or_else(|| timestamp.saturating_add(60_000));
+                        if next <= timestamp {
+                            return false;
+                        }
+                        rec["lease_until_ms"] =
+                            json!(next.max(rec["lease_until_ms"].as_i64().unwrap_or(next)));
                     } else {
-                        "failed"
-                    }),
-                );
-                obj.insert("finished_at_ms".into(), json!(finished_at));
-                obj.insert("lease_token".into(), Value::Null);
-                obj.insert("lease_until_ms".into(), Value::Null);
-                if let Some(res_json) = input.get("result_json") {
-                    obj.insert("result_json".into(), res_json.clone());
-                }
-                if let Some(err_json) = input.get("error_json") {
-                    obj.insert("error_json".into(), err_json.clone());
-                }
-                obj.insert("updated_at_ms".into(), json!(finished_at));
-            }
-            suite
-                .upsert_record("automation_run", id, &rec)
+                        rec["lease_until_ms"] = Value::Null;
+                        rec["lease_token"] = Value::Null;
+                        if let Some(error) = input.get("error_json") {
+                            rec["error_json"] = error.clone();
+                        }
+                        if op == "retry" {
+                            rec["status"] = json!("queued");
+                            rec["worker_id"] = Value::Null;
+                            if let Some(next) = input.get("next_retry_at_ms") {
+                                rec["next_retry_at_ms"] = next.clone();
+                            }
+                        } else {
+                            rec["status"] = json!(if op == "complete" {
+                                "succeeded"
+                            } else {
+                                "failed"
+                            });
+                            rec["finished_at_ms"] = json!(timestamp);
+                            if let Some(result) = input.get("result_json") {
+                                rec["result_json"] = result.clone();
+                            }
+                        }
+                    }
+                    rec["updated_at_ms"] = json!(timestamp);
+                    true
+                })
                 .map_err(|e| ("storage_error", e.to_string()))?;
-            Ok(json!(true))
-        }
-        "retry" => {
-            let id = input
-                .get("run_id")
-                .or_else(|| input.get("id"))
-                .or_else(|| payload.get("id"))
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let Some(mut rec) = suite
-                .get_record::<Value>("automation_run", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
-            else {
-                return Ok(json!(false));
-            };
-            if rec.get("status").and_then(|v| v.as_str()) != Some("running") {
-                return Ok(json!(false));
-            }
-            if let Some(req_token) = input.get("lease_token").and_then(|v| v.as_str()) {
-                if rec.get("lease_token").and_then(|v| v.as_str()) != Some(req_token) {
-                    return Ok(json!(false));
-                }
-            }
-            let ts = input
-                .get("updated_at_ms")
-                .or_else(|| input.get("now_ms"))
-                .and_then(|v| v.as_i64())
-                .unwrap_or_else(now_ms);
-            let existing_until = rec
-                .get("lease_until_ms")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(i64::MAX);
-            if ts > existing_until {
-                return Ok(json!(false));
-            }
-            if let Some(obj) = rec.as_object_mut() {
-                obj.insert("status".into(), json!("queued"));
-                obj.insert("lease_token".into(), Value::Null);
-                obj.insert("lease_until_ms".into(), Value::Null);
-                obj.insert("worker_id".into(), Value::Null);
-                if let Some(next_retry) = input.get("next_retry_at_ms") {
-                    obj.insert("next_retry_at_ms".into(), next_retry.clone());
-                }
-                if let Some(err_json) = input.get("error_json") {
-                    obj.insert("error_json".into(), err_json.clone());
-                }
-                obj.insert("updated_at_ms".into(), json!(ts));
-            }
-            suite
-                .upsert_record("automation_run", id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
-            Ok(json!(true))
+            Ok(json!(updated.is_some()))
         }
         "load" | "get" => {
             let id = input

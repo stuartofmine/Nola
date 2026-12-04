@@ -86,6 +86,8 @@ impl RetryNotice {
 #[derive(Clone, Default)]
 pub struct CallParams {
     pub generation: GenerationParams,
+    /// Recheck mutable access before each physical attempt, including fallback routes.
+    pub before_send: Option<Arc<dyn Fn(&mut StructuredModelRequest) -> Result<(), LlmError> + Send + Sync>>,
     /// Ordered fallback routes tried when the primary route fails with a
     /// retryable/exhausted status (408/429/5xx/529) or transport/timeout error.
     /// Never used when primary protocol is `ModelProtocol::SiwcResponses`.
@@ -235,7 +237,11 @@ impl LlmClient {
             .no_proxy()
             .build()
             .map_err(|e| LlmError::Http(e.to_string()))?;
-        let builder = || reqwest::Client::builder().connect_timeout(connect_timeout);
+        // A redirect may replay the inference body to an endpoint outside its authorized route.
+        // All model retries and route changes must pass through the per-attempt disclosure guard.
+        let builder = || reqwest::Client::builder()
+            .connect_timeout(connect_timeout)
+            .redirect(reqwest::redirect::Policy::none());
         let transport = builder()
             .build()
             .map_err(|e| LlmError::Http(e.to_string()))?;
@@ -454,48 +460,56 @@ impl LlmClient {
         check_cancelled(cancel)?;
 
         let adapter = adapter_for(route.protocol);
-        let sanitized = if self.privacy_redaction {
-            let extra_secrets: [&str; 1] = [route.api_key.as_str()];
-            PrivacyRedactor::sanitize_request_with_secrets(&route.endpoint, req, &extra_secrets)
-        } else {
-            req.clone()
-        };
-        let built =
-            adapter.build_request_with_params(route, &sanitized, &call_params.generation, stream)?;
-        self.write_audit_snapshot(&built.url, &built.body);
-
         let runtime = transport::runtime()?;
-        let http = if is_loopback_url(&built.url) {
-            &self.transport_loopback
-        } else {
-            &self.transport
-        };
         let mut last_err = None;
         let mut did_repetitive_resample = false;
-        let has_tools = !req.prefix_stable_tools.is_empty();
-
-        let body_bytes = serde_json::to_vec(&built.body)?;
-        let mut header_map = reqwest::header::HeaderMap::new();
-        header_map.insert(
-            reqwest::header::CONTENT_TYPE,
-            reqwest::header::HeaderValue::from_static("application/json"),
-        );
-        for (k, v) in &built.headers {
-            let name = reqwest::header::HeaderName::from_bytes(k.as_bytes())
-                .map_err(|e| LlmError::Http(format!("invalid header name '{k}': {e}")))?;
-            let value = reqwest::header::HeaderValue::from_str(v)
-                .map_err(|e| LlmError::Http(format!("invalid header value for '{k}': {e}")))?;
-            header_map.insert(name, value);
-        }
-
         let mut timeout_retries_used = 0usize;
         for attempt in 0..=self.max_retries {
             check_cancelled(cancel)?;
+            let mut checked;
+            let req = if let Some(check) = &call_params.before_send {
+                checked = req.clone();
+                check(&mut checked)?;
+                &checked
+            } else {
+                req
+            };
+            let sanitized = if self.privacy_redaction {
+                let extra_secrets: [&str; 1] = [route.api_key.as_str()];
+                PrivacyRedactor::sanitize_request_with_secrets(&route.endpoint, req, &extra_secrets)
+            } else {
+                req.clone()
+            };
+            let built =
+                adapter.build_request_with_params(route, &sanitized, &call_params.generation, stream)?;
+            self.write_audit_snapshot(&built.url, &built.body);
+
+            let http = if is_loopback_url(&built.url) {
+                &self.transport_loopback
+            } else {
+                &self.transport
+            };
+            let has_tools = !req.prefix_stable_tools.is_empty();
+
+            let body_bytes = serde_json::to_vec(&built.body)?;
+            let mut header_map = reqwest::header::HeaderMap::new();
+            header_map.insert(
+                reqwest::header::CONTENT_TYPE,
+                reqwest::header::HeaderValue::from_static("application/json"),
+            );
+            for (k, v) in &built.headers {
+                let name = reqwest::header::HeaderName::from_bytes(k.as_bytes())
+                    .map_err(|e| LlmError::Http(format!("invalid header name '{k}': {e}")))?;
+                let value = reqwest::header::HeaderValue::from_str(v)
+                    .map_err(|e| LlmError::Http(format!("invalid header value for '{k}': {e}")))?;
+                header_map.insert(name, value);
+            }
+
             let attempt_started = Instant::now();
             let rb = http
                 .post(&built.url)
-                .headers(header_map.clone())
-                .body(body_bytes.clone());
+                .headers(header_map)
+                .body(body_bytes);
             let rb = if stream {
                 rb
             } else {
