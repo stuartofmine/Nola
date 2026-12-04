@@ -30,6 +30,8 @@ class PackageLayoutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             files = {
+                'Cargo.toml': '[workspace]\nmembers = [\n    "crates/nola-app",\n]\n[workspace.package]\nversion = "1.0.0"\n',
+                'Cargo.lock': '[[package]]\nname = "nola-app"\nversion = "1.0.0"\n',
                 'release/update-source.json': json.dumps({'version': '1.0.0', 'build': 1}),
                 'apps/windows/package.json': '{"version":"1.0.0"}',
                 'apps/windows/package-lock.json': '{"version":"1.0.0","packages":{"":{"version":"1.0.0"}}}',
