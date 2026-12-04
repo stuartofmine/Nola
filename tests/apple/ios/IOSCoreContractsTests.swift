@@ -326,7 +326,9 @@ final class IOSCoreContractsTests: XCTestCase {
             // Mount the real adapter only after this conversation has prepared an earlier message.
             if allowed { context.dataSources = [HealthDataSource()] }
             try conversations.setSourceSelection(owner: owner, source: health, allowed: allowed)
+            let queryStart = ContinuousClock.now
             let outbound = try await context.prepareOutboundPayload(for: owner, maxTokens: 8192, additionalComponents: [], tools: [])
+            XCTAssertLessThan(queryStart.duration(to: .now), .seconds(20))
             let healthMessages = outbound.preparedContextHistory.filter { $0.contextSystemSource == health }
             XCTAssertEqual(healthMessages.count, allowed ? 1 : 0)
             if allowed { XCTAssertFalse(try XCTUnwrap(healthMessages.first).content.isEmpty) }
@@ -2041,6 +2043,17 @@ final class IOSCoreContractsTests: XCTestCase {
             reason: "Subagent B"
         )
 
+        var wire: [String: Any] = ["id": "host-request", "host_id": "host", "allow_conversation": true,
+                                   "args": ["path": "unreviewed"]]
+        let incomplete = try XCTUnwrap(WebAgentProvider.permissionRequest(from: wire))
+        XCTAssertFalse(incomplete.canApprove)
+        XCTAssertTrue(incomplete.argsPreview.isEmpty)
+        wire["host_id"] = nil
+        XCTAssertFalse(try XCTUnwrap(WebAgentProvider.permissionRequest(from: wire)).canApprove)
+        wire["safe_review_text"] = String(repeating: "字", count: 11_000)
+        XCTAssertFalse(try XCTUnwrap(WebAgentProvider.permissionRequest(from: wire)).canApprove)
+        wire["safe_review_text"] = "Read the project summary"
+        XCTAssertTrue(try XCTUnwrap(WebAgentProvider.permissionRequest(from: wire)).canApprove)
         XCTAssertFalse(requestA.allowsIntervention)
         XCTAssertTrue(requestB.allowsIntervention)
         var latestState: IOSHostPermissionSession.State?

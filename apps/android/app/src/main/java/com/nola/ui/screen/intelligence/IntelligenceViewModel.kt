@@ -61,6 +61,7 @@ data class IntelligenceUiState(
     val profileLoadError: String? = null,
     val errorMessage: String? = null,
     val saveRevision: Long = 0,
+    val rejectedMcpDraft: Pair<String, Long?>? = null,
     val skillAccess: List<AndroidManagedResourceAccessProjection> = emptyList(),
     val mcpAccess: List<AndroidManagedResourceAccessProjection> = emptyList(),
     val gitHubSkillState: GitHubSkillSheetState = GitHubSkillSheetState(),
@@ -215,7 +216,7 @@ class IntelligenceViewModel @Inject constructor(
         val normalizedName = name.trim()
         val normalizedUrl = url.trim()
         if (normalizedName.isEmpty() || normalizedUrl.isEmpty()) return
-        mutateMcp(onCommitted = onCommitted) { principalId ->
+        mutateMcp(onCommitted = onCommitted, mcpDraft = original) { principalId ->
             if (original != null) requireAccess(original, principalId, AgentCoreResourcePermission.EditContent)
             val edited = (original ?: McpServerConfig(name = normalizedName, url = normalizedUrl)).copy(
                 name = normalizedName,
@@ -247,6 +248,7 @@ class IntelligenceViewModel @Inject constructor(
 
     private fun mutateMcp(
         recordSave: Boolean = true,
+        mcpDraft: McpServerConfig? = null,
         onCommitted: () -> Unit = {},
         operation: suspend (String) -> Unit,
     ) {
@@ -263,7 +265,10 @@ class IntelligenceViewModel @Inject constructor(
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     if (error is AndroidApplicationRuntime.RejectedMutation && error.code == "mcp_revision_conflict") {
-                        reportStaleEditor()
+                        _uiState.update {
+                            it.copy(errorMessage = context.getString(R.string.ui_edit_review_version),
+                                rejectedMcpDraft = mcpDraft?.let { draft -> draft.serverId to draft.canonicalRevision })
+                        }
                         reloadProfile()
                     } else {
                         _uiState.update { it.copy(errorMessage = error.localizedMessage ?: error.javaClass.simpleName) }
@@ -281,7 +286,7 @@ class IntelligenceViewModel @Inject constructor(
     }
 
     fun clearError() {
-        _uiState.update { it.copy(errorMessage = null) }
+        _uiState.update { it.copy(errorMessage = null, rejectedMcpDraft = null) }
     }
 
     fun clearGitHubSkillState() {

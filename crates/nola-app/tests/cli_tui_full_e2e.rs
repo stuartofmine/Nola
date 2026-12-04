@@ -2330,7 +2330,7 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
         "expected collapsed thinking summary:\n{s1}"
     );
     assert!(
-        s1.contains("✓ bash") && s1.contains("pwd"),
+        s1.contains("✓ 运行命令") && s1.contains("pwd"),
         "expected readable tool card with command preview:\n{s1}"
     );
     assert!(
@@ -2355,10 +2355,10 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
     pty.wait_screen_contains("已确认沙箱报错并验证同类前缀免重复审批", t);
     let s2 = pty.vt.screen_text();
     assert!(
-        s2.contains("✗ bash") && s2.contains("128") && s2.contains("Operation not permitted"),
-        "failed bash exit 128 must render as red `✗ bash` with stderr, not `OK bash`:\n{s2}"
+        s2.contains("✗ 运行命令") && s2.contains("128") && s2.contains("Operation not permitted"),
+        "failed bash exit 128 must render as red `✗ 运行命令` with stderr, not `OK bash`:\n{s2}"
     );
-    pty.vt.assert_row_has_red_fg("✗ bash");
+    pty.vt.assert_row_has_red_fg("✗ 运行命令");
 
     // Verify the model ACTUALLY received `sandbox_hint` in the subsequent chat request!
     let reqs = mock.chat_requests();
@@ -2392,10 +2392,6 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
     pty.wait_screen_contains("mock upstream rejection", t);
     pty.vt.assert_row_has_red_fg("mock upstream rejection");
 
-    let _ = pty.send_command("/quit");
-    let (status, _) = pty.wait_exit(t);
-    assert!(status.success());
-
     // Inspect SQLite directly to verify `turn_failed` event was persisted!
     let store = nola_store::Store::open(&env.db_path).expect("open test db");
     let sessions = store.list_sessions(5).expect("list sessions");
@@ -2408,6 +2404,28 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
         "HTTP 500 turn failure must persist a `turn_failed` event; got kinds: {:?}",
         events.iter().map(|e| &e.kind).collect::<Vec<_>>()
     );
+    let original = store.user_turn_for_edit(&sessions[0].id, None).unwrap().unwrap();
+    assert_eq!(original.2, "触发上游报错测试");
+    pty.send_command("/edit");
+    pty.wait_screen_contains("回车重发", t);
+    pty.send_raw(b"\x1b");
+    pty.wait_screen_missing("回车重发", t);
+    assert_eq!(store.user_turn_for_edit(&sessions[0].id, None).unwrap().unwrap(), original);
+    mock.push_turn(MockSseTurn::Text { reasoning: None, text: "替换后的回复".into() });
+    pty.send_command(&format!("/edit {}", original.0));
+    pty.wait_screen_contains("回车重发", t);
+    pty.send_raw(b"\x15"); // Ctrl-U clears the edited line.
+    pty.send_command("重写这条消息");
+    pty.wait_screen_contains("替换后的回复", t);
+    let retained = store.read_event_range(&sessions[0].id, 0, 500).unwrap();
+    assert!(!retained.iter().any(|row| row.kind == "turn_failed"));
+    assert_eq!(store.user_turn_for_edit(&sessions[0].id,None).unwrap().unwrap().2,"重写这条消息");
+    assert_eq!(store.list_sessions(5).unwrap().len(),sessions.len());
+    let _ = pty.send_command("/quit");
+    let (status, _) = pty.wait_exit(t);
+    assert!(status.success());
+
+
 }
 
 // ============================================================================

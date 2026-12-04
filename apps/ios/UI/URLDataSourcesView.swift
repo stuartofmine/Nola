@@ -393,10 +393,10 @@ struct URLDataSourcesView: View {
             runningSourceIds.remove(source.id)
         }
 
-        let didRun = await container.scheduler.runScheduledURLActionNow(sourceId: source.id)
+        let runID = await container.scheduler.runScheduledURLActionNow(sourceId: source.id)
         refreshNonce += 1
 
-        guard didRun else {
+        guard let runID else {
             runNowFeedback = RunNowFeedback(
                 sourceId: source.id,
                 sourceName: source.name,
@@ -409,7 +409,7 @@ struct URLDataSourcesView: View {
             return
         }
 
-        if let latest = await fetchLatestRunWithRetry(actionId: source.id.uuidString) {
+        if let latest = await fetchLatestRunWithRetry(actionId: source.id.uuidString, runID: runID) {
             let outcome = buildRunNowOutcome(for: latest, sourceName: source.name)
             runNowFeedback = RunNowFeedback(
                 sourceId: source.id,
@@ -424,8 +424,8 @@ struct URLDataSourcesView: View {
             runNowFeedback = RunNowFeedback(
                 sourceId: source.id,
                 sourceName: source.name,
-                title: L10n.scheduledActionsRunNowCompleted,
-                message: L10n.scheduledActionsRunNowCompletedMessage,
+                title: L10n.string("scheduled_actions.run_status.incomplete"),
+                message: L10n.string("scheduled_actions.history.unavailable"),
                 allowRetry: false,
                 allowOpenSettings: false,
                 isFailure: false
@@ -443,16 +443,16 @@ struct URLDataSourcesView: View {
         UIApplication.shared.open(url)
     }
 
-    private func fetchLatestRun(actionId: String) -> LocalJSONStorage.ScheduledActionRunRecord? {
+    private func fetchLatestRun(actionId: String, runID: String) -> LocalJSONStorage.ScheduledActionRunRecord? {
         guard let storage = container.localJSONStorage else { return nil }
-        return (try? storage.getScheduledActionRuns(limit: 1, actionId: actionId))?.first
+        return (try? storage.getScheduledActionRuns(actionId: actionId))?.first { $0.id == runID }
     }
 
-    private func fetchLatestRunWithRetry(actionId: String) async -> LocalJSONStorage.ScheduledActionRunRecord? {
-        if let run = fetchLatestRun(actionId: actionId) { return run }
+    private func fetchLatestRunWithRetry(actionId: String, runID: String) async -> LocalJSONStorage.ScheduledActionRunRecord? {
+        if let run = fetchLatestRun(actionId: actionId, runID: runID) { return run }
         for _ in 0..<4 {
             try? await Task.sleep(nanoseconds: 150_000_000)
-            if let run = fetchLatestRun(actionId: actionId) { return run }
+            if let run = fetchLatestRun(actionId: actionId, runID: runID) { return run }
         }
         return nil
     }

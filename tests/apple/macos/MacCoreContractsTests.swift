@@ -591,17 +591,15 @@ final class MacCoreContractsTests: XCTestCase {
             ),
             databaseURL: database
         )
-        XCTAssertTrue(
-            revisedMemory.supersedes.contains(initialMemory.id),
-            "Revised memory should record supersedes containing original id \(initialMemory.id), got \(revisedMemory.supersedes)"
-        )
+        XCTAssertEqual(revisedMemory.id, initialMemory.id)
+        XCTAssertFalse(revisedMemory.supersedes.contains(initialMemory.id))
         XCTAssertEqual(revisedMemory.confidence, 0.94, accuracy: 0.001)
         XCTAssertEqual(revisedMemory.provenance.source ?? revisedMemory.source, "explicit_user_memory_management")
 
         let listedMemories = try await runtime.listMemoryRecords(databaseURL: database)
         let persistedMemory = try XCTUnwrap(listedMemories.first(where: { $0.id == revisedMemory.id }))
         XCTAssertEqual(persistedMemory.content, "Prefer concise Swift & Rust concurrency audits with exact diagnostics.")
-        XCTAssertTrue(persistedMemory.supersedes.contains(initialMemory.id))
+        XCTAssertEqual(persistedMemory.supersedes, revisedMemory.supersedes)
         XCTAssertEqual(persistedMemory.confidence, 0.94, accuracy: 0.001)
         XCTAssertEqual(persistedMemory.provenance.source ?? persistedMemory.source, "explicit_user_memory_management")
         try await runtime.deleteMemory(id: revisedMemory.id, databaseURL: database)
@@ -653,7 +651,7 @@ final class MacCoreContractsTests: XCTestCase {
             applicationSupportRoot: root.appendingPathComponent("Support"),
             cachesRoot: root.appendingPathComponent("Caches")
         )
-        let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"))
+        let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"), applicationPort: port)
         let webStore = MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry)
         let activityStore = MacActivityStore(baseDirectory: root.appendingPathComponent("Activity"))
         let automationStore = try MacAutomationStore(
@@ -819,7 +817,11 @@ final class MacCoreContractsTests: XCTestCase {
 
         // 5d. Draft Data Source Override on an unsaved draft conversation UUID (no not_found)
         let unsavedDraftConversationID = "draft-\(UUID().uuidString.lowercased())"
-        let draftSourceID = "mac.platform.calendar"
+        let draftSourceID = MacDataSourceRegistry.platformSourceID("calendar")
+        _ = registry.ensureOwnedResource(draftSourceID)
+        XCTAssertNotNil(try port.dataSource(id: draftSourceID))
+        XCTAssertThrowsError(try port.setDataSourceOverride(conversationID: unsavedDraftConversationID,
+            sourceID: "missing-calendar", value: .enabled, updatedAtMs: nowMs + 49))
         XCTAssertTrue(
             try port.setDataSourceOverride(
                 conversationID: unsavedDraftConversationID,

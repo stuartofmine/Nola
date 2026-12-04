@@ -267,6 +267,24 @@ pub(super) fn handle_sse_chat_turn(
         }
     };
 
+    let settings = build_agent_settings_snapshot(&store, &suite);
+    let candidate = body.get("permissionProfile").or_else(|| body.get("permission_profile"))
+        .or_else(|| settings.get("permission_profile"));
+    let initial_profile = match candidate.map(|v| PermissionProfile::parse_strict(v.as_str().unwrap_or(""))).transpose() {
+        Ok(value) => value.unwrap_or(PermissionProfile::Cautious),
+        Err(error) => {
+            let _ = respond_api_json(req, 400, &json!({"error":"invalid_permission_profile","message":error}), crypto_tok.as_deref());
+            return;
+        }
+    };
+    let profile = match crate::runtime_state::permission_profile_for_turn(&store, &conversation_id, initial_profile) {
+        Ok(profile) => profile,
+        Err(error) => {
+            let _ = respond_api_json(req, 500, &json!({"error":"storage_error","message":error.to_string()}), crypto_tok.as_deref());
+            return;
+        }
+    };
+
     apply_conversation_model_selection(&store, &mut cfg, sess.as_ref(), &body);
     let mut route = match resolve_model_route(&cfg) {
         Ok(r) => r,
@@ -372,13 +390,27 @@ pub(super) fn handle_sse_chat_turn(
         }
     };
 
-    // Persist user message immediately so reload reflects conversation history
-    let _ = store.append_event(
-        &conversation_id,
-        "chat_user",
-        json!({"content": &raw_prompt, "attachments": &attachments, "expertMentions": &requested_experts}),
-        50_000,
-    );
+    let user_event = json!({"content": &raw_prompt, "attachments": &attachments, "expertMentions": &requested_experts});
+    let admitted = if let Some(replacement) = body.get("replacement") {
+        let (Some(from), Some(latest)) = (replacement["fromSeq"].as_i64(), replacement["latestUserSeq"].as_i64()) else {
+            let _ = respond_api_json(req, 400, &json!({"error":"invalid_edit_boundary"}), crypto_tok.as_deref());
+            return;
+        };
+        store.replace_user_turn(&conversation_id, from, latest, user_event)
+    } else {
+        store.append_event(&conversation_id, "chat_user", user_event, 50_000).map(|_| true)
+    };
+    match admitted {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = respond_api_json(req, 409, &json!({"error":"conversation_revision_conflict"}), crypto_tok.as_deref());
+            return;
+        }
+        Err(error) => {
+            let _ = respond_api_json(req, 500, &json!({"error":error.to_string()}), crypto_tok.as_deref());
+            return;
+        }
+    }
 
     // Use per-conversation `sess.workspace_root` (when valid dir) instead of global `suite.workspace_root`!
     let effective_workspace_root = sess
@@ -387,17 +419,6 @@ pub(super) fn handle_sse_chat_turn(
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| suite.workspace_root.clone());
 
-    let settings = build_agent_settings_snapshot(&store, &suite);
-    let effective_perm_str = body
-        .get("permissionProfile")
-        .or_else(|| body.get("permission_profile"))
-        .and_then(|v| v.as_str())
-        .or_else(|| conv_meta.get("permissionProfile").and_then(|v| v.as_str()))
-        .or_else(|| settings.get("permission_profile").and_then(|v| v.as_str()))
-        .unwrap_or("cautious");
-    // Strict permission default: only "cautious" or "allow_all", defaulting to Cautious!
-    let profile =
-        PermissionProfile::parse_strict(effective_perm_str).unwrap_or(PermissionProfile::Cautious);
     let workspace_trusted = profile == PermissionProfile::AllowAll;
     let mut policy = EffectivePolicy::load(
         &effective_workspace_root,

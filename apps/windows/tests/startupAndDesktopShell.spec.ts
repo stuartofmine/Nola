@@ -407,7 +407,9 @@ test("Windows desktop shell integration against isolated real nola web renders S
         await action('01-create-conversation', () => page.getByRole('button', {name:'New conversation', exact:true}).click(),
             async () => {
                 await expect(composer).toBeEnabled();
-                await expect(page.getByRole('tab', {name:/^New conversation$/i})).toHaveAttribute('aria-selected','true');
+                await expect(page.getByRole('heading', {name:/^New conversation$/i, level:1})).toBeVisible();
+                await expect(page.getByRole('region', {name:/^New conversation$/i}).locator('#chat-composer')).toBeVisible();
+                await expect(page).toHaveURL(/conversation=.+/);
             });
         await action('02-enter-draft', () => composer.fill('Windows desktop shell roundtrip'),
             () => expect(composer).toHaveValue('Windows desktop shell roundtrip'));

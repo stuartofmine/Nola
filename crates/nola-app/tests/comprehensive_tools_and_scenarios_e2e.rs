@@ -393,6 +393,7 @@ fn verify_registry_in_fresh_workspace(run: usize) {
         "workspace_checkpoint",
         json!({"action": "create", "label": "matrix-cp"}),
     );
+    assert_eq!(invoke_ok("set_workspace", json!({"path": ws})).payload.to_model_value()["switched"], true);
     invoke_ok("git", json!({"action": "status"}));
     invoke_ok("bash", json!({"command": "echo MATRIX_BASH_OK"}));
     let bg_job = invoke_ok(
@@ -484,9 +485,9 @@ fn verify_registry_in_fresh_workspace(run: usize) {
     assert_eq!(run_state["status"], "running");
     let complete = invoke_ok("sop_run_update", json!({"run_id": run_state["id"], "step_index":1, "status":"completed"}));
     assert_eq!(complete.payload.to_model_value()["status"], "completed");
-    invoke_ok(
+    invoke_rejected(
         "goal_complete",
-        json!({"id": goal_id, "summary": "Completed in matrix"}),
+        json!({"id": goal_id, "summary": "Completed in matrix"}), "goal_run_required",
     );
 
     invoke_ok("data_source_manage", json!({"action": "list"}));
@@ -554,8 +555,8 @@ fn verify_registry_in_fresh_workspace(run: usize) {
     let verified: BTreeSet<_> = successful.union(&rejected).cloned().collect();
     assert_eq!(verified, all_names, "each runtime tool needs an observed result");
     let rejection_only: Vec<_> = rejected.difference(&successful).map(String::as_str).collect();
-    if live_network { assert!(rejection_only.is_empty()); }
-    else { assert_eq!(rejection_only, ["github_skill", "web_fetch", "web_search"]); }
+    if live_network { assert_eq!(rejection_only, ["goal_complete"]); }
+    else { assert_eq!(rejection_only, ["github_skill", "goal_complete", "web_fetch", "web_search"]); }
     eprintln!("registry pass {run}: registered={}, successful={}, rejection_only={rejection_only:?}; browser/computer/LSP status only",
         all_names.len(), successful.len());
 }
@@ -921,7 +922,7 @@ fn scripted_scenario_planning_todos_interactive_user_input_a2ui_and_subagent_tas
     assert!(res.final_text.contains("Markdown"));
     let todos = load_session_todos(&store, "sess-plan-ui");
     assert_eq!(todos["todos"].as_array().unwrap().len(), 2);
-    assert_eq!(todos["todos"][0]["status"], "completed");
+    assert_eq!(todos["todos"][0]["status"], "done");
     let plan = load_session_plan(&store, "sess-plan-ui");
     assert!(plan.to_string().contains("Phase 1: Audit"));
 }
@@ -1854,8 +1855,8 @@ fn scripted_cautious_policy_a2ui_and_full_lifecycle() {
                 ("p3_move", "move_file", json!({"source": "CHANGELOG.md", "destination": "HISTORY.md"})),
                 ("p3_del", "delete_file", json!({"path": "HISTORY.md"})),
                 ("p3_nb_edit", "notebook", json!({"action": "insert_cell", "path": "demo.ipynb", "cell_type": "markdown", "source": "## Added"})),
-                ("p3_bash", "bash", json!({"command": "echo mega_shell_ok"})),
-                ("p3_pty", "pty_exec", json!({"command": "echo mega_pty_ok"})),
+                ("p3_bash", "bash", json!({"command": "echo mega_shell_ok > bash.receipt"})),
+                ("p3_pty", "pty_exec", json!({"command": "echo mega_pty_ok > pty.receipt"})),
                 // Sensitive new file `.env` MUST trigger approval (our callback denies `.env`!)
                 ("p3_env_deny", "write_file", json!({"path": ".env", "content": "SECRET=nope"})),
                 // Workspace escape MUST be hard-Denied without even asking approval!

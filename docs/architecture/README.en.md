@@ -16,7 +16,7 @@ When a user sends a message, the client submits a command to Application. The ag
 | [Workflows and recovery](总体设计/WORKFLOWS_AND_RECOVERY.en.md) | Edited resend, long tasks, compaction, disconnects and cancellation |
 | [Startup configuration](模块/08-模型配置与调用/MODEL_FILE_CONFIGURATION.en.md) | File precedence, atomic publication, credential binding and startup failure |
 | [API guide](模块/01-领域与协议/API.md) | Rust Host HTTP, Service commands and embedded entry points |
-| [Version and data compatibility](总体设计/VERSION_COMPATIBILITY.en.md) | The reissued 1.0.0 baseline, negotiation, recoverable migration and preservation of user data |
+| [Version and data compatibility](总体设计/VERSION_COMPATIBILITY.en.md) | The 2.0.0 baseline, negotiation, recoverable migration and preservation of user data |
 | [Distribution and updates](总体设计/SOFTWARE_UPDATE_ARCHITECTURE.en.md) | Signed feeds, artifact selection and platform installation handoff |
 
 - [Write ownership](总体设计/OWNERSHIP.en.md) · [Core, Application and Host](总体设计/CORE_HOST_ARCHITECTURE.en.md) · [Layering and lifetimes](总体设计/CORE_HOST_LAYERING.en.md)

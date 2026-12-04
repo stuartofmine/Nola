@@ -242,6 +242,7 @@ internal fun ExpertManagementPanel(
     fun editorSnapshot(): String = listOf(
         name, description, effort, inheritModel.toString(), modelID.orEmpty(), templateID.orEmpty(),
         draftColorKey, systemPrompt, selectedTools.joinToString(","), subagentCallable.toString(),
+        executorJSON.orEmpty(), resetModelParameters.orEmpty(),
     ).joinToString("\u0000")
     fun editAgent(agent: PersistentAgent) {
         editorOwnerKey = sourceKey
@@ -296,6 +297,7 @@ internal fun ExpertManagementPanel(
     LaunchedEffect(state.conversationId, state.executionHostBinding) { perform { loadCatalog() } }
     fun back() {
         if (editing) {
+            finishTextEntry()
             if (editorSnapshot() != baselineSnapshot) showDiscardConfirm = true
             else { editing = false; editingID = null }
         } else onBack()
@@ -376,7 +378,7 @@ internal fun ExpertManagementPanel(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (isFullScreen) Modifier.weight(1f) else Modifier)
+                .then(if (isFullScreen || editing) Modifier.weight(1f, fill = isFullScreen) else Modifier)
                 .padding(horizontal = 20.dp, vertical = 8.dp)
                 .then(if (editing) Modifier.verticalScroll(rememberScrollState()) else Modifier),
             verticalArrangement = if (editing) Arrangement.spacedBy(12.dp) else Arrangement.Top
@@ -781,89 +783,6 @@ internal fun ExpertManagementPanel(
                     )
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { back() },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.heightIn(min = 46.dp),
-                ) { Text(stringResource(R.string.common_cancel)) }
-                val saveExpertEnabled = !busy && catalogReady && name.isNotBlank() && directory != null &&
-                    (editorOwnerKey == null || editorOwnerKey == sourceKey) &&
-                    (executor != null || effort == "automatic" || effort in declaredEfforts) &&
-                    (!modelSelectionTouched || inheritModel || selectedModel != null) &&
-                    (editingID != null || inheritModel || selectedModel != null)
-                Button(
-                    enabled = saveExpertEnabled,
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveExpertEnabled),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                    modifier = Modifier.weight(1f).heightIn(min = 46.dp).testTag("expert.editor.save"),
-                    onClick = { perform {
-                        val snapshot = checkNotNull(directory)
-                        check(editorOwnerKey == null || editorOwnerKey == sourceKey) { sourceChangedMessage }
-                        val original = editingID?.let { id -> snapshot.agents.single { it.id == id } }
-                        check(!modelSelectionTouched || inheritModel || selectedModel != null) {
-                            selectedModelUnavailableMessage
-                        }
-                        val desiredModel = if (inheritModel) null else selectedModel?.let { com.nola.data.repository.conversationModelIdentity(it) }
-                        val changeModel = if (original == null) !inheritModel else modelSelectionTouched && desiredModel != originalModelSelection
-                        val changeTemplate = templateSelectionTouched && templateID != originalTemplateSelection
-                        if (changeTemplate && templateID != null) {
-                            val currentRoles = dataSource.roleTemplates(state.conversationId, editorScope?.storeEpoch).templates
-                            if (currentRoles.none { it.id == templateID }) {
-                                val currentCatalog = dataSource.readableExpertTemplates()
-                                check(currentCatalog.templates.any { it.id == templateID }) { selectedTemplateUnreadableMessage }
-                                templateCatalog = currentCatalog; templateCatalogFailed = false
-                            }
-                            roles = currentRoles
-                        }
-                        val modelDefaults = desiredModel?.let { buildJsonObject { put("modelSelectionID", it) } }
-                        val defaults = mergeExpertEditorDefaults(
-                            original = original?.defaults ?: buildJsonObject {},
-                            changeModel = changeModel,
-                            selectedModel = modelDefaults,
-                            changeTemplate = changeTemplate,
-                            selectedTemplateId = templateID,
-                            reasoningEffort = effort.takeIf { executor == null },
-                            changeExecutor = executor != (original?.defaults?.get("expertExecutor") as? JsonObject),
-                            executor = executor,
-                            resetModelParameters = resetModelParameters?.takeIf { it == desiredModel },
-                            changeSystemPrompt = original == null || systemPrompt != originalSystemPrompt,
-                            systemPrompt = systemPrompt,
-                            changeAllowedTools = original == null || selectedTools != originalSelectedTools,
-                            allowedTools = selectedTools,
-                            changeSubagentCallable = original == null || subagentCallable != originalSubagentCallable,
-                            subagentCallable = subagentCallable,
-                        )
-                        val agentID = original?.id ?: newAgentID ?: java.util.UUID.randomUUID().toString().also { newAgentID = it }
-                        val attempted = PersistentAgent(agentID, name.trim(), original?.revision ?: 0L,
-                            original?.availability ?: "active", defaults, description.trim())
-                        directory = try {
-                            val next = if (original == null) dataSource.createAgent(
-                                state.conversationId, editorScope?.storeEpoch, attempted.name, defaults, snapshot, attempted.description, agentID,
-                            ) else dataSource.updateAgent(
-                                state.conversationId, editorScope?.storeEpoch, original.copy(defaults = defaults), attempted.name, attempted.description, snapshot,
-                            )
-                            check(next.agents.any { confirmsExpertDefinition(it, attempted) }) { saveFailedMessage }
-                            next
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (failure: Exception) {
-                            val recovered = try { dataSource.directory(state.conversationId, editorScope?.storeEpoch) }
-                            catch (cancelled: CancellationException) { throw cancelled }
-                            catch (_: Exception) { null }
-                            if (recovered?.agents?.any { confirmsExpertDefinition(it, attempted) } != true) throw failure
-                            recovered
-                        }
-                        saveExpertBubbleColor(context, agentID, ExpertBubbleColor.fromKey(draftColorKey))
-                        dataSource.refreshConversationExperts(restoreSelection = false); editing = false; editingID = null
-                    } },
-                ) { Text(stringResource(R.string.common_save)) }
-            }
         } else {
             val agents = directory?.agents.orEmpty()
             val darkAppearance = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -1121,6 +1040,91 @@ internal fun ExpertManagementPanel(
                 }
             }
         }
+        }
+        if (editing) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { back() },
+                    enabled = !busy,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("expert.editor.cancel"),
+                ) { Text(stringResource(R.string.common_cancel)) }
+                val saveExpertEnabled = !busy && catalogReady && name.isNotBlank() && directory != null &&
+                    (editorOwnerKey == null || editorOwnerKey == sourceKey) &&
+                    (executor != null || effort == "automatic" || effort in declaredEfforts) &&
+                    (!modelSelectionTouched || inheritModel || selectedModel != null) &&
+                    (editingID != null || inheritModel || selectedModel != null)
+                Button(
+                    enabled = saveExpertEnabled,
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveExpertEnabled),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("expert.editor.save"),
+                    onClick = { perform {
+                        val snapshot = checkNotNull(directory)
+                        check(editorOwnerKey == null || editorOwnerKey == sourceKey) { sourceChangedMessage }
+                        val original = editingID?.let { id -> snapshot.agents.single { it.id == id } }
+                        check(!modelSelectionTouched || inheritModel || selectedModel != null) {
+                            selectedModelUnavailableMessage
+                        }
+                        val desiredModel = if (inheritModel) null else selectedModel?.let { com.nola.data.repository.conversationModelIdentity(it) }
+                        val changeModel = if (original == null) !inheritModel else modelSelectionTouched && desiredModel != originalModelSelection
+                        val changeTemplate = templateSelectionTouched && templateID != originalTemplateSelection
+                        if (changeTemplate && templateID != null) {
+                            val currentRoles = dataSource.roleTemplates(state.conversationId, editorScope?.storeEpoch).templates
+                            if (currentRoles.none { it.id == templateID }) {
+                                val currentCatalog = dataSource.readableExpertTemplates()
+                                check(currentCatalog.templates.any { it.id == templateID }) { selectedTemplateUnreadableMessage }
+                                templateCatalog = currentCatalog; templateCatalogFailed = false
+                            }
+                            roles = currentRoles
+                        }
+                        val modelDefaults = desiredModel?.let { buildJsonObject { put("modelSelectionID", it) } }
+                        val defaults = mergeExpertEditorDefaults(
+                            original = original?.defaults ?: buildJsonObject {},
+                            changeModel = changeModel,
+                            selectedModel = modelDefaults,
+                            changeTemplate = changeTemplate,
+                            selectedTemplateId = templateID,
+                            reasoningEffort = effort.takeIf { executor == null },
+                            changeExecutor = executor != (original?.defaults?.get("expertExecutor") as? JsonObject),
+                            executor = executor,
+                            resetModelParameters = resetModelParameters?.takeIf { it == desiredModel },
+                            changeSystemPrompt = original == null || systemPrompt != originalSystemPrompt,
+                            systemPrompt = systemPrompt,
+                            changeAllowedTools = original == null || selectedTools != originalSelectedTools,
+                            allowedTools = selectedTools,
+                            changeSubagentCallable = original == null || subagentCallable != originalSubagentCallable,
+                            subagentCallable = subagentCallable,
+                        )
+                        val agentID = original?.id ?: newAgentID ?: java.util.UUID.randomUUID().toString().also { newAgentID = it }
+                        val attempted = PersistentAgent(agentID, name.trim(), original?.revision ?: 0L,
+                            original?.availability ?: "active", defaults, description.trim())
+                        directory = try {
+                            val next = if (original == null) dataSource.createAgent(
+                                state.conversationId, editorScope?.storeEpoch, attempted.name, defaults, snapshot, attempted.description, agentID,
+                            ) else dataSource.updateAgent(
+                                state.conversationId, editorScope?.storeEpoch, original.copy(defaults = defaults), attempted.name, attempted.description, snapshot,
+                            )
+                            check(next.agents.any { confirmsExpertDefinition(it, attempted) }) { saveFailedMessage }
+                            next
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (failure: Exception) {
+                            val recovered = try { dataSource.directory(state.conversationId, editorScope?.storeEpoch) }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { null }
+                            if (recovered?.agents?.any { confirmsExpertDefinition(it, attempted) } != true) throw failure
+                            recovered
+                        }
+                        saveExpertBubbleColor(context, agentID, ExpertBubbleColor.fromKey(draftColorKey))
+                        dataSource.refreshConversationExperts(restoreSelection = false); editing = false; editingID = null
+                    } },
+                ) { Text(stringResource(R.string.common_save)) }
+            }
         }
     }
 }

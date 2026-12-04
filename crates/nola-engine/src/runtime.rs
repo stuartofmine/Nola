@@ -730,6 +730,8 @@ pub struct ConversationControlState {
     pub draft_text: String,
     #[serde(default)]
     pub draft_attachments: Vec<Value>,
+    #[serde(default)]
+    pub draft_experts: Vec<Value>,
     #[serde(default = "default_permission_profile")]
     pub permission_profile: String,
     #[serde(default)]
@@ -749,6 +751,7 @@ impl Default for ConversationControlState {
         Self {
             draft_text: String::new(),
             draft_attachments: Vec::new(),
+            draft_experts: Vec::new(),
             permission_profile: default_permission_profile(),
             plan_mode: false,
             projection_cursor: 0,

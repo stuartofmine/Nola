@@ -44,7 +44,7 @@ internal object ApplicationCommandEffect {
         "mcp" to setOf("list"),
         "memory" to setOf("list", "get", "get_many", "usage_stats", "recall"),
         "data_source" to setOf("get", "list", "resolve_for_conversation", "get_conversation_override", "list_usage"),
-        "context" to setOf("count_checkpoints", "load_checkpoint", "prepare_compaction")
+        "context" to setOf("count_checkpoints", "load_checkpoint", "prepare_compaction", "prepare_maintenance")
     )
 
     fun isObservation(command: JsonObject): Boolean {

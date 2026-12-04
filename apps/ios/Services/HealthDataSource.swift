@@ -18,6 +18,51 @@ import Foundation
 import HealthKit
 import Combine
 
+/// HealthKit may withhold a callback while its service is unavailable. Completion,
+/// timeout and cancellation share one continuation and one ordered start/stop queue.
+private nonisolated final class HealthQueryWait<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private let execution = DispatchQueue(label: "com.nola.health.query")
+    private var continuation: CheckedContinuation<Value, Error>?
+    private var finished = false
+    private var query: HKQuery?
+    private var timeout: DispatchWorkItem?
+
+    func start(_ query: HKQuery, store: HKHealthStore, continuation: CheckedContinuation<Value, Error>) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        self.continuation = continuation
+        self.query = query
+        let timeout = DispatchWorkItem { [weak self] in self?.stop(store: store, error: URLError(.timedOut)) }
+        self.timeout = timeout
+        execution.async { store.execute(query) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: timeout)
+        lock.unlock()
+    }
+
+    func resume(returning value: Value) { finish(.success(value)) }
+    func resume(throwing error: Error) { finish(.failure(error)) }
+    func stop(store: HKHealthStore, error: Error) { finish(.failure(error), stopIn: store) }
+
+    private func finish(_ result: Result<Value, Error>, stopIn store: HKHealthStore? = nil) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        let waiting = continuation
+        continuation = nil
+        timeout?.cancel()
+        timeout = nil
+        if let store, let query { execution.async { store.stop(query) } }
+        query = nil
+        lock.unlock()
+        waiting?.resume(with: result)
+    }
+}
+
 private actor HealthDataSyncCoordinator {
     private struct CachedResult {
         let range: DateInterval
@@ -211,6 +256,11 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
                     let meta: [String: String] = ["avg": "\(Int(avgSteps))", "total": "\(Int(totalSteps))", "days": "\(days)", "unit": "steps", "type": "steps"]
                     events.append(RawEvent(id: id, source: .health, title: analysis, date: range.end, notes: notes, metadata: meta))
                 }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .timedOut {
+                if events.isEmpty { throw error }
+                return events
             } catch let error as NSError {
                 logger.log(.warn, "HealthDataSource", "Error fetching steps", metadata: ["code": String(error.code), "message": error.localizedDescription])
             }
@@ -235,6 +285,11 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
                     let meta: [String: String] = ["value": "\(Int(avgHR))", "unit": "bpm", "type": "heart_rate"]
                     events.append(RawEvent(id: id, source: .health, title: analysis, date: range.end, notes: notes, metadata: meta))
                 }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .timedOut {
+                if events.isEmpty { throw error }
+                return events
             } catch {
                 logger.log(.warn, "HealthDataSource", "Error fetching heart rate", metadata: ["error": error.localizedDescription])
             }
@@ -264,6 +319,11 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
                     let meta: [String: String] = ["avg": String(format: "%.1f", avgHours), "total": String(format: "%.1f", Double(sleepSeconds)/3600.0), "days": "\(days)", "unit": "hours", "type": "sleep"]
                     events.append(RawEvent(id: id, source: .health, title: analysis, date: range.end, notes: notes, metadata: meta))
                 }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .timedOut {
+                if events.isEmpty { throw error }
+                return events
             } catch {
                 logger.log(.warn, "HealthDataSource", "Error fetching sleep", metadata: ["error": error.localizedDescription])
             }
@@ -290,6 +350,11 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
                     let meta: [String: String] = ["type": last.workoutActivityType.name, "duration": "\(Int(last.duration))", "durationMin": "\(durationMin)", "daysSince": "\(daysSinceWorkout)"]
                     events.append(RawEvent(id: id, source: .health, title: analysis, date: last.startDate, notes: notes, metadata: meta))
                 }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .timedOut {
+                if events.isEmpty { throw error }
+                return events
             } catch {
                 logger.log(.warn, "HealthDataSource", "Error fetching workouts", metadata: ["error": error.localizedDescription])
             }
@@ -301,15 +366,26 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
     // Per Apple docs: Apps should NOT check authorization status.
     // HealthKit automatically returns only authorized data when reading.
 
+    private func readQuery<T>(_ make: (HealthQueryWait<T>) -> HKQuery) async throws -> T {
+        let wait = HealthQueryWait<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                wait.start(make(wait), store: healthStore, continuation: continuation)
+            }
+        } onCancel: {
+            wait.stop(store: self.healthStore, error: CancellationError())
+        }
+    }
+
     /// Fetch raw samples (fallback when statistics queries fail)
     private func fetchRawSamples(for type: HKSampleType, range: DateInterval, limit: Int) async throws -> [HKSample] {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[HKSample], Error>) in
+        try await readQuery { (cont: HealthQueryWait<[HKSample]>) in
             let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: [])
             let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: limit, sortDescriptors: nil) { _, samples, error in
                 if let e = error { cont.resume(throwing: e); return }
                 cont.resume(returning: samples ?? [])
             }
-            healthStore.execute(query)
+            return query
         }
     }
 
@@ -348,15 +424,19 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
     }
 
     private func canReadAnySampleType(_ types: Set<HKObjectType>) async -> Bool {
-        // Probe a short range; for read access, an empty result is still success.
+        // An empty result can mean no samples or withheld access. Only a returned sample confirms a read.
         let now = Date()
         let range = DateInterval(start: now.addingTimeInterval(-24 * 60 * 60), end: now)
 
         for type in types {
             guard let sampleType = type as? HKSampleType else { continue }
             do {
-                _ = try await fetchRawSamples(for: sampleType, range: range, limit: 1)
-                return true
+                let samples = try await fetchRawSamples(for: sampleType, range: range, limit: 1)
+                if !samples.isEmpty { return true }
+            } catch is CancellationError {
+                return false
+            } catch let error as URLError where error.code == .timedOut {
+                return false
             } catch {
                 if isHealthKitReadAuthorizationError(error) {
                     continue
@@ -445,32 +525,8 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
             return .unavailable
         }
 
-        // HealthKit intentionally does not expose read authorization. Once the
-        // system sheet has completed, getRequestStatusForAuthorization may still
-        // return shouldRequest when a newly supported metric is added. Treating
-        // that as "not determined" regresses already configured users and blocks
-        // the dashboard even though existing metrics remain readable.
-        if Self.hasCompletedAuthorizationRequest {
-            return .authorized
-        }
-
-        return await withCheckedContinuation { continuation in
-            healthStore.getRequestStatusForAuthorization(toShare: [], read: defaultReadTypes) { status, error in
-                guard error == nil else {
-                    continuation.resume(returning: .notDetermined)
-                    return
-                }
-                switch status {
-                case .unnecessary:
-                    UserDefaults.standard.set(true, forKey: Self.authorizationRequestCompletedKey)
-                    continuation.resume(returning: .authorized)
-                case .shouldRequest, .unknown:
-                    continuation.resume(returning: .notDetermined)
-                @unknown default:
-                    continuation.resume(returning: .notDetermined)
-                }
-            }
-        }
+        guard await hasRequestedReadAuthorization() else { return .notDetermined }
+        return await canReadAnySampleType(defaultReadTypes) ? .authorized : .notDetermined
     }
 
     /// Return a summary of current authorization statuses for the default read types.
@@ -539,18 +595,18 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
     }
 
     private func samplesCount(for type: HKSampleType, range: DateInterval) async throws -> Int {
-        try await withCheckedThrowingContinuation { cont in
+        try await readQuery { cont in
             let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: .strictStartDate)
             let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, error in
                 if let e = error { cont.resume(throwing: e); return }
                 cont.resume(returning: samples?.count ?? 0)
             }
-            healthStore.execute(query)
+            return query
         }
     }
 
     private func oneSampleDetail(for type: HKSampleType, range: DateInterval) async throws -> String? {
-        try await withCheckedThrowingContinuation { cont in
+        try await readQuery { cont in
             let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: .strictStartDate)
             let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
             let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: 1, sortDescriptors: [sort]) { _, samples, error in
@@ -591,7 +647,7 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
 
                 cont.resume(returning: "sample type unknown")
             }
-            healthStore.execute(query)
+            return query
         }
     }
 
@@ -613,14 +669,14 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
             // Execute a sample query directly (no pre-check)
             if let sampleType = type as? HKSampleType {
                 do {
-                    let samples = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[HKSample], Error>) in
+                    let samples = try await readQuery { (cont: HealthQueryWait<[HKSample]>) in
                         let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: .strictStartDate)
                         let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
                         let query = HKSampleQuery(sampleType: sampleType, predicate: predicate, limit: limit, sortDescriptors: [sort]) { _, samples, error in
                             if let e = error { cont.resume(throwing: e); return }
                             cont.resume(returning: samples ?? [])
                         }
-                        healthStore.execute(query)
+                        return query
                     }
 
                     for s in samples {
@@ -664,7 +720,7 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
     }
 
     private func sumQuantity(_ type: HKQuantityType, unit: HKUnit, range: DateInterval) async throws -> Double? {
-        try await withCheckedThrowingContinuation { cont in
+        try await readQuery { cont in
             let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: .strictStartDate)
             let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: .cumulativeSum) { _, result, error in
                 if let e = error {
@@ -678,12 +734,12 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
                 let sum = result?.sumQuantity()?.doubleValue(for: unit)
                 cont.resume(returning: sum)
             }
-            healthStore.execute(query)
+            return query
         }
     }
 
     private func averageQuantity(_ type: HKQuantityType, unit: HKUnit, range: DateInterval) async throws -> Double? {
-        try await withCheckedThrowingContinuation { cont in
+        try await readQuery { cont in
             let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: .strictStartDate)
             let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: .discreteAverage) { _, result, error in
                 if let e = error {
@@ -697,12 +753,12 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
                 let avg = result?.averageQuantity()?.doubleValue(for: unit)
                 cont.resume(returning: avg)
             }
-            healthStore.execute(query)
+            return query
         }
     }
 
     private func sumCategoryDurations(_ type: HKCategoryType, range: DateInterval) async throws -> TimeInterval? {
-        try await withCheckedThrowingContinuation { cont in
+        try await readQuery { cont in
             let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: [])
             let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, error in
                 if let e = error { cont.resume(throwing: e); return }
@@ -747,12 +803,12 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
                 total += merged?.duration ?? 0
                 cont.resume(returning: total)
             }
-            healthStore.execute(query)
+            return query
         }
     }
 
     private func mostRecentWorkout(range: DateInterval) async throws -> HKWorkout? {
-        try await withCheckedThrowingContinuation { cont in
+        try await readQuery { cont in
             let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: .strictStartDate)
             let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
             let query = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: predicate, limit: 1, sortDescriptors: [sort]) { _, samples, error in
@@ -760,7 +816,7 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
                 let wk = samples?.first as? HKWorkout
                 cont.resume(returning: wk)
             }
-            healthStore.execute(query)
+            return query
         }
     }
 

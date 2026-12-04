@@ -1641,4 +1641,6 @@
     <string name="skill_github_source_required">Введите репозиторий или URL GitHub.</string>
     <string name="skill_github_host_required">Сначала подключитесь к хосту Nola для поиска и установки навыков GitHub.</string>
     <string name="skill_github_installed_success">Навык «%1$s» установлен.</string>
+    <string name="expert_host_expert_worker_unavailable">Этот хост не может запустить эксперта. Продолжите основной диалог или выберите хост с поддержкой экспертов.</string>
+    <string name="expert_host_configuration_unavailable">Выберите доступную модель в библиотеке экспертов и снова добавьте эксперта в диалог.</string>
 </resources>

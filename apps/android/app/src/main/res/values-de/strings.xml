@@ -1641,4 +1641,6 @@
     <string name="skill_github_source_required">Gib ein GitHub-Repository oder eine URL ein.</string>
     <string name="skill_github_host_required">Verbinde zuerst einen Nola-Host, um GitHub-Skills zu suchen und zu installieren.</string>
     <string name="skill_github_installed_success">Skill „%1$s“ installiert.</string>
+    <string name="expert_host_expert_worker_unavailable">Dieser Host kann den Experten nicht ausführen. Setze die Hauptunterhaltung fort oder wechsle zu einem Host mit Expertenunterstützung.</string>
+    <string name="expert_host_configuration_unavailable">Wähle in der Expertenbibliothek ein verfügbares Modell und füge den Experten erneut zur Unterhaltung hinzu.</string>
 </resources>

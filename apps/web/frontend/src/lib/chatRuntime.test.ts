@@ -894,9 +894,9 @@ test('InspectorBrowserPdfPanel handles duplicate attachment names and blocks jav
         },
     ];
 
-    const html = render(InspectorBrowserPdfPanel, {
-        props: { conversationId: 'conv-1', messages },
-    }).body;
+    const html = ['documents', 'browser'].map(section => render(InspectorBrowserPdfPanel, {
+        props: { conversationId: 'conv-1', messages, section },
+    }).body).join('');
 
     assert.ok(html.includes('first pdf excerpt'));
     assert.ok(html.includes('second pdf excerpt'));

@@ -227,7 +227,7 @@ internal data class AndroidExpertCapturePreviewEntry(
     val defaults: JsonObject,
     @SerialName("model_declaration") val modelDeclaration: JsonObject,
     @SerialName("client_model_presentation") val clientModelPresentation: JsonElement,
-    @SerialName("effective_parameters") val effectiveParameters: JsonObject,
+    @SerialName("effective_parameters") val effectiveParameters: JsonObject? = null,
 )
 
 data class AndroidPendingExpertAdmission(val requestId: String, val input: AndroidAdmitExpertMessage)

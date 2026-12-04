@@ -18,7 +18,7 @@ use nola_store::Store;
 use nola_tools::{path_within_workspace, SandboxMode, ToolContext, ToolRegistry};
 use nola_types::{now_ms, FrozenSystemBlock, GoalStatus, HostCapabilities, ModelRouteConfig};
 
-use crate::goals_sops::{GoalRecord, KIND_GOAL};
+use crate::goals_sops::{GoalCompleteTool, GoalRecord, GoalRunEvidence, KIND_GOAL};
 use crate::ModulesSuite;
 
 pub const DEFAULT_GOAL_LEASE_MS: i64 = 120_000;
@@ -256,6 +256,8 @@ impl GoalWorker {
 
         let mut registry = ToolRegistry::with_builtin_tools();
         suite.register_tools(&mut registry);
+        let evidence = Arc::new(std::sync::Mutex::new(GoalRunEvidence::default()));
+        registry.register(Arc::new(GoalCompleteTool::for_run(goal.clone(), Arc::clone(&evidence))));
         let engine = AgentEngine::new(suite.store.clone(), Arc::new(registry), caller);
 
         let mut ctx = ToolContext::new(goal_ws);
@@ -342,11 +344,20 @@ impl GoalWorker {
                 }
                 until
             });
-            let result = engine.run(&ctx, &goal.objective, run_cfg, |_| {});
+            let result = engine.run(&ctx, &goal.objective, run_cfg, |event| {
+                if let nola_engine::AgentEvent::ToolFinished { name, call_id, is_error, .. } = event {
+                    if !matches!(name.as_str(), "goal_complete" | "goal_manage") {
+                        let mut run = evidence.lock().unwrap_or_else(|e| e.into_inner());
+                        run.declaration = None;
+                        if is_error { run.receipts.remove(&call_id); } else { run.receipts.insert(call_id); }
+                    }
+                }
+            });
             drop(done);
             deadline = heartbeat.join().expect("goal lease heartbeat panicked");
             result
         });
+        let declaration = evidence.lock().unwrap_or_else(|e| e.into_inner()).declaration.take();
         let finished = suite
             .store
             .update_module_record(KIND_GOAL, goal_id, |current: &mut GoalRecord| {
@@ -358,6 +369,13 @@ impl GoalWorker {
                 current.updated_at_ms = ts;
                 match &result {
                     Ok(run) if run.cancelled => current.status = GoalStatus::Paused,
+                    Ok(run) if declaration.is_some() && run.stop_reason.is_none()
+                        && current.acceptance_criteria == goal.acceptance_criteria && current.objective == goal.objective
+                        && run.verification.as_ref().is_none_or(|v| v.all_modified_verified) => {
+                        current.status = GoalStatus::Completed;
+                        current.accepted = true;
+                        if let Some(summary) = &declaration { current.progress_notes.push(format!("[complete] {summary}")); }
+                    }
                     Ok(run) if max_steps > 0 && run.steps >= max_steps => {
                         current.status = GoalStatus::Pending;
                         current.next_retry_at_ms = None;

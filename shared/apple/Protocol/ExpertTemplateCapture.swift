@@ -24,7 +24,7 @@ nonisolated struct AppleExpertCapturePreview<JSON: JournalJSONValue>: Decodable,
         let client_model_presentation: JSON
         let model_declaration: AppleExpertModelDeclaration<JSON>
         /// Core's same-snapshot generation resolution; never client defaults.
-        let effective_parameters: JSON
+        let effective_parameters: JSON?
     }
     let participants: [Participant]
 }

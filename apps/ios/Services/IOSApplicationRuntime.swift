@@ -1612,7 +1612,13 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
                 try transaction?.save(pending)
             }
             confirmed = true
-            guard ok else { throw IOSApplicationRuntimeError.rejected(failure?["message"] as? String ?? "Expert template authorization failed") }
+            guard ok else {
+                switch failure?["code"] as? String {
+                case "expert_worker_unavailable": throw IOSApplicationRuntimeError.rejected(String(localized: "expert.host.expert_worker_unavailable"))
+                case "configuration_unavailable": throw IOSApplicationRuntimeError.rejected(String(localized: "expert.host.configuration_unavailable"))
+                default: throw IOSApplicationRuntimeError.rejected(failure?["message"] as? String ?? "Expert template authorization failed")
+                }
+            }
             guard let decoded else { throw IOSApplicationRuntimeError.invalidResponse }
             return decoded
         } catch {

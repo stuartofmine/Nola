@@ -561,10 +561,10 @@ fn readonly_shell_pipeline_safelist_and_cd_grant_key_and_resume_picker_selection
         r#"grep -rn "pub fn\|pub struct" /tmp/repo/crates --include="*.rs" | sed 's/.*://' | sort | uniq -c | sort -rn | head -50"#
     ));
     assert!(is_readonly_safe_shell_command(
-        r#"cd /tmp/repo && du -sh legacy/ docs/ 2>/dev/null"#
+        r#"cd . && du -sh legacy/ docs/ 2>/dev/null"#
     ));
     assert!(is_readonly_safe_shell_command(
-        r#"cd /tmp/repo && find . -type f -name "*.rs" 2>/dev/null | awk -F/ '{print $NF}' | sort | uniq -d | head -40"#
+        r#"cd . && find . -type f -name "*.rs" 2>/dev/null | awk -F/ '{print $NF}' | sort | uniq -d | head -40"#
     ));
 
     // Destructive, mutating, subshell, or sensitive commands must NEVER be auto-allowed
@@ -913,7 +913,7 @@ fn tui_hardening_inbox_persistence_approval_isolation_resume_policy_and_turn_jum
         sidebar_user_dismissed: false,
         focused_task_id: None,
         interactive: true,
-        pending_editor_prompt: false,
+        editing_turn: None,
         should_exit: false,
         mouse_capture_enabled: true,
         pending_mouse_capture: None,
@@ -1031,6 +1031,21 @@ fn tui_hardening_inbox_persistence_approval_isolation_resume_policy_and_turn_jum
     app.resume_session(&saved_sess, true, false);
     assert_eq!(app.permission_profile, PermissionProfile::AllowAll);
     assert_eq!(app.pending_attachments.len(), 1);
+    // A different client can narrow a formerly permissive conversation.
+    persist_session_profile(&store, &saved_sess.id, PermissionProfile::Cautious).unwrap();
+    app.resume_session(&saved_sess, true, false);
+    assert_eq!(app.base_policy.profile, PermissionProfile::Cautious);
+    let original = store.append_event(&saved_sess.id, "chat_user", json!({"content": "original"}), 50).unwrap();
+    app.execute_slash_command("/edit", &original.seq.to_string());
+    assert_eq!(app.composer.buffer, "original");
+    app.handle_key_event(KeyEvent::new(KeyCode::Esc,KeyModifiers::NONE));
+    assert!(app.editing_turn.is_none());
+    app.execute_slash_command("/edit", &original.seq.to_string());
+    let (from, latest, _) = app.editing_turn.clone().unwrap();
+    assert_eq!(store.user_turn_for_edit(&saved_sess.id,None).unwrap().unwrap().0, original.seq);
+    store.append_event(&saved_sess.id,"chat_user",json!({"content":"other client"}),50).unwrap();
+    app.submit_turn("stale replacement".into(), Some((from,latest)));
+    assert_eq!(store.user_turn_for_edit(&saved_sess.id,None).unwrap().unwrap().2, "other client");
     for name in ["Ann", "Anna"] {
         app.suite.save_expert(name, &json!({"name": name, "role": "tester"}), "tester").unwrap();
     }
@@ -1274,7 +1289,7 @@ fn p0_4_5_9_and_model_key_leak_fixes_work_in_tui() {
         sidebar_user_dismissed: false,
         focused_task_id: None,
         interactive: false,
-        pending_editor_prompt: false,
+        editing_turn: None,
         should_exit: false,
         mouse_capture_enabled: true,
         pending_mouse_capture: None,
@@ -1400,11 +1415,9 @@ fn p0_4_5_9_and_model_key_leak_fixes_work_in_tui() {
         .get("bash")
         .unwrap()
         .spec();
-    assert!(line_cb(
-        &bash_spec,
-        &json!({"command": "git status"}),
-        "test"
-    ));
+    // Core classifies read-only commands before dispatching approval. An explicit
+    // approval request still requires a user decision and must never trust argv alone.
+    assert!(nola_engine::is_readonly_safe_shell_command("git status", dir.path()));
     cancel_flag.store(true, Ordering::SeqCst);
     assert!(!line_cb(
         &bash_spec,
@@ -1513,7 +1526,7 @@ fn p1_1_multiline_composer_paste_shift_enter_backslash_and_layout() {
         sidebar_user_dismissed: false,
         focused_task_id: None,
         interactive: true,
-        pending_editor_prompt: false,
+        editing_turn: None,
         should_exit: false,
         mouse_capture_enabled: true,
         pending_mouse_capture: None,
@@ -1675,7 +1688,7 @@ fn p1_2_approval_and_ask_user_modals_wrap_long_fields_and_allow_transcript_scrol
         sidebar_user_dismissed: false,
         focused_task_id: None,
         interactive: true,
-        pending_editor_prompt: false,
+        editing_turn: None,
         should_exit: false,
         mouse_capture_enabled: true,
         pending_mouse_capture: None,
@@ -1841,7 +1854,7 @@ fn p1_3_scroll_anchor_holds_viewport_steady_during_streaming() {
         sidebar_user_dismissed: false,
         focused_task_id: None,
         interactive: true,
-        pending_editor_prompt: false,
+        editing_turn: None,
         should_exit: false,
         mouse_capture_enabled: true,
         pending_mouse_capture: None,
@@ -2209,7 +2222,7 @@ fn p1_8_and_p1_9_tui_preserves_streamed_text_on_error_and_clears_on_stream_reset
         sidebar_user_dismissed: false,
         focused_task_id: None,
         interactive: true,
-        pending_editor_prompt: false,
+        editing_turn: None,
         should_exit: false,
         mouse_capture_enabled: true,
         pending_mouse_capture: None,

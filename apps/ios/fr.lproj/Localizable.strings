@@ -3625,3 +3625,7 @@
 "personal.capabilities.github.installed_badge" = "Installée";
 "personal.capabilities.github.installed_notice" = "%@ installée sur le Host";
 "personal.capabilities.github.close" = "Terminé";
+
+"host.permission.review_missing" = "L’hôte n’a pas fourni de détails à vérifier. Vous pouvez refuser cette demande.";
+"expert.host.expert_worker_unavailable" = "Cet hôte ne peut pas exécuter cet expert. Continuez dans la conversation principale ou choisissez un hôte compatible.";
+"expert.host.configuration_unavailable" = "Choisissez un modèle disponible dans la bibliothèque des experts, puis ajoutez à nouveau cet expert à la conversation.";

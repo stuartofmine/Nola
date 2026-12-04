@@ -88,6 +88,43 @@ impl Store {
         })
     }
 
+    /// Capture both the requested edit point and the latest user sequence for a stale-edit check.
+    pub fn user_turn_for_edit(&self, scope: &str, seq: Option<i64>) -> Result<Option<(i64, i64, String)>, StoreError> {
+        self.with_conn(|conn| {
+            Ok(conn.query_row(
+                "WITH users AS (SELECT seq, payload_json FROM events WHERE scope=?1 AND kind IN ('chat_user','user_message'))
+                 SELECT seq,(SELECT MAX(seq) FROM users),COALESCE(json_extract(payload_json,'$.content'),json_extract(payload_json,'$.text'),'')
+                 FROM users WHERE ?2 IS NULL OR seq=?2 ORDER BY seq DESC LIMIT 1",
+                params![scope,seq], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional()?)
+        })
+    }
+
+    /// Rewind and commit the edited user input in one transaction. Monotonic user
+    /// sequences reject stale windows and repeated submissions of the same edit.
+    pub fn replace_user_turn(&self, scope: &str, from: i64, latest_user: i64, payload: Value)
+        -> Result<bool, StoreError>
+    {
+        self.with_write_tx(|store| {
+            let tx = store.tx;
+            let (found, latest): (bool, Option<i64>) = tx.query_row(
+                "SELECT count(CASE WHEN seq=?2 THEN 1 END)>0, max(seq) FROM events
+                 WHERE scope=?1 AND kind IN ('chat_user','user_message')",
+                params![scope, from], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            if !found || latest != Some(latest_user) { return Ok(false); }
+            // Preserve superseded events outside the visible transcript and FTS.
+            // Session deletion clears owner-bound msg_admission records.
+            tx.execute(
+                "INSERT INTO kv(key,value_json,updated_at_ms)
+                 SELECT ?3 || seq, json_object('conversation_id',?1,'seq',seq,'kind',kind,
+                     'payload',json(payload_json),'created_at_ms',created_at_ms),?4
+                 FROM events WHERE scope=?1 AND seq>=?2",
+                params![scope,from,format!("msg_admission:{scope}:superseded:"),now_ms()])?;
+            truncate(tx, scope, from)?;
+            store.append_event(scope, "chat_user", payload, 50_000)?;
+            Ok(true)
+        })
+    }
+
     /// Publish the prepared operation and its rewind together, so retries never
     /// truncate the replacement turn after a partial write.
     pub fn prepare_resend(

@@ -22,7 +22,7 @@ use nola_modules::updater::{
 };
 use nola_modules::{
     effective_mcp_servers,
-    check_for_update, download_update_package, search_memory_v2, MemorySearchFilter, ModulesSuite,
+    download_update_package, search_memory_v2, MemorySearchFilter, ModulesSuite,
 };
 use nola_store::{Store, Vault, PROTOCOL_VERSION};
 use nola_tools::{ToolContext, ToolRegistry};
@@ -460,52 +460,7 @@ pub unsafe extern "C" fn nola_core_application_expert_host_operation(
                 "operation": op_val
             }
         });
-        if let Some(op_type) = op_val
-            .get("kind")
-            .or_else(|| op_val.get("type"))
-            .and_then(|v| v.as_str())
-        {
-            let is_template_subop = matches!(
-                op_type,
-                "list" | "list_templates" | "get" | "upsert" | "create" | "update" | "delete"
-            );
-            if is_template_subop {
-                handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &wrapped_native)
-            } else {
-                let mut direct_cmd = op_val.clone();
-                if let Some(obj) = direct_cmd.as_object_mut() {
-                    obj.entry("type".to_string())
-                        .or_insert_with(|| json!(op_type));
-                }
-                let direct_env = json!({
-                    "request_id": req_id,
-                    "client_id": client_id,
-                    "command": direct_cmd
-                });
-                let direct_resp =
-                    handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &direct_env);
-                let is_unsupported = direct_resp
-                    .get("error")
-                    .and_then(|e| e.get("code"))
-                    .and_then(|c| c.as_str())
-                    == Some("unsupported_command");
-                if is_unsupported {
-                    handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &wrapped_native)
-                } else {
-                    direct_resp
-                }
-            }
-        } else {
-            let fallback_env = json!({
-                "request_id": req_id,
-                "client_id": client_id,
-                "command": {
-                    "type": "native_expert_host_operation",
-                    "arguments": req
-                }
-            });
-            handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &fallback_env)
-        }
+        handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &wrapped_native)
     } else {
         handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &req)
     };
@@ -4944,18 +4899,22 @@ pub unsafe extern "C" fn nola_core_software_update_json(
         .get("target")
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty());
+    let source = match nola_modules::updater::UpdateSource::bundled() {
+        Ok(source) => source,
+        Err(message) => return err_json("update_check_failed", message),
+    };
     let channel = req
         .get("channel")
         .and_then(|v| v.as_str())
-        .unwrap_or("stable");
+        .unwrap_or(&source.channel);
     let current_version = req
         .get("current_version")
         .and_then(|v| v.as_str())
-        .unwrap_or("2.0.0");
+        .unwrap_or(&source.version);
     let current_build = req
         .get("current_build")
         .and_then(|v| v.as_u64())
-        .unwrap_or(200);
+        .unwrap_or(source.build);
     let manifest_url = req
         .get("manifest_url")
         .or_else(|| req.get("feed_url"))
@@ -5099,57 +5058,11 @@ pub unsafe extern "C" fn nola_core_software_update_json(
         );
     }
 
-    let check_res = {
-        static UPDATE_TARGET_ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        let _env_lock = UPDATE_TARGET_ENV_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let env_already_set = std::env::var("NOLA_UPDATE_TARGET")
-            .ok()
-            .is_some_and(|s| !s.trim().is_empty());
-        struct EnvTargetGuard {
-            restore: bool,
-        }
-        impl Drop for EnvTargetGuard {
-            fn drop(&mut self) {
-                if self.restore {
-                    std::env::remove_var("NOLA_UPDATE_TARGET");
-                }
-            }
-        }
-        let _guard = if !env_already_set {
-            if let Some(target) = req_target {
-                std::env::set_var("NOLA_UPDATE_TARGET", target);
-                EnvTargetGuard { restore: true }
-            } else {
-                EnvTargetGuard { restore: false }
-            }
-        } else {
-            EnvTargetGuard { restore: false }
-        };
-        check_for_update(manifest_url, current_version)
-    };
-
-    match check_res {
+    match nola_modules::updater::check_for_target(manifest_url, current_version, &effective_target_pref) {
         Ok(update) => {
-            let effective_target = if std::env::var("NOLA_UPDATE_TARGET")
-                .ok()
-                .is_some_and(|s| !s.trim().is_empty())
-            {
-                update.target.clone()
-            } else {
-                req_target
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| update.target.clone())
-            };
-            format_update_check_response(
-                update,
-                current_version,
-                current_build,
-                channel,
-                &effective_target,
-            )
+            let channel = update.channel.clone();
+            let build = update.current_build;
+            format_update_check_response(update, current_version, build, &channel, &effective_target_pref)
         }
         Err(err) => err_json("update_check_failed", err),
     }
@@ -5162,22 +5075,15 @@ fn format_update_check_response(
     channel: &str,
     effective_target: &str,
 ) -> *mut c_char {
-    let artifact_kind = if effective_target.eq_ignore_ascii_case("ios")
-        || effective_target.eq_ignore_ascii_case("android-store")
-    {
-        "store"
-    } else {
-        "archive"
-    };
     let release = match (update.update_available, update.latest) {
         (true, Some(rel)) => json!({
             "release_id": rel.release_id.unwrap_or_else(|| rel.version.clone()),
             "version": rel.version,
-            "build": rel.build.unwrap_or(current_build + 1),
+            "build": rel.build,
             "notes": rel.notes,
             "signature": rel.signature,
             "artifact": {
-                "kind": artifact_kind,
+                "kind": rel.kind,
                 "url": rel.download_url,
                 "filename": rel.filename,
                 "size": rel.size,

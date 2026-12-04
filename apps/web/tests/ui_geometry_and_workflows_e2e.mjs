@@ -973,7 +973,7 @@ async function run() {
 
         // Verify localized default title ("新对话" in zh-Hans, never raw "New Conversation") + custom select chevron
         const initialUiPolish = await page.evaluate(() => {
-            const topbarTitle = document.querySelector('.content-tabs [role="tab"]')?.textContent?.trim() || '';
+            const topbarTitle = document.querySelector('.topbar-title-bar h1')?.textContent?.trim() || '';
             const sidebarTitle = document.querySelector('.conversation-list .conversation-heading > span')?.textContent?.trim() || '';
             const firstSelect = document.querySelector('.composer-toolbar select.toolbar-select');
             const selectBgImage = firstSelect ? getComputedStyle(firstSelect).backgroundImage : 'none';
@@ -1337,7 +1337,7 @@ async function run() {
         await page.keyboard.press('Escape');
         await page.locator('#inspector-panel-artifacts').waitFor({ state: 'visible' });
 
-        // 4d. Upload valid PDF resource to conversation -> open Browser/PDF tab -> inline PDF iframe preview
+        // 4d. Upload valid PDF resource to conversation -> open Artifacts -> inline PDF iframe preview
         const conversationId = new URL(page.url()).searchParams.get('conversation');
         assert.ok(conversationId, 'Expected active conversation query param in URL');
         const uploadStatus = await page.evaluate(
@@ -1358,9 +1358,8 @@ async function run() {
         );
         assert.ok(uploadStatus.ok, `PDF resource upload failed: ${JSON.stringify(uploadStatus)}`);
 
-        await page.locator('#inspector-tab-browser').click();
-        await page.locator('#inspector-panel-browser').waitFor({ state: 'visible' });
-        const pdfItem = page.locator('#inspector-panel-browser .bp-item', { hasText: 'architecture-spec.pdf' }).first();
+        await page.locator('[data-testid="conversation-inspector"] .inspector-header-actions button').first().click();
+        const pdfItem = page.locator('#inspector-panel-artifacts .bp-item', { hasText: 'architecture-spec.pdf' }).first();
         await pdfItem.waitFor({ state: 'visible', timeout: 10_000 });
         await pdfItem.locator('.bp-actions button.bp-btn').first().click();
 
@@ -1378,7 +1377,7 @@ async function run() {
         // 4e. Double-Escape dismissal from PDF inline preview
         await page.keyboard.press('Escape');
         await page.locator('[data-testid="inspector-inline-preview"]').waitFor({ state: 'hidden' });
-        await page.locator('#inspector-tab-browser').waitFor({ state: 'visible' });
+        await page.locator('#inspector-tab-artifacts').waitFor({ state: 'visible' });
         await page.keyboard.press('Escape');
         await page.locator('[data-testid="conversation-inspector"]').waitFor({ state: 'hidden' });
 
@@ -1442,7 +1441,7 @@ async function run() {
         // 5c. Upstream HTTP 400 error recovery (visible error banner, no stuck spinner/stop button, composer enabled)
         allowExpectedUpstreamError = true;
         await sendChatMessage(page, '[GEO_UPSTREAM_400] 触发上游 400 错误恢复测试。');
-        const errorBanner = page.locator('.composer-wrap .notice.error[role="alert"]');
+        const errorBanner = page.locator('.composer-wrap [role="alert"]').filter({ hasText: '400' });
         await errorBanner.waitFor({ state: 'visible', timeout: 12_000 });
         await waitForStreamComplete(page, { timeoutMs: 12_000 });
         allowExpectedUpstreamError = false;
@@ -1451,11 +1450,11 @@ async function run() {
         assert.ok(errorText.trim().length > 0, 'Expected non-empty error notice on upstream HTTP 400');
         assert.match(errorText, /400/, `Expected HTTP status 400 preserved in error banner: ${errorText}`);
         assert.ok(!errorText.includes('{"error":'), `Error banner should format JSON cleanly instead of raw JSON dump: ${errorText}`);
-        assert.equal(await errorBanner.locator('.notice-dismiss').count(), 1, 'Error banner must provide a dismiss button');
+        assert.equal(await errorBanner.getByRole('button', { name: /关闭|忽略|Dismiss/i }).count(), 1, 'Error banner must provide a dismiss button');
         assert.equal(await page.locator('.composer-actions button.danger').count(), 0, 'Stop button must not remain stuck after HTTP 400');
         assert.equal(await page.locator('#chat-composer').isEnabled(), true, 'Composer textarea must re-enable after HTTP 400');
         await snap(page, 'web-rewrite-05b-upstream-400-recovery.png');
-        await errorBanner.locator('.notice-dismiss').click();
+        await errorBanner.getByRole('button', { name: /关闭|忽略|Dismiss/i }).click();
         await errorBanner.waitFor({ state: 'hidden' });
 
         // Stop while the tool is waiting for permission. Both live and reopened
@@ -1634,6 +1633,14 @@ async function run() {
             inspectorBadgeTexts.some(txt => txt.includes('已完成')) && inspectorBadgeTexts.some(txt => txt.includes('失败')),
             `Expected localized 已完成 and 失败 badges in inspector, got: ${JSON.stringify(inspectorBadgeTexts)}`,
         );
+        await page.locator('#inspector-tab-artifacts').click();
+        const workspaceDiff = page.getByTestId('inspector-diff-section');
+        await workspaceDiff.locator('summary').click();
+        const worktrees = workspaceDiff.locator('.worktrees-panel');
+        await worktrees.getByText('在 Git 仓库中打开工作区即可使用工作树。').waitFor({state: 'visible'});
+        assert.equal(await worktrees.locator('form').count(), 0);
+        await workspaceDiff.locator('summary').click();
+        await page.locator('#inspector-tab-tasks').click();
         await assertNoHorizontalOverflow(page, 'suite6-narrow-720x800-inspector');
         await snap(page, 'web-rewrite-06c-narrow-viewport.png');
         await page.keyboard.press('Escape');
@@ -1716,15 +1723,37 @@ async function run() {
             }
             const sendRect = await page.locator('.composer-send-btn').boundingBox();
             assert.ok(sendRect.x >= 0 && sendRect.x + sendRect.width <= 390);
-            const titleStrip = await page.locator('.content-tabs').boundingBox();
-            const editTitle = page.locator('.tab.solo .edit-hint');
+            const titleStrip = await page.locator('.topbar-title-bar').boundingBox();
+            const readableTitle = await page.locator('.topbar-title-text').boundingBox();
+            assert.ok(readableTitle.width >= 140, 'The title needs space for multiple words on a 390px phone');
+            const moreActions = page.locator('.workspace-topbar .topbar-more summary');
+            assert.ok((await moreActions.boundingBox()).height >= 44);
+            await moreActions.click();
+            for (const action of ['.branch-btn', '[data-testid="host-status-pill"]']) {
+                await page.locator('.workspace-topbar .topbar-more').locator(action).waitFor({state: 'visible'});
+            }
+            await page.waitForFunction(() => {
+                const menu = document.querySelector('.topbar-more [popover]:popover-open');
+                return menu && getComputedStyle(menu).opacity === '1';
+            });
+            await snap(page, 'web-touch-conversation-menu.png');
+            await page.keyboard.press('Escape');
+            assert.equal(await moreActions.evaluate(el => el === document.activeElement), true);
+            const editTitle = page.locator('.topbar-title-bar .edit-hint');
             const editRect = await editTitle.boundingBox();
             assert.ok(editRect.x + editRect.width <= titleStrip.x + titleStrip.width);
             await touchSession.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: editRect.x + editRect.width / 2, y: editRect.y + editRect.height / 2 }] });
             await touchSession.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-            await page.locator('.tab-rename input').waitFor();
+            await page.locator('.title-rename input').waitFor();
             await page.keyboard.press('Escape');
             await snap(page, 'web-touch-composer.png');
+            await moreActions.click();
+            await page.locator('.topbar-more').getByRole('button', {name: '管理专家'}).click();
+            const expertsDialog = page.locator('dialog.expert-room-dialog[open]');
+            await expertsDialog.waitFor({state: 'visible'});
+            await page.keyboard.press('Escape');
+            await expertsDialog.waitFor({state: 'hidden'});
+            assert.equal(await moreActions.evaluate(el => el === document.activeElement), true);
         } finally {
             await touchSession.send('Emulation.setTouchEmulationEnabled', { enabled: false });
             await touchSession.detach();

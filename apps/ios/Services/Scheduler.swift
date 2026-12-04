@@ -696,38 +696,39 @@ public final class Scheduler {
     /// Manual trigger: run a single scheduled URL action immediately.
     ///
     /// - Returns: `true` if the action exists and is configured as a scheduled action.
-    public func runScheduledURLActionNow(sourceId: UUID) async -> Bool {
-        guard let fetcher = container.urlFetcher else { return false }
+    public func runScheduledURLActionNow(sourceId: UUID) async -> String? {
+        guard let fetcher = container.urlFetcher else { return nil }
 
         guard let source = fetcher.sources.first(where: { $0.id == sourceId }) else {
             container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.c17e8c5b", comment: "AUTOGEN"), metadata: ["sourceId": sourceId.uuidString])
-            return false
+            return nil
         }
 
         guard source.enabled else {
             container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.f7092ea4", comment: "AUTOGEN"), metadata: ["source": source.name, "sourceId": sourceId.uuidString])
-            return false
+            return nil
         }
 
         guard source.isScheduledAutomation else {
             container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.04018530", comment: "AUTOGEN"), metadata: ["source": source.name, "sourceId": sourceId.uuidString])
-            return false
+            return nil
         }
 
         container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.dfdee7e7", comment: "AUTOGEN"), metadata: ["source": source.name, "sourceId": sourceId.uuidString])
 
         let pastWindow: TimeInterval = 7 * 24 * 3600
         let futureWindow: TimeInterval = 7 * 24 * 3600
+        let runID = UUID().uuidString
         _ = await executeScheduledURLActions(
             isBackground: false,
             pastWindow: pastWindow,
             futureWindow: futureWindow,
             sourcesOverride: [source],
             respectQuietHours: false,
-            dedupeKeyMode: .manualPerRun
+            dedupeKeyMode: .manualPerRun, manualRunID: runID
         )
 
-        return true
+        return runID
     }
     
     // MARK: - Private
@@ -1271,7 +1272,8 @@ public final class Scheduler {
         ,
         sourcesOverride: [URLDataSource]? = nil,
         respectQuietHours: Bool = true,
-        dedupeKeyMode: ScheduledActionDedupeKeyMode = .daily
+        dedupeKeyMode: ScheduledActionDedupeKeyMode = .daily,
+        manualRunID: String? = nil
     ) async -> [RawEvent] {
         await recoverBoundAutomationExecutions()
         guard let fetcher = container.urlFetcher else { return [] }
@@ -1307,9 +1309,7 @@ public final class Scheduler {
                 case .daily:
                     return "scheduled_action:url:\(actionId):\(anchorDay)"
                 case .manualPerRun:
-                    let iso = ISO8601DateFormatter()
-                    let ts = iso.string(from: runStartedAt)
-                    return "scheduled_action:url:\(actionId):manual:\(ts)"
+                    return "scheduled_action:url:\(actionId):manual:\(manualRunID ?? UUID().uuidString)"
                 }
             }()
 
@@ -1317,7 +1317,7 @@ public final class Scheduler {
                 container.logger.log(.error, "Scheduler", "Canonical automation Store is unavailable", metadata: ["actionId": actionId])
                 continue
             }
-            let proposedRunID = UUID().uuidString
+            let proposedRunID = manualRunID ?? UUID().uuidString
             let leaseToken = UUID().uuidString
             let workerID = "ios:\(ProcessInfo.processInfo.processIdentifier)"
             let runStartedAtMs = epochMilliseconds(runStartedAt)

@@ -10,7 +10,11 @@ nonisolated enum IOSExpertMentionFailure: LocalizedError {
 nonisolated struct IOSRoomParticipant: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let agentID: String
-    let agentRevision: Int64
+    let agentRevision: Int64?
+    func executionRevision() throws -> Int64 {
+        guard let agentRevision, agentRevision >= 0 else { throw IOSExpertMentionFailure.requiresRejoin }
+        return agentRevision
+    }
     let displayName: String
     let description: String
     let contextConversationID: String

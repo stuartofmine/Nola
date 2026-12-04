@@ -1632,4 +1632,6 @@
     <string name="skill_github_source_required">GitHub 저장소 또는 URL을 입력하세요.</string>
     <string name="skill_github_host_required">GitHub 스킬을 검색하고 설치하려면 먼저 Nola 호스트에 연결하세요.</string>
     <string name="skill_github_installed_success">“%1$s” 스킬을 설치했습니다.</string>
+    <string name="expert_host_expert_worker_unavailable">이 호스트에서는 전문가 작업을 실행할 수 없습니다. 기본 대화에서 계속하거나 전문가 작업을 지원하는 호스트로 전환하세요.</string>
+    <string name="expert_host_configuration_unavailable">전문가 라이브러리에서 사용 가능한 모델을 선택한 후 전문가를 대화에 다시 추가하세요.</string>
 </resources>

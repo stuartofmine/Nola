@@ -352,6 +352,11 @@ public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable {
     public let id: String
     public let toolName: String
     public let argsPreview: String
+    public let requiresHostReview: Bool?
+    public var canApprove: Bool {
+        if requiresHostReview != true && (hostId == nil || deviceBridge == true) { return true }
+        return !argsPreview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     public let match: String
     public let reason: String
     public let message: String
@@ -384,6 +389,7 @@ public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable {
         expiresAt: Int64? = nil,
         protocolVersion: Int? = nil,
         deviceBridge: Bool = false,
+        requiresHostReview: Bool = false,
         originKind: String? = nil,
         taskID: String? = nil,
         permissionInstructions: [AgentPermissionInstruction] = []
@@ -404,6 +410,7 @@ public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable {
         self.expiresAt = expiresAt
         self.protocolVersion = protocolVersion
         self.deviceBridge = deviceBridge
+        self.requiresHostReview = requiresHostReview
         self.originKind = originKind
         self.taskID = taskID
         self.permissionInstructions = permissionInstructions
@@ -3901,15 +3908,12 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                     return .v2UiSurface(val)
                 }
             case "permission_requested":
-                let arguments = (object["arguments"] as? [String: Any]).flatMap {
-                    try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys])
-                }.flatMap { String(data: $0, encoding: .utf8) }
                 return .v2PermissionRequested(
                     requestID: object["request_id"] as? String ?? "",
                     tool: object["tool"] as? String ?? "tool",
                     reason: object["reason"] as? String ?? "",
                     allowSessionGrant: object["allow_session_grant"] as? Bool == true,
-                    preview: object["safe_review_text"] as? String ?? arguments ?? "",
+                    preview: Self.reviewText(object),
                     target: object["target_preview"] as? String ?? ""
                 )
             case "user_question":
@@ -4064,21 +4068,17 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return lowered.contains("reached max iterations") || lowered.contains("max iterations")
     }
 
+    private static func reviewText(_ object: [String: Any]) -> String {
+        guard let text = object["safe_review_text"] as? String, text.utf8.count <= 32_768 else { return "" }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func permissionRequest(from object: [String: Any]) -> HostAgentPermissionRequest? {
         guard let allowConversation = object["allow_conversation"] as? Bool else { return nil }
         guard let instructions = AgentPermissionInstruction.decode(object["permission_instructions"]) else { return nil }
-        let id = object["id"] as? String ?? UUID().uuidString
+        guard let id = object["id"] as? String, !id.isEmpty else { return nil }
         let toolName = (object["tool_name"] as? String) ?? (object["name"] as? String) ?? "tool"
-        let argsPreview: String = {
-            if let review = object["safe_review_text"] as? String { return review }
-            guard let args = object["args"] else { return "" }
-            guard JSONSerialization.isValidJSONObject(args),
-                  let data = try? JSONSerialization.data(withJSONObject: args, options: [.sortedKeys]),
-                  let text = String(data: data, encoding: .utf8) else {
-                return String(describing: args)
-            }
-            return text
-        }()
+        let argsPreview = reviewText(object)
         let taskID = (object["task_id"] as? String)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .flatMap { $0.isEmpty ? nil : $0 }
@@ -4098,6 +4098,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             canonicalRunID: object["canonical_run_id"] as? String,
             expiresAt: (object["expires_at"] as? NSNumber)?.int64Value,
             protocolVersion: (object["protocol_version"] as? NSNumber)?.intValue,
+            requiresHostReview: true,
             taskID: taskID,
             permissionInstructions: instructions
         )

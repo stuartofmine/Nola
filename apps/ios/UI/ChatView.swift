@@ -2618,6 +2618,8 @@ struct ChatView: View {
                 container.chatManager.currentConversationId = owner
                 activeSheet = .access(owner)
             } catch { attachmentImportMessage = error.localizedDescription }
+        } else {
+            attachmentImportMessage = String(localized: "chat.access.unavailable")
         }
     }
 
@@ -2959,7 +2961,7 @@ struct ChatView: View {
                 throw IOSApplicationRuntimeError.rejected(String(localized: "expert.history.unavailable"))
             }
             let member = try request.participant(in: association)
-            insertMention(.init(agentID: member.agentID, agentRevision: member.agentRevision, participantID: member.id,
+            insertMention(.init(agentID: member.agentID, agentRevision: try member.executionRevision(), participantID: member.id,
                 contextConversationID: member.contextConversationID), name: member.displayName, at: insertionRange)
         } catch { expertSendError = error.localizedDescription }
     }
@@ -3084,7 +3086,7 @@ struct ChatView: View {
         let owner = container.chatManager.currentConversationId
         let association = expertRemoteSource != nil ? expertRemoteRoom : expertSubmission?.conversationAssociation
         let member = association.flatMap { $0.conversationID == owner?.uuidString ? $0.room.room.participants.first { $0.active && $0.agentID == agent.id } : nil }
-        if choosingDirectoryVersion, let owner, let member, member.agentRevision != agent.revision {
+        if let owner, let member, member.agentRevision == nil || (choosingDirectoryVersion && member.agentRevision != agent.revision) {
             activeAlert = .expertRejoin(.init(agent: agent, owner: owner, draftOwner: composerDrafts.selected, text: inputText, query: .init(range: range, query: "")))
             return
         }
@@ -3141,7 +3143,7 @@ struct ChatView: View {
                           let member = room.room.room.participants.first(where: { $0.agentID == request.agent.id && $0.active && $0.agentRevision == request.agent.revision }) else { throw CancellationError() }
                     expertRemoteRoom = room
                     guard request.text == inputText else { return }
-                    insertMention(.init(agentID: member.agentID, agentRevision: member.agentRevision, participantID: member.id,
+                    insertMention(.init(agentID: member.agentID, agentRevision: try member.executionRevision(), participantID: member.id,
                         contextConversationID: member.contextConversationID), name: member.displayName, at: request.query.range)
                 } catch is CancellationError { }
                 catch { expertDirectoryError = error.localizedDescription }
@@ -3160,7 +3162,7 @@ struct ChatView: View {
                 guard request.text == inputText, request.draftOwner == composerDrafts.selected,
                       request.owner == container.chatManager.currentConversationId,
                       let member = updated.room.room.participants.first(where: { $0.active && $0.agentID == request.agent.id }) else { return }
-                insertMention(.init(agentID: member.agentID, agentRevision: member.agentRevision, participantID: member.id,
+                insertMention(.init(agentID: member.agentID, agentRevision: try member.executionRevision(), participantID: member.id,
                     contextConversationID: member.contextConversationID), name: member.displayName, at: request.query.range)
             } catch {
                 let refreshed = try? await Task.detached { try service.directory().agents }.value
@@ -4527,9 +4529,13 @@ private struct IOSConversationAccessSheet: View {
                             }
                             if systemSources?.allowed.contains(key) == true,
                                let status = systemPermission[type], status != .authorized || (type == .health && !container.healthDataSourceEnabled) {
-                                Button(String(format: NSLocalizedString("data_source_detail.permission_alert.message_format", comment: ""), type.displayName)) {
-                                    requestSource(type, key: key)
-                                }.disabled(requestingSource != nil)
+                                if type == .health && container.healthDataSourceEnabled && HealthDataSource.hasCompletedAuthorizationRequest {
+                                    Button(L10n.string("permission.go_to_settings")) { container.openAppSettings() }
+                                } else {
+                                    Button(String(format: NSLocalizedString("data_source_detail.permission_alert.message_format", comment: ""), type.displayName)) {
+                                        requestSource(type, key: key)
+                                    }.disabled(requestingSource != nil)
+                                }
                             }
                         }
                         ForEach(sources) { source in

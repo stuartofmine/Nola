@@ -1505,15 +1505,13 @@ pub(super) fn slash_command_description(cmd: &str, locale: TuiLocale) -> &'stati
             "Вкл/выкл захват мыши для выделения текста",
         ],
         "/edit" => [
-            "Compose prompt in external $EDITOR",
-            "调用外部编辑器输入提示词",
-            "呼叫外部編輯器輸入提示詞",
-            "外部$EDITORでプロンプトを編集",
-            "외부 $EDITOR에서 프롬프트 작성",
-            "Eingabe im externen $EDITOR verfassen",
-            "Redactar en $EDITOR externo",
-            "Rédiger dans $EDITOR externe",
-            "Редактировать запрос во внешнем $EDITOR",
+            "Edit a sent message [/edit seq]", "编辑已发消息，可指定序号", "編輯已傳訊息，可指定序號",
+            "送信済みのメッセージを編集", "보낸 메시지 편집", "Gesendete Nachricht bearbeiten",
+            "Editar un mensaje enviado", "Modifier un message envoyé", "Изменить отправленное сообщение",
+        ],
+        "/cancel-edit" => [
+            "Cancel message edit", "取消消息编辑", "取消編輯訊息", "編集を取り消す", "메시지 편집 취소",
+            "Bearbeitung abbrechen", "Cancelar edición", "Annuler la modification", "Отменить редактирование",
         ],
         "/export" => [
             "Export conversation to Markdown",

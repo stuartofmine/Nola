@@ -667,9 +667,14 @@ private fun currentAppLanguageTag(context: Context): String {
 private fun DiagnosticLogsDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     var logText by remember { mutableStateOf<String?>(null) }
+    var failure by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
-        logText = withContext(Dispatchers.IO) {
-            readRecentDiagnosticLogs(context)
+        try {
+            logText = withContext(Dispatchers.IO) { readRecentDiagnosticLogs(context) }
+        } catch (error: java.io.IOException) {
+            failure = error.localizedMessage ?: context.getString(R.string.common_error)
+        } catch (error: SecurityException) {
+            failure = error.localizedMessage ?: context.getString(R.string.common_error)
         }
     }
     com.nola.ui.components.NolaAlertDialog(
@@ -679,6 +684,7 @@ private fun DiagnosticLogsDialog(onDismiss: () -> Unit) {
             Box(Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 380.dp)) {
                 val content = logText
                 when {
+                    failure != null -> Text(failure.orEmpty(), color = MaterialTheme.colorScheme.error)
                     content == null -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp))
                     content.isBlank() -> Text(
                         stringResource(R.string.settings_diagnostic_logs_empty),
@@ -699,8 +705,12 @@ private fun DiagnosticLogsDialog(onDismiss: () -> Unit) {
                 onClick = {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
                     if (clipboard != null && !logText.isNullOrBlank()) {
-                        clipboard.setPrimaryClip(ClipData.newPlainText("Nola Logs", logText))
-                        Toast.makeText(context, context.getString(R.string.chat_message_copied), Toast.LENGTH_SHORT).show()
+                        try {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Nola Logs", logText))
+                            Toast.makeText(context, R.string.chat_message_copied, Toast.LENGTH_SHORT).show()
+                        } catch (error: SecurityException) {
+                            Toast.makeText(context, error.localizedMessage ?: context.getString(R.string.common_error), Toast.LENGTH_LONG).show()
+                        }
                     }
                 },
             ) { Text(stringResource(R.string.chat_message_action_copy)) }
@@ -724,13 +734,13 @@ private fun readRecentDiagnosticLogs(context: Context): String {
             }
         }
     }
-    return runCatching {
+    return run {
         val pid = android.os.Process.myPid().toString()
         val proc = ProcessBuilder("logcat", "-d", "-t", "120", "--pid=$pid").redirectErrorStream(true).start()
         val out = proc.inputStream.bufferedReader().use { it.readText() }
-        proc.waitFor()
+        if (proc.waitFor() != 0) throw java.io.IOException(out.trim().ifEmpty { context.getString(R.string.common_error) })
         out.trim()
-    }.getOrDefault("")
+    }
 }
 
 @Composable
@@ -978,6 +988,8 @@ internal fun openNotificationSettings(context: Context) {
                         Uri.parse("package:${context.packageName}")
                     )
                 )
+            }.onFailure { error ->
+                Toast.makeText(context, error.localizedMessage ?: context.getString(R.string.common_error), Toast.LENGTH_LONG).show()
             }
         }
 }

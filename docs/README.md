@@ -11,7 +11,7 @@
 | 开发与构建 | [工程入口](engineering/README.md) | 环境、测试配置、构建缓存与跨语言规范 |
 | 验收与质量 | [质量入口](quality/README.md) | 证据分层、真实 Host 长任务与原型回放的范围和限制 |
 
-重新发布的 1.0.0 是首个受支持基线，Nola 自有协议、ABI、数据库格式与 epoch 从 1 开始；未知格式拒绝且不自动删除或重建数据。外部标准协议沿用自身版本。详见[版本兼容策略](architecture/总体设计/VERSION_COMPATIBILITY.md)。
+2.0.0 是受支持基线，SQLite 数据库格式为 2，各接口单独标识版本；未知格式拒绝且不自动删除或重建数据。外部标准协议沿用自身版本。详见[版本兼容策略](architecture/总体设计/VERSION_COMPATIBILITY.md)。
 
 ## 本地工作记录
 

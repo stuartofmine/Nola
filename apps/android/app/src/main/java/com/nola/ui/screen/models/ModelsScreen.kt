@@ -2367,7 +2367,7 @@ private fun searchHuggingFaceGgufModels(query: String): List<DeviceModelCatalogE
         setRequestProperty("Accept", "application/json")
     }
     return try {
-        if (conn.responseCode !in 200..299) return emptyList()
+        if (conn.responseCode !in 200..299) throw java.io.IOException("HTTP ${conn.responseCode}")
         val body = conn.inputStream.bufferedReader().use { it.readText() }
         parseHuggingFaceGgufSearchResponse(body)
     } finally {
@@ -2423,7 +2423,7 @@ private fun searchModelScopeGgufModels(query: String): List<DeviceModelCatalogEn
     }
     return try {
         conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-        if (conn.responseCode !in 200..299) return emptyList()
+        if (conn.responseCode !in 200..299) throw java.io.IOException("HTTP ${conn.responseCode}")
         val body = conn.inputStream.bufferedReader().use { it.readText() }
         parseModelScopeGgufSearchResponse(body, ::fetchModelScopeRepoFiles)
     } finally {
@@ -2440,11 +2440,9 @@ private fun fetchModelScopeRepoFiles(repoId: String): List<RemoteRepoFile> {
         setRequestProperty("Accept", "application/json")
     }
     return try {
-        if (conn.responseCode !in 200..299) return emptyList()
+        if (conn.responseCode !in 200..299) throw java.io.IOException("HTTP ${conn.responseCode}")
         val body = conn.inputStream.bufferedReader().use { it.readText() }
         parseModelScopeRepoFilesResponse(body)
-    } catch (_: Exception) {
-        emptyList()
     } finally {
         conn.disconnect()
     }

@@ -2,11 +2,11 @@
 
 [简体中文](VERSION_COMPATIBILITY.md) · English
 
-The reissued Nola 1.0.0 is the first supported release. The baseline for Nola-owned protocols, native ABI, database format and Store epoch is **1**. Earlier development formats have no supported conversion path. An unsupported file must be rejected while preserving its contents. External protocols such as MCP and provider APIs follow their own versions.
+Nola 2.0.0 is the supported release baseline. SQLite uses `user_version = 2`. The CLI and Host share the `nola` binary and native clients link `nola-app`. The Store rejects v1 development databases and unknown formats while preserving the original file. Each interface has its own version contract.
 
 Application SemVer and build identify a distribution artifact. Service version negotiates a command contract. A profile revision detects an edit. Store epoch identifies a storage contract. Each check uses its own value. Stable file names and record identifiers survive an application patch.
 
-| Change after 1.0.0 | Required evidence |
+| Change after 2.0.0 | Required evidence |
 | --- | --- |
 | Add an optional capability | Existing callers retain field meaning, identity, defaults and permission scope. Use a negotiated extension where the old decoder rejects unknown fields. |
 | Change a protocol or C ABI incompatibly | Specify supported versions and negotiation, publish upgrade guidance, and exercise old and new callers. Ship matching headers, native libraries and JNI bindings together. |

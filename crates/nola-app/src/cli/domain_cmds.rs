@@ -1268,12 +1268,28 @@ pub(super) fn handle_update_cmd(args: &[String]) -> Result<u8, String> {
             Ok(0)
         }
         Some("download") => {
+            if let [_, directory] = args {
+                let directory = Path::new(directory);
+                if !directory.is_absolute() {
+                    return Err("usage: nola update download <absolute-directory>".into());
+                }
+                let update = check_for_update("", env!("CARGO_PKG_VERSION"))?;
+                let artifact = update.latest.ok_or(update.status)?;
+                if artifact.kind == "store" {
+                    return Err(format!("Store: {}", artifact.download_url));
+                }
+                let receipt = nola_modules::updater::download_update_package_with_size(
+                    &artifact.download_url, &artifact.sha256, artifact.size, directory,
+                )?;
+                println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
+                return Ok(0);
+            }
             let url = args
                 .get(1)
-                .ok_or("usage: nola update download <https://...> <dest_dir> [--sha256 <hex>]")?;
+                .ok_or("usage: nola update download <https://...> <dest_dir> --sha256 <hex>")?;
             let dest_dir = args
                 .get(2)
-                .ok_or("usage: nola update download <https://...> <dest_dir> [--sha256 <hex>]")?;
+                .ok_or("usage: nola update download <https://...> <dest_dir> --sha256 <hex>")?;
             let mut sha256: Option<String> = None;
             let mut i = 3;
             while i < args.len() {
