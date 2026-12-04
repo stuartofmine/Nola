@@ -3,6 +3,12 @@ set -euo pipefail
 
 SOURCE="${NOLA_PLAYWRIGHT_SOURCE:-${SRCROOT}/apps/web/playwright_runtime}"
 DESTINATION="${NOLA_PLAYWRIGHT_OUTPUT:-${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/NolaPlaywrightRuntime}"
+if [[ "${NOLA_BUNDLE_PLAYWRIGHT:-}" == "0" || ( -z "${NOLA_BUNDLE_PLAYWRIGHT:-}" && "${CONFIGURATION:-}" == "Release" ) ]]; then
+  rm -rf "$DESTINATION"
+  mkdir -p "$DESTINATION"
+  touch "$DESTINATION/.ready"
+  exit 0
+fi
 SHARED_CACHE_ROOT="${HOME:+${HOME}/Library/Caches/NolaBuild}"
 CACHE="${NOLA_PLAYWRIGHT_CACHE:-${SHARED_CACHE_ROOT:+${SHARED_CACHE_ROOT}/playwright-runtime}}"
 CACHE="${CACHE:-${DERIVED_FILE_DIR}/nola-playwright-runtime}"
