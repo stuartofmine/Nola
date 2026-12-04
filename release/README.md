@@ -54,6 +54,19 @@ scripts/releases/notarize_pkg.sh "$UNSIGNED_PKG" "$PACKAGES/Nola-macos-aarch64-$
 
 脚本等待 Apple 返回 Accepted，附票并用 stapler 和 Gatekeeper 验证后才生成最终文件。工作目录保留提交回执。若 Apple 拒绝，凭提交 ID 执行 `xcrun notarytool log "$ID" --keychain-profile Nola-Notary` 检查原因。
 
+### macOS CLI 单独签名与公证
+
+在 strip 和所有二进制修改完成后执行。将 `CLI` 指向准备放入 tar.gz 的最终 `nola`，在新的暂存目录运行以下命令。
+
+```sh
+codesign --force --identifier com.nola.cli --sign "$NOLA_APPLICATION_IDENTITY" --options runtime --timestamp "$CLI"
+ditto -c -k "$CLI" cli-notary.zip
+xcrun notarytool submit cli-notary.zip --keychain-profile Nola-Notary --wait
+codesign --verify --strict --check-notarization "$CLI"
+```
+
+确认 Apple 返回 Accepted 后，将同一文件按 `nola-V-macos-aarch64/nola` 打入 tar.gz。裸 Mach-O 的公证票据由系统在线查询；GUI 安装包的票据只覆盖该安装包。发布器会从最终 tar.gz 中取出 CLI，检查 Developer ID Application 签名并在线核验公证。
+
 ### 4. 发布、重试与旧版清理
 
 在上述 macOS 发布机运行。发布器使用 GitHub token 或 Git 凭据助手。它检查公开提交的版本与构建号、安装包公证、五个文件的远端大小与 SHA-256，并在草稿上传完毕后公开为 Latest。
