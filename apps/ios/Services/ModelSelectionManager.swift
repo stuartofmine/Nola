@@ -831,6 +831,9 @@ nonisolated public struct IOSPairedHostProfile: Codable, Identifiable, Equatable
     public var lastConnectedAt: Date
     public var lastWorkspaceRoot: String?
     public var lastModelNames: [String]
+    public var lastLatencyMs: Int?
+    public var isReachable: Bool?
+    public var lastTransport: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -840,7 +843,10 @@ nonisolated public struct IOSPairedHostProfile: Codable, Identifiable, Equatable
         tlsCertificateSHA256: String? = nil,
         lastConnectedAt: Date = Date(),
         lastWorkspaceRoot: String? = nil,
-        lastModelNames: [String] = []
+        lastModelNames: [String] = [],
+        lastLatencyMs: Int? = nil,
+        isReachable: Bool? = nil,
+        lastTransport: String? = nil
     ) {
         self.id = id
         self.hostID = hostID
@@ -850,6 +856,9 @@ nonisolated public struct IOSPairedHostProfile: Codable, Identifiable, Equatable
         self.lastConnectedAt = lastConnectedAt
         self.lastWorkspaceRoot = lastWorkspaceRoot
         self.lastModelNames = lastModelNames
+        self.lastLatencyMs = lastLatencyMs
+        self.isReachable = isReachable
+        self.lastTransport = lastTransport
     }
 
     public var baseURL: URL? {
@@ -1052,6 +1061,9 @@ public final class IOSPairedHostRoster {
         hostDisplayName: String? = nil,
         workspaceRoot: String? = nil,
         modelNames: [String]? = nil,
+        latencyMs: Int? = nil,
+        isReachable: Bool? = nil,
+        transport: String? = nil,
         userDefaults: UserDefaults = .standard
     ) {
         lock.lock()
@@ -1075,8 +1087,92 @@ public final class IOSPairedHostRoster {
         if let modelNames, !modelNames.isEmpty {
             updated.lastModelNames = modelNames
         }
+        if let latencyMs {
+            updated.lastLatencyMs = latencyMs
+        }
+        if let isReachable {
+            updated.isReachable = isReachable
+            if isReachable {
+                updated.lastConnectedAt = Date()
+            } else {
+                updated.lastLatencyMs = nil
+            }
+        }
+        if let transport, !transport.isEmpty {
+            updated.lastTransport = transport
+        }
         profiles[index] = updated
         writeProfilesLocked(profiles, to: userDefaults)
+    }
+
+    nonisolated public static func updateProbeResult(
+        id: String,
+        latencyMs: Int?,
+        isReachable: Bool,
+        transport: String?,
+        userDefaults: UserDefaults = .standard
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        migrateLegacySingleHostLocked(userDefaults: userDefaults)
+        var profiles = readProfilesLocked(from: userDefaults)
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+        var updated = profiles[index]
+        updated.isReachable = isReachable
+        updated.lastLatencyMs = isReachable ? latencyMs : nil
+        if let transport, !transport.isEmpty {
+            updated.lastTransport = transport
+        }
+        if isReachable {
+            updated.lastConnectedAt = Date()
+        }
+        profiles[index] = updated
+        writeProfilesLocked(profiles, to: userDefaults)
+    }
+
+    nonisolated public static func transportLabel(for url: URL) -> String {
+        if case .tailcat = NolaTailcatTransport.currentTransportMode(for: url) {
+            return "Tailcat"
+        }
+        if let host = url.host?.lowercased(), isLanHost(host) {
+            return "LAN"
+        }
+        return "Direct"
+    }
+
+    nonisolated private static func isLanHost(_ rawHost: String) -> Bool {
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+        if host.hasSuffix(".local") || host == "localhost" || host == "::1" {
+            return true
+        }
+        if host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd") {
+            return true
+        }
+        let octets = host.split(separator: ".").compactMap { Int($0) }
+        if octets.count == 4 {
+            let a = octets[0], b = octets[1]
+            if a == 10 || a == 127 { return true }
+            if a == 192 && b == 168 { return true }
+            if a == 172 && (16...31).contains(b) { return true }
+            if a == 169 && b == 254 { return true }
+        }
+        return false
+    }
+
+    nonisolated public static func abbreviateWorkspacePath(_ rawPath: String) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        for prefix in ["/Users/", "/home/"] {
+            if trimmed.hasPrefix(prefix) {
+                let remainder = trimmed.dropFirst(prefix.count)
+                if let slashIndex = remainder.firstIndex(of: "/") {
+                    let rest = remainder[slashIndex...]
+                    return "~\(rest)"
+                }
+                return "~"
+            }
+        }
+        return trimmed
     }
 
     @discardableResult

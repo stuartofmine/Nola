@@ -128,15 +128,15 @@ struct MacInspectorKnowledgeView: View {
                                 .accessibilityIdentifier("inspector-recall-clear")
                             }
                         }
-                        .padding(.horizontal, 10)
-                        .frame(height: 32)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
                         .background(
-                            colorScheme == .dark ? Color.white.opacity(0.045) : MacDesignColor.hover,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            MacDesignColor.subtleFill,
+                            in: Capsule(style: .continuous)
                         )
                         .overlay {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.09) : MacDesignColor.borderSubtle, lineWidth: 0.75)
+                            Capsule(style: .continuous)
+                                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
                         }
 
                         if !model.conversationRecallQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

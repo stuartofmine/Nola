@@ -359,6 +359,28 @@ nonisolated struct MacRemoteHostConfiguration: Sendable {
     }
 }
 
+nonisolated enum MacSavedHostReachability: String, Codable, Equatable, Sendable {
+    case unknown
+    case online
+    case offline
+}
+
+nonisolated struct MacSavedHostProbeResult: Equatable, Sendable {
+    let hostID: String
+    let reachability: MacSavedHostReachability
+    let latencyMs: Int?
+    let transportLabel: String
+    let workspaceRoot: String?
+    let modelCount: Int?
+    let defaultModelName: String?
+}
+
+nonisolated struct MacHostWorkspaceSettings: Equatable, Sendable {
+    var defaultWorkspaceDir: String?
+    var sharedRootDirs: [String]
+    var isScratchWorkspace: Bool
+}
+
 nonisolated struct MacRemoteHostConnectionReport: Equatable, Sendable {
     let hostID: String
     let displayName: String
@@ -374,6 +396,8 @@ nonisolated struct MacRemoteHostConnectionReport: Equatable, Sendable {
     let isScratchWorkspace: Bool
     let recentWorkspaces: [String]
     let modelCount: Int
+    let latencyMs: Int?
+    let transportLabel: String
 
     init(
         hostID: String,
@@ -389,7 +413,9 @@ nonisolated struct MacRemoteHostConnectionReport: Equatable, Sendable {
         sharedRootDirs: [String] = [],
         isScratchWorkspace: Bool = false,
         recentWorkspaces: [String] = [],
-        modelCount: Int = 0
+        modelCount: Int = 0,
+        latencyMs: Int? = nil,
+        transportLabel: String = "LAN"
     ) {
         self.hostID = hostID
         self.displayName = displayName
@@ -405,6 +431,8 @@ nonisolated struct MacRemoteHostConnectionReport: Equatable, Sendable {
         self.isScratchWorkspace = isScratchWorkspace
         self.recentWorkspaces = recentWorkspaces
         self.modelCount = modelCount
+        self.latencyMs = latencyMs
+        self.transportLabel = transportLabel
     }
 }
 
@@ -417,6 +445,51 @@ nonisolated struct MacSavedRemoteHost: Identifiable, Codable, Equatable, Sendabl
     var lastConnectedAt: Date?
     var lastWorkspaceRoot: String?
     var lastModelCount: Int?
+    var lastLatencyMs: Int?
+    var lastTransportLabel: String?
+
+    var transportLabel: String {
+        if let stored = lastTransportLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !stored.isEmpty {
+            return stored
+        }
+        return Self.inferTransportLabel(for: URL(string: baseURLString))
+    }
+
+    static func inferTransportLabel(for url: URL?) -> String {
+        guard let rawHost = url?.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !rawHost.isEmpty else {
+            return "Direct"
+        }
+        let host = rawHost.hasPrefix("[") && rawHost.hasSuffix("]")
+            ? String(rawHost.dropFirst().dropLast())
+            : rawHost
+        if host.hasSuffix(".ts.net") || host.contains("tailcat") || isTailcatCGNAT(host) {
+            return "Tailcat"
+        }
+        if host == "localhost"
+            || host == "::1"
+            || host.hasSuffix(".local")
+            || isPrivateLANIPv4(host) {
+            return "LAN"
+        }
+        return "Direct"
+    }
+
+    private static func isTailcatCGNAT(_ host: String) -> Bool {
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        return parts[0] == 100 && (64...127).contains(parts[1])
+    }
+
+    private static func isPrivateLANIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        if parts[0] == 10 || parts[0] == 127 { return true }
+        if parts[0] == 192 && parts[1] == 168 { return true }
+        if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
+        if parts[0] == 169 && parts[1] == 254 { return true }
+        return false
+    }
 
     init(
         id: String = UUID().uuidString.lowercased(),
@@ -426,7 +499,9 @@ nonisolated struct MacSavedRemoteHost: Identifiable, Codable, Equatable, Sendabl
         tlsCertificateSHA256: String? = nil,
         lastConnectedAt: Date? = nil,
         lastWorkspaceRoot: String? = nil,
-        lastModelCount: Int? = nil
+        lastModelCount: Int? = nil,
+        lastLatencyMs: Int? = nil,
+        lastTransportLabel: String? = nil
     ) {
         self.id = id
         self.hostID = hostID
@@ -436,6 +511,8 @@ nonisolated struct MacSavedRemoteHost: Identifiable, Codable, Equatable, Sendabl
         self.lastConnectedAt = lastConnectedAt
         self.lastWorkspaceRoot = lastWorkspaceRoot
         self.lastModelCount = lastModelCount
+        self.lastLatencyMs = lastLatencyMs
+        self.lastTransportLabel = lastTransportLabel
     }
 }
 
@@ -1244,7 +1321,13 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
         return true
     }
 
-    func updateHostMetadata(id: String, workspaceRoot: String?, modelCount: Int?) {
+    func updateHostMetadata(
+        id: String,
+        workspaceRoot: String?,
+        modelCount: Int?,
+        latencyMs: Int? = nil,
+        transportLabel: String? = nil
+    ) {
         configurationLock.lock()
         defer { configurationLock.unlock() }
         migrateLegacyIfNeededLocked()
@@ -1257,6 +1340,15 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
         }
         if let modelCount {
             hosts[index].lastModelCount = modelCount
+        }
+        if let latencyMs {
+            hosts[index].lastLatencyMs = latencyMs
+        }
+        if let transportLabel {
+            let trimmed = transportLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                hosts[index].lastTransportLabel = trimmed
+            }
         }
         hosts[index].lastConnectedAt = Date()
         _ = try? encodeSavedHostsLocked(hosts)
@@ -1813,9 +1905,23 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     func testConnection(
         configuration: MacRemoteHostConfiguration
     ) async throws -> MacRemoteHostConnectionReport {
+        try await testConnection(configuration: configuration, timeoutInterval: 50)
+    }
+
+    func testConnection(
+        configuration: MacRemoteHostConfiguration,
+        timeoutInterval: TimeInterval
+    ) async throws -> MacRemoteHostConnectionReport {
+        let clock = ContinuousClock()
+        let startedAt = clock.now
         let settings = try await fetchSettingsObject(
             configuration: configuration,
-            timeoutInterval: 50
+            timeoutInterval: timeoutInterval
+        )
+        let elapsed = startedAt.duration(to: clock.now)
+        let latencyMs = max(
+            1,
+            Int(elapsed.components.seconds * 1_000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
         )
         guard let identity = settings["host_identity"] as? [String: Any],
               let hostID = identity["id"] as? String,
@@ -1863,6 +1969,11 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         let modelCount = (try? MacRemoteModelCatalog.decode(settings: settings, expectedHostID: hostID).count)
             ?? (settings["model_profiles"] as? [[String: Any]])?.count
             ?? 0
+        var transportLabel = MacSavedRemoteHost.inferTransportLabel(for: configuration.baseURL)
+        if transportLabel == "Direct",
+           (settings["tailcat_ingress_active"] as? Bool) == true {
+            transportLabel = "Tailcat"
+        }
         return MacRemoteHostConnectionReport(
             hostID: hostID,
             displayName: displayName,
@@ -1879,8 +1990,60 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             sharedRootDirs: sharedRootDirs,
             isScratchWorkspace: isScratchWorkspace,
             recentWorkspaces: recentWorkspaces,
-            modelCount: modelCount
+            modelCount: modelCount,
+            latencyMs: latencyMs,
+            transportLabel: transportLabel
         )
+    }
+
+    func probeSavedHost(id: String) async -> MacSavedHostProbeResult {
+        guard let configuration = configurationStore.configuration(for: id) else {
+            return MacSavedHostProbeResult(
+                hostID: id,
+                reachability: .offline,
+                latencyMs: nil,
+                transportLabel: "Direct",
+                workspaceRoot: nil,
+                modelCount: nil,
+                defaultModelName: nil
+            )
+        }
+        let fallbackTransport = MacSavedRemoteHost.inferTransportLabel(for: configuration.baseURL)
+        do {
+            let report = try await testConnection(configuration: configuration, timeoutInterval: 8)
+            var defaultModelName: String?
+            if let catalog = try? await fetchRemoteModelCatalog(configuration: configuration),
+               let defaultID = catalog.defaultResolution.profileID,
+               let profile = catalog.profiles.first(where: { $0.profileID == defaultID }) {
+                defaultModelName = profile.displayName
+            }
+            configurationStore.updateHostMetadata(
+                id: id,
+                workspaceRoot: report.workspaceRoot,
+                modelCount: report.modelCount,
+                latencyMs: report.latencyMs,
+                transportLabel: report.transportLabel
+            )
+            return MacSavedHostProbeResult(
+                hostID: id,
+                reachability: .online,
+                latencyMs: report.latencyMs,
+                transportLabel: report.transportLabel,
+                workspaceRoot: report.workspaceRoot,
+                modelCount: report.modelCount,
+                defaultModelName: defaultModelName
+            )
+        } catch {
+            return MacSavedHostProbeResult(
+                hostID: id,
+                reachability: .offline,
+                latencyMs: nil,
+                transportLabel: fallbackTransport,
+                workspaceRoot: nil,
+                modelCount: nil,
+                defaultModelName: nil
+            )
+        }
     }
 
     func fetchExtensions() async throws -> [MacExtensionItem] {
@@ -2102,6 +2265,139 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         }
         let isScratch = object["is_scratch_workspace"] as? Bool ?? false
         return (workspaceRoot: resolvedWorkspace, isScratch: isScratch)
+    }
+
+    func updateRemoteConversationModelOverride(
+        conversationId: String,
+        modelOverride: String?,
+        configuration: MacRemoteHostConfiguration? = nil
+    ) async throws {
+        guard let activeConfiguration = configuration ?? configurationStore.load() else {
+            throw MacRemoteHostError.notConfigured
+        }
+        let trimmedID = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        let trimmedModel = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload: [String: Any] = [
+            "model_override": (trimmedModel?.isEmpty == false) ? trimmedModel! : NSNull(),
+        ]
+        let envelope = try encrypt(payload, token: activeConfiguration.token)
+        let body = try JSONSerialization.data(withJSONObject: envelope)
+        var request = URLRequest(
+            url: apiURL(baseURL: activeConfiguration.baseURL, path: "chat/conversations/\(trimmedID)/runtime-state")
+        )
+        request.httpMethod = "PATCH"
+        request.httpBody = body
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
+        applyAuthentication(to: &request, token: activeConfiguration.token)
+        let (data, response) = try await NolaTailcatTransport.session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw MacRemoteHostError.http(http.statusCode, Self.extractErrorMessage(from: data))
+        }
+    }
+
+    func fetchLocalHostWorkspaceSettings(
+        baseURL: URL,
+        token: String
+    ) async throws -> MacHostWorkspaceSettings {
+        var request = URLRequest(url: apiURL(baseURL: baseURL, path: "agent/settings"))
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyAuthentication(to: &request, token: token)
+        let (data, response) = try await NolaTailcatTransport.session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw MacRemoteHostError.http(http.statusCode, Self.extractErrorMessage(from: data))
+        }
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        let object = root["type"] as? String == "encrypted"
+            ? try decrypt(root, token: token)
+            : root
+        let defaultDir = (object["default_workspace_dir"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let sharedRoots = (object["shared_root_dirs"] as? [String] ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let isScratch = object["is_scratch_workspace"] as? Bool ?? (defaultDir?.isEmpty != false)
+        return MacHostWorkspaceSettings(
+            defaultWorkspaceDir: (defaultDir?.isEmpty == false) ? defaultDir : nil,
+            sharedRootDirs: sharedRoots,
+            isScratchWorkspace: isScratch
+        )
+    }
+
+    func updateLocalHostWorkspaceSettings(
+        baseURL: URL,
+        token: String,
+        defaultWorkspaceDir: String?,
+        sharedRootDirs: [String]
+    ) async throws -> MacHostWorkspaceSettings {
+        let normalizedDefault = defaultWorkspaceDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedRoots = sharedRootDirs
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let payload: [String: Any] = [
+            "default_workspace_dir": (normalizedDefault?.isEmpty == false) ? normalizedDefault! : NSNull(),
+            "shared_root_dirs": normalizedRoots,
+        ]
+        var request = URLRequest(url: apiURL(baseURL: baseURL, path: "agent/settings"))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyAuthentication(to: &request, token: token)
+        let (data, response) = try await NolaTailcatTransport.session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw MacRemoteHostError.http(http.statusCode, Self.extractErrorMessage(from: data))
+        }
+        return try await fetchLocalHostWorkspaceSettings(baseURL: baseURL, token: token)
+    }
+
+    private func apiURL(baseURL: URL, path: String) -> URL {
+        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        var parts = (components?.path ?? baseURL.path).split(separator: "/").map(String.init)
+        if let apiIndex = parts.lastIndex(of: "api") {
+            parts = Array(parts.prefix(apiIndex))
+        } else if parts.last == "v1" {
+            parts.removeLast()
+        }
+        components?.path = parts.isEmpty ? "" : "/" + parts.joined(separator: "/")
+        var url = (components?.url ?? baseURL).appendingPathComponent("api")
+        for component in path.split(separator: "/") {
+            url.appendPathComponent(String(component))
+        }
+        return url
+    }
+
+    private static func extractErrorMessage(from data: Data) -> String {
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let message = obj["message"] as? String,
+               !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return message
+            }
+            if let error = obj["error"] as? String,
+               !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return error
+            }
+        }
+        return String(decoding: data.prefix(1_000), as: UTF8.self)
     }
 
     private func fetchSettingsObject(

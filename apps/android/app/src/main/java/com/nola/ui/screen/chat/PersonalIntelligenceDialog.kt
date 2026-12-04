@@ -193,6 +193,7 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
                             FilterChip(
                                 selected = isSelected,
                                 onClick = { selectedFilter = filter },
+                                shape = RoundedCornerShape(999.dp),
                                 colors = com.nola.ui.components.nolaChoiceChipColors(),
                                 border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
                                 label = { Text(filter.label()) }
@@ -417,7 +418,12 @@ private fun IntelligenceHero(
 
 @Composable
 private fun IntelligenceMetric(label: String, value: String, modifier: Modifier = Modifier) {
-    Surface(modifier = modifier, shape = RoundedCornerShape(15.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f)) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, NolaColors.glassBorder),
+    ) {
         Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -435,7 +441,11 @@ private fun IntelligenceSectionHeader(title: String, subtitle: String) {
 
 @Composable
 private fun EmptyMemoryState(isAll: Boolean) {
-    Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.035f)) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.035f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, NolaColors.glassBorder),
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -463,10 +473,18 @@ private fun IntelligenceMemoryCard(memory: JsonObject) {
     val evidenceCount = memory.array("source_event_ids").size
     val color = memoryColor(kind)
 
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f)) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, NolaColors.glassBorder),
+    ) {
         Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(shape = CircleShape, color = color.copy(alpha = 0.11f)) {
+                Surface(
+                    shape = CircleShape,
+                    color = color.copy(alpha = 0.11f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, color.copy(alpha = 0.24f)),
+                ) {
                     Text(
                         memoryKind(kind),
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -506,7 +524,11 @@ private fun IntelligenceStrategyCard(strategy: JsonObject) {
     val score = strategy.number("score").coerceIn(0.0, 1.0)
     val model = strategy.string("model").takeUnless { it.isNullOrBlank() }
         ?: strategy.string("route").orEmpty()
-    Surface(shape = RoundedCornerShape(19.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, NolaColors.glassBorder),
+    ) {
         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier.size(38.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.11f)),
@@ -533,7 +555,11 @@ private fun IntelligenceStrategyCard(strategy: JsonObject) {
 
 @Composable
 private fun HowItWorksCard() {
-    Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = androidx.compose.foundation.BorderStroke(1.dp, NolaColors.glassBorder),
+    ) {
         Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
             IntelligenceSectionHeader(
                 stringResource(R.string.personal_intelligence_how_title),

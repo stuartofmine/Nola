@@ -53,6 +53,8 @@ class PreferenceDataStore @Inject constructor(
         private val KEY_AGENT_PERMISSION_PROFILE = stringPreferencesKey("agent_permission_profile")
         private val KEY_HYBRID_DEVICE_TOOLS_ENABLED = booleanPreferencesKey("hybrid_device_tools_enabled")
         private val KEY_HYBRID_DEVICE_CAPABILITIES = stringSetPreferencesKey("hybrid_device_capabilities")
+        private val KEY_PINNED_CONVERSATION_IDS = stringSetPreferencesKey("pinned_conversation_ids")
+        private val KEY_ARCHIVED_CONVERSATION_IDS = stringSetPreferencesKey("archived_conversation_ids")
     }
 
     val appearance: Flow<AppearancePreference> = context.preferenceDataStore.data.map { preferences ->
@@ -170,6 +172,14 @@ class PreferenceDataStore @Inject constructor(
     val hybridDeviceCapabilities: Flow<Set<String>> = context.preferenceDataStore.data.map {
         it[KEY_HYBRID_DEVICE_CAPABILITIES] ?: emptySet()
     }
+
+    val pinnedConversationIds: Flow<Set<String>> = context.preferenceDataStore.data.map {
+        it[KEY_PINNED_CONVERSATION_IDS] ?: emptySet()
+    }.distinctUntilChanged()
+
+    val archivedConversationIds: Flow<Set<String>> = context.preferenceDataStore.data.map {
+        it[KEY_ARCHIVED_CONVERSATION_IDS] ?: emptySet()
+    }.distinctUntilChanged()
 
     suspend fun setOnboardingCompleted() {
         context.preferenceDataStore.edit { it[KEY_HAS_COMPLETED_ONBOARDING] = true }
@@ -380,11 +390,22 @@ class PreferenceDataStore @Inject constructor(
         renamed
     }
 
+    internal suspend fun savedWebHostConfiguration(id: String): WebHostConfiguration? = hostConfigurationMutex.withLock {
+        val current = readAndMigrateRosterLocked()
+        val target = current.hosts.firstOrNull { it.id == id } ?: return@withLock null
+        val token = secureTokenStore.readWebHostTokenForHost(target.id)
+            ?: (if (current.activeHostId == target.id) secureTokenStore.readWebHostToken() else null)
+            ?: return@withLock null
+        WebHostConfiguration(target.address, target.identity, target.pin, token)
+    }
+
     suspend fun updateWebHostMetadata(
         id: String,
         workspaceRoot: String? = null,
         modelNames: List<String>? = null,
         lastConnectedAtMs: Long? = null,
+        lastLatencyMs: Int? = null,
+        lastTransportTag: String? = null,
     ) {
         hostConfigurationMutex.withLock {
             val current = readAndMigrateRosterLocked()
@@ -396,6 +417,8 @@ class PreferenceDataStore @Inject constructor(
                         lastWorkspaceRoot = workspaceRoot ?: host.lastWorkspaceRoot,
                         lastModelNames = modelNames ?: host.lastModelNames,
                         lastConnectedAtMs = lastConnectedAtMs ?: host.lastConnectedAtMs,
+                        lastLatencyMs = lastLatencyMs ?: host.lastLatencyMs,
+                        lastTransportTag = lastTransportTag ?: host.lastTransportTag,
                     )
                     if (next != host) changed = true
                     next
@@ -545,6 +568,47 @@ class PreferenceDataStore @Inject constructor(
             val capabilities = preferences[KEY_HYBRID_DEVICE_CAPABILITIES]?.toMutableSet() ?: mutableSetOf()
             if (enabled) capabilities += capability else capabilities -= capability
             preferences[KEY_HYBRID_DEVICE_CAPABILITIES] = capabilities
+        }
+    }
+
+    suspend fun toggleConversationPinned(conversationId: String) {
+        context.preferenceDataStore.edit { preferences ->
+            val pinned = preferences[KEY_PINNED_CONVERSATION_IDS]?.toMutableSet() ?: mutableSetOf()
+            if (!pinned.remove(conversationId)) {
+                pinned += conversationId
+                val archived = preferences[KEY_ARCHIVED_CONVERSATION_IDS]?.toMutableSet()
+                if (archived != null && archived.remove(conversationId)) {
+                    preferences[KEY_ARCHIVED_CONVERSATION_IDS] = archived
+                }
+            }
+            preferences[KEY_PINNED_CONVERSATION_IDS] = pinned
+        }
+    }
+
+    suspend fun toggleConversationArchived(conversationId: String) {
+        context.preferenceDataStore.edit { preferences ->
+            val archived = preferences[KEY_ARCHIVED_CONVERSATION_IDS]?.toMutableSet() ?: mutableSetOf()
+            if (!archived.remove(conversationId)) {
+                archived += conversationId
+                val pinned = preferences[KEY_PINNED_CONVERSATION_IDS]?.toMutableSet()
+                if (pinned != null && pinned.remove(conversationId)) {
+                    preferences[KEY_PINNED_CONVERSATION_IDS] = pinned
+                }
+            }
+            preferences[KEY_ARCHIVED_CONVERSATION_IDS] = archived
+        }
+    }
+
+    suspend fun removeConversationOrganization(conversationId: String) {
+        context.preferenceDataStore.edit { preferences ->
+            val pinned = preferences[KEY_PINNED_CONVERSATION_IDS]?.toMutableSet()
+            if (pinned != null && pinned.remove(conversationId)) {
+                preferences[KEY_PINNED_CONVERSATION_IDS] = pinned
+            }
+            val archived = preferences[KEY_ARCHIVED_CONVERSATION_IDS]?.toMutableSet()
+            if (archived != null && archived.remove(conversationId)) {
+                preferences[KEY_ARCHIVED_CONVERSATION_IDS] = archived
+            }
         }
     }
 

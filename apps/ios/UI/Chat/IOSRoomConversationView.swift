@@ -191,7 +191,7 @@ struct IOSRoomSubmissionRows: View {
                     .foregroundStyle(DesignTokens.userBubbleForegroundColor)
                     .textSelection(.enabled)
                     .padding(12)
-                    .background(DesignTokens.userBubbleColor, in: RoundedRectangle(cornerRadius: 16))
+                    .background(DesignTokens.userBubbleColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous))
             }
             HStack(spacing: 8) {
                 Image(systemName: ["failed", "send_failed"].contains(state) ? "exclamationmark.circle" : "bubble.left")

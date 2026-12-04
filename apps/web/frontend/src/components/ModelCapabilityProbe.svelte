@@ -107,7 +107,7 @@
     {#if message}<p role="status">{message}</p>{/if}
 </details>
 <style>
-    .capability { margin: .5rem 0 1rem; padding: .75rem; border: 1px solid var(--border, #8886); border-radius: .5rem; overflow-wrap: anywhere; }
+    .capability { margin: .5rem 0 1rem; padding: 16px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); overflow-wrap: anywhere; }
     fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     p { margin: .5rem 0; font-size: .875rem; }
     label { display: block; margin: .5rem 0; }

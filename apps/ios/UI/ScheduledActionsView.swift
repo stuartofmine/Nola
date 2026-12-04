@@ -533,9 +533,13 @@ private struct ScheduledActionsFilterBar: View {
                     .accessibilityLabel(NSLocalizedString("common.clear", value: "Clear", comment: "Clear search"))
                 }
             }
-            .padding(.horizontal, 13)
+            .padding(.horizontal, 14)
             .frame(minHeight: 44)
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .background(Color.secondary.opacity(0.08), in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -738,7 +742,11 @@ private struct ScheduledActionSimpleRow: View {
                             }
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

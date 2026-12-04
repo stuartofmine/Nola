@@ -8,6 +8,58 @@ import Darwin
 import NolaCore
 #endif
 
+nonisolated struct MacGitHubSkillSearchResult: Decodable, Identifiable, Equatable, Sendable {
+    let repo: String
+    let description: String?
+    let stars: Int?
+    let url: String?
+    let defaultBranch: String?
+    let updatedAt: String?
+
+    var id: String { repo }
+
+    private enum CodingKeys: String, CodingKey {
+        case repo
+        case description
+        case stars
+        case url
+        case defaultBranch = "default_branch"
+        case updatedAt = "updated_at"
+    }
+}
+
+nonisolated struct MacGitHubSkillSearchResponse: Decodable, Sendable {
+    let ok: Bool?
+    let query: String?
+    let count: Int?
+    let results: [MacGitHubSkillSearchResult]
+}
+
+nonisolated struct MacGitHubSkillInstallResult: Decodable, Equatable, Sendable {
+    let name: String
+    let loadName: String?
+    let description: String?
+    let repo: String?
+    let branch: String?
+    let skillPath: String?
+    let path: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case loadName = "load_name"
+        case description
+        case repo
+        case branch
+        case skillPath = "skill_path"
+        case path
+    }
+}
+
+nonisolated struct MacGitHubSkillInstallResponse: Decodable, Sendable {
+    let ok: Bool?
+    let installed: MacGitHubSkillInstallResult
+}
+
 nonisolated enum MacApplicationServiceError: LocalizedError, Sendable {
     case executableUnavailable
     case launchFailed(String)
@@ -291,6 +343,9 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         case "data_source":
             let operation = (command["command"] as? [String: Any])?["type"] as? String
             isProjectionQuery = ["get", "list", "get_conversation_override", "resolve_for_conversation", "list_usage"].contains(operation ?? "")
+        case "skill":
+            let operation = (command["command"] as? [String: Any])?["type"] as? String
+            isProjectionQuery = ["list", "list_editors", "get", "get_editor", "github_search"].contains(operation ?? "")
         case "projection_cursor_wait", "projection_event_suffix", "projection_snapshot",
              "conversation_runtime_snapshot", "conversation_control_get", "get_conversation_system_sources", "get_conversation_access",
              "sessions_list", "events_after", "module_list", "memory_search", "get_product_setting",
@@ -625,6 +680,67 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         )
         let data = try execute(commandData: commandData)
         return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: data)
+    }
+
+    func searchGitHubSkills(
+        query: String,
+        limit: Int = 10,
+        queryCancellation: MacApplicationQueryCancellation? = nil
+    ) throws -> [MacGitHubSkillSearchResult] {
+        struct SearchPayload: Encodable {
+            let type = "github_search"
+            let query: String
+            let limit: Int
+        }
+        struct Envelope: Encodable {
+            let type = "skill"
+            let command: SearchPayload
+        }
+        let commandData = try JSONEncoder().encode(
+            Envelope(command: SearchPayload(query: query, limit: limit))
+        )
+        let data = try execute(commandData: commandData, queryCancellation: queryCancellation)
+        return try JSONDecoder().decode(MacGitHubSkillSearchResponse.self, from: data).results
+    }
+
+    func installGitHubSkill(
+        source: String,
+        skillPath: String? = nil,
+        ref: String? = nil,
+        name: String? = nil
+    ) throws -> MacGitHubSkillInstallResult {
+        struct InstallPayload: Encodable {
+            let type = "github_install"
+            let source: String
+            let skillPath: String?
+            let ref: String?
+            let name: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case type
+                case source
+                case skillPath = "skill_path"
+                case ref
+                case name
+            }
+        }
+        struct Envelope: Encodable {
+            let type = "skill"
+            let command: InstallPayload
+        }
+        let trimmedPath = skillPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRef = ref?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let commandData = try JSONEncoder().encode(
+            Envelope(command: InstallPayload(
+                source: source.trimmingCharacters(in: .whitespacesAndNewlines),
+                skillPath: trimmedPath?.isEmpty == true ? nil : trimmedPath,
+                ref: trimmedRef?.isEmpty == true ? nil : trimmedRef,
+                name: trimmedName?.isEmpty == true ? nil : trimmedName
+            ))
+        )
+        let data = try execute(commandData: commandData)
+        return try JSONDecoder().decode(MacGitHubSkillInstallResponse.self, from: data).installed
     }
 
     func send(

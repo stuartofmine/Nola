@@ -380,11 +380,17 @@ struct MacLocalModelManagerView: View {
                 Spacer(minLength: 0)
                 if loading || downloading { ProgressView().controlSize(.small) }
             }
-            .padding(12)
+            .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(detailModelID == id ? MacDesignColor.brand.opacity(0.10) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(Rectangle())
+            .background(detailModelID == id ? MacDesignColor.selected : Color.clear,
+                        in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+            .overlay {
+                if detailModelID == id {
+                    RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                        .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(detailModelID == id ? [.isSelected] : [])
@@ -555,7 +561,7 @@ struct MacLocalModelManagerView: View {
                 }
             }
             .frame(width: 36, height: 36)
-            .background((runtime.isStarting ? MacDesignColor.brand : statusTint).opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+            .background((runtime.isStarting ? MacDesignColor.brand : statusTint).opacity(0.10), in: Circle())
             VStack(alignment: .leading, spacing: 5) {
                 Text(runtimeStatusTitle(runtime))
                     .font(.system(size: 12.5, weight: .semibold))
@@ -631,7 +637,7 @@ struct MacLocalModelManagerView: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(MacDesignColor.warning)
                 .frame(width: 36, height: 36)
-                .background(MacDesignColor.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .background(MacDesignColor.warning.opacity(0.12), in: Circle())
             VStack(alignment: .leading, spacing: 5) {
                 Text(String(localized: "Download failed", table: "ModelCenter"))
                     .font(.system(size: 12.5, weight: .semibold))
@@ -994,12 +1000,12 @@ struct MacLocalModelManagerView: View {
     }
 
     private var downloadSourcePicker: some View {
-        Picker(String(localized: "Download Source", table: "ModelCenter"), selection: $hubSource) {
-            Text("Hugging Face").tag("huggingface")
-            Text("ModelScope").tag("modelscope")
+        MacSegmentedTabBar(
+            options: ["huggingface", "modelscope"],
+            selection: $hubSource
+        ) { value in
+            value == "huggingface" ? "Hugging Face" : "ModelScope"
         }
-        .labelsHidden()
-        .pickerStyle(.segmented)
         .disabled(downloader.isDownloading)
     }
 

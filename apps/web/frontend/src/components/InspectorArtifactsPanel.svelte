@@ -233,11 +233,11 @@
     .art-card {
         display: flex;
         flex-direction: column;
-        gap: 6px;
-        padding: 8px 10px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        background: var(--canvas);
+        gap: 8px;
+        padding: 14px 16px;
+        border: 1px solid var(--glass-rim);
+        border-radius: var(--radius-card);
+        background: var(--surface);
         font-size: 12px;
     }
     .art-head {
@@ -255,9 +255,9 @@
     }
     .art-badge {
         flex: none;
-        padding: 1px 6px;
+        padding: 2px 8px;
         border-radius: 999px;
-        border: 1px solid var(--border);
+        border: 1px solid var(--glass-rim);
         font-size: 10px;
         color: var(--muted);
     }
@@ -285,8 +285,8 @@
         max-height: 150px;
         padding: 8px;
         object-fit: contain;
-        border-radius: 8px;
-        border: 1px solid var(--border);
+        border-radius: 12px;
+        border: 1px solid var(--glass-rim);
         background-color: var(--surface-subtle);
         background-image:
             linear-gradient(45deg, color-mix(in srgb, var(--content) 5%, transparent) 25%, transparent 25%),
@@ -298,10 +298,10 @@
     }
     .art-preview {
         margin: 0;
-        padding: 8px 10px;
-        border-radius: 7px;
+        padding: 10px 12px;
+        border-radius: 12px;
         background: var(--panel);
-        border: 1px solid var(--border);
+        border: 1px solid var(--glass-rim);
         font-family: var(--font-code);
         font-size: 11px;
         line-height: 1.48;
@@ -318,9 +318,9 @@
     .art-btn {
         min-height: 28px;
         min-width: 0;
-        padding: 3px 9px;
+        padding: 4px 12px;
         font-size: 11.5px;
-        border-radius: 6px;
+        border-radius: 999px;
     }
     .art-muted {
         margin: 0;
@@ -329,9 +329,10 @@
     }
     .art-error {
         margin: 0;
-        padding: 6px 8px;
-        border-radius: 6px;
-        border: 1px solid var(--danger);
+        padding: 10px 12px;
+        border-radius: 14px;
+        border: 1px solid var(--danger-border);
+        background: var(--danger-bg);
         color: var(--danger);
         font-size: 12px;
     }

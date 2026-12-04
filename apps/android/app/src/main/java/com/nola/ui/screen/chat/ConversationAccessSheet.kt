@@ -90,9 +90,9 @@ internal fun ConversationAccessSheet(
             )
             if (remote) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                    border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                 ) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.chat_access_host), style = MaterialTheme.typography.bodyMedium)
@@ -104,9 +104,9 @@ internal fun ConversationAccessSheet(
             } else {
                 if (!agentMode || !supportsTools) {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                     ) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
@@ -150,8 +150,9 @@ internal fun ConversationAccessSheet(
                 }
                 if (failed) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
                     ) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -185,9 +186,9 @@ internal fun ConversationAccessSheet(
                             modifier = Modifier.padding(horizontal = 4.dp),
                         )
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                            border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                         ) {
                             Column(Modifier.fillMaxWidth()) {
                                 accessLabels.forEachIndexed { idx, (group, label) ->
@@ -232,9 +233,9 @@ internal fun ConversationAccessSheet(
                         }
                         if (sources.isNotEmpty()) {
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                                border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                             ) {
                                 Column(Modifier.fillMaxWidth()) {
                                     sources.forEachIndexed { idx, source ->

@@ -604,10 +604,10 @@ struct MacInspectorProgressContent: View, Equatable {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(10)
+                    .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                    .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
                 }
             }
 
@@ -618,10 +618,10 @@ struct MacInspectorProgressContent: View, Equatable {
                             row(todo.content, state: todo.status)
                         }
                     }
-                    .padding(10)
+                    .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                    .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
                 }
             }
 
@@ -719,12 +719,12 @@ struct MacInspectorProgressContent: View, Equatable {
                 status(focus.state)
             }
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(MacDesignColor.chrome.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(isLive ? MacDesignColor.brand.opacity(0.45) : MacDesignColor.controlOutline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(isLive ? MacDesignColor.brand.opacity(0.45) : MacDesignColor.glassRim, lineWidth: 1)
         )
         .accessibilityIdentifier("mac-inspector-focus-card")
     }
@@ -756,7 +756,7 @@ struct MacInspectorProgressContent: View, Equatable {
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .foregroundStyle(MacDesignColor.onPrimaryAction)
                         .frame(width: 26, height: 26)
-                        .background(MacDesignColor.primaryAction, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(MacDesignColor.primaryAction, in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(String(localized: "Main Session"))
@@ -777,9 +777,9 @@ struct MacInspectorProgressContent: View, Equatable {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(10)
-                .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                .padding(14)
+                .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
 
                 // Delegated Subagent Child Branches
                 if !delegationNodes.isEmpty {
@@ -855,16 +855,16 @@ struct MacInspectorProgressContent: View, Equatable {
                             .tint(MacDesignColor.brand)
                     }
                 }
-                .padding(9)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(
+                    RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                        .strokeBorder(
                             isFocused
                                 ? MacDesignColor.brand.opacity(0.6)
-                                : (task.isActive ? MacDesignColor.brand.opacity(0.35) : MacDesignColor.controlOutline),
-                            lineWidth: isFocused ? 1.25 : 0.75
+                                : (task.isActive ? MacDesignColor.brand.opacity(0.35) : MacDesignColor.glassRim),
+                            lineWidth: isFocused ? 1.25 : 1
                         )
                 )
             }

@@ -1538,6 +1538,382 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
+    public static func probeHostLatency(
+        baseURL: URL,
+        token: String,
+        pinnedCertificateSHA256: String? = nil,
+        expectedHostID: String? = nil
+    ) async -> (isReachable: Bool, latencyMs: Int?, transport: String) {
+        let start = CFAbsoluteTimeGetCurrent()
+        do {
+            try await validateToken(
+                baseURL: baseURL,
+                token: token,
+                pinnedCertificateSHA256: pinnedCertificateSHA256,
+                expectedHostID: expectedHostID
+            )
+            let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+            let transport = IOSPairedHostRoster.transportLabel(for: baseURL)
+            return (true, elapsedMs, transport)
+        } catch {
+            let transport = IOSPairedHostRoster.transportLabel(for: baseURL)
+            return (false, nil, transport)
+        }
+    }
+
+    public static func updateConversationModelOverride(
+        baseURL: URL,
+        token: String,
+        conversationId: String,
+        modelOverride: String?,
+        pinnedCertificateSHA256: String? = nil
+    ) async throws -> String? {
+        guard MobileHostTransportPolicy.allows(baseURL) else {
+            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
+        }
+        let trimmedConversationId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedConversationId.isEmpty else {
+            throw NolaError.llm(.invalidResponse(reason: "Conversation identifier is required."))
+        }
+        NolaTailcatTransport.register(
+            baseURL: baseURL,
+            token: token,
+            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
+            certificatePin: pinnedCertificateSHA256
+        )
+        let encodedID = trimmedConversationId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmedConversationId
+        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(encodedID)/runtime-state")
+        var request = URLRequest(url: url)
+        request.httpMethod = "PATCH"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
+        let trimmedOverride = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload: [String: Any] = [
+            "model_override": (trimmedOverride?.isEmpty == false) ? trimmedOverride! : NSNull()
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: encryptMobileJSON(
+            payload,
+            token: token
+        ))
+        applyMobileAuth(to: &request, token: token)
+
+        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        defer {
+            if session !== URLSession.shared {
+                session.finishTasksAndInvalidate()
+            }
+        }
+        do {
+            let (data, response) = try await session.data(for: request)
+            try validateHTTP(response: response, data: data)
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw NolaError.llm(.invalidResponse(reason: "Invalid host runtime state response"))
+            }
+            let decoded: [String: Any]
+            if object["type"] as? String == "encrypted" {
+                decoded = try decryptMobileJSON(object, token: token)
+            } else {
+                decoded = object
+            }
+            if let control = decoded["control"] as? [String: Any],
+               let resolved = (control["model_override"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !resolved.isEmpty {
+                return resolved
+            }
+            if let resolved = (decoded["model_override"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !resolved.isEmpty {
+                return resolved
+            }
+            return (trimmedOverride?.isEmpty == false) ? trimmedOverride : nil
+        } catch {
+            throw friendlyHostError(error, baseURL: baseURL)
+        }
+    }
+
+    public static func fetchConversationRuntimeSnapshotModelOverride(
+        baseURL: URL,
+        token: String,
+        conversationId: String,
+        pinnedCertificateSHA256: String? = nil
+    ) async throws -> String? {
+        guard MobileHostTransportPolicy.allows(baseURL) else {
+            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
+        }
+        let trimmedConversationId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedConversationId.isEmpty else { return nil }
+        NolaTailcatTransport.register(
+            baseURL: baseURL,
+            token: token,
+            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
+            certificatePin: pinnedCertificateSHA256
+        )
+        let encodedID = trimmedConversationId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmedConversationId
+        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(encodedID)/runtime-snapshot")
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
+        applyMobileAuth(to: &request, token: token)
+
+        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        defer {
+            if session !== URLSession.shared {
+                session.finishTasksAndInvalidate()
+            }
+        }
+        let (data, response) = try await session.data(for: request)
+        try validateHTTP(response: response, data: data)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let decoded: [String: Any]
+        if object["type"] as? String == "encrypted" {
+            decoded = try decryptMobileJSON(object, token: token)
+        } else {
+            decoded = object
+        }
+        if let control = decoded["control"] as? [String: Any],
+           let resolved = (control["model_override"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !resolved.isEmpty {
+            return resolved
+        }
+        return nil
+    }
+
+    public struct ActivePairedHostCredentials: Sendable, Equatable {
+        public let baseURL: URL
+        public let token: String
+        public let pinnedCertificateSHA256: String?
+        public let displayName: String
+
+        public init(baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil, displayName: String) {
+            self.baseURL = baseURL
+            self.token = token
+            self.pinnedCertificateSHA256 = pinnedCertificateSHA256
+            self.displayName = displayName
+        }
+    }
+
+    public static func activePairedHostCredentials() -> ActivePairedHostCredentials? {
+        var candidates: [IOSPairedHostProfile] = []
+        if let active = IOSPairedHostRoster.activeProfile() {
+            candidates.append(active)
+        }
+        for profile in IOSPairedHostRoster.loadProfiles() where !candidates.contains(where: { $0.id == profile.id }) {
+            candidates.append(profile)
+        }
+        for profile in candidates {
+            if let url = profile.baseURL,
+               ModelSelectionManager.pairedWebHostIdentity(for: url) != nil,
+               let token = IOSPairedHostRoster.token(for: profile),
+               !token.isEmpty {
+                return ActivePairedHostCredentials(
+                    baseURL: url,
+                    token: token,
+                    pinnedCertificateSHA256: profile.tlsCertificateSHA256,
+                    displayName: profile.displayName
+                )
+            }
+        }
+        for model in ModelSelectionManager.getAvailableModels() where model.isWebBackend {
+            if let raw = model.baseURL,
+               let url = URL(string: raw),
+               ModelSelectionManager.pairedWebHostIdentity(for: url) != nil,
+               let token = model.resolvedAPIKey,
+               !token.isEmpty {
+                return ActivePairedHostCredentials(
+                    baseURL: url,
+                    token: token,
+                    pinnedCertificateSHA256: model.tlsCertificateSHA256,
+                    displayName: model.name
+                )
+            }
+        }
+        return nil
+    }
+
+    public static func searchHostGitHubSkills(
+        query: String,
+        limit: Int = 10
+    ) async throws -> [IOSHostGitHubSkillSearchResult] {
+        guard let host = activePairedHostCredentials() else {
+            throw NolaError.llm(.providerFailure(
+                code: "no_paired_host",
+                message: localized(
+                    "personal.capabilities.github.no_host",
+                    value: "Connect a desktop Host to search and install skills from GitHub."
+                ),
+                retryable: false
+            ))
+        }
+        return try await searchHostGitHubSkills(
+            baseURL: host.baseURL,
+            token: host.token,
+            query: query,
+            limit: limit,
+            pinnedCertificateSHA256: host.pinnedCertificateSHA256
+        )
+    }
+
+    public static func searchHostGitHubSkills(
+        baseURL: URL,
+        token: String,
+        query: String,
+        limit: Int = 10,
+        pinnedCertificateSHA256: String? = nil
+    ) async throws -> [IOSHostGitHubSkillSearchResult] {
+        guard MobileHostTransportPolicy.allows(baseURL) else {
+            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
+        }
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedQuery.isEmpty else {
+            return []
+        }
+        NolaTailcatTransport.register(
+            baseURL: baseURL,
+            token: token,
+            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
+            certificatePin: pinnedCertificateSHA256
+        )
+        let boundedLimit = min(max(limit, 1), 30)
+        var url = mobileURL(baseURL: baseURL, path: "mobile/skills/github/search")
+        url = url.appending(queryItems: [
+            URLQueryItem(name: "q", value: trimmedQuery),
+            URLQueryItem(name: "limit", value: String(boundedLimit)),
+        ])
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
+        applyMobileAuth(to: &request, token: token)
+
+        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        defer {
+            if session !== URLSession.shared {
+                session.finishTasksAndInvalidate()
+            }
+        }
+        do {
+            let (data, response) = try await session.data(for: request)
+            try validateMobileHTTP(response: response, data: data, token: token)
+            guard let decoded = decodeMobileResponseObject(data, token: token) else {
+                throw NolaError.llm(.invalidResponse(reason: "Invalid host GitHub skill search response"))
+            }
+            if (decoded["ok"] as? Bool) == false {
+                let message = (decoded["message"] as? String)
+                    ?? (decoded["error"] as? String)
+                    ?? "GitHub skill search failed"
+                throw NolaError.llm(.providerFailure(
+                    code: (decoded["error"] as? String) ?? "github_error",
+                    message: message,
+                    retryable: false
+                ))
+            }
+            guard let resultsObj = decoded["results"] else {
+                return []
+            }
+            let resultsData = try JSONSerialization.data(withJSONObject: resultsObj)
+            return try JSONDecoder().decode([IOSHostGitHubSkillSearchResult].self, from: resultsData)
+        } catch {
+            throw friendlyHostError(error, baseURL: baseURL)
+        }
+    }
+
+    public static func installHostGitHubSkill(
+        source: String,
+        skillPath: String? = nil
+    ) async throws -> IOSHostGitHubSkillInstallResult {
+        guard let host = activePairedHostCredentials() else {
+            throw NolaError.llm(.providerFailure(
+                code: "no_paired_host",
+                message: localized(
+                    "personal.capabilities.github.no_host",
+                    value: "Connect a desktop Host to search and install skills from GitHub."
+                ),
+                retryable: false
+            ))
+        }
+        return try await installHostGitHubSkill(
+            baseURL: host.baseURL,
+            token: host.token,
+            source: source,
+            skillPath: skillPath,
+            pinnedCertificateSHA256: host.pinnedCertificateSHA256
+        )
+    }
+
+    public static func installHostGitHubSkill(
+        baseURL: URL,
+        token: String,
+        source: String,
+        skillPath: String? = nil,
+        pinnedCertificateSHA256: String? = nil
+    ) async throws -> IOSHostGitHubSkillInstallResult {
+        guard MobileHostTransportPolicy.allows(baseURL) else {
+            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
+        }
+        let trimmedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSource.isEmpty else {
+            throw NolaError.llm(.providerFailure(
+                code: "invalid_source",
+                message: "missing 'source' (owner/repo or https://github.com/...)",
+                retryable: false
+            ))
+        }
+        NolaTailcatTransport.register(
+            baseURL: baseURL,
+            token: token,
+            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
+            certificatePin: pinnedCertificateSHA256
+        )
+        let url = mobileURL(baseURL: baseURL, path: "mobile/skills/github/install")
+        var payload: [String: Any] = ["source": trimmedSource]
+        if let trimmedPath = skillPath?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedPath.isEmpty {
+            payload["skill_path"] = trimmedPath
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 60
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
+        request.httpBody = try JSONSerialization.data(withJSONObject: encryptMobileJSON(payload, token: token))
+        applyMobileAuth(to: &request, token: token)
+
+        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        defer {
+            if session !== URLSession.shared {
+                session.finishTasksAndInvalidate()
+            }
+        }
+        do {
+            let (data, response) = try await session.data(for: request)
+            try validateMobileHTTP(response: response, data: data, token: token)
+            guard let decoded = decodeMobileResponseObject(data, token: token) else {
+                throw NolaError.llm(.invalidResponse(reason: "Invalid host GitHub skill install response"))
+            }
+            if (decoded["ok"] as? Bool) == false {
+                let message = (decoded["message"] as? String)
+                    ?? (decoded["error"] as? String)
+                    ?? "GitHub skill install failed"
+                throw NolaError.llm(.providerFailure(
+                    code: (decoded["error"] as? String) ?? "install_error",
+                    message: message,
+                    retryable: false
+                ))
+            }
+            let installedObj = decoded["installed"] ?? decoded
+            let installedData = try JSONSerialization.data(withJSONObject: installedObj)
+            return try JSONDecoder().decode(IOSHostGitHubSkillInstallResult.self, from: installedData)
+        } catch {
+            throw friendlyHostError(error, baseURL: baseURL)
+        }
+    }
+
     private var frozenAuxiliaryProfile:(String,AgentCoreJSONValue)?
     func freezeAuxiliaryModel() async throws -> WebAgentProvider {
         guard let host=config.expectedHostId else {throw IOSApplicationRuntimeError.invalidResponse}
@@ -4000,6 +4376,56 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return String(data: data.prefix(500), encoding: .utf8)
     }
 
+    private static func decodeMobileResponseObject(_ data: Data, token: String) -> [String: Any]? {
+        guard !data.isEmpty,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        if object["type"] as? String == "encrypted",
+           let decrypted = try? decryptMobileJSON(object, token: token) {
+            return decrypted
+        }
+        return object
+    }
+
+    private static func validateMobileHTTP(response: URLResponse, data: Data, token: String) throws {
+        guard let http = response as? HTTPURLResponse else {
+            throw NolaError.llm(.network(URLError(.badServerResponse)))
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let decoded = decodeMobileResponseObject(data, token: token)
+            let errorCode = (decoded?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "http_\(http.statusCode)"
+            let message: String = {
+                if let msg = (decoded?["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty {
+                    return msg
+                }
+                if let detail = (decoded?["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+                    return detail
+                }
+                if let err = (decoded?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
+                    return err
+                }
+                if let text = String(data: data.prefix(500), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                    return text
+                }
+                return "HTTP \(http.statusCode)"
+            }()
+            if http.statusCode == 401 {
+                let format = NSLocalizedString(
+                    "chat.web_host.auth_failed",
+                    value: "Host authentication failed: %@",
+                    comment: "Host authentication failure message"
+                )
+                throw NolaError.llm(.invalidInput(reason: String(format: format, message)))
+            }
+            throw NolaError.llm(.providerFailure(
+                code: errorCode,
+                message: message,
+                retryable: http.statusCode >= 500
+            ))
+        }
+    }
+
     private static func friendlyHostError(_ error: Error, baseURL: URL) -> Error {
         if let tailcatMessage = NolaTailcatTransport.userFacingErrorMessage(for: error) {
             return NolaError.llm(.network(NSError(
@@ -4115,5 +4541,99 @@ nonisolated public struct IOSHostWorkspaceDirectoryListing: Decodable, Equatable
         self.default_workspace_dir = decodeFirstNonBlankString(container, .default_workspace_dir)
         self.is_scratch_workspace = decodeBoolish(container, .is_scratch_workspace) ?? false
         self.recent_workspaces = decodeLossyStringArray(container, .recent_workspaces) ?? []
+    }
+}
+
+nonisolated public struct IOSHostGitHubSkillSearchResult: Decodable, Equatable, Identifiable, Sendable {
+    public var id: String { repo }
+    public let repo: String
+    public let description: String
+    public let stars: Int
+    public let url: String
+    public let defaultBranch: String?
+    public let updatedAt: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case repo
+        case description
+        case stars
+        case url
+        case defaultBranch = "default_branch"
+        case updatedAt = "updated_at"
+    }
+
+    public init(
+        repo: String,
+        description: String = "",
+        stars: Int = 0,
+        url: String = "",
+        defaultBranch: String? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.repo = repo
+        self.description = description
+        self.stars = stars
+        self.url = url
+        self.defaultBranch = defaultBranch
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.repo = decodeString(container, .repo)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.description = decodeString(container, .description)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.stars = (try? container.decodeIfPresent(Int.self, forKey: .stars)) ?? 0
+        self.url = decodeString(container, .url)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.defaultBranch = decodeFirstNonBlankString(container, .defaultBranch)
+        self.updatedAt = decodeFirstNonBlankString(container, .updatedAt)
+    }
+}
+
+nonisolated public struct IOSHostGitHubSkillInstallResult: Decodable, Equatable, Sendable {
+    public let name: String
+    public let loadName: String?
+    public let description: String
+    public let repo: String
+    public let branch: String
+    public let skillPath: String
+    public let path: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case loadName = "load_name"
+        case description
+        case repo
+        case branch
+        case skillPath = "skill_path"
+        case path
+    }
+
+    public init(
+        name: String,
+        loadName: String? = nil,
+        description: String = "",
+        repo: String = "",
+        branch: String = "",
+        skillPath: String = "",
+        path: String? = nil
+    ) {
+        self.name = name
+        self.loadName = loadName
+        self.description = description
+        self.repo = repo
+        self.branch = branch
+        self.skillPath = skillPath
+        self.path = path
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = decodeString(container, .name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.loadName = decodeFirstNonBlankString(container, .loadName)
+        self.description = decodeString(container, .description)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.repo = decodeString(container, .repo)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.branch = decodeString(container, .branch)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.skillPath = decodeString(container, .skillPath)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.path = decodeFirstNonBlankString(container, .path)
     }
 }

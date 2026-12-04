@@ -150,11 +150,11 @@ internal fun ConversationKnowledgeScreen(
                                 Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.notifications_clear_search))
                             }
                         } } else null,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(999.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            unfocusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = com.nola.ui.components.NolaColors.glassBorder,
                             focusedBorderColor = MaterialTheme.colorScheme.primary,
                         ),
                     )

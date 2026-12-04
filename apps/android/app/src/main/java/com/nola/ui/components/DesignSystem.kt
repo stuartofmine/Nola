@@ -510,7 +510,7 @@ fun NolaCardCompact(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .nolaSurface(radius = NolaRadius.md)
+            .nolaSurface(radius = NolaRadius.card)
             .padding(NolaSpacing.md)
     ) {
         Column(
@@ -540,6 +540,7 @@ fun NolaBadge(
         modifier = modifier
             .clip(RoundedCornerShape(NolaRadius.pill))
             .background(tint.copy(alpha = 0.12f))
+            .border(1.dp, tint.copy(alpha = 0.24f), RoundedCornerShape(NolaRadius.pill))
             .padding(horizontal = 9.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -748,16 +749,16 @@ fun NolaChip(
         isDark -> Color.White.copy(alpha = 0.045f)
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
-    val border = if (selected) NolaColors.composerBorderFocused else NolaColors.hairlineBorder
+    val border = if (selected) NolaColors.composerBorderFocused else NolaColors.glassBorder
     val fg = if (selected) MaterialTheme.colorScheme.onSurface
              else MaterialTheme.colorScheme.onSurfaceVariant
-    val shape = NolaContinuousShape(NolaRadius.control)
+    val shape = RoundedCornerShape(NolaRadius.pill)
 
     Row(
         modifier = modifier
             .clip(shape)
             .background(bg)
-            .border(if (selected) 1.dp else 0.75.dp, border, shape)
+            .border(1.dp, border, shape)
             .clickable(role = androidx.compose.ui.semantics.Role.Button) { onClick() }
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .padding(horizontal = NolaSpacing.md, vertical = NolaSpacing.sm),
@@ -953,9 +954,9 @@ fun nolaChoiceChipBorder(
 ) = androidx.compose.material3.FilterChipDefaults.filterChipBorder(
     enabled = enabled,
     selected = selected,
-    borderColor = NolaColors.hairlineBorder,
-    selectedBorderColor = if (NolaColors.isDark) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-    borderWidth = 0.75.dp,
+    borderColor = NolaColors.glassBorder,
+    selectedBorderColor = if (NolaColors.isDark) Color.White.copy(alpha = 0.24f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+    borderWidth = 1.dp,
     selectedBorderWidth = 1.dp,
 )
 

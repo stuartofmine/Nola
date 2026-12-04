@@ -124,9 +124,12 @@ struct ModelTestView: View {
                                     .background(DesignTokens.secondaryBackgroundColor)
                                     .cornerRadius(8)
                                 }
-                                .padding(12)
-                                .background(DesignTokens.secondaryBackgroundColor)
-                                .cornerRadius(10)
+                                .padding(14)
+                                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                                }
                                 
                                 // Comment in English.
                                 VStack(alignment: .leading, spacing: 8) {
@@ -165,9 +168,12 @@ struct ModelTestView: View {
                                         }
                                     }
                                 }
-                                .padding(12)
-                                .background(DesignTokens.secondaryBackgroundColor)
-                                .cornerRadius(10)
+                                .padding(14)
+                                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                                }
                             }
                             .padding(.horizontal, 12)
                             .padding(.top, 12)
@@ -209,9 +215,12 @@ struct ModelTestView: View {
                                         Spacer()
                                     }
                                 }
-                                .padding(12)
-                                .background(DesignTokens.secondaryBackgroundColor)
-                                .cornerRadius(10)
+                                .padding(14)
+                                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                                }
                                 
                                 // Comment in English.
                                 VStack(alignment: .leading, spacing: 8) {
@@ -227,9 +236,12 @@ struct ModelTestView: View {
                                                 .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
                                         )
                                 }
-                                .padding(12)
-                                .background(DesignTokens.secondaryBackgroundColor)
-                                .cornerRadius(10)
+                                .padding(14)
+                                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                                }
                             }
                             .padding(.horizontal, 12)
                             .padding(.top, 12)
@@ -324,8 +336,11 @@ struct ModelTestView: View {
                                     }
                                     .frame(height: 200)
                                     .frame(maxWidth: .infinity)
-                                    .background(DesignTokens.secondaryBackgroundColor)
-                                    .cornerRadius(10)
+                                    .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                                    }
                                 }
                             }
                             .padding(.horizontal, 12)

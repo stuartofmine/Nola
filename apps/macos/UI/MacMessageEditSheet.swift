@@ -14,10 +14,37 @@ struct MacMessageEditAction {
 private struct MacMessageEditActionKey: EnvironmentKey {
     static let defaultValue = MacMessageEditAction(enabled: false, open: { _, _ in })
 }
+
+struct MacMessageRegenerateAction {
+    var sourceAllowsRegenerating = true
+    let latestAssistantMessageID: UUID?
+    let enabled: Bool
+    let regenerate: (String, MacChatMessage) -> Void
+}
+private struct MacMessageRegenerateActionKey: EnvironmentKey {
+    static let defaultValue = MacMessageRegenerateAction(latestAssistantMessageID: nil, enabled: false, regenerate: { _, _ in })
+}
+
+struct MacMessageQuoteAction {
+    let enabled: Bool
+    let quote: (String, MacChatMessage) -> Void
+}
+private struct MacMessageQuoteActionKey: EnvironmentKey {
+    static let defaultValue = MacMessageQuoteAction(enabled: false, quote: { _, _ in })
+}
+
 extension EnvironmentValues {
     var macMessageEditAction: MacMessageEditAction {
         get { self[MacMessageEditActionKey.self] }
         set { self[MacMessageEditActionKey.self] = newValue }
+    }
+    var macMessageRegenerateAction: MacMessageRegenerateAction {
+        get { self[MacMessageRegenerateActionKey.self] }
+        set { self[MacMessageRegenerateActionKey.self] = newValue }
+    }
+    var macMessageQuoteAction: MacMessageQuoteAction {
+        get { self[MacMessageQuoteActionKey.self] }
+        set { self[MacMessageQuoteActionKey.self] = newValue }
     }
 }
 

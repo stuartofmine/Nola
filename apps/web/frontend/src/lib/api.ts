@@ -230,8 +230,10 @@ export function apiErrorFromPayload(status: number, value: unknown): ApiError {
     const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
     const canonical = parseCanonicalError(record, status);
     const errObj = record.error && typeof record.error === 'object' ? (record.error as Record<string, unknown>) : undefined;
+    const explicitMessage = typeof record.message === 'string' && record.message.trim() ? record.message.trim() : undefined;
     const message =
         canonical?.user_message ||
+        explicitMessage ||
         extractErrorText(record.error ?? record.detail ?? record.message ?? record, `HTTP ${status}`);
     const code =
         canonical?.code ??
@@ -241,7 +243,9 @@ export function apiErrorFromPayload(status: number, value: unknown): ApiError {
               ? record.errorCode
               : typeof errObj?.code === 'string'
                 ? errObj.code
-                : undefined);
+                : typeof record.error === 'string' && record.error.trim()
+                  ? record.error.trim()
+                  : undefined);
     return new ApiError(status, message, code, canonical);
 }
 

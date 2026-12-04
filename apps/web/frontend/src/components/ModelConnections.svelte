@@ -276,7 +276,7 @@
     .connections-heading button { background: transparent; border-color: transparent; }
     .connections > label { font-size: .8125rem; color: var(--muted); }
     .connections > label input { color: var(--content); min-height: 44px; }
-    .empty-connections-card { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 20px; text-align: center; }
+    .empty-connections-card { background: var(--surface); border: 1px solid var(--glass-rim); border-radius: var(--radius-card); padding: 20px; text-align: center; }
     .empty-connections-card p { margin: 0; }
     .connection-detail { border-bottom: 1px solid var(--border); }
     .connection-summary { display: flex; gap: 16px; align-items: center; padding: 16px 0; min-height: 64px; }

@@ -173,7 +173,11 @@ struct IOSHistoricalPartDetail: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-            .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: 12))
+            .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            }
         }
         DisclosureGroup(String(localized: "history.detail.diagnostics", defaultValue: "Technical details")) {
             Text([projection.canonicalKind, projection.schema, projection.status.code, projection.status.reason].compactMap { $0 }.joined(separator: " · "))

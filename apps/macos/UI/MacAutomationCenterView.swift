@@ -514,13 +514,13 @@ struct MacAutomationLiveRunStatus: View {
             }
             Spacer(minLength: 8)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(MacDesignColor.surfaceRaised, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
+        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(MacDesignColor.brand.opacity(0.12), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
         .accessibilityElement(children: .combine)
     }
@@ -1049,20 +1049,23 @@ private struct MacAutomationFilterBar: View {
                 .accessibilityLabel(String(localized: "Clear", table: "AutomationCenter"))
             }
         }
-        .padding(.horizontal, 11)
-        .frame(height: 34)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
+        .overlay {
+            Capsule(style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+        }
     }
 
     private var filterPicker: some View {
         ViewThatFits(in: .horizontal) {
-            Picker(String(localized: "Status", table: "AutomationCenter"), selection: $selectedFilter) {
-                ForEach(MacAutomationFilter.allCases) { filter in
-                    Text("\(filter.title) \(count(for: filter))").tag(filter)
-                }
+            MacSegmentedTabBar(
+                options: Array(MacAutomationFilter.allCases),
+                selection: $selectedFilter
+            ) { filter in
+                "\(filter.title) \(count(for: filter))"
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
 
             Picker(String(localized: "Status", table: "AutomationCenter"), selection: $selectedFilter) {
                 ForEach(MacAutomationFilter.allCases) { filter in

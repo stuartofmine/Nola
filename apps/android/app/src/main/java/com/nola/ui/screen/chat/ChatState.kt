@@ -208,6 +208,14 @@ data class ChatUiState(
     val hostWorkspaceLoading: Boolean = false,
     val hostWorkspaceSwitching: Boolean = false,
     val hostWorkspaceError: String? = null,
+    val hostDisplayName: String? = null,
+    val hostOnline: Boolean = false,
+    val hostLatencyMs: Int? = null,
+    val hostTransportTag: String? = null,
+    val hostModels: List<com.nola.data.remote.dto.HostModelProfileDto> = emptyList(),
+    val hostDefaultModelName: String? = null,
+    val activeHostModelOverride: String? = null,
+    val hostModelSwitching: Boolean = false,
 ) {
     // Updated only at admission/observation/save boundaries, never by a render-time query.
     val permissionApplicationStatus: String get() {

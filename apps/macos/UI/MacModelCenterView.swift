@@ -307,9 +307,13 @@ struct MacModelCenterView: View {
                     Spacer(minLength: 0)
                     Button(String(localized: "Reload")) { preference.scheduleReload() }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(MacDesignColor.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(MacDesignColor.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                        .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                }
                 .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
                 .padding(.bottom, MacDesignTokens.Spacing.sm)
             }
@@ -351,15 +355,15 @@ struct MacModelCenterView: View {
     }
 
     private var sourceSegmentedControl: some View {
-        Picker(String(localized: "Model source", table: "ModelCenter"), selection: $navigation.selectedTab) {
-            Label(String(localized: "Local Models", table: "ModelCenter"), systemImage: "cpu.fill")
-                .tag(MacModelCenterNavigationState.Tab.local)
-            Label(String(localized: "API Models", table: "ModelCenter"), systemImage: "network")
-                .tag(MacModelCenterNavigationState.Tab.api)
+        MacSegmentedTabBar(
+            options: [MacModelCenterNavigationState.Tab.local, .api],
+            selection: $navigation.selectedTab
+        ) { tab in
+            switch tab {
+            case .local: String(localized: "Local Models", table: "ModelCenter")
+            case .api: String(localized: "API Models", table: "ModelCenter")
+            }
         }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-        .frame(width: 260)
         .accessibilityIdentifier("model-center-source")
     }
 

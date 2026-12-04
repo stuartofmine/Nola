@@ -7190,6 +7190,176 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let skills = host_skills(&store, &suite);
             let _ = respond_api_json(req, 200, &json!({"skills": skills}), crypto_tok);
         }
+        (Method::Get, "/api/skills/github/search") => {
+            let q = parse_query_str(query, "q")
+                .or_else(|| parse_query_str(query, "query"))
+                .unwrap_or_default();
+            let trimmed_q = q.trim();
+            if trimmed_q.is_empty() {
+                let _ = respond_api_json(
+                    req,
+                    400,
+                    &json!({
+                        "ok": false,
+                        "error": "invalid_argument",
+                        "message": "query parameter 'q' must not be empty"
+                    }),
+                    crypto_tok,
+                );
+                return;
+            }
+            let limit = parse_query_str(query, "limit").and_then(|s| s.parse::<usize>().ok());
+            if load_active_config(&store)
+                .network_policy
+                .as_deref()
+                .is_some_and(|policy| policy.eq_ignore_ascii_case("deny"))
+            {
+                let _ = respond_api_json(
+                    req,
+                    403,
+                    &json!({
+                        "ok": false,
+                        "error": "network_denied",
+                        "message": "github_skill blocked by network policy"
+                    }),
+                    crypto_tok,
+                );
+                return;
+            }
+            match nola_modules::search_github_skills(trimmed_q, limit) {
+                Ok(results) => {
+                    let count = results.len();
+                    let _ = respond_api_json(
+                        req,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "query": trimmed_q,
+                            "count": count,
+                            "results": results
+                        }),
+                        crypto_tok,
+                    );
+                }
+                Err((code, message)) => {
+                    let status = if code == "invalid_argument" { 400 } else { 502 };
+                    let _ = respond_api_json(
+                        req,
+                        status,
+                        &json!({
+                            "ok": false,
+                            "error": code,
+                            "message": message
+                        }),
+                        crypto_tok,
+                    );
+                }
+            }
+        }
+        (Method::Post, "/api/skills/github/install") => {
+            let source = body
+                .get("source")
+                .or_else(|| body.get("repo"))
+                .or_else(|| body.get("url"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let Some(source) = source else {
+                let _ = respond_api_json(
+                    req,
+                    400,
+                    &json!({
+                        "ok": false,
+                        "error": "invalid_source",
+                        "message": "missing 'source' (owner/repo or https://github.com/...)"
+                    }),
+                    crypto_tok,
+                );
+                return;
+            };
+            let skill_path = body
+                .get("skill_path")
+                .or_else(|| body.get("skillPath"))
+                .and_then(|v| v.as_str());
+            let git_ref = body
+                .get("ref")
+                .or_else(|| body.get("branch"))
+                .and_then(|v| v.as_str());
+            let name = body.get("name").and_then(|v| v.as_str());
+            let skills_dir = suite.workspace_root.join(".nola/skills");
+            if let Err((code, message)) = nola_modules::resolve_github_skill_install_spec(
+                source,
+                skill_path,
+                git_ref,
+                name,
+                &skills_dir,
+            ) {
+                let _ = respond_api_json(
+                    req,
+                    400,
+                    &json!({
+                        "ok": false,
+                        "error": code,
+                        "message": message
+                    }),
+                    crypto_tok,
+                );
+                return;
+            }
+            if load_active_config(&store)
+                .network_policy
+                .as_deref()
+                .is_some_and(|policy| policy.eq_ignore_ascii_case("deny"))
+            {
+                let _ = respond_api_json(
+                    req,
+                    403,
+                    &json!({
+                        "ok": false,
+                        "error": "network_denied",
+                        "message": "github_skill blocked by network policy"
+                    }),
+                    crypto_tok,
+                );
+                return;
+            }
+            match nola_modules::install_github_skill(&suite, source, skill_path, git_ref, name) {
+                Ok(installed) => {
+                    let _ = respond_api_json(
+                        req,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "installed": installed
+                        }),
+                        crypto_tok,
+                    );
+                }
+                Err((code, message)) => {
+                    let status = match code {
+                        "invalid_source"
+                        | "invalid_path"
+                        | "invalid_ref"
+                        | "invalid_name"
+                        | "invalid_manifest_json"
+                        | "invalid_manifest_files"
+                        | "symlink_rejected" => 400,
+                        "write_error" => 500,
+                        _ => 502,
+                    };
+                    let _ = respond_api_json(
+                        req,
+                        status,
+                        &json!({
+                            "ok": false,
+                            "error": code,
+                            "message": message
+                        }),
+                        crypto_tok,
+                    );
+                }
+            }
+        }
         (Method::Get, "/api/memory") => {
             let q = parse_query_str(query, "q").unwrap_or_default();
             let raw_items = store.search_memory(&q, None, 2000).unwrap_or_default();

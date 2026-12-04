@@ -58,7 +58,7 @@ extension IOSApplicationRuntime {
                     "get_account", "list_accounts"].contains(kind)
         case "skill":
             guard let command = arguments["command"] as? [String: Any], let kind = command["type"] as? String else { return false }
-            return ["list", "list_editors", "get", "get_editor"].contains(kind)
+            return ["list", "list_editors", "get", "get_editor", "github_search"].contains(kind)
         case "mcp":
             guard let command = arguments["command"] as? [String: Any], let kind = command["type"] as? String else { return false }
             return ["list", "get"].contains(kind)

@@ -40,7 +40,7 @@ internal object ApplicationCommandEffect {
         "auxiliary_invocation" to setOf("inspect", "inspect_source"),
         "agent_room" to setOf("peer_exchanges", "child_history", "child_conversations", "for_conversation", "role_templates", "directory", "read", "list", "submission", "submissions", "execution_intent"),
         "model" to setOf("get_profile", "list_profiles", "get_runtime", "list_connections", "get_connection", "list_accounts", "get_account", "list_gateway_attempts"),
-        "skill" to setOf("list", "list_editors", "get_editor", "load_catalog"),
+        "skill" to setOf("list", "list_editors", "get_editor", "load_catalog", "github_search"),
         "mcp" to setOf("list"),
         "memory" to setOf("list", "get", "get_many", "usage_stats", "recall"),
         "data_source" to setOf("get", "list", "resolve_for_conversation", "get_conversation_override", "list_usage"),

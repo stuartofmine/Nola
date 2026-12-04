@@ -4,22 +4,11 @@
     import { ApiError, errorMessage } from '../lib/api';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
-    import { pushToast } from '../lib/toast';
-    import {
-        expertAccentPalette,
-        expertBubbleColor,
-        saveExpertBubbleColor,
-        type ExpertBubbleColor,
-    } from '../lib/expertBubbleColors';
     import { locale, localizedToolName, t } from '../lib/i18n';
     import {
-        attachV2ConversationToRoom,
-        createV2AgentRoom,
-        deleteV2AgentRoom,
         deleteV2Expert,
         fetchV2AgentRoomsDirectory,
         listV2ModelChoices,
-        updateV2AgentRoom,
         upsertV2Expert,
         type V2AgentRoom,
         type V2Expert,
@@ -27,17 +16,16 @@
         type V2RoleTemplate,
     } from '../lib/v2Chat';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
-    import ExpertBubbleColorPicker from './ExpertBubbleColorPicker.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     let {
         open = false,
         standalone = false,
-        conversationId = null,
-        attachedRoomId = null,
+        conversationId: _conversationId = null,
+        attachedRoomId: _attachedRoomId = null,
         onclose,
         onupdated,
-        onattachRoom,
+        onattachRoom: _onattachRoom,
     }: {
         open?: boolean;
         standalone?: boolean;
@@ -49,8 +37,6 @@
     } = $props();
 
     let dialog = $state<HTMLDialogElement>();
-    let activeTab = $state<'experts' | 'rooms'>('experts');
-    let hostId = $state('local');
     let experts = $state<V2Expert[]>([]);
     let rooms = $state<V2AgentRoom[]>([]);
     const STANDARD_TOOL_SUITE = [
@@ -87,8 +73,8 @@
     let expertPrompt = $state('');
     let expertTools = $state<string[]>([]);
     let expertSubagentCallable = $state(true);
-    let expertColor = $state<ExpertBubbleColor>('blue');
     let searchQuery = $state('');
+    let selectedTemplateId = $state('');
 
     const availableToolOptions = $derived.by(() => {
         const set = new Set<string>(STANDARD_TOOL_SUITE);
@@ -118,12 +104,6 @@
         );
     });
 
-    // Room form state
-    let editingRoomId = $state<string | null>(null);
-    let roomName = $state('');
-    let roomParticipants = $state<string[]>([]);
-    let selectedTemplateId = $state('');
-
     let disposed = false;
 
     async function loadDirectory() {
@@ -135,7 +115,6 @@
                 listV2ModelChoices().catch(() => [] as V2ModelChoice[]),
             ]);
             if (disposed) return;
-            hostId = dir.hostId;
             experts = dir.experts;
             rooms = dir.rooms;
             roleTemplates = dir.roleTemplates;
@@ -161,7 +140,6 @@
         expertPrompt = '';
         expertTools = [];
         expertSubagentCallable = true;
-        expertColor = 'blue';
     }
 
     function editExpert(exp: V2Expert) {
@@ -177,7 +155,6 @@
         expertPrompt = exp.systemPrompt || '';
         expertTools = [...(exp.allowedTools ?? [])];
         expertSubagentCallable = exp.subagentCallable !== false;
-        expertColor = expertBubbleColor(hostId, exp.id, exp.color);
     }
 
     function applyTemplate(templateId: string, replaceIdentity = false) {
@@ -215,13 +192,11 @@
                 modelOverride: expertModel.trim() ? expertModel.trim() : null,
                 allowedTools: expertTools,
                 subagentCallable: expertSubagentCallable,
-                color: expertColor,
+                ...(editingExpert?.color ? { color: editingExpert.color } : {}),
             });
             if (disposed) return;
-            hostId = dir.hostId;
             experts = dir.experts;
             rooms = dir.rooms;
-            saveExpertBubbleColor(hostId, id, expertColor);
             onupdated?.(dir.experts, dir.rooms);
             notice = t($locale, 'chatKnowledge.saved');
             resetExpertForm();
@@ -267,121 +242,6 @@
         }
     }
 
-    function resetRoomForm() {
-        editingRoomId = null;
-        roomName = '';
-        roomParticipants = [];
-    }
-
-    function editRoom(room: V2AgentRoom) {
-        editingRoomId = room.id;
-        roomName = room.name;
-        roomParticipants = [...room.participantExpertIds];
-    }
-
-    function toggleRoomParticipant(expertId: string) {
-        if (roomParticipants.includes(expertId)) {
-            roomParticipants = roomParticipants.filter(id => id !== expertId);
-        } else {
-            roomParticipants = [...roomParticipants, expertId];
-        }
-    }
-
-    async function saveRoom() {
-        if (!roomName.trim() || saving) return;
-        saving = true;
-        error = '';
-        notice = '';
-        try {
-            const dir = editingRoomId
-                ? await updateV2AgentRoom(editingRoomId, {
-                      name: roomName,
-                      participantExpertIds: roomParticipants,
-                  })
-                : await createV2AgentRoom({
-                      name: roomName,
-                      participantExpertIds: roomParticipants,
-                      sessionId: conversationId ?? undefined,
-                  });
-            if (disposed) return;
-            experts = dir.experts;
-            rooms = dir.rooms;
-            onupdated?.(dir.experts, dir.rooms);
-            notice = t($locale, 'chatKnowledge.saved');
-            resetRoomForm();
-        } catch (cause) {
-            if (!disposed) error = errorMessage(cause);
-        } finally {
-            if (!disposed) saving = false;
-        }
-    }
-
-    async function removeRoom(room: V2AgentRoom) {
-        if (saving) return;
-        const confirmed = confirmation
-            ? await confirmation.ask({
-                  title: t($locale, 'chatInspector.deleteRoom'),
-                  description: t($locale, 'chatInspector.deleteRoomConfirm', { name: room.name }),
-                  confirmLabel: t($locale, 'chatInspector.deleteRoom'),
-                  destructive: true,
-              })
-            : false;
-        if (!confirmed || disposed || saving) return;
-        saving = true;
-        error = '';
-        notice = '';
-        try {
-            const dir = await deleteV2AgentRoom(room.id);
-            if (disposed) return;
-            experts = dir.experts;
-            rooms = dir.rooms;
-            if (editingRoomId === room.id) resetRoomForm();
-            if (attachedRoomId === room.id) onattachRoom?.(null);
-            onupdated?.(dir.experts, dir.rooms);
-        } catch (cause) {
-            if (!disposed) error = errorMessage(cause);
-        } finally {
-            if (!disposed) saving = false;
-        }
-    }
-
-    async function handleAttachRoom(room: V2AgentRoom) {
-        if (!conversationId || saving) return;
-        saving = true;
-        error = '';
-        notice = '';
-        try {
-            const isSame = attachedRoomId === room.id || room.sessionId === conversationId;
-            const attached = await attachV2ConversationToRoom(
-                conversationId,
-                isSame ? null : room.id,
-                undefined,
-                isSame ? room.id : undefined,
-            );
-            if (disposed) return;
-            rooms = rooms.map(item => {
-                if (item.id === room.id) {
-                    return isSame ? { ...item, sessionId: undefined } : attached ?? { ...item, sessionId: conversationId };
-                }
-                if (!isSame && item.sessionId === conversationId) {
-                    return { ...item, sessionId: undefined };
-                }
-                return item;
-            });
-            onattachRoom?.(isSame ? null : attached ?? { ...room, sessionId: conversationId });
-            onupdated?.(experts, rooms);
-            notice = isSame ? t($locale, 'chatInspector.detachRoom') : `${t($locale, 'chatInspector.attachRoom')}: ${room.name}`;
-        } catch (cause) {
-            if (!disposed) {
-                const msg = errorMessage(cause);
-                error = msg;
-                pushToast(msg, 'error');
-            }
-        } finally {
-            if (!disposed) saving = false;
-        }
-    }
-
     $effect(() => {
         if (standalone) return;
         if (open && dialog && !dialog.open) {
@@ -406,26 +266,7 @@
     <header class="mgr-header">
         <div class="mgr-title-group">
             <h2>{t($locale, 'rooms.manageExperts')}</h2>
-            <div class="mgr-tabs" role="tablist">
-                <button
-                    type="button"
-                    role="tab"
-                    class:active={activeTab === 'experts'}
-                    aria-selected={activeTab === 'experts'}
-                    onclick={() => (activeTab = 'experts')}
-                >
-                    {t($locale, 'rooms.experts')} ({experts.length})
-                </button>
-                <button
-                    type="button"
-                    role="tab"
-                    class:active={activeTab === 'rooms'}
-                    aria-selected={activeTab === 'rooms'}
-                    onclick={() => (activeTab = 'rooms')}
-                >
-                    {t($locale, 'rooms.title')} ({rooms.length})
-                </button>
-            </div>
+            <span class="mgr-count-badge">{t($locale, 'rooms.experts')} ({experts.length})</span>
         </div>
         <div class="mgr-header-actions">
             <button type="button" class="compact-btn" onclick={() => void loadDirectory()} disabled={loading}>
@@ -442,8 +283,7 @@
     {#if notice}<p class="mgr-notice" role="status">{notice}</p>{/if}
     {#if error}<p class="mgr-error" role="alert">{error}</p>{/if}
 
-    {#if activeTab === 'experts'}
-        {#if roleTemplates.length}
+    {#if roleTemplates.length}
             <div class="starter-rail" aria-label={t($locale, 'rooms.promptTemplate')}>
                 {#each roleTemplates as tpl (tpl.id)}
                     <button
@@ -480,10 +320,11 @@
                 {:else}
                     <ul class="entity-list">
                         {#each filteredExperts as exp (exp.id)}
-                            {@const color = expertBubbleColor(hostId, exp.id, exp.color)}
                             <li class="entity-card" class:selected={editingExpertId === exp.id}>
                                 <div class="entity-head">
-                                    <span class="color-dot" style:background={expertAccentPalette[color]} aria-hidden="true"></span>
+                                    <span class="starter-avatar" aria-hidden="true">
+                                        {(exp.name.trim() || 'E').slice(0, 1).toUpperCase()}
+                                    </span>
                                     <div class="entity-copy">
                                         <strong>@{exp.name}</strong>
                                         <small class="mgr-muted">
@@ -533,7 +374,7 @@
                 }}
             >
                 <h3>{editingExpertId ? t($locale, 'rooms.saveAgent') : t($locale, 'rooms.createAgent')}</h3>
-                <div class="live-preview-banner" style:--preview-accent={expertAccentPalette[expertColor]}>
+                <div class="live-preview-banner">
                     <span class="preview-avatar" aria-hidden="true">
                         {(expertName.trim() || 'E').slice(0, 1).toUpperCase()}
                     </span>
@@ -607,7 +448,10 @@
                                 disabled={saving}
                                 onclick={() => toggleExpertTool(toolId)}
                             >
-                                {active ? '✓ ' : ''}{localizedToolName($locale, toolId)}
+                                {#if active}
+                                    <svg class="chip-check-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+                                {/if}
+                                {localizedToolName($locale, toolId)}
                             </button>
                         {/each}
                     </div>
@@ -616,14 +460,6 @@
                     <input type="checkbox" bind:checked={expertSubagentCallable} disabled={saving} />
                     <span>{t($locale, 'rooms.subagentCallable')} (<code>delegate_expert</code> / <code>spawn_agent</code>)</span>
                 </label>
-                <div class="field">
-                    <span>{t($locale, 'expertColor.bubble')}</span>
-                    <ExpertBubbleColorPicker
-                        value={expertColor}
-                        name={expertName || t($locale, 'rooms.expertFallbackName')}
-                        onchange={next => (expertColor = next)}
-                    />
-                </div>
                 {#if expertSaveError}<p class="mgr-error" role="alert">{expertSaveError}</p>{/if}
                 <div class="form-actions">
                     <button type="submit" class="primary compact-btn" disabled={saving || !expertName.trim()}>
@@ -637,115 +473,6 @@
                 </div>
             </form>
         </div>
-    {:else}
-        <div class="mgr-grid">
-            <section class="mgr-list-col">
-                {#if loading && !rooms.length}
-                    <p class="mgr-muted">{t($locale, 'rooms.loading')}</p>
-                {:else if rooms.length === 0}
-                    <p class="mgr-muted">{t($locale, 'rooms.empty')}</p>
-                {:else}
-                    <ul class="entity-list">
-                        {#each rooms as room (room.id)}
-                            {@const isAttached = attachedRoomId === room.id || (conversationId !== null && room.sessionId === conversationId)}
-                            <li class="entity-card" class:selected={editingRoomId === room.id}>
-                                <div class="entity-head">
-                                    <div class="entity-copy">
-                                        <strong>{room.name}</strong>
-                                        <small class="mgr-muted">
-                                            {t($locale, 'rooms.members')}: {room.participantExpertIds.length}
-                                        </small>
-                                    </div>
-                                    {#if isAttached}
-                                        <span class="attached-pill">{t($locale, 'rooms.roomActive')}</span>
-                                    {/if}
-                                </div>
-                                {#if room.participantExpertIds.length}
-                                    <div class="member-chips">
-                                        {#each room.participantExpertIds as pid (pid)}
-                                            {@const exp = experts.find(e => e.id === pid)}
-                                            {@const color = expertBubbleColor(hostId, pid, exp?.color)}
-                                            <span class="member-chip" style:--chip-accent={expertAccentPalette[color]}>
-                                                @{exp?.name || pid}
-                                            </span>
-                                        {/each}
-                                    </div>
-                                {/if}
-                                <div class="entity-actions">
-                                    {#if conversationId && onattachRoom}
-                                        <button
-                                            type="button"
-                                            class="compact-btn"
-                                            class:primary={!isAttached}
-                                            disabled={saving}
-                                            onclick={() => void handleAttachRoom(room)}
-                                        >
-                                            {t($locale, isAttached ? 'chatInspector.detachRoom' : 'chatInspector.attachRoom')}
-                                        </button>
-                                    {/if}
-                                    <button type="button" class="compact-btn" onclick={() => editRoom(room)}>
-                                        {t($locale, 'chatInspector.edit')}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class="compact-btn danger"
-                                        disabled={saving}
-                                        onclick={() => void removeRoom(room)}
-                                    >
-                                        {t($locale, 'chatInspector.deleteRoom')}
-                                    </button>
-                                </div>
-                            </li>
-                        {/each}
-                    </ul>
-                {/if}
-            </section>
-
-            <form
-                class="mgr-form-col"
-                onsubmit={e => {
-                    e.preventDefault();
-                    void saveRoom();
-                }}
-            >
-                <h3>{editingRoomId ? t($locale, 'rooms.title') : t($locale, 'rooms.new')}</h3>
-                <label class="field">
-                    <span>{t($locale, 'rooms.name')}</span>
-                    <input type="text" bind:value={roomName} required maxlength="100" disabled={saving} />
-                </label>
-                <div class="field">
-                    <span>{t($locale, 'rooms.members')}</span>
-                    {#if experts.length === 0}
-                        <p class="mgr-muted">{t($locale, 'rooms.noExperts')}</p>
-                    {:else}
-                        <div class="member-checklist">
-                            {#each experts as exp (exp.id)}
-                                <label class="member-check">
-                                    <input
-                                        type="checkbox"
-                                        checked={roomParticipants.includes(exp.id)}
-                                        onchange={() => toggleRoomParticipant(exp.id)}
-                                        disabled={saving}
-                                    />
-                                    <span>@{exp.name}</span>
-                                </label>
-                            {/each}
-                        </div>
-                    {/if}
-                </div>
-                <div class="form-actions">
-                    <button type="submit" class="primary compact-btn" disabled={saving || !roomName.trim()}>
-                        {saving ? t($locale, 'rooms.saving') : t($locale, editingRoomId ? 'expertColor.save' : 'rooms.new')}
-                    </button>
-                    {#if editingRoomId}
-                        <button type="button" class="compact-btn" onclick={resetRoomForm} disabled={saving}>
-                            {t($locale, 'shell.cancel')}
-                        </button>
-                    {/if}
-                </div>
-            </form>
-        </div>
-    {/if}
 {/snippet}
 
 <ConfirmationDialog bind:this={confirmation} />
@@ -773,8 +500,8 @@
         width: min(860px, calc(100vw - 32px));
         max-height: min(86dvh, 780px);
         padding: 20px;
-        border: 1px solid var(--dialog-border);
-        border-radius: 20px;
+        border: 1px solid var(--glass-rim);
+        border-radius: var(--radius-card);
         background: var(--dialog-bg, var(--surface));
         color: var(--content);
         box-shadow: var(--dialog-shadow);
@@ -817,29 +544,14 @@
         margin: 0;
         font-size: 16px;
     }
-    .mgr-tabs {
-        display: inline-flex;
-        gap: 4px;
-        padding: 3px;
-        border: 1px solid var(--border);
-        border-radius: 9px;
+    .mgr-count-badge {
+        padding: 2px 10px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 999px;
         background: var(--canvas);
-    }
-    .mgr-tabs button {
-        min-height: 28px;
-        padding: 4px 10px;
-        border: 1px solid transparent;
-        border-radius: 6px;
-        background: transparent;
         color: var(--muted);
         font-size: 12px;
-        cursor: pointer;
-    }
-    .mgr-tabs button.active {
-        background: var(--panel);
-        border-color: var(--border);
-        color: var(--content);
-        font-weight: 600;
+        font-weight: 500;
     }
     .mgr-header-actions {
         display: flex;
@@ -853,7 +565,7 @@
         height: 34px;
         padding: 0;
         border: 1px solid transparent;
-        border-radius: 8px;
+        border-radius: 999px;
         background: transparent;
         color: var(--muted);
         cursor: pointer;
@@ -873,9 +585,9 @@
         min-width: 0;
     }
     .mgr-form-col {
-        padding: 12px;
-        border: 1px solid var(--border);
-        border-radius: 10px;
+        padding: 16px;
+        border: 1px solid var(--glass-rim);
+        border-radius: var(--radius-card);
         background: var(--canvas);
     }
     .mgr-form-col h3 {
@@ -896,10 +608,10 @@
     .field select,
     .field textarea {
         width: 100%;
-        padding: 7px 9px;
-        border: 1px solid var(--border);
-        border-radius: 7px;
-        background: var(--panel);
+        padding: 8px 12px;
+        border: 1px solid var(--input-border);
+        border-radius: var(--radius-control);
+        background: var(--input-bg);
         color: var(--content);
         font-size: 12px;
     }
@@ -909,15 +621,15 @@
         padding: 0;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 10px;
     }
     .entity-card {
         display: flex;
         flex-direction: column;
-        gap: 6px;
-        padding: 10px 12px;
-        border: 1px solid var(--border);
-        border-radius: 10px;
+        gap: 8px;
+        padding: 14px 16px;
+        border: 1px solid var(--glass-rim);
+        border-radius: var(--radius-card);
         background: var(--canvas);
     }
     .entity-card.selected {
@@ -927,12 +639,6 @@
         display: flex;
         align-items: center;
         gap: 8px;
-    }
-    .color-dot {
-        width: 12px;
-        height: 12px;
-        border-radius: 999px;
-        flex: none;
     }
     .entity-copy {
         display: flex;
@@ -970,25 +676,12 @@
         font-size: 11px;
         font-weight: 600;
     }
-    .member-checklist {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        max-height: 140px;
-        overflow-y: auto;
-    }
-    .member-check {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 12px;
-    }
     .compact-btn {
         min-height: 30px;
         min-width: 0;
-        padding: 4px 10px;
+        padding: 4px 12px;
         font-size: 12px;
-        border-radius: 7px;
+        border-radius: 999px;
     }
     .mgr-muted {
         margin: 0;
@@ -997,17 +690,18 @@
     }
     .mgr-notice {
         margin: 0;
-        padding: 6px 10px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
+        padding: 10px 12px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 14px;
         background: var(--canvas);
         font-size: 12px;
     }
     .mgr-error {
         margin: 0;
-        padding: 6px 10px;
-        border: 1px solid var(--danger);
-        border-radius: 8px;
+        padding: 10px 12px;
+        border: 1px solid var(--danger-border);
+        background: var(--danger-bg);
+        border-radius: 14px;
         color: var(--danger);
         font-size: 12px;
     }
@@ -1025,9 +719,9 @@
         align-items: flex-start;
         gap: 8px;
         text-align: left;
-        padding: 10px;
-        border-radius: 10px;
-        border: 1px solid var(--border);
+        padding: 12px 14px;
+        border-radius: 16px;
+        border: 1px solid var(--glass-rim);
         background: var(--surface);
         color: var(--content);
         cursor: pointer;
@@ -1039,7 +733,7 @@
         width: 26px;
         height: 26px;
         flex-shrink: 0;
-        border-radius: 7px;
+        border-radius: 999px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -1072,9 +766,9 @@
     .mgr-search {
         width: 100%;
         margin-bottom: 8px;
-        padding: 7px 10px;
-        border-radius: 8px;
-        border: 1px solid var(--border);
+        padding: 8px 14px;
+        border-radius: 999px;
+        border: 1px solid var(--glass-rim);
         background: var(--surface);
         color: var(--content);
         font-size: 12px;
@@ -1083,22 +777,22 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        padding: 10px 12px;
-        border-radius: 10px;
-        border: 1px solid var(--border);
-        background: color-mix(in srgb, var(--preview-accent) 12%, var(--surface));
+        padding: 12px 14px;
+        border-radius: 16px;
+        border: 1px solid var(--glass-rim);
+        background: var(--accent-subtle, var(--surface));
     }
     .preview-avatar {
         width: 34px;
         height: 34px;
-        border-radius: 9px;
+        border-radius: 999px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         font-weight: 600;
         font-size: 14px;
         background: var(--surface);
-        border: 1px solid var(--border);
+        border: 1px solid var(--glass-rim);
         color: var(--content);
         flex-shrink: 0;
     }
@@ -1140,13 +834,26 @@
         gap: 6px;
     }
     .tool-chip {
-        padding: 5px 11px;
-        border-radius: 12px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 5px 12px;
+        border-radius: 999px;
         border: 1px solid var(--choice-border);
         background: var(--choice-bg);
         color: var(--content);
         font-size: 11.5px;
         cursor: pointer;
+    }
+    .chip-check-icon {
+        width: 12px;
+        height: 12px;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
     }
     .tool-chip:hover:not(:disabled) {
         background: var(--choice-hover-bg);

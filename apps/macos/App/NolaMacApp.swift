@@ -882,8 +882,20 @@ struct MacSettingsView: View {
     @State private var activeWorkspaceRoot: String?
     @State private var activeWorkspaceIsScratch = false
     @State private var activeSharedRootDirs: [String] = []
+    @State private var activeRecentWorkspaces: [String] = []
+    @State private var activeSelectedHostModelID: String?
+    @State private var hostModelSwitchFeedback: String?
+    @State private var isSwitchingActiveHostWorkspace = false
     @State private var showsWorkspaceBrowserSheet = false
     @State private var workspaceSwitchFeedback: String?
+    @StateObject private var lanHostBrowser = AppleLanHostBrowser()
+    @State private var showsLanDiscovery = false
+    @State private var hostProbeResults: [String: MacSavedHostProbeResult] = [:]
+    @State private var localHostWorkspaceSettings: MacHostWorkspaceSettings?
+    @State private var isLoadingLocalWorkspaceSettings = false
+    @State private var isSavingLocalWorkspaceSettings = false
+    @State private var localWorkspaceSettingsError: String?
+    @State private var localWorkspaceSettingsFeedback: String?
     @State private var managedServer: MacManagedNolaServer
     private let connectionPasteboard: NSPasteboard
     private let hostConfigurationStore: MacRemoteHostConfigurationStore
@@ -1640,8 +1652,225 @@ struct MacSettingsView: View {
             .disclosureGroupStyle(MacRowDisclosureStyle())
             .font(.callout)
             .foregroundStyle(.secondary)
+
+            if case .ready(let info) = managedServer.state {
+                Divider()
+                managedServerWorkspaceSettingsCard(info: info)
+            }
         }
         .padding(.vertical, 4)
+        .task(id: managedServer.state) {
+            if case .ready(let info) = managedServer.state {
+                await loadLocalHostWorkspaceSettings(info: info)
+            } else {
+                localHostWorkspaceSettings = nil
+                localWorkspaceSettingsError = nil
+                localWorkspaceSettingsFeedback = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func managedServerWorkspaceSettingsCard(info: MacManagedNolaServerInfo) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "folder.badge.gearshape")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(MacDesignColor.brand)
+                Text(String(localized: "Host Workspace Settings"))
+                    .font(.callout.weight(.semibold))
+                Spacer()
+                if isLoadingLocalWorkspaceSettings || isSavingLocalWorkspaceSettings {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            if let error = localWorkspaceSettingsError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("mac.server.workspaceError")
+            }
+
+            if let feedback = localWorkspaceSettingsFeedback {
+                Label(feedback, systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(String(localized: "Default Workspace Directory"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Text(localHostWorkspaceSettings?.defaultWorkspaceDir ?? String(localized: "Sandbox Default"))
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(localHostWorkspaceSettings?.defaultWorkspaceDir == nil ? .secondary : .primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 6))
+                    Button(String(localized: "Choose Folder…")) {
+                        chooseLocalHostDefaultWorkspace(info: info)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isSavingLocalWorkspaceSettings)
+                    if localHostWorkspaceSettings?.defaultWorkspaceDir != nil {
+                        Button(String(localized: "Use Sandbox Default")) {
+                            Task {
+                                await saveLocalHostWorkspaceSettings(
+                                    info: info,
+                                    defaultWorkspaceDir: nil,
+                                    sharedRootDirs: localHostWorkspaceSettings?.sharedRootDirs ?? []
+                                )
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isSavingLocalWorkspaceSettings)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(String(localized: "Shared Root Directories"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        addLocalHostSharedRootDir(info: info)
+                    } label: {
+                        Label(String(localized: "Add Folder…"), systemImage: "plus")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isSavingLocalWorkspaceSettings)
+                    .accessibilityIdentifier("mac.server.addSharedRoot")
+                }
+
+                let roots = localHostWorkspaceSettings?.sharedRootDirs ?? []
+                if roots.isEmpty {
+                    Text(String(localized: "No shared folders configured. Remote clients can only use the default workspace."))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(roots, id: \.self) { root in
+                            HStack(spacing: 6) {
+                                Image(systemName: "folder")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Text(root)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                Button {
+                                    let updated = roots.filter { $0 != root }
+                                    Task {
+                                        await saveLocalHostWorkspaceSettings(
+                                            info: info,
+                                            defaultWorkspaceDir: localHostWorkspaceSettings?.defaultWorkspaceDir,
+                                            sharedRootDirs: updated
+                                        )
+                                    }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(.secondary)
+                                .disabled(isSavingLocalWorkspaceSettings)
+                                .help(String(localized: "Remove"))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private func loadLocalHostWorkspaceSettings(info: MacManagedNolaServerInfo) async {
+        isLoadingLocalWorkspaceSettings = true
+        defer { isLoadingLocalWorkspaceSettings = false }
+        do {
+            let loaded = try await MacRemoteHostService.shared.fetchLocalHostWorkspaceSettings(
+                baseURL: info.origin,
+                token: info.accessToken
+            )
+            localHostWorkspaceSettings = loaded
+            localWorkspaceSettingsError = nil
+        } catch {
+            localWorkspaceSettingsError = macRemoteHostUserFacingError(error)
+        }
+    }
+
+    private func chooseLocalHostDefaultWorkspace(info: MacManagedNolaServerInfo) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.title = String(localized: "Choose Default Host Workspace Directory")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            await saveLocalHostWorkspaceSettings(
+                info: info,
+                defaultWorkspaceDir: url.path,
+                sharedRootDirs: localHostWorkspaceSettings?.sharedRootDirs ?? []
+            )
+        }
+    }
+
+    private func addLocalHostSharedRootDir(info: MacManagedNolaServerInfo) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.title = String(localized: "Add Shared Root Directory")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        var roots = localHostWorkspaceSettings?.sharedRootDirs ?? []
+        if !roots.contains(url.path) {
+            roots.append(url.path)
+        }
+        Task {
+            await saveLocalHostWorkspaceSettings(
+                info: info,
+                defaultWorkspaceDir: localHostWorkspaceSettings?.defaultWorkspaceDir,
+                sharedRootDirs: roots
+            )
+        }
+    }
+
+    private func saveLocalHostWorkspaceSettings(
+        info: MacManagedNolaServerInfo,
+        defaultWorkspaceDir: String?,
+        sharedRootDirs: [String]
+    ) async {
+        isSavingLocalWorkspaceSettings = true
+        localWorkspaceSettingsError = nil
+        localWorkspaceSettingsFeedback = nil
+        defer { isSavingLocalWorkspaceSettings = false }
+        do {
+            let updated = try await MacRemoteHostService.shared.updateLocalHostWorkspaceSettings(
+                baseURL: info.origin,
+                token: info.accessToken,
+                defaultWorkspaceDir: defaultWorkspaceDir,
+                sharedRootDirs: sharedRootDirs
+            )
+            localHostWorkspaceSettings = updated
+            localWorkspaceSettingsFeedback = String(localized: "Host workspace settings saved.")
+        } catch {
+            localWorkspaceSettingsError = macRemoteHostUserFacingError(error)
+        }
     }
 
     private func chooseTailcatHelperBinary() {
@@ -1695,102 +1924,584 @@ struct MacSettingsView: View {
     }
 
     @ViewBuilder
-    private var savedHostsRosterCard: some View {
-        if savedHosts.isEmpty {
-            Text(String(localized: "No saved Hosts yet. Connect to a Nola Server below to add it to your roster."))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(savedHosts) { host in
-                    let isActive = host.id == activeSavedHostID
-                    HStack(alignment: .center, spacing: 10) {
-                        Image(systemName: isActive ? "checkmark.circle.fill" : "server.rack")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(isActive ? Color.green : Color.secondary)
-                            .frame(width: 26, height: 26)
-                            .background(
-                                (isActive ? Color.green : Color.secondary).opacity(0.10),
-                                in: RoundedRectangle(cornerRadius: 8)
-                            )
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(host.displayName)
-                                    .font(.callout.weight(.semibold))
-                                    .lineLimit(1)
-                                if isActive {
-                                    Text(String(localized: "Active"))
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(Color.green)
-                                        .padding(.horizontal, 6)
+    private var lanDiscoveryCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if lanHostBrowser.isSearching {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "bonjour")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(MacDesignColor.brand)
+                }
+                Text(lanHostBrowser.isSearching
+                    ? String(localized: "Scanning local network for Nola Hosts…")
+                    : String(localized: "LAN Discovery"))
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Button(String(localized: "Stop")) {
+                    lanHostBrowser.stop()
+                    showsLanDiscovery = false
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            if let error = lanHostBrowser.lastError, !error.isEmpty {
+                Text(error)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+            }
+            if lanHostBrowser.hosts.isEmpty {
+                Text(String(localized: "Searching for `_nola._tcp` hosts on your local network…"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(lanHostBrowser.hosts) { discovered in
+                        HStack(spacing: 8) {
+                            Image(systemName: "desktopcomputer")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(MacDesignColor.brand)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text(discovered.displayName)
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                    Text(discovered.tailcatAvailable ? "LAN · Tailcat" : "LAN")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
-                                        .background(Color.green.opacity(0.12), in: Capsule())
+                                        .background(MacDesignColor.subtleFill, in: Capsule())
                                 }
+                                Text(discovered.origin.absoluteString)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
-                            Text(host.baseURLString)
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            if host.lastModelCount != nil || host.lastWorkspaceRoot != nil {
-                                HStack(spacing: 8) {
-                                    if let modelCount = host.lastModelCount {
-                                        Label(
-                                            String(format: String(localized: "%lld models"), Int64(modelCount)),
-                                            systemImage: "cpu"
-                                        )
-                                    }
-                                    if let ws = host.lastWorkspaceRoot, !ws.isEmpty {
-                                        Label(
-                                            URL(fileURLWithPath: ws).lastPathComponent.isEmpty
-                                                ? ws
-                                                : URL(fileURLWithPath: ws).lastPathComponent,
-                                            systemImage: "folder"
-                                        )
-                                    }
-                                }
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            Spacer(minLength: 6)
+                            Button(String(localized: "Pair")) {
+                                selectDiscoveredLanHost(discovered)
                             }
-                        }
-                        Spacer(minLength: 8)
-                        if !isActive {
-                            Button(String(localized: "Switch")) {
-                                switchToSavedHost(host)
-                            }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.nolaProminent)
+                            .tint(MacDesignColor.brand)
                             .controlSize(.small)
-                            .disabled(checkingHost)
                         }
-                        Menu {
-                            Button(String(localized: "Rename")) {
-                                renameHostDraft = host.displayName
-                                renamingHost = host
-                            }
-                            Divider()
-                            Button(String(localized: "Remove"), role: .destructive) {
-                                hostPendingRemoval = host
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.system(size: 14))
-                                .foregroundStyle(.secondary)
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .disabled(checkingHost)
-                    }
-                    .padding(10)
-                    .background(MacDesignColor.chrome.opacity(0.66), in: RoundedRectangle(cornerRadius: 10))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(
-                                isActive ? Color.green.opacity(0.28) : MacDesignColor.borderSubtle,
-                                lineWidth: 0.75
-                            )
+                        .padding(8)
+                        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
             }
+        }
+        .padding(14)
+        .background(
+            MacDesignColor.brand.opacity(0.06),
+            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.brand.opacity(0.28), lineWidth: 1)
+        }
+    }
+
+    @ViewBuilder
+    private var savedHostsRosterCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if showsLanDiscovery {
+                lanDiscoveryCard
+            }
+            if savedHosts.isEmpty {
+                Text(String(localized: "No saved Hosts yet. Scan your LAN or connect to a Nola Server below to add it to your roster."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(savedHosts) { host in
+                    if host.id == activeSavedHostID {
+                        activeSavedHostCard(host)
+                    } else {
+                        inactiveSavedHostCard(host)
+                    }
+                }
+            }
+        }
+    }
+
+    private func activeSavedHostCard(_ host: MacSavedRemoteHost) -> some View {
+        let connectedReport: MacRemoteHostConnectionReport? = {
+            if case .connected(let report) = hostConnectionState { return report }
+            return nil
+        }()
+        let profiles = remoteModelCatalog?.profiles ?? []
+        let defaultProfileID = remoteModelCatalog?.defaultResolution.profileID
+        let defaultModelName = profiles.first(where: { $0.profileID == defaultProfileID })?.displayName
+        let effectiveModelCount = remoteModelCatalog?.profiles.count ?? connectedReport?.modelCount ?? host.lastModelCount ?? 0
+        let resolvedWorkspace = activeWorkspaceRoot ?? connectedReport?.workspaceRoot ?? connectedReport?.defaultWorkspaceDir ?? host.lastWorkspaceRoot ?? ""
+        let isScratch = activeWorkspaceRoot != nil ? activeWorkspaceIsScratch : (connectedReport?.isScratchWorkspace ?? false)
+        let latencyMs = connectedReport?.latencyMs ?? host.lastLatencyMs
+        let transport = connectedReport?.transportLabel ?? host.transportLabel
+        let hostIDPrefix: String? = {
+            let raw = connectedReport?.hostID ?? host.hostID ?? ""
+            guard !raw.isEmpty else { return nil }
+            return raw.count > 16 ? String(raw.prefix(16)) + "…" : raw
+        }()
+        let workspaceChoices: [String] = {
+            var seen = Set<String>()
+            var result: [String] = []
+            for path in activeRecentWorkspaces + (connectedReport?.recentWorkspaces ?? []) + activeSharedRootDirs + (connectedReport?.sharedRootDirs ?? []) {
+                let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, seen.insert(trimmed).inserted {
+                    result.append(trimmed)
+                }
+            }
+            if !resolvedWorkspace.isEmpty, seen.insert(resolvedWorkspace).inserted {
+                result.insert(resolvedWorkspace, at: 0)
+            }
+            return result
+        }()
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(MacDesignColor.brand)
+                    .frame(width: 34, height: 34)
+                    .background(MacDesignColor.brand.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(host.displayName)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(activeHostStatusColor)
+                            .frame(width: 7, height: 7)
+                        Text(activeHostStatusLine(latencyMs: latencyMs, transport: transport))
+                            .font(.caption)
+                            .foregroundStyle(activeHostStatusColor)
+                    }
+                }
+                Spacer(minLength: 8)
+                Text(String(localized: "Active"))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(MacDesignColor.brand)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(MacDesignColor.brand.opacity(0.14), in: Capsule())
+                hostRowMenu(host)
+            }
+
+            HStack(spacing: 6) {
+                if let hostIDPrefix {
+                    Text(hostIDPrefix)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Text("·").foregroundStyle(.tertiary)
+                }
+                if !resolvedWorkspace.isEmpty {
+                    Label(resolvedWorkspace, systemImage: "folder")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("·").foregroundStyle(.tertiary)
+                }
+                Text(defaultModelName.map {
+                    String(format: String(localized: "%lld models · Default %@"), Int64(effectiveModelCount), $0)
+                } ?? String(format: String(localized: "%lld models"), Int64(effectiveModelCount)))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            if !profiles.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(String(format: String(localized: "Host Models (%lld)"), Int64(profiles.count)))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        if isLoadingRemoteModels {
+                            ProgressView().controlSize(.mini)
+                        }
+                        Spacer()
+                        if let feedback = hostModelSwitchFeedback {
+                            Text(feedback)
+                                .font(.caption2)
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(profiles, id: \.profileID) { profile in
+                                let isDefault = defaultProfileID == profile.profileID
+                                let isSelected = (activeSelectedHostModelID ?? defaultProfileID) == profile.profileID
+                                Button {
+                                    Task { await switchActiveHostModel(profile) }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(profile.displayName)
+                                            .font(.caption.weight(isSelected ? .semibold : .medium))
+                                        if isDefault {
+                                            Text("(\(String(localized: "Default")))")
+                                                .font(.caption2)
+                                                .opacity(0.85)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .foregroundStyle(isSelected ? MacDesignColor.brand : .primary)
+                                    .background(
+                                        isSelected ? MacDesignColor.brand.opacity(0.14) : MacDesignColor.subtleFill,
+                                        in: Capsule()
+                                    )
+                                    .overlay {
+                                        Capsule().stroke(
+                                            isSelected ? MacDesignColor.brand.opacity(0.45) : MacDesignColor.borderSubtle,
+                                            lineWidth: 0.75
+                                        )
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if connectedReport != nil || !resolvedWorkspace.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(String(localized: "Host Workspace Directory"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        if isScratch {
+                            Text(String(localized: "Sandbox"))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.orange.opacity(0.14), in: Capsule())
+                        }
+                        Spacer()
+                        if isSwitchingActiveHostWorkspace {
+                            ProgressView().controlSize(.mini)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        Menu {
+                            if !workspaceChoices.isEmpty {
+                                Section(String(localized: "Recent & Shared Workspaces")) {
+                                    ForEach(workspaceChoices, id: \.self) { path in
+                                        Button {
+                                            Task { await quickSwitchActiveHostWorkspace(to: path) }
+                                        } label: {
+                                            Label(
+                                                path,
+                                                systemImage: path == resolvedWorkspace ? "checkmark" : "folder"
+                                            )
+                                        }
+                                    }
+                                }
+                                Divider()
+                            }
+                            Button {
+                                Task { await quickSwitchActiveHostWorkspace(to: "default") }
+                            } label: {
+                                Label(String(localized: "Use Default Workspace"), systemImage: "arrow.uturn.backward")
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(resolvedWorkspace.isEmpty ? String(localized: "Default Host workspace") : resolvedWorkspace)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 7)
+                                    .stroke(MacDesignColor.borderSubtle, lineWidth: 0.5)
+                            }
+                        }
+                        .menuStyle(.borderlessButton)
+                        .disabled(isSwitchingActiveHostWorkspace)
+
+                        Button(String(localized: "Browse…")) {
+                            showsWorkspaceBrowserSheet = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("mac.host.browseWorkspace")
+                    }
+
+                    if isScratch {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                            Text(String(localized: "Sandbox directory notice: temporary sandbox files are not synced across hosts."))
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                    }
+
+                    if let feedback = workspaceSwitchFeedback {
+                        Label(feedback, systemImage: "checkmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.green)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(
+            MacDesignColor.panel,
+            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.brand.opacity(0.55), lineWidth: 1.25)
+        }
+    }
+
+    private func inactiveSavedHostCard(_ host: MacSavedRemoteHost) -> some View {
+        let probe = hostProbeResults[host.id]
+        let reachability = probe?.reachability ?? .unknown
+        let isOnline = reachability == .online
+        let latency = probe?.latencyMs ?? host.lastLatencyMs
+        let transport = probe?.transportLabel ?? host.transportLabel
+        let workspace = probe?.workspaceRoot ?? host.lastWorkspaceRoot
+        let modelCount = probe?.modelCount ?? host.lastModelCount
+
+        return HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "laptopcomputer")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(isOnline ? Color.green : Color.secondary)
+                .frame(width: 30, height: 30)
+                .background(
+                    (isOnline ? Color.green : Color.secondary).opacity(0.10),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(host.displayName)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                    Circle()
+                        .fill(isOnline ? Color.green : Color.secondary.opacity(0.6))
+                        .frame(width: 6, height: 6)
+                    if isOnline {
+                        Text(latency.map {
+                            "\(String(localized: "Online")) · \($0)ms · \(transport)"
+                        } ?? "\(String(localized: "Online")) · \(transport)")
+                            .font(.caption2)
+                            .foregroundStyle(.green)
+                    } else {
+                        Text(offlineSubtitle(for: host))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                HStack(spacing: 6) {
+                    if !isOnline {
+                        Text(URL(string: host.baseURLString)?.host ?? host.baseURLString)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if let ws = workspace, !ws.isEmpty {
+                        if !isOnline { Text("·").foregroundStyle(.tertiary) }
+                        Label(ws, systemImage: "folder")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    if let modelCount {
+                        Text("·").foregroundStyle(.tertiary)
+                        Text(probe?.defaultModelName.map {
+                            String(format: String(localized: "%lld models · Default %@"), Int64(modelCount), $0)
+                        } ?? String(format: String(localized: "%lld models"), Int64(modelCount)))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            Spacer(minLength: 8)
+            Button(reachability == .offline ? String(localized: "Reconnect") : String(localized: "Switch")) {
+                switchToSavedHost(host)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(checkingHost)
+            hostRowMenu(host)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(
+            MacDesignColor.panel,
+            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+        }
+    }
+
+    private func hostRowMenu(_ host: MacSavedRemoteHost) -> some View {
+        Menu {
+            Button(String(localized: "Rename")) {
+                renameHostDraft = host.displayName
+                renamingHost = host
+            }
+            Divider()
+            Button(String(localized: "Remove"), role: .destructive) {
+                hostPendingRemoval = host
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(checkingHost)
+    }
+
+    private var activeHostStatusColor: Color {
+        switch hostConnectionState {
+        case .connected: return .green
+        case .checking: return .orange
+        case .failed: return .red
+        case .notConfigured, .unverified: return .secondary
+        }
+    }
+
+    private func activeHostStatusLine(latencyMs: Int?, transport: String) -> String {
+        switch hostConnectionState {
+        case .connected:
+            if let latencyMs {
+                return "\(String(localized: "Online")) · \(latencyMs)ms · \(transport)"
+            }
+            return "\(String(localized: "Online")) · \(transport)"
+        case .checking:
+            return String(localized: "Checking connection…")
+        case .failed:
+            return String(localized: "Offline")
+        case .notConfigured, .unverified:
+            return String(localized: "Unverified")
+        }
+    }
+
+    private func offlineSubtitle(for host: MacSavedRemoteHost) -> String {
+        if let lastConnected = host.lastConnectedAt {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .abbreviated
+            let relative = formatter.localizedString(for: lastConnected, relativeTo: Date())
+            return "\(String(localized: "Offline")) · \(String(localized: "Last connected")) \(relative)"
+        }
+        return String(localized: "Offline")
+    }
+
+    private func selectDiscoveredLanHost(_ discovered: AppleDiscoveredLanHost) {
+        lanHostBrowser.stop()
+        showsLanDiscovery = false
+        isAddingNewHost = true
+        newHostDisplayName = discovered.displayName
+        hostURL = discovered.origin.absoluteString
+        hostToken = ""
+        hostExpectedID = discovered.hostId ?? ""
+        importedHostOrigin = discovered.origin
+        markHostConfigurationEdited()
+    }
+
+    private func switchActiveHostModel(_ profile: MacRemoteModelProfile) async {
+        activeSelectedHostModelID = profile.profileID
+        hostModelSwitchFeedback = nil
+        let latestConvID = await Task.detached(priority: .userInitiated) {
+            ((try? MacApplicationPort.shared.listConversations()) ?? [])
+                .sorted { $0.updatedAtMs > $1.updatedAtMs }
+                .first?.id
+        }.value
+        if let convID = latestConvID {
+            do {
+                try await MacRemoteHostService.shared.updateRemoteConversationModelOverride(
+                    conversationId: convID,
+                    modelOverride: profile.profileID
+                )
+            } catch {
+                settingsError = macRemoteHostUserFacingError(error)
+                return
+            }
+        }
+        hostModelSwitchFeedback = String(format: String(localized: "Selected %@"), profile.displayName)
+    }
+
+    private func quickSwitchActiveHostWorkspace(to path: String) async {
+        isSwitchingActiveHostWorkspace = true
+        workspaceSwitchFeedback = nil
+        defer { isSwitchingActiveHostWorkspace = false }
+        let latestConvID = await Task.detached(priority: .userInitiated) {
+            ((try? MacApplicationPort.shared.listConversations()) ?? [])
+                .sorted { $0.updatedAtMs > $1.updatedAtMs }
+                .first?.id
+        }.value
+        guard let convID = latestConvID else {
+            showsWorkspaceBrowserSheet = true
+            return
+        }
+        do {
+            let result = try await MacRemoteHostService.shared.updateRemoteConversationWorkspace(
+                conversationId: convID,
+                workspaceRoot: path
+            )
+            activeWorkspaceRoot = result.workspaceRoot
+            activeWorkspaceIsScratch = result.isScratch
+            if !activeRecentWorkspaces.contains(result.workspaceRoot) {
+                activeRecentWorkspaces.insert(result.workspaceRoot, at: 0)
+            }
+            if let activeID = activeSavedHostID {
+                hostConfigurationStore.updateHostMetadata(
+                    id: activeID,
+                    workspaceRoot: result.workspaceRoot,
+                    modelCount: nil
+                )
+                reloadSavedHostRoster()
+            }
+            workspaceSwitchFeedback = String(localized: "Switched Host workspace directory.")
+        } catch {
+            settingsError = macRemoteHostUserFacingError(error)
+        }
+    }
+
+    private func probeInactiveSavedHosts() {
+        let inactiveIDs = savedHosts
+            .filter { $0.id != activeSavedHostID }
+            .map(\.id)
+        guard !inactiveIDs.isEmpty else { return }
+        Task {
+            await withTaskGroup(of: MacSavedHostProbeResult.self) { group in
+                for id in inactiveIDs {
+                    group.addTask {
+                        await MacRemoteHostService.shared.probeSavedHost(id: id)
+                    }
+                }
+                for await result in group {
+                    hostProbeResults[result.hostID] = result
+                }
+            }
+            reloadSavedHostRoster()
         }
     }
 
@@ -1878,11 +2589,14 @@ struct MacSettingsView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(12)
-        .background(MacDesignColor.chrome.opacity(0.66), in: RoundedRectangle(cornerRadius: 10))
+        .padding(16)
+        .background(
+            MacDesignColor.panel,
+            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+        )
         .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(MacDesignColor.borderSubtle, lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
     }
 
@@ -1952,11 +2666,14 @@ struct MacSettingsView: View {
                 .padding(.top, 2)
             }
         }
-        .padding(12)
-        .background(MacDesignColor.chrome.opacity(0.66), in: RoundedRectangle(cornerRadius: 10))
+        .padding(16)
+        .background(
+            MacDesignColor.panel,
+            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+        )
         .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(MacDesignColor.borderSubtle, lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
     }
 
@@ -2028,11 +2745,14 @@ struct MacSettingsView: View {
                 .onDisappear { isOpeningHostManagement = false }
             }
         }
-        .padding(12)
-        .background(MacDesignColor.chrome.opacity(0.66), in: RoundedRectangle(cornerRadius: 10))
+        .padding(16)
+        .background(
+            MacDesignColor.panel,
+            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+        )
         .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(MacDesignColor.borderSubtle, lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
     }
 
@@ -2052,6 +2772,8 @@ struct MacSettingsView: View {
     private func leaveHostVerification() {
         hostVerificationTask?.cancel()
         hostVerificationTask = nil
+        lanHostBrowser.stop()
+        showsLanDiscovery = false
         if checkingHost {
             hostVerificationRevision = 0
             let hasValues = !hostURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -2220,15 +2942,19 @@ struct MacSettingsView: View {
             activeWorkspaceRoot = report.workspaceRoot ?? report.defaultWorkspaceDir
             activeWorkspaceIsScratch = report.isScratchWorkspace
             activeSharedRootDirs = report.sharedRootDirs
+            activeRecentWorkspaces = report.recentWorkspaces
             if let activeID = activeSavedHostID {
                 hostConfigurationStore.updateHostMetadata(
                     id: activeID,
                     workspaceRoot: activeWorkspaceRoot,
-                    modelCount: report.modelCount
+                    modelCount: report.modelCount,
+                    latencyMs: report.latencyMs,
+                    transportLabel: report.transportLabel
                 )
                 reloadSavedHostRoster()
             }
             hostConnectionState = .connected(report)
+            probeInactiveSavedHosts()
             await refreshRemoteModelCatalog(
                 configuration: MacRemoteHostConfiguration(
                     baseURL: url,
@@ -2286,7 +3012,9 @@ struct MacSettingsView: View {
             hostConfigurationStore.updateHostMetadata(
                 id: savedEntry.id,
                 workspaceRoot: report.workspaceRoot ?? report.defaultWorkspaceDir,
-                modelCount: report.modelCount
+                modelCount: report.modelCount,
+                latencyMs: report.latencyMs,
+                transportLabel: report.transportLabel
             )
             reloadSavedHostRoster()
             isAddingNewHost = false
@@ -2300,10 +3028,12 @@ struct MacSettingsView: View {
             activeWorkspaceRoot = report.workspaceRoot ?? report.defaultWorkspaceDir
             activeWorkspaceIsScratch = report.isScratchWorkspace
             activeSharedRootDirs = report.sharedRootDirs
+            activeRecentWorkspaces = report.recentWorkspaces
             workspaceSwitchFeedback = nil
             withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.reveal) {
                 hostConnectionState = .connected(report)
             }
+            probeInactiveSavedHosts()
             await refreshRemoteModelCatalog(
                 configuration: verifiedConfig,
                 revision: revision,
@@ -2601,9 +3331,29 @@ struct MacSettingsView: View {
             Section {
                 savedHostsRosterCard
             } header: {
-                HStack {
-                    Text(String(localized: "Saved Hosts"))
+                HStack(spacing: 8) {
+                    Text(String(localized: "Hosts Management"))
                     Spacer()
+                    Button {
+                        if showsLanDiscovery {
+                            lanHostBrowser.stop()
+                            showsLanDiscovery = false
+                        } else {
+                            showsLanDiscovery = true
+                            lanHostBrowser.start()
+                        }
+                    } label: {
+                        Label(
+                            showsLanDiscovery
+                                ? String(localized: "Stop Scan")
+                                : String(localized: "Scan LAN"),
+                            systemImage: showsLanDiscovery ? "stop.circle" : "bonjour"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(checkingHost)
+                    .accessibilityIdentifier("mac.host.scanLan")
                     if isAddingNewHost {
                         Button(String(localized: "Cancel")) {
                             cancelAddingNewHost()
@@ -2617,7 +3367,8 @@ struct MacSettingsView: View {
                         } label: {
                             Label(String(localized: "Add Host"), systemImage: "plus")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.nolaProminent)
+                        .tint(MacDesignColor.brand)
                         .controlSize(.small)
                         .disabled(checkingHost)
                         .accessibilityIdentifier("mac.host.addToRoster")
@@ -3359,9 +4110,10 @@ struct MacApplicationStartupGate<Content: View>: View {
     }
 }
 
-private struct MacRemoteWorkspaceBrowserSheet: View {
+struct MacRemoteWorkspaceBrowserSheet: View {
     let configuration: MacRemoteHostConfiguration
     let initialWorkspaceRoot: String?
+    var initialConversationID: String? = nil
     let onSwitched: (String, Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -3455,6 +4207,44 @@ private struct MacRemoteWorkspaceBrowserSheet: View {
                     .foregroundStyle(.red)
             }
 
+            if let recent = listing?.recentWorkspaces, !recent.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(String(localized: "Recent Workspaces"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(recent, id: \.self) { recentPath in
+                                Button {
+                                    if !selectedConversationID.isEmpty {
+                                        Task { await switchWorkspace(to: recentPath) }
+                                    } else {
+                                        Task { await loadDirectory(path: recentPath) }
+                                    }
+                                } label: {
+                                    Label(
+                                        URL(fileURLWithPath: recentPath).lastPathComponent.isEmpty
+                                            ? recentPath
+                                            : URL(fileURLWithPath: recentPath).lastPathComponent,
+                                        systemImage: "clock.arrow.circlepath"
+                                    )
+                                    .font(.caption)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(MacDesignColor.subtleFill, in: Capsule())
+                                    .overlay {
+                                        Capsule().stroke(MacDesignColor.borderSubtle, lineWidth: 0.5)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .help(recentPath)
+                                .disabled(isLoading || isSwitching)
+                            }
+                        }
+                    }
+                }
+            }
+
             Group {
                 if isLoading && listing == nil {
                     VStack {
@@ -3538,7 +4328,10 @@ private struct MacRemoteWorkspaceBrowserSheet: View {
                     .sorted { $0.updatedAtMs > $1.updatedAtMs }
             }.value
             conversations = loadedConversations
-            if selectedConversationID.isEmpty, let first = loadedConversations.first {
+            if let preferred = initialConversationID,
+               loadedConversations.contains(where: { $0.id == preferred }) {
+                selectedConversationID = preferred
+            } else if selectedConversationID.isEmpty, let first = loadedConversations.first {
                 selectedConversationID = first.id
             }
             await loadDirectory(path: nil)

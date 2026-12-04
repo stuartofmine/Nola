@@ -617,10 +617,10 @@ private struct DataSourceDetailHero: View {
             Spacer(minLength: 0)
         }
         .padding(17)
-        .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(DesignTokens.borderColor, lineWidth: 1)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         }
     }
 }
@@ -642,10 +642,10 @@ private struct DataSourceDetailCard<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(DesignTokens.borderColor, lineWidth: 1)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         }
     }
 }
@@ -695,9 +695,13 @@ struct StatusCard: View {
         }
         .padding()
         .background(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                 .fill(DesignTokens.cardBackgroundColor)
         )
+        .overlay {
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        }
     }
     
     private var statusColor: Color {

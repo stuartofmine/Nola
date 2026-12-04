@@ -147,8 +147,12 @@ struct NotificationCenterView: View {
                     .padding(18)
                     .background(
                         DesignTokens.primaryColor.opacity(0.07),
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                     )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity)
             } else if items.isEmpty {
@@ -535,7 +539,7 @@ struct NotificationCenterView: View {
             }
             .padding(14)
             .background(
-                RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                     .fill(
                         entity.isRead
                             ? DesignTokens.surfaceColor
@@ -543,15 +547,15 @@ struct NotificationCenterView: View {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
-                    .stroke(
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .strokeBorder(
                         entity.isRead
-                            ? DesignTokens.borderColor
-                            : DesignTokens.primaryColor.opacity(0.16),
+                            ? Color.primary.opacity(0.08)
+                            : DesignTokens.primaryColor.opacity(0.22),
                         lineWidth: 1
                     )
             )
-            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
             .accessibilityElement(children: .combine)
             .accessibilityValue(entity.isRead ? L10n.notificationsRead : L10n.notificationsFilterUnread)
         }

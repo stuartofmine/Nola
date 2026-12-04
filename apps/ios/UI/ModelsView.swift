@@ -44,6 +44,8 @@ struct ModelsView: View {
     @State private var hostAgentSettings: WebAgentProvider.HostAgentSettings?
     @State private var hostPairingRevision = 0
     @State private var isOpeningHostManagement = false
+    @State private var hostSheetInitialTab: IOSHostWorkspacePickerSheet.Tab? = nil
+    @State private var activeHostModelOverride: String? = nil
 
     private var localModels: [ModelInfo] {
         models.filter(\.isLocal).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -155,6 +157,9 @@ struct ModelsView: View {
                         hostPairingRevision += 1
                         select(switchedModel)
                         reloadModels()
+                    },
+                    onOpenHostSheet: { tab in
+                        hostSheetInitialTab = tab
                     }
                 ) { configured, _ in
                     hostAgentSettings = nil
@@ -209,6 +214,43 @@ struct ModelsView: View {
         .task { await reloadModelsAsync() }
         .task(id: [hostModels.first?.baseURL ?? "", String(hostPairingRevision)]) {
             await refreshHostAgentSettings()
+        }
+        .sheet(item: $hostSheetInitialTab) { initialTab in
+            if let model = hostModels.first,
+               let connection = model.pairedHostConnection {
+                let convID = (container.chatManager.currentConversationId ?? container.chatManager.ensureCurrentConversation())?.uuidString ?? ""
+                let hostName = IOSPairedHostRoster.profile(forBaseURL: connection.baseURL.absoluteString)?.displayName
+                    ?? hostAgentSettings?.host_identity?.effectiveDisplayName
+                    ?? connection.baseURL.host
+                    ?? connection.baseURL.absoluteString
+                IOSHostWorkspacePickerSheet(
+                    hostDisplayName: hostName,
+                    isHostOnline: hostAgentSettings != nil,
+                    baseURL: connection.baseURL,
+                    token: connection.token,
+                    pinnedCertificateSHA256: model.tlsCertificateSHA256,
+                    conversationId: convID,
+                    currentWorkspaceRoot: hostAgentSettings?.effectiveWorkspaceRoot
+                        ?? IOSPairedHostRoster.profile(forBaseURL: connection.baseURL.absoluteString)?.lastWorkspaceRoot,
+                    isScratchWorkspace: hostAgentSettings?.is_scratch_workspace ?? false,
+                    hostModels: hostAgentSettings?.model_profiles.filter(\.enabled) ?? [],
+                    defaultModelProfileID: hostAgentSettings?.defaultModelProfileID,
+                    defaultModelID: hostAgentSettings?.defaultModelID,
+                    currentModelOverride: activeHostModelOverride,
+                    initialTab: initialTab,
+                    onWorkspaceUpdated: { newPath, _ in
+                        IOSPairedHostRoster.updateMetadata(
+                            hostID: connection.hostID,
+                            baseURLString: connection.baseURL.absoluteString,
+                            workspaceRoot: newPath
+                        )
+                        hostPairingRevision += 1
+                    },
+                    onModelUpdated: { _, resolvedOverride in
+                        activeHostModelOverride = resolvedOverride
+                    }
+                )
+            }
         }
     }
 
@@ -426,12 +468,15 @@ struct ModelsView: View {
         hostAgentSettings = nil
         guard let model = hostModels.first,
               let connection = model.pairedHostConnection else { return }
+        let start = CFAbsoluteTimeGetCurrent()
         do {
             let settings = try await WebAgentProvider.fetchHostAgentSettings(
                 baseURL: connection.baseURL,
                 token: connection.token,
                 pinnedCertificateSHA256: model.tlsCertificateSHA256
             )
+            let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+            let transport = IOSPairedHostRoster.transportLabel(for: connection.baseURL)
             guard !Task.isCancelled else { return }
             guard settings.host_identity?.id == connection.hostID else {
                 hostAgentSettings = nil
@@ -449,11 +494,32 @@ struct ModelsView: View {
                 baseURLString: connection.baseURL.absoluteString,
                 hostDisplayName: settings.host_identity?.effectiveDisplayName,
                 workspaceRoot: settings.effectiveWorkspaceRoot,
-                modelNames: settings.model_profiles.filter(\.enabled).map(\.displayName)
+                modelNames: settings.model_profiles.filter(\.enabled).map(\.displayName),
+                latencyMs: elapsedMs,
+                isReachable: true,
+                transport: transport
             )
+            if let convID = container.chatManager.currentConversationId?.uuidString, !convID.isEmpty {
+                if let override = try? await WebAgentProvider.fetchConversationRuntimeSnapshotModelOverride(
+                    baseURL: connection.baseURL,
+                    token: connection.token,
+                    conversationId: convID,
+                    pinnedCertificateSHA256: model.tlsCertificateSHA256
+                ) {
+                    guard !Task.isCancelled else { return }
+                    activeHostModelOverride = override
+                }
+            }
         } catch {
             guard !Task.isCancelled else { return }
             hostAgentSettings = nil
+            let transport = IOSPairedHostRoster.transportLabel(for: connection.baseURL)
+            IOSPairedHostRoster.updateMetadata(
+                hostID: connection.hostID,
+                baseURLString: connection.baseURL.absoluteString,
+                isReachable: false,
+                transport: transport
+            )
         }
     }
 
@@ -686,12 +752,12 @@ struct ModelsView: View {
         }
         .padding(DesignTokens.spacing_md)
         .background(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                 .fill(tint.opacity(DesignTokens.overlaySoftOpacity))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
-                .stroke(tint.opacity(0.20), lineWidth: 1)
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(tint.opacity(0.22), lineWidth: 1)
         )
     }
 
@@ -923,6 +989,7 @@ enum IOSHostConnectionDraftPolicy {
 struct WebHostConfigurationView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     let existingModel: ModelInfo?
     let embedded: Bool
@@ -932,8 +999,11 @@ struct WebHostConfigurationView: View {
     let onVerificationChanged: (Task<Void, Never>?) -> Void
     let onPairingForgotten: (URL) -> Void
     let onSwitchHost: ((IOSPairedHostProfile) -> Void)?
+    let onOpenHostSheet: ((IOSHostWorkspacePickerSheet.Tab) -> Void)?
     let onConnected: (ModelInfo, String) -> Void
 
+    @StateObject private var lanBrowser = AppleLanHostBrowser()
+    @State private var showLanDiscovery = false
     @State private var hostURL: String
     @State private var hasEditedHostURL = false
     @State private var accessToken: String
@@ -965,6 +1035,7 @@ struct WebHostConfigurationView: View {
         onVerificationChanged: @escaping (Task<Void, Never>?) -> Void = { _ in },
         onPairingForgotten: @escaping (URL) -> Void = { _ in },
         onSwitchHost: ((IOSPairedHostProfile) -> Void)? = nil,
+        onOpenHostSheet: ((IOSHostWorkspacePickerSheet.Tab) -> Void)? = nil,
         onConnected: @escaping (ModelInfo, String) -> Void
     ) {
         self.existingModel = existingModel
@@ -974,6 +1045,7 @@ struct WebHostConfigurationView: View {
         self.onConnected = onConnected
         self.onPairingForgotten = onPairingForgotten
         self.onSwitchHost = onSwitchHost
+        self.onOpenHostSheet = onOpenHostSheet
         self.onDraftChanged = onDraftChanged
         self.onVerificationChanged = onVerificationChanged
         _hostURL = State(initialValue: existingModel?.baseURL ?? "")
@@ -982,187 +1054,499 @@ struct WebHostConfigurationView: View {
 
     @State private var pairedHost: URL? = nil
 
+    private var activeProfile: IOSPairedHostProfile? {
+        rosterProfiles.first { $0.id == activeRosterHostID }
+    }
+
+    private var inactiveProfiles: [IOSPairedHostProfile] {
+        rosterProfiles.filter { $0.id != activeRosterHostID }
+    }
+
     private func reloadRoster() {
         rosterProfiles = IOSPairedHostRoster.loadProfiles()
         activeRosterHostID = IOSPairedHostRoster.activeHostID()
+    }
+
+    private func switchToProfile(_ profile: IOSPairedHostProfile) {
+        hostURL = profile.baseURLString
+        hasEditedHostURL = false
+        accessToken = ""
+        errorMessage = nil
+        if let onSwitchHost {
+            onSwitchHost(profile)
+        } else {
+            _ = IOSPairedHostRoster.setActiveHost(id: profile.id)
+            let switched = ModelSelectionManager.webBackendModel(
+                baseURL: profile.baseURLString,
+                pinnedCertificateSHA256: profile.tlsCertificateSHA256
+            )
+            onConnected(switched, profile.hostID)
+        }
+        reloadRoster()
+    }
+
+    private func relativeTimeLabel(for date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: Date())
+    }
+
+    private func hostModelSummary(for profile: IOSPairedHostProfile) -> String {
+        if let settings = activeHostSettings {
+            let enabled = settings.model_profiles.filter(\.enabled)
+            if enabled.isEmpty {
+                return NSLocalizedString("model.host.models.empty", value: "No models configured on this Host yet.", comment: "No host models configured")
+            }
+            let primary = enabled.first(where: { settings.isDefaultModel($0) })?.displayName ?? enabled[0].displayName
+            if enabled.count > 1 {
+                return String(
+                    format: NSLocalizedString("model.host.card.models_count_format", value: "%@ + %lld more", comment: "Active host model summary with count"),
+                    primary,
+                    Int64(enabled.count)
+                )
+            }
+            return primary
+        }
+        if !profile.lastModelNames.isEmpty {
+            let primary = profile.lastModelNames[0]
+            if profile.lastModelNames.count > 1 {
+                return String(
+                    format: NSLocalizedString("model.host.card.models_count_format", value: "%@ + %lld more", comment: "Active host model summary with count"),
+                    primary,
+                    Int64(profile.lastModelNames.count)
+                )
+            }
+            return primary
+        }
+        return "—"
+    }
+
+    private func probeSavedHosts() async {
+        let snapshot = IOSPairedHostRoster.loadProfiles()
+        guard !snapshot.isEmpty else { return }
+        await withTaskGroup(of: (String, Bool, Int?, String).self) { group in
+            for profile in snapshot {
+                guard let url = profile.baseURL,
+                      let token = IOSPairedHostRoster.token(for: profile),
+                      !token.isEmpty else { continue }
+                group.addTask {
+                    let result = await WebAgentProvider.probeHostLatency(
+                        baseURL: url,
+                        token: token,
+                        pinnedCertificateSHA256: profile.tlsCertificateSHA256,
+                        expectedHostID: profile.hostID
+                    )
+                    return (profile.id, result.isReachable, result.latencyMs, result.transport)
+                }
+            }
+            for await (id, reachable, latencyMs, transport) in group {
+                guard !Task.isCancelled else { return }
+                IOSPairedHostRoster.updateProbeResult(
+                    id: id,
+                    latencyMs: latencyMs,
+                    isReachable: reachable,
+                    transport: transport
+                )
+            }
+        }
+        if !Task.isCancelled {
+            reloadRoster()
+        }
+    }
+
+    @ViewBuilder
+    private func activeHostCard(_ profile: IOSPairedHostProfile) -> some View {
+        let isOnline = activeHostSettings != nil || profile.isReachable == true
+        let isOffline = activeHostSettings == nil && profile.isReachable == false
+        let transport = profile.lastTransport ?? profile.baseURL.map(IOSPairedHostRoster.transportLabel(for:)) ?? "Direct"
+        let wsPath = activeHostSettings?.effectiveWorkspaceRoot ?? profile.lastWorkspaceRoot
+        let wsDisplay = wsPath.map { IOSPairedHostRoster.abbreviateWorkspacePath($0) } ?? "—"
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(profile.displayName)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(isOnline ? DesignTokens.successColor : (isOffline ? Color.secondary : DesignTokens.warningColor))
+                            .frame(width: 7, height: 7)
+                        if isOnline {
+                            let onlineText = NSLocalizedString("model.host.status.online", value: "Online", comment: "Host online status")
+                            if let ms = profile.lastLatencyMs {
+                                Text("\(onlineText) · \(transport) · \(ms)ms")
+                                    .foregroundStyle(DesignTokens.successColor)
+                            } else {
+                                Text("\(onlineText) · \(transport)")
+                                    .foregroundStyle(DesignTokens.successColor)
+                            }
+                        } else if isOffline {
+                            let offlineText = NSLocalizedString("model.host.status.offline", value: "Offline", comment: "Host offline status")
+                            Text("\(offlineText) · \(relativeTimeLabel(for: profile.lastConnectedAt))")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text(transport)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.caption.weight(.medium))
+                }
+                Spacer(minLength: 4)
+                Menu {
+                    Button {
+                        renameDraft = profile.displayName
+                        renameTarget = profile
+                    } label: {
+                        Label(NSLocalizedString("model.host.roster.rename", value: "Rename", comment: "Rename host"), systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        removeTarget = profile
+                    } label: {
+                        Label(NSLocalizedString("model.host.roster.remove", value: "Remove", comment: "Remove host"), systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("model.host.roster.menu.\(profile.id)")
+            }
+
+            Divider()
+
+            Button {
+                onOpenHostSheet?(.workspace)
+            } label: {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "folder")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(NSLocalizedString("model.host.workspace.title", value: "Workspace Directory", comment: "Host workspace directory label"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(wsDisplay)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 6)
+                    HStack(spacing: 2) {
+                        Text(NSLocalizedString("model.host.roster.switch", value: "Switch", comment: "Switch active host"))
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DesignTokens.primaryColor)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(onOpenHostSheet == nil)
+            .accessibilityIdentifier("model.host.active.switch_workspace")
+
+            Divider()
+
+            Button {
+                onOpenHostSheet?(.models)
+            } label: {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(NSLocalizedString("chat.host_workspace.models_section", value: "Host Models", comment: "Host models section in workspace picker"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(hostModelSummary(for: profile))
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 6)
+                    HStack(spacing: 2) {
+                        Text(NSLocalizedString("model.host.card.view_models", value: "View", comment: "View host models action"))
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DesignTokens.primaryColor)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(onOpenHostSheet == nil)
+            .accessibilityIdentifier("model.host.active.view_models")
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .fill(DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.14 : 0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+        .accessibilityIdentifier("model.host.active_card")
+    }
+
+    @ViewBuilder
+    private func inactiveHostRow(_ profile: IOSPairedHostProfile) -> some View {
+        let isOnline = profile.isReachable == true
+        let isOffline = profile.isReachable == false
+        let transport = profile.lastTransport ?? profile.baseURL.map(IOSPairedHostRoster.transportLabel(for:)) ?? "Direct"
+        let actionTitle = isOffline
+            ? NSLocalizedString("model.host.roster.reconnect", value: "Reconnect", comment: "Reconnect offline host")
+            : NSLocalizedString("model.host.roster.switch", value: "Switch", comment: "Switch active host")
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: profile.displayName.localizedCaseInsensitiveContains("macbook") ? "laptopcomputer" : "desktopcomputer")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(profile.displayName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(isOnline ? DesignTokens.successColor : Color.secondary.opacity(0.6))
+                            .frame(width: 6, height: 6)
+                        if isOnline {
+                            let onlineText = NSLocalizedString("model.host.status.online", value: "Online", comment: "Host online status")
+                            if let ms = profile.lastLatencyMs {
+                                Text("\(onlineText) · \(transport) · \(ms)ms")
+                                    .foregroundStyle(DesignTokens.successColor)
+                            } else {
+                                Text("\(onlineText) · \(transport)")
+                                    .foregroundStyle(DesignTokens.successColor)
+                            }
+                        } else if isOffline {
+                            let offlineText = NSLocalizedString("model.host.status.offline", value: "Offline", comment: "Host offline status")
+                            Text("\(offlineText) · \(relativeTimeLabel(for: profile.lastConnectedAt))")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("\(transport) · \(relativeTimeLabel(for: profile.lastConnectedAt))")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.caption)
+                }
+                Spacer(minLength: 4)
+                Button(actionTitle) {
+                    switchToProfile(profile)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isConnecting)
+                .accessibilityIdentifier("model.host.roster.switch.\(profile.id)")
+
+                Menu {
+                    Button {
+                        switchToProfile(profile)
+                    } label: {
+                        Label(actionTitle, systemImage: "arrow.left.arrow.right")
+                    }
+                    Button {
+                        renameDraft = profile.displayName
+                        renameTarget = profile
+                    } label: {
+                        Label(NSLocalizedString("model.host.roster.rename", value: "Rename", comment: "Rename host"), systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        removeTarget = profile
+                    } label: {
+                        Label(NSLocalizedString("model.host.roster.remove", value: "Remove", comment: "Remove host"), systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("model.host.roster.menu.\(profile.id)")
+            }
+
+            if let ws = profile.lastWorkspaceRoot, !ws.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(IOSPairedHostRoster.abbreviateWorkspacePath(ws))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(.leading, 36)
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     var body: some View {
         let pairedURL = pairedHost
         return Form {
             Group {
-            if !rosterProfiles.isEmpty {
-                Section {
-                    ForEach(rosterProfiles) { profile in
-                        let isActive = profile.id == activeRosterHostID
-                        HStack(alignment: .center, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(profile.displayName)
-                                        .font(.subheadline.weight(.semibold))
-                                        .lineLimit(1)
-                                    if isActive {
-                                        Text(NSLocalizedString("model.host.roster.active", value: "Active", comment: "Active host badge"))
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(DesignTokens.actionColor)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(DesignTokens.accentSubtleColor, in: Capsule())
-                                    }
-                                }
-                                HStack(spacing: 6) {
-                                    Text(profile.baseURLString)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    if let url = profile.baseURL {
-                                        iosTransportModeBadge(for: url)
-                                    }
-                                }
-                                if let ws = profile.lastWorkspaceRoot, !ws.isEmpty {
-                                    Label(URL(fileURLWithPath: ws).lastPathComponent.isEmpty ? ws : URL(fileURLWithPath: ws).lastPathComponent, systemImage: "folder")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            Spacer(minLength: 4)
-                            if !isActive {
-                                Button(NSLocalizedString("model.host.roster.switch", value: "Switch", comment: "Switch active host")) {
-                                    hostURL = profile.baseURLString
-                                    hasEditedHostURL = false
-                                    accessToken = ""
-                                    errorMessage = nil
-                                    if let onSwitchHost {
-                                        onSwitchHost(profile)
-                                    } else {
-                                        _ = IOSPairedHostRoster.setActiveHost(id: profile.id)
-                                        let switched = ModelSelectionManager.webBackendModel(
-                                            baseURL: profile.baseURLString,
-                                            pinnedCertificateSHA256: profile.tlsCertificateSHA256
-                                        )
-                                        onConnected(switched, profile.hostID)
-                                    }
-                                    reloadRoster()
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(isConnecting)
-                                .accessibilityIdentifier("model.host.roster.switch.\(profile.id)")
-                            }
-                            Menu {
-                                if !isActive {
-                                    Button {
-                                        hostURL = profile.baseURLString
-                                        hasEditedHostURL = false
-                                        accessToken = ""
-                                        errorMessage = nil
-                                        if let onSwitchHost {
-                                            onSwitchHost(profile)
-                                        } else {
-                                            _ = IOSPairedHostRoster.setActiveHost(id: profile.id)
-                                            let switched = ModelSelectionManager.webBackendModel(
-                                                baseURL: profile.baseURLString,
-                                                pinnedCertificateSHA256: profile.tlsCertificateSHA256
-                                            )
-                                            onConnected(switched, profile.hostID)
-                                        }
-                                        reloadRoster()
-                                    } label: {
-                                        Label(NSLocalizedString("model.host.roster.switch", value: "Switch", comment: "Switch active host"), systemImage: "arrow.left.arrow.right")
-                                    }
-                                }
-                                Button {
-                                    renameDraft = profile.displayName
-                                    renameTarget = profile
-                                } label: {
-                                    Label(NSLocalizedString("model.host.roster.rename", value: "Rename", comment: "Rename host"), systemImage: "pencil")
-                                }
-                                Button(role: .destructive) {
-                                    removeTarget = profile
-                                } label: {
-                                    Label(NSLocalizedString("model.host.roster.remove", value: "Remove", comment: "Remove host"), systemImage: "trash")
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                                    .font(.body)
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 32, height: 32)
-                                    .contentShape(Rectangle())
-                            }
-                            .accessibilityIdentifier("model.host.roster.menu.\(profile.id)")
+            Section {
+                VStack(spacing: 12) {
+                    HStack {
+                        Text(NSLocalizedString("model.host.manager.title", value: "Hosts", comment: "Multi-Host Manager header title"))
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Button {
+                            hostURL = ""
+                            accessToken = ""
+                            importedSetup = nil
+                            hasEditedHostURL = true
+                            errorMessage = nil
+                            connectionField = .url
+                        } label: {
+                            Image(systemName: "plus.circle")
+                                .font(.title2)
+                                .foregroundStyle(.primary)
                         }
-                        .padding(.vertical, 2)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(NSLocalizedString("model.host.add_host", value: "Add Host", comment: "Add new host button"))
+                        .accessibilityIdentifier("model.host.add_host")
+                    }
+
+                    Button {
+                        if lanBrowser.isSearching {
+                            lanBrowser.stop()
+                            showLanDiscovery = false
+                        } else {
+                            showLanDiscovery = true
+                            lanBrowser.start()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if lanBrowser.isSearching {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "dot.radiowaves.left.and.right")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            Text(lanBrowser.isSearching
+                                ? NSLocalizedString("model.host.lan.scanning", value: "Scanning LAN Hosts…", comment: "Scanning LAN hosts button label")
+                                : NSLocalizedString("model.host.lan.discover", value: "Discover LAN Hosts", comment: "Discover LAN hosts button label"))
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(DesignTokens.primaryColor)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(
+                            Capsule()
+                                .fill(DesignTokens.rowFillColor)
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("model.host.lan.discover")
+                }
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                .listRowBackground(Color.clear)
+            }
+
+            if showLanDiscovery || !lanBrowser.hosts.isEmpty {
+                Section {
+                    if let lanError = lanBrowser.lastError, !lanError.isEmpty {
+                        Label(lanError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    if lanBrowser.hosts.isEmpty {
+                        HStack(spacing: 8) {
+                            if lanBrowser.isSearching {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(lanBrowser.isSearching
+                                ? NSLocalizedString("model.host.lan.searching_hint", value: "Looking for Nola Hosts on your local network…", comment: "LAN discovery searching hint")
+                                : NSLocalizedString("model.host.lan.none_found", value: "No Nola Hosts found on this network.", comment: "No LAN hosts found"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        ForEach(lanBrowser.hosts) { discovered in
+                            Button {
+                                hostURL = discovered.origin.absoluteString
+                                hasEditedHostURL = true
+                                accessToken = ""
+                                importedSetup = nil
+                                errorMessage = nil
+                                lanBrowser.stop()
+                                showLanDiscovery = false
+                                connectionField = .token
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "desktopcomputer")
+                                        .foregroundStyle(DesignTokens.primaryColor)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(discovered.displayName)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text(discovered.origin.absoluteString)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    Spacer(minLength: 4)
+                                    if discovered.tailcatAvailable {
+                                        Text(NSLocalizedString("model.host.transport.tailcat", value: "Tailcat", comment: "Tailcat transport badge"))
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(DesignTokens.rowFillColor, in: Capsule())
+                                    }
+                                    Text(NSLocalizedString("model.host.lan.select", value: "Use", comment: "Select discovered LAN host"))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(DesignTokens.primaryColor)
+                                }
+                            }
+                            .accessibilityIdentifier("model.host.lan.item.\(discovered.id)")
+                        }
                     }
                 } header: {
-                    Text(NSLocalizedString("model.host.roster.title", value: "Paired & Recent Hosts", comment: "Paired and recent hosts section"))
+                    Text(NSLocalizedString("model.host.lan.section_title", value: "Discovered on LAN", comment: "Discovered LAN hosts section"))
                 }
             }
 
-            if let activeSettings = activeHostSettings {
+            if let activeProfile {
                 Section {
-                    if let wsPath = activeSettings.effectiveWorkspaceRoot {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Label(
-                                    NSLocalizedString("model.host.workspace.title", value: "Workspace Directory", comment: "Host workspace directory label"),
-                                    systemImage: "folder"
-                                )
-                                .font(.subheadline.weight(.medium))
-                                Spacer(minLength: 4)
-                                if activeSettings.is_scratch_workspace == true {
-                                    Text(NSLocalizedString("model.host.workspace.sandbox", value: "Sandbox", comment: "Sandbox workspace badge"))
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DesignTokens.warningColor)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(DesignTokens.warningColor.opacity(0.14), in: Capsule())
-                                }
-                            }
-                            Text(wsPath)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                                .lineLimit(2)
-                                .truncationMode(.middle)
-                        }
-                        .padding(.vertical, 2)
-                    }
+                    activeHostCard(activeProfile)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                        .listRowBackground(Color.clear)
+                } header: {
+                    Text(NSLocalizedString("model.host.roster.current_section", value: "Current Connection", comment: "Current active host connection section"))
+                }
+            }
 
-                    let enabledModels = activeSettings.model_profiles.filter(\.enabled)
-                    if enabledModels.isEmpty {
-                        Text(NSLocalizedString("model.host.models.empty", value: "No models configured on this Host yet.", comment: "No host models configured"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(enabledModels) { profile in
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(profile.displayName)
-                                        .font(.subheadline)
-                                        .lineLimit(1)
-                                    if let provider = profile.provider, !provider.isEmpty {
-                                        Text(provider)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer(minLength: 4)
-                                if activeSettings.isDefaultModel(profile) {
-                                    Text(NSLocalizedString("model.host.models.default_badge", value: "Default", comment: "Default host model badge"))
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DesignTokens.primaryColor)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(DesignTokens.primaryColor.opacity(0.12), in: Capsule())
-                                }
-                            }
-                        }
+            if !inactiveProfiles.isEmpty {
+                Section {
+                    ForEach(inactiveProfiles) { profile in
+                        inactiveHostRow(profile)
                     }
                 } header: {
-                    Text(NSLocalizedString("model.host.active_details.title", value: "Active Host Models & Workspace", comment: "Active host models and workspace section"))
+                    Text(NSLocalizedString("model.host.roster.previous_section", value: "Connected Hosts", comment: "Previously connected hosts section"))
                 }
             }
 
@@ -1441,6 +1825,9 @@ struct WebHostConfigurationView: View {
             Text(target.displayName)
         }
         .onAppear { reloadRoster() }
+        .task(id: rosterProfiles.map(\.id).joined(separator: ",")) {
+            await probeSavedHosts()
+        }
         .onChange(of: activeHostSettings) { _, _ in
             reloadRoster()
         }
@@ -1464,7 +1851,10 @@ struct WebHostConfigurationView: View {
         .onChange(of: hasDraft, initial: true) { _, value in
             onDraftChanged(value)
         }
-        .onDisappear { connectionTask?.cancel() }
+        .onDisappear {
+            connectionTask?.cancel()
+            lanBrowser.stop()
+        }
     }
 
     @ViewBuilder
@@ -1551,12 +1941,14 @@ struct WebHostConfigurationView: View {
                         certificatePin: nil
                     )
                 }
+                let probeStart = CFAbsoluteTimeGetCurrent()
                 try await WebAgentProvider.validateToken(
                     baseURL: url,
                     token: token,
                     pinnedCertificateSHA256: nil,
                     expectedHostID: draftHostID
                 )
+                let probeMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - probeStart) * 1000.0).rounded()))
                 let settings = try await WebAgentProvider.fetchHostAgentSettings(
                     baseURL: url,
                     token: token,
@@ -1576,7 +1968,8 @@ struct WebHostConfigurationView: View {
                 try ModelSelectionManager.saveVerifiedHostPairing(identity, token: token, for: url)
                 NolaTailcatTransport.register(baseURL: url, token: token, hostID: identity, certificatePin: nil)
                 NolaTailcatTransport.unregisterTransient(origin: url)
-                IOSPairedHostRoster.upsertHost(
+                let transport = IOSPairedHostRoster.transportLabel(for: url)
+                let upserted = IOSPairedHostRoster.upsertHost(
                     hostID: identity,
                     displayName: settings.host_identity?.effectiveDisplayName,
                     baseURLString: rawURL,
@@ -1584,6 +1977,12 @@ struct WebHostConfigurationView: View {
                     lastWorkspaceRoot: settings.effectiveWorkspaceRoot,
                     lastModelNames: settings.model_profiles.filter(\.enabled).map(\.displayName),
                     makeActive: true
+                )
+                IOSPairedHostRoster.updateProbeResult(
+                    id: upserted.id,
+                    latencyMs: probeMs,
+                    isReachable: true,
+                    transport: transport
                 )
                 reloadRoster()
                 committed = true
@@ -1642,10 +2041,10 @@ struct IOSModelInferenceTestView: View {
                     .frame(minHeight: 140)
                     .padding(DesignTokens.spacing_sm)
                     .scrollContentBackground(.hidden)
-                    .background(DesignTokens.secondaryBackgroundColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(DesignTokens.secondaryBackgroundColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                        RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                     }
                     .accessibilityIdentifier("model.test.prompt")
                 HStack {
@@ -1838,7 +2237,7 @@ private func iosTransportModeBadge(for url: URL) -> some View {
         .padding(.horizontal, 7)
         .padding(.vertical, 2)
         .background(DesignTokens.surfaceColor, in: Capsule())
-        .overlay(Capsule().stroke(DesignTokens.borderColor, lineWidth: 0.5))
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
         .accessibilityIdentifier("model.host.transport_badge")
 }
 

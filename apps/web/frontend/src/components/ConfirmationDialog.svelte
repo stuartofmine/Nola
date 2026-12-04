@@ -65,7 +65,7 @@
     h2 { margin: 0; font-size: 1.05rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
     p { margin: 0; font-size: 0.9rem; line-height: 1.55; overflow-wrap: anywhere; }
     .actions { padding-top: 4px; gap: 10px; }
-    .actions button { border-radius: 12px; padding-inline: 16px; }
+    .actions button { border-radius: 999px; padding-inline: 18px; }
     .actions button:not(.primary):not(.danger) {
         background: var(--choice-bg);
         border-color: var(--choice-border);

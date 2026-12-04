@@ -561,12 +561,18 @@ struct MacPageBackground: View {
 
 private struct MacPanelModifier: ViewModifier {
     let cornerRadius: CGFloat
+    @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
-            .background(NolaSurfaceBackground(fill: MacDesignColor.panel,
-                                              border: MacDesignColor.borderSubtle,
-                                              cornerRadius: cornerRadius))
+            .background(MacDesignColor.panel, in: shape)
+            .overlay {
+                shape.strokeBorder(
+                    contrast == .increased ? Color.primary.opacity(0.5) : MacDesignColor.glassRim,
+                    lineWidth: contrast == .increased ? 1.25 : 1
+                )
+            }
     }
 }
 
@@ -697,7 +703,7 @@ extension View {
         modifier(MacSelectionHighlightModifier(isSelected: isSelected, useCapsule: useCapsule))
     }
 
-    func macPanel(cornerRadius: CGFloat = MacDesignTokens.Radius.panel) -> some View {
+    func macPanel(cornerRadius: CGFloat = MacDesignTokens.Radius.card) -> some View {
         modifier(MacPanelModifier(cornerRadius: cornerRadius))
     }
 
@@ -1572,16 +1578,16 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
     }
 
     private var trackBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let shape = Capsule(style: .continuous)
         return shape
             .fill(trackFill)
-            .overlay(shape.strokeBorder(trackBorder, lineWidth: 0.75))
+            .overlay(shape.strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
     }
 
     @ViewBuilder
     private func segmentButton(for option: Option) -> some View {
         let isSelected = selection == option
-        let pillShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let pillShape = Capsule(style: .continuous)
         Button {
             withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection)) {
                 selection = option
@@ -1596,7 +1602,7 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
                     if isSelected {
                         pillShape
                             .fill(pillFill)
-                            .overlay(pillShape.strokeBorder(pillBorder, lineWidth: 0.75))
+                            .overlay(pillShape.strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
                     }
                 }
                 .contentShape(pillShape)

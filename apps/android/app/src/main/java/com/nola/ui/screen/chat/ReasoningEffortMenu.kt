@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.nola.ui.screen.chat
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +23,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nola.R
+import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaDisclosureChevron
 import com.nola.ui.components.NolaRadius
 import com.nola.ui.components.rememberReduceMotionEnabled
@@ -46,11 +49,14 @@ import com.nola.ui.components.rememberReduceMotionEnabled
     val menuEfforts = remember(efforts) { (listOf("automatic") + efforts).distinct() }
     val reduceMotion = rememberReduceMotionEnabled()
     var open by remember { mutableStateOf(false) }
+    val pillShape = RoundedCornerShape(NolaRadius.pill)
     Box {
         Row(
             modifier = Modifier
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(NolaRadius.pill))
+                .heightIn(min = 34.dp)
+                .clip(pillShape)
+                .background(NolaColors.glassFill)
+                .border(1.dp, NolaColors.glassBorder, pillShape)
                 .clickable(
                     enabled = enabled,
                     role = Role.DropdownList,
@@ -67,7 +73,7 @@ import com.nola.ui.components.rememberReduceMotionEnabled
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
             )
             NolaDisclosureChevron(expanded = open, reduceMotion = reduceMotion)
         }

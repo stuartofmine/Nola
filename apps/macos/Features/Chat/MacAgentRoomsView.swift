@@ -179,10 +179,10 @@ struct MacChatExpertPicker: View {
                     MacExpertSearchClearButton { query = "" }
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
+            .overlay(Capsule(style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
             if visibleAgents.isEmpty {
                 Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                      ? String(localized: "chat.experts.empty")
@@ -582,9 +582,10 @@ struct MacExpertDirectoryManagementView: View {
                             MacExpertSearchClearButton { sidebarQuery = "" }
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 30)
-                    .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field, style: .continuous))
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
+                    .overlay(Capsule(style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
                     List {
                         Section(String(localized: "Built-in experts", table: "ExpertLibrary")) {
                             ForEach(filteredRoleTemplates) { role in
@@ -841,8 +842,8 @@ struct MacExpertDirectoryManagementView: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(.primary)
                     .frame(width: 44, height: 44)
-                    .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 1))
+                    .background(draftBubbleColor.fill(colorScheme), in: Circle())
+                    .overlay(Circle().strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(titleText)
                         .font(.system(size: 15, weight: .semibold))
@@ -855,43 +856,9 @@ struct MacExpertDirectoryManagementView: View {
                 }
                 Spacer()
             }
-            .padding(12)
-            .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
-
-            HStack(spacing: 8) {
-                Text(String(localized: "Bubble color"))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                ForEach(AppleExpertBubbleColor.allCases) { swatch in
-                    let isSelected = draftBubbleColor == swatch
-                    Button {
-                        draftBubbleColor = swatch
-                        if let currentID = selected?.id,
-                           let updated = AppleExpertAppearance.saving(swatch, agentID: currentID, in: appearanceData) {
-                            appearanceData = updated
-                        }
-                    } label: {
-                        Circle()
-                            .fill(swatch.fill(colorScheme))
-                            .frame(width: 22, height: 22)
-                            .overlay(
-                                Circle()
-                                    .stroke(isSelected ? Color.accentColor : MacDesignColor.controlOutline, lineWidth: isSelected ? 2 : 0.75)
-                            )
-                            .overlay {
-                                if isSelected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(LocalizedStringKey(swatch.localizationKey)))
-                }
-            }
+            .padding(16)
+            .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
         }
     }
 
@@ -918,8 +885,8 @@ struct MacExpertDirectoryManagementView: View {
                     .accessibilityIdentifier("mac-expert-customize-builtin")
                 }
                 .padding(16)
-                .background(MacDesignColor.chrome.opacity(0.72), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text(String(localized: "Prompt", table: "ExpertLibrary"))
@@ -929,9 +896,9 @@ struct MacExpertDirectoryManagementView: View {
                         .font(.body)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                        .padding(16)
+                        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
                 }
 
                 if !role.toolPack.tools.isEmpty {
@@ -944,11 +911,11 @@ struct MacExpertDirectoryManagementView: View {
                                 Text(MacToolPresentationPolicy.displayTitle(for: tool))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(.primary)
-                                    .padding(.horizontal, 10)
+                                    .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                                    .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
+                                    .overlay(Capsule(style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
                                     .help(tool)
                             }
                         }
@@ -964,9 +931,9 @@ struct MacExpertDirectoryManagementView: View {
                             .font(.callout)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(14)
-                            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                            .padding(16)
+                            .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
@@ -1030,8 +997,9 @@ struct MacExpertDirectoryManagementView: View {
                     ForEach(role.toolPack.tools, id: \.self) { tool in
                         Text(MacToolPresentationPolicy.displayTitle(for: tool)).font(.caption)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 8).padding(.vertical, 5)
-                            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
+                            .overlay(Capsule(style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
                             .help(tool)
                     }
                 }
@@ -1070,9 +1038,9 @@ struct MacExpertDirectoryManagementView: View {
             TextEditor(text: $configuration.systemPrompt)
                 .font(.system(size: 12.5))
                 .frame(minHeight: 110, maxHeight: 200)
-                .padding(6)
-                .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(MacDesignColor.controlOutline, lineWidth: 0.75))
+                .padding(12)
+                .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
                 .accessibilityIdentifier("mac-expert-prompt")
         }
     }
@@ -1116,16 +1084,16 @@ struct MacExpertDirectoryManagementView: View {
                                 .lineLimit(1)
                         }
                         .foregroundStyle(isSelected ? MacDesignColor.onPrimaryAction : .primary)
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             isSelected ? MacDesignColor.primaryAction : MacDesignColor.subtleFill,
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            in: Capsule(style: .continuous)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(isSelected ? Color.clear : MacDesignColor.controlOutline, lineWidth: 0.75)
+                            Capsule(style: .continuous)
+                                .strokeBorder(isSelected ? Color.clear : MacDesignColor.glassRim, lineWidth: 1)
                         )
                     }
                     .buttonStyle(.plain)

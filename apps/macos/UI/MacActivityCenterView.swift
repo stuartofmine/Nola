@@ -266,10 +266,14 @@ private struct MacLocalActivitySummariesView: View {
                         .accessibilityLabel(String(localized: "Clear search"))
                     }
                 }
-                .padding(.leading, 10)
-                .padding(.trailing, query.isEmpty ? 10 : 4)
-                .frame(height: 30)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                .padding(.leading, 12)
+                .padding(.trailing, query.isEmpty ? 12 : 6)
+                .frame(height: 32)
+                .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                }
 
                 HStack(spacing: 10) {
                     activityFilterControl
@@ -497,7 +501,7 @@ struct MacActivityRow: View {
     var body: some View {
         HStack(spacing: 11) {
             ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                Circle()
                     .fill(statusColor.opacity(0.10))
                 Image(systemName: entry.kind.symbol)
                     .foregroundStyle(statusColor)
@@ -646,11 +650,11 @@ struct MacActivityDetail: View {
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(14)
-                                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 11))
+                                .padding(16)
+                                .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
                                 .overlay {
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(0.065), lineWidth: 0.5)
+                                    RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                                        .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
                                 }
                         }
                     }
@@ -712,7 +716,7 @@ struct MacActivityDetail: View {
                 .font(.system(size: 22, weight: .medium))
                 .foregroundStyle(statusColor)
                 .frame(width: 48, height: 48)
-                .background(statusColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
+                .background(statusColor.opacity(0.10), in: Circle())
             VStack(alignment: .leading, spacing: 5) {
                 Text(entry.title)
                     .font(.system(size: 19, weight: .semibold))
@@ -752,7 +756,7 @@ struct MacActivityDetail: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 30, height: 30)
-                .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                .background(tint.opacity(0.10), in: Circle())
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.caption)
@@ -763,9 +767,9 @@ struct MacActivityDetail: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .macPanel(cornerRadius: MacDesignTokens.Radius.panel)
+        .macPanel(cornerRadius: MacDesignTokens.Radius.card)
     }
 
     private func detailSection<Content: View>(
@@ -780,7 +784,7 @@ struct MacActivityDetail: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .macPanel(cornerRadius: MacDesignTokens.Radius.floating)
+        .macPanel(cornerRadius: MacDesignTokens.Radius.card)
     }
 
     private var durationText: String {

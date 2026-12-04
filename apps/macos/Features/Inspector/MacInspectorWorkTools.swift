@@ -23,9 +23,13 @@ struct MacInspectorParticipantsView: View {
                 Label("No experts in this conversation", systemImage: "person.2")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .padding(10)
+                    .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                            .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                    }
             }
         }
     }
@@ -71,10 +75,10 @@ struct MacInspectorArtifactRow: View {
                             .resizable()
                             .scaledToFit()
                             .frame(maxWidth: .infinity, maxHeight: 140, alignment: .leading)
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel, style: .continuous))
                             .overlay {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5)
+                                RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel, style: .continuous)
+                                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
                             }
                     }
                     HStack(alignment: .center, spacing: 9) {
@@ -84,7 +88,7 @@ struct MacInspectorArtifactRow: View {
                             .frame(width: 24, height: 24)
                             .background(
                                 Color.primary.opacity(0.05),
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                in: Circle()
                             )
                         VStack(alignment: .leading, spacing: 2) {
                             Text(name)
@@ -373,7 +377,7 @@ struct MacInspectorReviewView: View {
                                             .frame(width: 22, height: 22)
                                             .background(
                                                 Color.primary.opacity(0.05),
-                                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                in: Circle()
                                             )
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(entry.relativePath)
@@ -597,7 +601,11 @@ struct MacInspectorDiffPreview: View {
             }
             .frame(height: CGFloat(min(lines.count, Self.lineLimit)) * 18 + 16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(MacDesignColor.subtleFill.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+            }
             if lines.count > Self.lineLimit {
                 Text("Diff preview is shortened. Open full review to inspect all changes.", tableName: "ConversationInspector")
                     .font(.caption).foregroundStyle(.secondary)

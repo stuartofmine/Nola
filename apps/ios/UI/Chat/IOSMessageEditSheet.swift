@@ -42,10 +42,10 @@ struct IOSMessageEditSheet: View {
                         AppleExpertResendEditor(draft: $draft, candidates: candidates).frame(minHeight: 180).disabled(submitting || pending != nil)
                             .scrollContentBackground(.hidden)
                             .padding(12)
-                            .background(DesignTokens.backgroundColor)
+                            .background(DesignTokens.backgroundColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
                             .overlay {
-                                RoundedRectangle(cornerRadius: 12)
-                                    .stroke(DesignTokens.strongBorderColor, lineWidth: 1)
+                                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                                     .allowsHitTesting(false)
                             }
                             .accessibilityLabel(String(localized: "chat.message.edit"))
