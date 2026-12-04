@@ -2,6 +2,8 @@
 import base64
 import hashlib
 import json
+import io
+import tarfile
 from pathlib import Path
 import tempfile
 import unittest
@@ -51,6 +53,11 @@ class PublishTests(unittest.TestCase):
             for index, template in enumerate(ASSETS):
                 path = directory / ('Nola-' + template.format(identity['version']))
                 path.write_bytes(path.name.encode())
+                if template.startswith('cli-macos'):
+                    with tarfile.open(path, 'w:gz') as archive:
+                        member = tarfile.TarInfo('nola-0.0.1-macos-aarch64/nola')
+                        member.size, member.mode = 1, 0o755
+                        archive.addfile(member, io.BytesIO(b'x'))
                 if index == 0:
                     upload(42, path)
             publish(client, directory, identity, commit, True)
