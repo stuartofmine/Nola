@@ -212,6 +212,27 @@ class RealModelE2EAndroidTest {
         }
 
         val priorSessions = runtime.listConversations().map { it.id }.toSet()
+        if (InstrumentationRegistry.getArguments().getString("realLlmGithubSkill") == "true") {
+            val url = "https://github.com/anthropics/skills/blob/main/skills/brand-guidelines/SKILL.md"
+            fun send(prompt: String) {
+                composeRule.onNodeWithTag("chat.composer.input").performProductInput(prompt)
+                composeRule.onNode(hasContentDescription(context.getString(R.string.chat_send)) and isEnabled()).performProductClick()
+            }
+            send("Use the on-device GitHub Skill installation tool to install $url on this Android device. Reply INSTALLED_ON_PHONE once successful.")
+            val approve = hasText(context.getString(R.string.permission_action_allow_once)) and isEnabled()
+            composeRule.waitUntil(45_000) { composeRule.onAllNodes(approve).fetchSemanticsNodes().isNotEmpty() }
+            captureScreenshot("android-skill-consent.png")
+            composeRule.onNode(approve).performProductClick()
+            awaitRealReply("INSTALLED_ON_PHONE")
+            val skill = runBlocking { memoryProfile.skills() }.single { "brand-guidelines" in it.content && it.enabled }
+            val color = Regex("#[0-9a-fA-F]{6}").findAll(skill.content).map { it.value }.first { it.equals("#d97757", true) }
+            val conversation = runtime.listConversations().single { it.id !in priorSessions }.id
+            send("In this conversation invoke the newly installed Skill using its exact local catalog ID. What is its orange accent color? Reply with the lowercase hex code from the Skill.")
+            awaitRealReply(color.lowercase())
+            assertEquals(conversation, runtime.listConversations().single { it.id !in priorSessions }.id)
+            captureScreenshot("android-skill-invoked.png")
+            return
+        }
         if (InstrumentationRegistry.getArguments().getString("realLlmWebAccess") == "true") {
             fun sendAndAwait(prompt: String, marker: String) {
                 composeRule.onNodeWithTag("chat.composer.input").performProductInput(prompt)
@@ -219,9 +240,7 @@ class RealModelE2EAndroidTest {
                 awaitRealReply(marker)
             }
             fun openAccess() {
-                val entry = hasTestTag("chat.topbar.access") and isEnabled()
-                composeRule.waitUntil(10_000) { composeRule.onAllNodes(entry).fetchSemanticsNodes().size == 1 }
-                composeRule.onNode(entry).performProductClick()
+                openConversationAccessMenu()
                 try {
                     composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("chat.access.web").fetchSemanticsNodes().size == 1 }
                 } catch (e: AssertionError) {
@@ -442,8 +461,33 @@ class RealModelE2EAndroidTest {
         }
         composeRule.onNodeWithTag("intelligence.capabilities.skills").assertIsDisplayed().assertIsSelected()
         captureScreenshot("android-06-capabilities.png")
+        if (InstrumentationRegistry.getArguments().getString("realLlmGithubSkill") == "true") {
+            composeRule.onNodeWithTag("intelligence.skills.github.open").performProductScrollTo().performProductClick()
+            val source = composeRule.onNodeWithTag("skill.github.direct.source")
+            composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("skill.github.direct.source").fetchSemanticsNodes().size == 1 }
+            val install = composeRule.onNodeWithTag("skill.github.direct.install")
+            fun installFrom(url: String) {
+                source.performProductScrollTo().performTextReplacement(url)
+                composeRule.activityRule.scenario.onActivity { activity ->
+                    activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
+                }
+                install.performProductScrollTo().assertIsDisplayed().performProductClick()
+            }
+            installFrom("https://github.com/anthropics/skills/blob/main/missing-qa/SKILL.md")
+            composeRule.waitUntil(40_000) { composeRule.onAllNodesWithTag("skill.github.error").fetchSemanticsNodes().isNotEmpty() }
+            captureScreenshot("android-skill-install-rejected.png")
+            installFrom("https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md")
+            composeRule.waitUntil(40_000) { composeRule.onAllNodesWithTag("skill.github.success").fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithText(context.getString(R.string.common_close)).performProductClick()
+            composeRule.onNodeWithText("frontend-design").performProductScrollTo().assertIsDisplayed()
+            captureScreenshot("android-skill-installed-in-settings.png")
+        }
         val mcp = composeRule.onNodeWithTag("intelligence.capabilities.mcp")
-        mcp.performProductClick().assertIsSelected()
+        mcp.performProductScrollTo().performTouchInput { click() }
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodes(hasTestTag("intelligence.capabilities.mcp") and isSelected()).fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText(context.getString(R.string.chat_add_mcp_endpoint)).performProductScrollTo().performProductClick()
         val name = composeRule.onNodeWithTag("mcp.editor.name")
         val url = composeRule.onNodeWithTag("mcp.editor.endpoint")
@@ -517,7 +561,10 @@ class RealModelE2EAndroidTest {
                 androidx.compose.ui.state.ToggleableState.Off
         }
         composeRule.onNodeWithTag("intelligence.capabilities.skills").performProductClick()
-        mcp.performProductClick().assertIsSelected()
+        mcp.performProductScrollTo().performTouchInput { click() }
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodes(hasTestTag("intelligence.capabilities.mcp") and isSelected()).fetchSemanticsNodes().isNotEmpty()
+        }
         toggle.assertIsOff()
         val tile = composeRule.onNodeWithText(server)
         tile.performProductScrollTo().performProductClick()
@@ -554,6 +601,11 @@ class RealModelE2EAndroidTest {
         composeRule.onNodeWithTag("intelligence.capabilities.plugins").performProductClick().assertIsSelected()
         composeRule.onNodeWithTag("intelligence.harness.plugins").assertIsDisplayed()
         captureScreenshot("android-07-plugins.png")
+        if (InstrumentationRegistry.getArguments().getString("realLlmGithubSkill") == "true") {
+            composeRule.onNodeWithTag("intelligence.harness.plugins").performProductClick()
+            composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("models.host.heading").fetchSemanticsNodes().isNotEmpty() }
+            captureScreenshot("android-skill-plugin-host-boundary.png")
+        }
     }
 
     @Test
@@ -604,7 +656,9 @@ class RealModelE2EAndroidTest {
         waitForWorkspaceReady()
         composeRule.onNodeWithTag("chat.conversations.new").performProductClick()
         val draft = "NAV_OWNER_123"
-        composeRule.onNodeWithTag("chat.composer.input").performTextReplacement(draft)
+        val editableComposer = hasTestTag("chat.composer.input") and isEnabled()
+        composeRule.waitUntil(10_000) { composeRule.onAllNodes(editableComposer).fetchSemanticsNodes().size == 1 }
+        composeRule.onNode(editableComposer).performTextReplacement(draft)
         val picker = composeRule.onNodeWithTag("chat.modelPicker")
         picker.performProductClick()
         composeRule.onNodeWithTag("chat.modelPicker.manageHost").performProductClick()
@@ -638,18 +692,51 @@ class RealModelE2EAndroidTest {
         composeRule.waitUntil(15_000) {
             composeRule.onAllNodes(hasTestTag("chat.modelPicker") and hasText("Nola Web Host")).fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("chat.topbar.access").performProductClick()
+        openConversationAccessMenu()
         composeRule.onNodeWithText(context.getString(R.string.chat_access_host)).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.models_web_host)).performProductClick()
         composeRule.onNodeWithTag("models.connection.host").assertIsDisplayed()
         composeRule.onNodeWithContentDescription(context.getString(R.string.common_back)).performProductClick()
         composeRule.onNodeWithTag("chat.composer.input").assert(hasText(draft))
         InstrumentationRegistry.getArguments().getString("testHostExpectedReply")?.let { expected ->
-            val prompt = "Calculate 479 times 59. Reply with just the integer."
+            val prompt = InstrumentationRegistry.getArguments().getString("testHostPrompt")
+                ?: "Calculate 479 times 59. Reply with just the integer."
             composeRule.onNodeWithTag("chat.composer.input").performTextReplacement(prompt)
             composeRule.onNode(hasContentDescription(context.getString(R.string.chat_send)) and isEnabled()).performProductClick()
-            awaitRealReply(expected)
+            awaitRealReply(expected, expectUninterruptedHost = true)
             captureScreenshot("android-host-model-reply.png")
+            if (InstrumentationRegistry.getArguments().getString("testHostGithubSkill") == "true") {
+                composeRule.onNodeWithTag("chat.conversation.back").performProductClick()
+                val rows = androidx.compose.ui.test.SemanticsMatcher("conversation row") {
+                    it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("chat.conversation.") == true
+                }
+                val owner = composeRule.onAllNodes(rows).fetchSemanticsNodes().single()
+                    .config[SemanticsProperties.TestTag]
+                selectTab(R.string.tab_settings)
+                composeRule.onNodeWithText(context.getString(R.string.settings_capabilities), useUnmergedTree = true)
+                    .performProductScrollTo().performProductClick()
+                composeRule.onNodeWithTag("intelligence.skills.github.open").performProductScrollTo().performProductClick()
+                composeRule.onNodeWithTag("skill.github.direct.source")
+                    .performTextReplacement("https://github.com/anthropics/skills/blob/main/skills/brand-guidelines/SKILL.md")
+                composeRule.onNodeWithTag("skill.github.direct.install").performProductScrollTo().performProductClick()
+                composeRule.waitUntil(60_000) {
+                    composeRule.onAllNodesWithTag("skill.github.success").fetchSemanticsNodes().isNotEmpty()
+                }
+                captureScreenshot("android-host-skill-installed.png")
+                composeRule.onNodeWithText(context.getString(R.string.common_close)).performProductClick()
+                selectTab(R.string.tab_chat)
+                composeRule.onNodeWithTag(owner).performProductScrollTo().performProductClick()
+                composeRule.waitUntil(15_000) { composeRule.onAllNodes(editableComposer).fetchSemanticsNodes().size == 1 }
+                composeRule.onNode(editableComposer).performProductInput(
+                    "On the paired Host, load the installed brand-guidelines Skill using the skill_load tool. " +
+                        "Give me its exact orange accent hex value, just as written in the installed instructions."
+                )
+                val send = hasContentDescription(context.getString(R.string.chat_send)) and isEnabled()
+                composeRule.waitUntil(15_000) { composeRule.onAllNodes(send).fetchSemanticsNodes().size == 1 }
+                composeRule.onNode(send).performProductClick()
+                awaitRealReply("#d97757", expectUninterruptedHost = true)
+                captureScreenshot("android-host-skill-invoked.png")
+            }
         }
     }
 
@@ -1052,6 +1139,13 @@ class RealModelE2EAndroidTest {
             }
     }
 
+    private fun openConversationAccessMenu() {
+        composeRule.onNodeWithTag("chat.topbar.more").assertIsDisplayed().performProductClick()
+        val entry = hasTestTag("chat.topbar.access") and isEnabled()
+        composeRule.waitUntil(10_000) { composeRule.onAllNodes(entry).fetchSemanticsNodes().size == 1 }
+        composeRule.onNode(entry).performProductClick()
+    }
+
     private fun waitForWorkspaceReady() {
         val skip = hasText(context.getString(R.string.onboarding_guide_action_later))
         composeRule.waitUntil(20_000) {
@@ -1171,7 +1265,7 @@ class RealModelE2EAndroidTest {
         )
     }
 
-    private fun awaitRealReply(expectedMarker: String) {
+    private fun awaitRealReply(expectedMarker: String, expectUninterruptedHost: Boolean = false) {
         // Drive Compose frames explicitly during streaming so active progress animations cannot deadlock waitForIdle.
         var renderedReply = ""
         var composerIdle = false
@@ -1186,6 +1280,10 @@ class RealModelE2EAndroidTest {
             val deadline = SystemClock.elapsedRealtime() + 90_000L
             while (SystemClock.elapsedRealtime() < deadline) {
                 composeRule.mainClock.advanceTimeBy(64)
+                if (expectUninterruptedHost) {
+                    val recovery = context.getString(R.string.chat_awaiting_recovery)
+                    composeRule.onNodeWithText(recovery).assertDoesNotExist()
+                }
                 val streamingNodes = composeRule
                     .onAllNodesWithTag(CHAT_STREAMING_MARKDOWN_TEST_TAG, useUnmergedTree = true)
                     .fetchSemanticsNodes()

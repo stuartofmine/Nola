@@ -275,6 +275,10 @@ Claude Code 使用原生 default 与 stdio 双向审批，先完成 initialize �
 
 原生只读任务检查不依赖通知投递成功。`apply_pending_task_notice` 失败时保留原待处理通知，仍可通过共享 `load_conversation_task_projection_v1` 读取已提交事实；读取成功不等于通知已消费，更不等于任务已停止。不得因父 Host 暂不可执行而隐藏已有任务检查入口。
 
+配对 Host 通过 `GET /api/mobile/chat/conversations/{id}/tasks/events` 发布任务变化。打开订阅时返回当前任务和计划项，后续帧带会话 ID 与事件游标。`taskProjection.format = task_list_v1` 表示只读摘要数组，已发布的同结构帧可以省略 `format`。iOS 在宿主接纳提交后订阅。iOS 和 Android 检查器分别展示子任务与计划项，macOS 在任务控制操作后依据对应摘要更新活动。只有包含原父 Run 和有效所有权的执行记录才能用于控制任务。Host 明确报告会话删除后结束订阅。
+
+The paired Host task stream opens with the current task and plan rows. The `task_list_v1` array and its earlier untagged form contain display summaries. An actionable task projection carries an ordered handle map with Core session ownership. The iOS and Android inspectors display these rows for their conversation. After a task control action, macOS observes the matching task’s status in Activity. Deletion ends observation, and transient connection failures resume from the last accepted cursor.
+
 Core session ID 与 Conversation ID 是独立身份。iOS 子任务导航使用当前父会话的 Conversation ID 和原 journal 的 parent Run；Android 使用该会话已验证的 task projection 的 Core session ID 校验 Task owner，原 journal 仅提供 Conversation/Run，最终由 Core 详情/恢复命令校验精确 admission 与 child binding。不得要求两个命名空间的字符串碰巧相等，也不使用“当前最新 Run”替代原父 Run。
 
 共享执行器 brief 将工作目录表述为分配范围，而非写入授权；新轮及续接均保留 Nola 冻结策略和执行器原生权限的权威。权限拒绝或没有审批入口时，执行者应如实报告，不得重复被拒操作或宣称产物已经生成。该说明本身不授予权限；Claude 双向审批的具体接线遵循上述精确调用与 Core 决定契约。

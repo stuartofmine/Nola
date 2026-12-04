@@ -1626,7 +1626,7 @@
     <!-- GitHub Skill Search & Install -->
     <string name="skill_github_install_button">Установить из GitHub</string>
     <string name="skill_github_sheet_title">Установить из GitHub</string>
-    <string name="skill_github_sheet_subtitle">Найдите репозитории GitHub или введите owner/repo либо URL GitHub, чтобы установить навык на хост Nola.</string>
+    <string name="skill_github_sheet_subtitle">Найдите репозиторий на GitHub или введите его URL. Навык установится на подключённый хост, а при отсутствии хоста — на это устройство.</string>
     <string name="skill_github_search_section">Поиск на GitHub</string>
     <string name="skill_github_search_placeholder">Поиск навыков на GitHub…</string>
     <string name="skill_github_search_action">Найти</string>

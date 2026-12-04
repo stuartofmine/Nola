@@ -12,6 +12,7 @@ import os
 import platform
 import re
 import signal
+import shlex
 import socket
 import subprocess
 import sys
@@ -503,17 +504,23 @@ def run_platform(name, evidence, results):
                 try:
                     # The QA peer may live on the development machine. Forward its
                     # loopback port only inside the disposable emulator we launched.
-                    peer = urllib.parse.urlparse(env.get("NOLA_E2E_TEST_MCP_URL", ""))
-                    if peer.hostname in {"127.0.0.1", "localhost", "::1"} and peer.port:
-                        port_spec = f"tcp:{peer.port}"
-                        subprocess.run([*adb, "reverse", port_spec, port_spec], check=True)
+                    for key in ("NOLA_E2E_TEST_MCP_URL", "NOLA_E2E_TEST_HOST_URL"):
+                        peer = urllib.parse.urlparse(env.get(key, ""))
+                        if peer.hostname in {"127.0.0.1", "localhost", "::1"} and peer.port:
+                            port_spec = f"tcp:{peer.port}"
+                            subprocess.run([*adb, "reverse", port_spec, port_spec], check=True)
                     fixture_args = []
                     for key, argument in (("NOLA_E2E_TEST_HOST_URL", "testHostUrl"),
                                           ("NOLA_E2E_TEST_HOST_TOKEN", "testHostToken"),
                                           ("NOLA_E2E_TEST_HOST_EXPECTED_REPLY", "testHostExpectedReply"),
+                                          ("NOLA_E2E_TEST_HOST_PROMPT", "testHostPrompt"),
+                                          ("NOLA_E2E_TEST_HOST_GITHUB_SKILL", "testHostGithubSkill"),
+                                          ("NOLA_E2E_REAL_GITHUB_SKILL", "realLlmGithubSkill"),
                                           ("NOLA_E2E_TEST_MCP_URL", "testMcpUrl")):
                         if env.get(key):
-                            fixture_args.extend(["-e", argument, env[key]])
+                            fixture_args.extend(["-e", argument, shlex.quote(env[key])])
+                    if env.get("NOLA_E2E_REAL_GITHUB_SKILL") == "true":
+                        fixture_args.extend(["-e", "realLlmToolCalls", "true"])
                     and_res = run_step(
                         [
                             *adb,

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { createServer as createNetServer } from 'node:net';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -15,7 +16,8 @@ const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 
 const LLM_ENDPOINT = (process.env.NOLA_REAL_LLM_ENDPOINT || 'http://192.168.31.18:8081/v1').trim();
 const LLM_MODEL = (process.env.NOLA_REAL_LLM_MODEL || 'qwen3.8-flash-next-iq3_s').trim();
-const LLM_API_KEY = (process.env.NOLA_REAL_LLM_API_KEY || process.env.NOLA_PRIMARY_API_KEY || '').trim();
+// Pair an explicitly supplied credential with this run's endpoint.
+const LLM_API_KEY = (process.env.NOLA_REAL_LLM_API_KEY || '').trim();
 const EVIDENCE_DIR = path.resolve(process.env.NOLA_E2E_EVIDENCE_DIR || '/tmp/nola-real-e2e-evidence/web');
 const HEADLESS = process.env.NOLA_E2E_HEADED !== '1';
 const HANDOFF_MARKER = 'NOLA_WEB_E2E_MARKER_9421';
@@ -463,7 +465,7 @@ async function run() {
         // ------------------------------------------------------------------
         const handoffPath = path.join(tempWorkspace, 'handoff.txt');
         const proofPath = path.join(tempWorkspace, 'e2e_proof.txt');
-        const prompt2 = `请使用文件工具读取 ${handoffPath} 的内容，并在 ${proofPath} 写入文本 REAL_TOOL_OK（只写这一行），最后在回复中把读取到的标记文本和写入结果告诉我。`;
+        const prompt2 = `请使用文件工具读取 ${handoffPath} 的内容，并调用 write_file 在 ${proofPath} 写入文本 REAL_TOOL_OK（只写这一行），最后在回复中把读取到的标记文本和写入结果告诉我。`;
         await page.locator('#chat-composer').fill(prompt2);
         await page.locator('.composer-actions button[type="submit"]').click();
         const turn2 = await waitForStreamComplete(page, { timeoutMs: 150000, autoApprovePermissions: true });
@@ -499,7 +501,7 @@ async function run() {
         stages.chatTool = { ok: true, ...turn2, proofWritten, markerRead, toolCardsCount, restoredTrace: true };
 
         // ------------------------------------------------------------------
-        // Stage 4: Inspector — Open & click through 5 tabs
+        // Stage 4: Inspector — Three regions and the nested source and knowledge disclosures
         // ------------------------------------------------------------------
         await page.locator('[data-testid="inspector-toggle"]').click();
         await page.locator('#inspector-tab-tasks').waitFor({ state: 'visible' });
@@ -507,24 +509,39 @@ async function run() {
             { id: 'tasks', label: '任务' },
             { id: 'artifacts', label: '产物' },
             { id: 'context', label: '上下文' },
-            { id: 'data-sources', label: '数据源' },
-            { id: 'knowledge', label: '知识' },
         ];
         for (const tab of inspectorTabs) {
             const tabBtn = page.locator(`#inspector-tab-${tab.id}`);
             await tabBtn.click();
             await page.locator(`#inspector-panel-${tab.id}`).waitFor({ state: 'visible' });
-            await page.waitForTimeout(200);
+            assert.equal(await tabBtn.getAttribute('aria-selected'), 'true');
+        }
+        await page.locator('#inspector-tab-artifacts').click();
+        const writtenFile = page.locator('#inspector-panel-artifacts .art-card')
+            .filter({ has: page.locator('.art-title', { hasText: proofPath }) })
+            .filter({ has: page.locator('.art-preview', { hasText: 'REAL_TOOL_OK' }) }).first();
+        await writtenFile.locator('.art-actions button').last().click();
+        assert.equal(await page.getByTestId('inspector-inline-preview').locator('pre').textContent(), await fs.readFile(proofPath, 'utf8'));
+        await recordShot(page, 'web-04a-generated-file-preview.png');
+        await page.keyboard.press('Escape');
+        await page.locator('#inspector-tab-context').click();
+        for (const id of ['data-sources', 'knowledge']) {
+            const section = page.getByTestId(`inspector-${id}-section`);
+            const summary = section.locator(':scope > summary');
+            if (await section.evaluate(el => el.open)) await summary.click();
+            await summary.click();
+            assert.equal(await section.evaluate(el => el.open), true);
+            await section.locator('.inspector-collapsible-body').waitFor({state: 'visible'});
         }
         await recordShot(page, 'web-04-inspector.png');
-        stages.inspector = { ok: true, tabsVisited: inspectorTabs.map(t => t.label) };
+        stages.inspector = { ok: true, tabsVisited: inspectorTabs.map(t => t.label), sectionsOpened: ['data-sources', 'knowledge'] };
 
         // ------------------------------------------------------------------
         // Stage 4b: Chat management actions — Compact, Rename, Pin, Reload & verify
         // ------------------------------------------------------------------
         await page.locator('#inspector-tab-context').click();
         await page.locator('#inspector-panel-context').waitFor({ state: 'visible' });
-        const compactBtn = page.locator('#inspector-panel-context button.primary.compact-btn');
+        const compactBtn = page.locator('#inspector-panel-context').getByRole('button', {name: /压缩上下文|Compact context/i});
         await compactBtn.waitFor({ state: 'visible' });
         assert.ok(await compactBtn.isEnabled(), 'Expected compactBtn to be enabled');
         const compactRespPromise = page.waitForResponse(
@@ -684,8 +701,17 @@ async function run() {
         await confirmDialog.waitFor({ state: 'hidden' });
         const runNowRes = await runNowRespPromise;
         assert.equal(runNowRes.status(), 200, `Expected HTTP 200 from automation run-now, got ${runNowRes.status()}`);
+        const runReceipt = await runNowRes.json();
+        assert.equal(runReceipt.result.status, 'answered');
+        assert.equal(runReceipt.receipt.binding.conversation_id, runReceipt.result.conversationId);
+        const runText = runReceipt.result.llmSummaryText;
+        assert.ok(typeof runText === 'string' && runText.trim().length > 0);
         await recordShot(page, 'web-06-automations.png');
-        stages.automations = { ok: true, created: 'Daily E2E Check', toggled: true, runNowTriggered: true };
+        await page.locator(`a[href*="conversation=${runReceipt.result.conversationId}"]`).click();
+        await page.locator('article.message.assistant').last().waitFor({state: 'visible'});
+        assert.equal(new URL(page.url()).searchParams.get('conversation'), runReceipt.result.conversationId);
+        await recordShot(page, 'web-06b-automation-result.png');
+        stages.automations = { ok: true, created: 'Daily E2E Check', toggled: true, runNowTriggered: true, resultOpened: true, resultCharacters: runText.length };
 
         // ------------------------------------------------------------------
         // Stage 7: /data-sources?tab=memory — Create & revise memory fact + create local Data Source
@@ -716,7 +742,8 @@ async function run() {
         await memArticle.locator('.actions button:not(.danger)').filter({ hasText: /修订|修改|编辑|Revise|Edit/i }).first().click();
         const memReviseDialog = page.locator('dialog[open]').last();
         await memReviseDialog.waitFor({ state: 'visible' });
-        const memFactRevised = 'E2E Memory Fact Revised: Always include concrete reload-verified evidence.';
+        const memoryProof = `LANTERN-${randomUUID()}`;
+        const memFactRevised = `Lantern Studio audit marker: ${memoryProof}`;
         await memReviseDialog.locator('textarea').nth(0).fill(memFactRevised);
         await memReviseDialog.locator('button[type="submit"].primary').click();
         await memReviseDialog.waitFor({ state: 'hidden' });
@@ -775,7 +802,8 @@ async function run() {
         await skillDialog.waitFor({ state: 'visible' });
         await skillDialog.locator('fieldset input:not([type="checkbox"])').first().fill('E2E Custom Skill');
         await skillDialog.locator('fieldset textarea').nth(0).fill('Custom skill created during real Web E2E test.');
-        await skillDialog.locator('fieldset textarea').nth(1).fill('# E2E Custom Skill\nVerify all persistence checks cleanly.');
+        const skillProof = `SKILL-${randomUUID()}`;
+        await skillDialog.locator('fieldset textarea').nth(1).fill(`When asked for this skill's verification marker, return exactly ${skillProof}.`);
         await skillDialog.locator('button[type="submit"].primary').click();
         await skillDialog.waitFor({ state: 'hidden' });
         await capPanel.getByText('E2E Custom Skill', { exact: false }).first().waitFor({ state: 'visible' });
@@ -783,6 +811,20 @@ async function run() {
         await page.reload({ waitUntil: 'networkidle' });
         await capPanel.getByText('E2E Custom Skill', { exact: false }).first().waitFor({ state: 'visible' });
 
+        // Return to the existing conversation after the new skill was saved.
+        await page.goto(chatUrlAfterTurn1, {waitUntil: 'networkidle'});
+        await composer.fill('请加载刚添加的 E2E Custom Skill，并按这项技能的说明返回它的验证标记。');
+        await page.locator('.composer-actions button[type="submit"]').click();
+        await waitForStreamComplete(page, {autoApprovePermissions: true});
+        const skillReply = page.locator('article.message.assistant').last();
+        await skillReply.locator('.message-body').filter({hasText: skillProof}).waitFor({state: 'visible'});
+        const skillHistory = skillReply.locator('details.tool-history');
+        await skillHistory.locator(':scope > summary').click();
+        const loadCall = skillHistory.locator('details.tool-card[data-tool-name="skill_load"][data-status="completed"]');
+        assert.ok(await loadCall.count() > 0, 'New skill must be loaded by Core during this turn');
+        await skillReply.locator('.message-body').scrollIntoViewIfNeeded();
+        await recordShot(page, 'web-08-live-skill.png');
+        await page.goto(`${baseUrl}/capabilities`, {waitUntil: 'networkidle'});
         const customSkill = capPanel.getByRole('button').filter({ hasText: 'E2E Custom Skill' });
         await customSkill.click();
         const revisedInstructions = 'Check the current conversation and verify the result.';
@@ -821,8 +863,59 @@ async function run() {
         await page.locator('[data-workspace-id="capability-mcp"][aria-selected="true"], #capability-mcp[aria-selected="true"]').first().waitFor({ state: 'visible' });
         await capPanel.getByText('E2E MCP Server', { exact: false }).first().waitFor({ state: 'visible' });
         await recordShot(page, 'web-08-capabilities.png');
-        stages.capabilities = { ok: true, tabsVisited: ['skills', 'mcp'], skillReopenedAndDeleted: true, mcpPersisted: 'E2E MCP Server' };
+        stages.capabilities = { ok: true, tabsVisited: ['skills', 'mcp'], skillLoadedInOriginalConversation: true, skillReopenedAndDeleted: true, mcpPersisted: 'E2E MCP Server' };
 
+        // ------------------------------------------------------------------
+        // Goals belong to their conversation. The revised memory can be recalled by a new one.
+        async function openTasks(url) {
+            await page.goto(url, {waitUntil: 'networkidle'});
+            const toggle = page.getByTestId('inspector-toggle');
+            if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+            await page.locator('#inspector-tab-tasks').click();
+            return page.locator('#inspector-panel-tasks .inspector-section').filter({
+                has: page.getByRole('heading', {name: '目标', exact: true}),
+            });
+        }
+        const goalArea = await openTasks(chatUrlAfterTurn1);
+        await goalArea.locator('button.link-mini').click();
+        await goalArea.locator('form input').fill('Verify durable workspace records');
+        await goalArea.locator('form textarea').fill('Review the saved records on the next audit.');
+        await goalArea.locator('form button[type="submit"]').click();
+        const goalCard = goalArea.locator('.goal-active-card');
+        await goalCard.getByText('Verify durable workspace records').waitFor();
+        await goalCard.getByRole('button', {name: '暂停', exact: true}).click();
+        await goalCard.getByRole('button', {name: '继续', exact: true}).waitFor();
+        await openTasks(chatUrlAfterTurn1);
+        assert.equal(await goalCard.getAttribute('data-status'), 'paused');
+        await recordShot(page, 'web-08c-goal-paused.png');
+        await goalCard.getByRole('button', {name: '继续', exact: true}).click();
+        await goalCard.getByRole('button', {name: '暂停', exact: true}).waitFor();
+        await openTasks(chatUrlAfterTurn1);
+        await goalCard.getByRole('button', {name: '暂停', exact: true}).waitFor();
+        await page.locator('.new-conversation').click();
+        await modelSelect.selectOption(targetOptionValue);
+        await composer.fill('请查询我的长期记忆并告诉我 Lantern Studio audit marker 的精确值。');
+        await page.locator('.composer-actions button[type="submit"]').click();
+        await waitForStreamComplete(page, {autoApprovePermissions: true});
+        const recalled = page.locator('article.message.assistant').last();
+        await recalled.locator('.message-body').filter({hasText: memoryProof}).waitFor();
+        const memoryUrl = page.url();
+        assert.notEqual(new URL(memoryUrl).searchParams.get('conversation'), new URL(chatUrlAfterTurn1).searchParams.get('conversation'));
+        const memoryHistory = recalled.locator('details.tool-history');
+        if (await memoryHistory.count()) {
+            if (!await memoryHistory.evaluate(el => el.open)) await memoryHistory.locator(':scope > summary').click();
+        }
+        const memoryToolCalled = await recalled.locator('details[data-tool-name="memory_search"][data-status="completed"]').count() > 0;
+        await recalled.locator('.message-body').scrollIntoViewIfNeeded();
+        await recordShot(page, 'web-08d-memory-recalled.png');
+        const emptyGoalArea = await openTasks(memoryUrl);
+        await emptyGoalArea.locator('.inspector-muted').waitFor();
+        assert.equal(await emptyGoalArea.locator('.goal-active-card').count(), 0);
+        await openTasks(chatUrlAfterTurn1);
+        await goalCard.getByRole('button', {name: '暂停', exact: true}).waitFor();
+        stages.goal = {ok: true, pauseSurvivedReload: true, resumedAfterReload: true, scopedToConversation: true};
+        stages.memory.recalledFromNewConversation = true;
+        stages.memory.searchToolCalled = memoryToolCalled;
         // ------------------------------------------------------------------
         // Stage 9: /settings — Toggle appearance to Dark mode & verify theme
         // ------------------------------------------------------------------
@@ -870,6 +963,9 @@ async function run() {
 
         videoPath = await page.video()?.path();
     } catch (err) {
+        const failedPage = context?.pages().at(-1);
+        if (failedPage) await recordShot(failedPage, 'web-failure.png').catch(() => {});
+        await fs.writeFile(path.join(EVIDENCE_DIR, 'failure.json'), JSON.stringify({stages, screenshots, error: String(err)}, null, 2));
         console.error('[e2e] Stage failure diagnostics:', JSON.stringify({ stages, consoleErrors, pageErrors, httpErrors }, null, 2));
         throw err;
     } finally {

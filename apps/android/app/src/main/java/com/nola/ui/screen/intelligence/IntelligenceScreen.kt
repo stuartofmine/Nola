@@ -77,7 +77,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -107,7 +106,6 @@ import com.nola.ui.components.NolaEmptyState
 import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.NolaSwitch
 import java.net.URI
-import kotlinx.coroutines.launch
 
 private data class IntelligenceEditor(
     val kind: IntelligenceEntryKind,
@@ -137,6 +135,7 @@ private enum class CapabilitySection {
 internal const val INTELLIGENCE_CAPABILITY_SKILLS_TAB_TAG = "intelligence.capabilities.skills"
 internal const val INTELLIGENCE_CAPABILITY_MCP_TAB_TAG = "intelligence.capabilities.mcp"
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun IntelligenceScreen(
     viewModel: IntelligenceViewModel = hiltViewModel(),
@@ -162,22 +161,12 @@ fun IntelligenceScreen(
     }
     var pairingHost by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showGitHubSkillSheet by rememberSaveable { mutableStateOf(false) }
-    var pendingGitHubAfterPairing by rememberSaveable { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     if (pairingHost) {
         HostPairingSheet(
-            onDismiss = {
-                pairingHost = false
-                pendingGitHubAfterPairing = false
-            },
+            onDismiss = { pairingHost = false },
             onVerified = { address ->
                 pairingHost = false
-                if (pendingGitHubAfterPairing) {
-                    pendingGitHubAfterPairing = false
-                    showGitHubSkillSheet = true
-                } else {
-                    viewModel.openPlugins(address, { pairingHost = true }, uriHandler::openUri)
-                }
+                viewModel.openPlugins(address, { pairingHost = true }, uriHandler::openUri)
             }
         )
     }
@@ -396,8 +385,10 @@ fun IntelligenceScreen(
                 HowLearningWorksCard()
             }
         } else {
-            item {
-                CapabilityTypeSwitcher(activeCapabilitySection) { activeCapabilitySection = it }
+            stickyHeader {
+                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+                    CapabilityTypeSwitcher(activeCapabilitySection) { activeCapabilitySection = it }
+                }
             }
             when (activeCapabilitySection) {
                 CapabilitySection.PLUGINS -> item {
@@ -434,14 +425,7 @@ fun IntelligenceScreen(
                                 )
                             )
                         },
-                        onInstallFromGitHub = {
-                            if (pluginHost.isBlank()) {
-                                pendingGitHubAfterPairing = true
-                                pairingHost = true
-                            } else {
-                                showGitHubSkillSheet = true
-                            }
-                        },
+                        onInstallFromGitHub = { showGitHubSkillSheet = true },
                         onEdit = { index, skill ->
                             val permission = state.skillAccess.getOrNull(index)
                             val editable = permission?.canEditContent == true
@@ -615,7 +599,6 @@ fun IntelligenceScreen(
     }
 
     if (showGitHubSkillSheet) {
-        val installedToastFormat = stringResource(R.string.skill_github_installed_success)
         GitHubSkillInstallSheet(
             state = state.gitHubSkillState,
             onDismiss = {
@@ -623,14 +606,7 @@ fun IntelligenceScreen(
                 viewModel.clearGitHubSkillState()
             },
             onSearch = { query -> viewModel.searchGitHubSkills(query) },
-            onInstall = { source, skillPath ->
-                viewModel.installGitHubSkill(source, skillPath) { installed ->
-                    val label = installed.name.ifBlank { source }
-                    scope.launch {
-                        snackbarHostState.showSnackbar(String.format(installedToastFormat, label))
-                    }
-                }
-            },
+            onInstall = { source, skillPath -> viewModel.installGitHubSkill(source, skillPath) },
         )
     }
 
@@ -1536,6 +1512,7 @@ internal fun GitHubSkillInstallSheet(
     val busy = state.isSearching || state.isInstalling
 
     ModalBottomSheet(
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         modifier = Modifier.dismissImeOnBlankTap(),
         onDismissRequest = { if (!state.isInstalling) onDismiss() },
         containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,

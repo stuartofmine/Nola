@@ -26,17 +26,37 @@ export NOLA_REAL_LLM_API_KEY="$OPENAI_API_KEY"
 export NOLA_E2E_EVIDENCE_DIR="$(mktemp -d)"
 
 python3 scripts/e2e/cli_tui_real_e2e.py --all-tools
+# Requires llama-server on PATH. Uses a pinned 1.2 MB GGUF and no cloud model key.
+python3 scripts/e2e/cli_tui_real_e2e.py --local-gguf
 python3 scripts/e2e/cli_tui_real_e2e.py --long-task 9
-uv run --with mcp==1.30.0 scripts/e2e/extension_lifecycle.py --github --evidence "$NOLA_E2E_EVIDENCE_DIR/extensions.json"
+uv run --with mcp==1.30.0 scripts/e2e/extension_lifecycle.py --github --audit-batches 18 --verify-settlements --evidence "$NOLA_E2E_EVIDENCE_DIR/extensions.json"
 python3 scripts/e2e/delegation_real_e2e.py --rounds 40 --evidence "$NOLA_E2E_EVIDENCE_DIR/delegation.json"
+```
+
+iOS 宿主委派验收使用 Test 配置构建出的模拟器 `.xctestrun` 和已登录的宿主 Codex CLI。将 `NOLA_E2E_SIMULATOR_UDID` 指向测试用 iPhone 模拟器，运行以下命令。用例在一次会话中点击发送三次，执行期间返回列表再进入，验证缺失文件回退、跨轮回执、Codex 计算结果与持久化历史。截图、XCTest 日志和结果包位于证据目录。
+
+```bash
+python3 scripts/e2e/delegation_real_e2e.py --ios-xctestrun "$NOLA_IOS_XCTESTRUN" --evidence "$NOLA_E2E_EVIDENCE_DIR/ios-host.json"
 ```
 
 全工具验收按调用 ID 匹配开始、结束和返回状态。文件长任务每批读取八份随机原文、写入副本并逐份回读，还要从一次预期的缺失文件错误中继续。各批复用同一会话，结束后独立核对所有文件和持久化用户轮次。
 
-扩展生命周期覆盖本地插件包、Skill 正文及通过 HTTP 连接的独立 FastMCP 服务。验收要求 Skill、MCP 工具、专家和普通子 Agent 在同一主会话逐步传递此前未知的回执，并在禁用、移除和重启后重新检查目录。专门的委派长任务检查直属关系、任务终态和子会话历史。
+扩展生命周期覆盖本地插件包、Skill 正文及通过 HTTP 连接的独立 FastMCP 服务。验收要求 Skill、MCP 工具、专家和普通子 Agent 在同一主会话逐步传递此前未知的回执，并在禁用、移除和重启后重新检查目录。上述 18 批共 216 条相互依赖的记录。每批结算要核对有序读取、缺失文件回退、独立 MCP 回执和写入后的回读，全部完成后再运行工具目录验收。复现某组输入可传入报告中的 `--ledger-seed`。同一会话中逐批追加任务和仅发送一次指令是两种不同的验收。增加 `--uninterrupted` 会把所有批次交给模型一次完成，中途不追加纠错提示。专门的委派长任务检查直属关系、任务终态和子会话历史，还会从房间停用一名专家，确认定向消息被拒，重新加入后验证实际回复。
+
+数据源验收在真实会话中注册隔离目录。用户授权前，模型的索引请求应被拒绝。授权后，模型须通过文档搜索返回从未写入提示的标记。已索引的数据还需经过第二个会话、原会话撤销及重新授权三次检查。Goal 交由实际工作进程执行，其验收记录必须引用本轮读文件的调用 ID。浏览器要在托管页面读到随机标记，LSP 要返回实际文件中的诊断。桌面控制的状态探测只计作状态查询。
 
 受控模型可精确注入失败、取消和压缩。运行以下集成测试会同时校验注册表、200 轮执行和文件写入顺序。启用公网选项会实际访问外部来源。
 
 ```bash
 NOLA_LIVE_TOOL_E2E=1 cargo test --locked -p nola-app --test comprehensive_tools_and_scenarios_e2e -- --nocapture < /dev/null
 ```
+
+
+### 定时、浏览器和桌面操作实测
+
+- `python3 scripts/e2e/extension_lifecycle.py --scheduler-only --evidence /tmp/nola-scheduled.json` 保持 Host 运行，由后台调度器到点触发，再核对任务会话、结果详情与禁用任务的执行次数。
+- `python3 scripts/e2e/cli_tui_real_e2e.py --all-tools` 使用独立 Chromium 资料目录。浏览器在测试表单中提交错误值、根据页面改正、完成确认，服务端独立核对提交。
+- `python3 scripts/e2e/cli_tui_real_e2e.py --desktop-workflow` 在 macOS 上操作一次性原生对话框，按保存后比对文件原文。锁屏或缺少辅助功能权限时，检查工具失败回执，写入 `cli-tui/computer.json` 并以 77 退出。此时桌面输入和保存仍待实测。
+
+
+完整链路可用 `python3 scripts/e2e/extension_lifecycle.py --scheduled-form authorized --evidence /tmp/nola-chat-form.json` 复跑。需要 Python Playwright 和 Chromium。测试在 Web 聊天框输入中文定时指令，等待正常调度，核对公网检索回执、浏览器填表顺序、一次提交与结果页确认号。仅临时宿主预设 browser 工具授权；将 `authorized` 改为 `unapproved` 可验证未提交以及结果页的失败状态。

@@ -1617,7 +1617,7 @@
     <!-- GitHub Skill Search & Install -->
     <string name="skill_github_install_button">從 GitHub 安裝</string>
     <string name="skill_github_sheet_title">從 GitHub 安裝</string>
-    <string name="skill_github_sheet_subtitle">搜尋 GitHub 儲存庫，或輸入 owner/repo 或 GitHub 連結將技能安裝至 Nola 主機。</string>
+    <string name="skill_github_sheet_subtitle">可搜尋 GitHub 或輸入儲存庫網址。連接主機時安裝到主機，未連接時安裝到本機。</string>
     <string name="skill_github_search_section">搜尋 GitHub</string>
     <string name="skill_github_search_placeholder">在 GitHub 上搜尋技能…</string>
     <string name="skill_github_search_action">搜尋</string>

@@ -99,5 +99,13 @@ class SseClientProtocolParityTest {
         val tp = event as SseEvent.TaskProjection
         assertEquals("conv-1", tp.conversationId)
         assertEquals(7L, tp.cursor)
+        val oldList = """{"type":"task_projection","conversationId":"conv-1","cursor":8,"taskProjection":{"session_id":"conv-1","revision":1,"tasks":[{"id":"w","kind":"subagent","title":"Worker","status":"running"},{"id":"p","kind":"todo","title":"Plan","status":"pending"}]}}"""
+        val list = decodeSsePayload(oldList, mobileCryptoToken = null) as SseEvent.TaskProjection
+        assertEquals("Plan", list.planRows?.single()?.text)
+        assertEquals("Worker", list.projection?.orderedTasks?.single()?.displayTitle)
+        val tagged = oldList.replace("\"revision\":1", "\"format\":\"task_list_v1\",\"revision\":1")
+        assertEquals(list, decodeSsePayload(tagged, mobileCryptoToken = null))
+        val removed = decodeSsePayload("""{"type":"conversation_removed","conversationId":"conv-1","cursor":9}""", null)
+        assertEquals(SseEvent.TaskStreamCheckpoint("conv-1", 9, removed = true), removed)
     }
 }

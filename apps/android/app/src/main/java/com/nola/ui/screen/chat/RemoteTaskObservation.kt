@@ -20,6 +20,7 @@ internal class RemoteTaskObservation {
     private var job: Job? = null
     private var conversationId: String? = null
     private var cursor: Long = 0
+    private var source: Pair<String, String>? = null
 
     fun isActiveFor(conversationId: String): Boolean =
         this.conversationId == conversationId && job?.isActive == true
@@ -32,19 +33,24 @@ internal class RemoteTaskObservation {
         isOwnerActive: () -> Boolean,
         shouldReconnect: () -> Boolean,
         onProjection: (SseEvent.TaskProjection) -> Unit,
+        onFailure: (Exception) -> Unit,
     ) {
-        if (isActiveFor(conversationId)) return
+        val owner = configuration.expectedHostId.ifBlank { configuration.hostBaseUrl } to configuration.clientId
+        if (source == owner && isActiveFor(conversationId)) return
         this.job?.cancel()
-        if (this.conversationId != conversationId) cursor = 0
+        if (this.conversationId != conversationId || source != owner) cursor = 0
+        source = owner
         this.conversationId = conversationId
         val job = scope.launch(start = CoroutineStart.LAZY) {
             var retryDelayMillis = INITIAL_RETRY_DELAY_MILLIS
             while (isActive && isOwnerActive()) {
                 try {
                     provider.taskProjectionEvents(conversationId, cursor, configuration).collect { event ->
+                        if (!isActive || !isOwnerActive()) throw kotlinx.coroutines.CancellationException("Task observation owner changed")
                         when (event) {
-                            is SseEvent.TaskProjection -> onProjection(event)
+                            is SseEvent.TaskProjection -> if (event.conversationId == conversationId && event.cursor >= cursor) onProjection(event)
                             is SseEvent.TaskStreamCheckpoint -> if (event.conversationId == conversationId) {
+                                if (event.removed) throw kotlinx.coroutines.CancellationException("Host conversation removed")
                                 advance(event.cursor)
                             }
                             is SseEvent.V2TaskSnapshot -> if (event.conversationId == conversationId && event.cursor > 0L) {
@@ -58,15 +64,22 @@ internal class RemoteTaskObservation {
                         retryDelayMillis = INITIAL_RETRY_DELAY_MILLIS
                     }
                     if (!shouldReconnect()) break
+                    delay(retryDelayMillis)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    if (!isActive || !isOwnerActive()) break
+                    val retryable = when (error) {
+                        is com.nola.data.remote.sse.SseStatusException -> error.statusCode in setOf(408, 425, 429) || error.statusCode in 500..599
+                        is java.io.IOException -> error !is javax.net.ssl.SSLException
+                        else -> false
+                    }
+                    if (!retryable) { onFailure(error); break }
                     if (!shouldReconnect()) break
                     delay(retryDelayMillis)
                     retryDelayMillis = (retryDelayMillis * 2).coerceAtMost(MAX_RETRY_DELAY_MILLIS)
                 }
             }
-            finish(conversationId)
         }
         this.job = job
         job.start()
@@ -78,17 +91,11 @@ internal class RemoteTaskObservation {
         cursor = maxOf(cursor, candidate)
     }
 
-    fun finish(conversationId: String) {
-        if (this.conversationId == conversationId) {
-            job = null
-            this.conversationId = null
-        }
-    }
-
     fun reset() {
         job?.cancel()
         job = null
         conversationId = null
+        source = null
         cursor = 0
     }
 

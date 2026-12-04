@@ -652,27 +652,8 @@ pub fn install_github_skill(
     let raw_url = pkg["raw_url"]
         .as_str()
         .ok_or(("invalid_source", "missing raw_url".into()))?;
-    let client = github_http_client()?;
-    let fetch = |url: &str, optional: bool| -> Result<Option<Vec<u8>>, String> {
-        let response = client.get(url).send().map_err(|e| e.to_string())?;
-        if optional && response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !response.status().is_success() {
-            return Err(format!("{url}: HTTP {}", response.status()));
-        }
-        let mut bytes = Vec::new();
-        response
-            .take(MAX_SKILL_DOWNLOAD_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > MAX_SKILL_DOWNLOAD_BYTES {
-            return Err(format!("{url} exceeds {MAX_SKILL_DOWNLOAD_BYTES} bytes"));
-        }
-        Ok(Some(bytes))
-    };
     let (dest, dest_dir, manifest_loaded, installed_files) =
-        fetch_and_install_skill(&skills_dir, safe_name, raw_url, fetch)?;
+        download_github_skill_files(&skills_dir, safe_name, raw_url)?;
     let catalog = discover_skills_detailed(
         Some(&suite.store),
         &suite.workspace_root,
@@ -698,6 +679,37 @@ pub fn install_github_skill(
         "manifest_loaded": manifest_loaded,
         "supporting_files": installed_files
     }))
+}
+
+/// Download and validate the instruction file and optional manifest resources.
+pub fn download_github_skill_files(
+    skills_dir: &Path,
+    name: &str,
+    raw_url: &str,
+) -> Result<(PathBuf, PathBuf, bool, Vec<String>), (&'static str, String)> {
+    if !is_valid_github_segment(name) || !raw_url.starts_with("https://raw.githubusercontent.com/") {
+        return Err(("invalid_source", "Invalid Skill package destination or origin".into()));
+    }
+    let client = github_http_client()?;
+    let fetch = |url: &str, optional: bool| -> Result<Option<Vec<u8>>, String> {
+        let response = client.get(url).send().map_err(|e| e.to_string())?;
+        if optional && response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(format!("{url}: HTTP {}", response.status()));
+        }
+        let mut bytes = Vec::new();
+        response
+            .take(MAX_SKILL_DOWNLOAD_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_SKILL_DOWNLOAD_BYTES {
+            return Err(format!("{url} exceeds {MAX_SKILL_DOWNLOAD_BYTES} bytes"));
+        }
+        Ok(Some(bytes))
+    };
+    fetch_and_install_skill(skills_dir, name, raw_url, fetch)
 }
 
 fn parse_skill_md(path: &Path, raw: &str) -> Option<SkillDescriptor> {

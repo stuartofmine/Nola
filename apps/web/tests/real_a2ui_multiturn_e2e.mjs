@@ -139,18 +139,19 @@ async function cleanup() {
 }
 
 try {
-  const settings = await api("GET", "/api/agent/settings");
-  const epoch = settings.json?.source_store_epoch;
-  const hostId = settings.json?.host_id;
-  assert(epoch && hostId, `Host settings missing epoch/host_id: ${settings.text}`);
-
+  const health = await api("GET", "/api/health");
+  const hostId = health.json?.host?.id;
+  assert(hostId, "Host health is missing its identity");
   const convId = await createConv("Real A2UI Paired Multi-Turn E2E");
+  const initial = await api("GET", `/api/mobile/chat/conversations/${convId}/ui-surfaces`);
+  const epoch = initial.json?.source_store_epoch;
+  assert(epoch && initial.json?.source_host_id === hostId, "Surface authority mismatch");
   const clientId = "e2e-paired-a2ui";
   const sub1 = `sub-a2ui-1-${Date.now()}`;
   const userMsg1 = `u-a2ui-1-${Date.now()}`;
   const asstMsg1 = `a-a2ui-1-${Date.now()}`;
   const prompt1 =
-    "帮我策划一场10人团队的周末团建活动，先让我通过表单选择目的地类型、每人预算滑块、出发日期、是否需要住宿，并有一个确认提交按钮。";
+    "帮我策划一场10人团队的周末团建活动，先让我通过表单选择目的地类型、每人预算滑块、出发日期、是否需要住宿，并有一个生成行前准备与分工清单的按钮。提交后根据选择生成一张新的交互清单。";
 
   const frozen1 = {
     expected_host_id: hostId,
@@ -265,6 +266,8 @@ try {
 
   const commitRes = await api("POST", `/api/mobile/chat/conversations/${convId}/ui-interactions`, {
     expected_host_id: hostId,
+    client_id: clientId,
+    submission_id: crypto.randomUUID(),
     identity: surf1.identity,
     expected_surface_revision: surf1.revision,
     edits,
@@ -273,23 +276,31 @@ try {
   const committed = commitRes.json?.result;
   assert(committed?.status === "committed" && committed.snapshot.revision === surf1.revision + 1, "Commit failed");
 
-  const turn2 = await sendSSE(`/api/chat/conversations/${convId}/messages`, {
-    content: `${committed.summary}\n请根据我刚刚提交的团建偏好，再生成一张「团建行前准备与分工勾选清单」交互卡片（不要修改原来的偏好表单，新建一张清单卡片）。`,
-    ui_action: {
-      action_id: actId,
-      surface_id: surf1.identity.surface_id,
-      data_model: committed.dataModel,
-      summary: committed.summary,
-    },
+  const state = await api("POST", `/api/mobile/chat/conversations/${convId}/events`, {
+    expected_host_id: hostId, expected_source_store_epoch: epoch, client_id: clientId,
   });
+  const queued = state.json?.result?.head;
+  assert(queued?.command_id === committed.receipt.queued_submission_id, "Committed action is missing from queue");
+  assert(queued.submission_text === committed.uiAction.summary, "Action text changed during handoff");
+  const frozen2 = {
+    expected_host_id: hostId, conversationId: convId, client_id: clientId,
+    submission_id: queued.command_id, queued_user_command_id: queued.command_id,
+    user_message_id: queued.user_message_id, assistant_message_id: queued.command_id + ":assistant",
+    content: "表单操作", // Older clients sent a placeholder. Core owns the actual text.
+  };
+  const turn2 = await sendSSE(`/api/mobile/chat/conversations/${convId}/messages`,
+    { ...frozen2, request_digest: sha256Hex(canonicalJson(frozen2)) });
+  assert(!turn2.error, "Queued turn failed: " + JSON.stringify(turn2.error));
   assert(turn2.surfaces.length === 1 && turn2.surfaces[0].identity.surface_id !== surf1.identity.surface_id, "Turn 2 surface isolation failed");
 
   const msgReload = await api("GET", `/api/chat/conversations/${convId}/messages`);
+  assert(msgReload.json?.messages?.some(m => m.role === "user" && m.content === queued.submission_text),
+    "Reloaded transcript lost the actual choices from the queued form");
   const asstMsgs = (msgReload.json?.messages || []).filter((m) => m.role === "assistant");
   const m1Surf = asstMsgs[0]?.uiSurfaces?.find((s) => s.identity.surface_id === surf1.identity.surface_id);
   assert(m1Surf?.revision === committed.snapshot.revision, "Reload hydration stale");
 
-  console.log("PASS: All 7 real multi-turn paired A2UI E2E assertions succeeded.");
+  console.log("PASS: Real multi-turn paired A2UI E2E passed.");
 } finally {
   await cleanup();
 }

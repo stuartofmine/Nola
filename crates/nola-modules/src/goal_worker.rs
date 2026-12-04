@@ -326,6 +326,15 @@ impl GoalWorker {
                     }
                     let ts = now_ms();
                     if until.is_some_and(|end| end - ts > DEFAULT_GOAL_LEASE_MS / 2) {
+                        // Pause, delete and reassignment revoke an in-flight lease even between renewals.
+                        let owned = matches!(
+                            suite.store.get_module_record::<GoalRecord>(KIND_GOAL, goal_id),
+                            Ok(Some(current)) if current.status == GoalStatus::Running && current.lease_until_ms == until
+                        );
+                        if !owned {
+                            run_cancel.store(true, Ordering::Release);
+                            break;
+                        }
                         continue;
                     }
                     match Self::renew_owned_lease(
@@ -349,7 +358,7 @@ impl GoalWorker {
                     if !matches!(name.as_str(), "goal_complete" | "goal_manage") {
                         let mut run = evidence.lock().unwrap_or_else(|e| e.into_inner());
                         run.declaration = None;
-                        if is_error { run.receipts.remove(&call_id); } else { run.receipts.insert(call_id); }
+                        if is_error { run.receipts.remove(&call_id); } else { run.receipts.insert(call_id, name); }
                     }
                 }
             });
@@ -549,6 +558,62 @@ mod tests {
             GoalWorker::find_runnable_goals(&store, base_ts + 200_000).len(),
             1
         );
+
+        // Hold a real HTTP model request open, then revoke its lease by pausing or deleting the goal.
+        let suite = Arc::new(ModulesSuite::new(store.clone(), dir.path().into(), None));
+        for delete in [false, true] {
+            use std::io::{BufRead, BufReader};
+            use std::net::TcpListener;
+            use std::sync::mpsc;
+            use std::time::Instant;
+
+            let mut ready = goal.clone();
+            ready.id = format!("blocked-{delete}");
+            store.put_module_record(KIND_GOAL, &ready.id, &ready).unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let route = serde_json::from_value(serde_json::json!({
+                "model":"goal-test", "protocol":"chat_completions", "connection_id":"isolated",
+                "context_window":128000, "endpoint":format!("http://{}/v1",listener.local_addr().unwrap())
+            })).unwrap();
+            let policy = EffectivePolicy::load(dir.path(), None, false, None, false);
+            let (done, finished) = mpsc::channel();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let outcome = GoalWorker::execute_goal(
+                        &suite, Arc::new(HttpModelCaller::new(30).unwrap()), route,
+                        policy, &ready.id, 2, Arc::new(AtomicBool::new(false)),
+                    );
+                    let _ = done.send(outcome);
+                });
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                            std::thread::sleep(Duration::from_millis(10)),
+                        Err(err) => panic!("worker did not start its HTTP request: {err}"),
+                    }
+                };
+                // Darwin can carry the listening socket's nonblocking mode over to the accepted stream.
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                let mut request_line = String::new();
+                BufReader::new(&socket).read_line(&mut request_line).unwrap();
+                assert!(request_line.starts_with("POST "));
+                if delete {
+                    store.delete_module_record(KIND_GOAL, &ready.id).unwrap();
+                } else {
+                    GoalWorker::mark_needs_user(&store, &ready.id, "pause").unwrap();
+                }
+                // Closing the server socket would also unblock the model. Require worker exit first.
+                let stopped = finished.recv_timeout(Duration::from_secs(5));
+                drop(socket);
+                assert!(stopped.is_ok(), "worker held HTTP request after lease revocation");
+            });
+            let current = store.get_module_record::<GoalRecord>(KIND_GOAL, &ready.id).unwrap();
+            assert_eq!(current.map(|r| r.status), (!delete).then_some(GoalStatus::Paused));
+        }
 
         // Background worker spawns and shuts down cleanly
         let shutdown = Arc::new(AtomicBool::new(false));

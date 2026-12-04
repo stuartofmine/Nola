@@ -1626,7 +1626,7 @@
     <!-- GitHub Skill Search & Install -->
     <string name="skill_github_install_button">Installer depuis GitHub</string>
     <string name="skill_github_sheet_title">Installer depuis GitHub</string>
-    <string name="skill_github_sheet_subtitle">Recherchez des dépôts GitHub ou saisissez owner/repo ou une URL GitHub pour installer une compétence sur votre hôte Nola.</string>
+    <string name="skill_github_sheet_subtitle">Recherchez sur GitHub ou saisissez l’URL du dépôt. Les compétences sont installées sur l’hôte connecté ou, sans hôte, sur cet appareil.</string>
     <string name="skill_github_search_section">Rechercher sur GitHub</string>
     <string name="skill_github_search_placeholder">Rechercher des compétences sur GitHub…</string>
     <string name="skill_github_search_action">Rechercher</string>

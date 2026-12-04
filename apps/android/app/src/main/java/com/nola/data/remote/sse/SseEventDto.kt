@@ -146,14 +146,8 @@ data class SseEventDto(
             )
             "task_projection" -> {
                 val convId = conversationId ?: conversationIdSnake.orEmpty()
-                com.nola.data.remote.sse.SseEvent.TaskProjection(
-                    conversationId = convId,
-                    cursor = cursor?.coerceAtLeast(0) ?: 0,
-                    projection = com.nola.core.decodeAgentCoreTaskProjection(
-                        taskProjection ?: taskProjectionSnake,
-                        convId,
-                    ),
-                )
+                com.nola.data.remote.sse.decodeHostTaskFrame(convId, cursor ?: 0,
+                    taskProjection ?: taskProjectionSnake)
             }
             "task_stream_checkpoint" -> com.nola.data.remote.sse.SseEvent.TaskStreamCheckpoint(
                 conversationId = conversationId ?: conversationIdSnake.orEmpty(),

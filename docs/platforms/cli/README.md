@@ -57,18 +57,15 @@
 ```shell
 nola plugin pi install ./my-pi-extension
 nola plugin pi list
-nola plugin pi pages
 nola plugin desktop-pages
-nola plugin pi open
 nola plugin pi remove ./my-pi-extension
 
 nola plugin dsh install ./my-dsh-bundle
 nola plugin dsh list
-nola plugin dsh open
 nola plugin dsh remove my-dsh-bundle
 ```
 
-Pi 也可传 `npm:@scope/package@version`，DSH 可传 `@scope/package@version`。DSH 移除时使用包在 `package.json` 中声明的名称。`open` 会进入该运行时的会话，沿用 Nola 为它单独保存的插件配置。安装第三方代码后，插件按当前系统用户权限运行。[接入设计与验收](../../architecture/模块/11-Skill插件与MCP/HARNESS_PLUGINS.md)
+Pi 也可传 `npm:@scope/package@version`，DSH 可传 `@scope/package@version`。DSH 移除时使用包在 `package.json` 中声明的名称。使用 `nola plugin desktop-pages` 查看 Host 已发现的页面。安装第三方代码后，插件按当前系统用户权限运行。[接入设计与验收](../../architecture/模块/11-Skill插件与MCP/HARNESS_PLUGINS.md)
 
 ## 从 GitHub 安装 Skill
 

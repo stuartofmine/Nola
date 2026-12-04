@@ -318,18 +318,10 @@ class IntelligenceViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val host = prefs.pairedWebHost()
-                if (host == null) {
-                    _uiState.update {
-                        it.copy(
-                            gitHubSkillState = it.gitHubSkillState.copy(
-                                isSearching = false,
-                                errorMessage = context.getString(R.string.skill_github_host_required),
-                            )
-                        )
-                    }
-                    return@launch
-                }
-                val items = webHostApi.searchGitHubSkills(
+                val items = if (host == null) {
+                    com.nola.data.remote.api.parseGitHubSkillSearchResults(
+                        memoryProfileDataStore.githubSkillPackage("find", "query" to trimmed))
+                } else webHostApi.searchGitHubSkills(
                     hostBaseUrl = host.address,
                     token = host.token,
                     query = trimmed,
@@ -395,19 +387,12 @@ class IntelligenceViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val host = prefs.pairedWebHost()
-                if (host == null) {
-                    _uiState.update {
-                        it.copy(
-                            gitHubSkillState = it.gitHubSkillState.copy(
-                                isInstalling = false,
-                                installingSource = null,
-                                errorMessage = context.getString(R.string.skill_github_host_required),
-                            )
-                        )
-                    }
-                    return@launch
-                }
-                val installed = webHostApi.installGitHubSkill(
+                val installed = if (host == null) {
+                    val args = listOfNotNull("url" to trimmedSource, normalizedPath?.let { "skill_path" to it })
+                    val prepared = memoryProfileDataStore.githubSkillPackage("prepare", *args.toTypedArray())
+                    memoryProfileDataStore.registerGithubSkill(prepared)
+                    com.nola.data.remote.api.parseGitHubSkillInstallResult(prepared)
+                } else webHostApi.installGitHubSkill(
                     hostBaseUrl = host.address,
                     token = host.token,
                     source = trimmedSource,

@@ -1,7 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "" : {},
+    "" : {
+
+    },
     "—" : {
       "localizations" : {
         "de" : {
@@ -234,7 +236,22 @@
         }
       }
     },
-    "@%@" : {},
+    "(%@)" : {
+
+    },
+    "@%@" : {
+
+    },
+    "%@\n%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@\n%2$@"
+          }
+        }
+      }
+    },
     "%@ · %@" : {
       "localizations" : {
         "de" : {
@@ -347,6 +364,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ · %lld"
+          }
+        }
+      }
+    },
+    "%@ · %lldms · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ · %2$lldms · %3$@"
           }
         }
       }
@@ -700,6 +727,7 @@
       }
     },
     "%@ %lld" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -2390,6 +2418,19 @@
         }
       }
     },
+    "%lld models" : {
+
+    },
+    "%lld models · Default %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld models · Default %2$@"
+          }
+        }
+      }
+    },
     "%lld more changes" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -3142,6 +3183,9 @@
           }
         }
       }
+    },
+    "%lldms" : {
+
     },
     "•" : {
       "localizations" : {
@@ -6055,6 +6099,9 @@
         }
       }
     },
+    "Active" : {
+
+    },
     "Active Energy" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -8788,6 +8835,12 @@
         }
       }
     },
+    "Add Folder…" : {
+
+    },
+    "Add Host" : {
+
+    },
     "Add JSON, RSS, Atom, or text sources for retrieval context." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -8846,6 +8899,9 @@
           }
         }
       }
+    },
+    "Add Nola Server" : {
+
     },
     "Add one knowledge point per line…" : {
       "extractionState" : "stale",
@@ -8963,6 +9019,9 @@
           }
         }
       }
+    },
+    "Add Shared Root Directory" : {
+
     },
     "Add SKILL.md, MCP configuration, Agents, commands, or plugins to the selected workspace." : {
       "extractionState" : "stale",
@@ -11888,6 +11947,9 @@
           }
         }
       }
+    },
+    "Ask a question, drop files, or mention @experts to collaborate." : {
+
     },
     "Ask a question, open a workspace, or bring in a document." : {
       "extractionState" : "stale",
@@ -18232,6 +18294,9 @@
         }
       }
     },
+    "Browse / Switch Directory" : {
+
+    },
     "Browse and configure available capabilities" : {
       "localizations" : {
         "de" : {
@@ -18349,6 +18414,9 @@
         }
       }
     },
+    "Browse Host Workspace Directories" : {
+
+    },
     "Browse, configure, and edit tools available to this Mac." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -18407,6 +18475,9 @@
           }
         }
       }
+    },
+    "Browse…" : {
+
     },
     "Browser" : {
       "extractionState" : "stale",
@@ -18643,6 +18714,7 @@
       }
     },
     "Bubble color" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -25275,6 +25347,9 @@
         }
       }
     },
+    "Checking connection…" : {
+
+    },
     "Checking Host…" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25903,6 +25978,9 @@
           }
         }
       }
+    },
+    "Choose Default Host Workspace Directory" : {
+
     },
     "Choose Folder" : {
       "localizations" : {
@@ -31269,6 +31347,9 @@
         }
       }
     },
+    "Connecting…" : {
+
+    },
     "Connection verified" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -33304,6 +33385,64 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "對話回顧"
+          }
+        }
+      }
+    },
+    "Conversation storage is unavailable." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Unterhaltungsspeicher ist nicht verfügbar."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversation storage is unavailable."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El almacenamiento de conversaciones no está disponible."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le stockage des conversations est indisponible."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話ストレージが利用できません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대화 저장소를 사용할 수 없습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Хранилище диалогов недоступно."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话存储不可用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "對話儲存空間無法使用。"
           }
         }
       }
@@ -36626,6 +36765,9 @@
         }
       }
     },
+    "Default Host workspace" : {
+
+    },
     "Default model" : {
       "localizations" : {
         "de" : {
@@ -36852,6 +36994,15 @@
           }
         }
       }
+    },
+    "Default Workspace" : {
+
+    },
+    "Default Workspace Directory" : {
+
+    },
+    "Default workspace:" : {
+
     },
     "Define what runs, when it runs, and which data it may use." : {
       "extractionState" : "stale",
@@ -38953,6 +39104,9 @@
         }
       }
     },
+    "Display name (optional)" : {
+
+    },
     "Distance" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -39830,6 +39984,9 @@
           }
         }
       }
+    },
+    "e.g. Studio Mac" : {
+
     },
     "Earlier context is being summarized. The original conversation remains available." : {
       "localizations" : {
@@ -41047,6 +41204,9 @@
         }
       }
     },
+    "Enter a display name for this saved Nola Server." : {
+
+    },
     "Enter a number between %@ and %@." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41652,6 +41812,150 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "錯誤"
+          }
+        }
+      }
+    },
+    "error.data_source.permission_denied" : {
+      "comment" : "Data source permission denied",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%@ permission denied"
+          }
+        }
+      }
+    },
+    "error.data_source.unknown" : {
+      "comment" : "Unknown data source error",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Data source error: %@"
+          }
+        }
+      }
+    },
+    "error.llm.inference_error" : {
+      "comment" : "Model inference error",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Inference error: %@"
+          }
+        }
+      }
+    },
+    "error.llm.invalid_input" : {
+      "comment" : "Invalid input error",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Invalid input: %@"
+          }
+        }
+      }
+    },
+    "error.llm.invalid_response" : {
+      "comment" : "Invalid response error",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Invalid response: %@"
+          }
+        }
+      }
+    },
+    "error.llm.model_load_failed" : {
+      "comment" : "Local model load failure",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Failed to load local model: %@"
+          }
+        }
+      }
+    },
+    "error.llm.network" : {
+      "comment" : "LLM network error",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Model network error: %@"
+          }
+        }
+      }
+    },
+    "error.networking.server_error" : {
+      "comment" : "HTTP server error with status code",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Server error (%d)"
+          }
+        }
+      }
+    },
+    "error.networking.unknown" : {
+      "comment" : "Unknown network error",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Network error: %@"
+          }
+        }
+      }
+    },
+    "error.storage.delete_failed" : {
+      "comment" : "Storage delete failure",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Delete failed: %@"
+          }
+        }
+      }
+    },
+    "error.storage.load_failed" : {
+      "comment" : "Storage load failure",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load failed: %@"
+          }
+        }
+      }
+    },
+    "error.storage.save_failed" : {
+      "comment" : "Storage save failure",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Save failed: %@"
           }
         }
       }
@@ -47591,6 +47895,15 @@
         }
       }
     },
+    "Host Models" : {
+
+    },
+    "Host Models (%lld)" : {
+
+    },
+    "Host name" : {
+
+    },
     "Host permission required for %@" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -47702,6 +48015,31 @@
           }
         }
       }
+    },
+    "Host Workspace Directory" : {
+
+    },
+    "Host Workspace Settings" : {
+
+    },
+    "Host workspace settings saved." : {
+
+    },
+    "Host: %@ (%lld)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Host: %1$@ (%2$lld)"
+          }
+        }
+      }
+    },
+    "Hosts Management" : {
+
+    },
+    "Hosts…" : {
+
     },
     "Hourly" : {
       "localizations" : {
@@ -48164,6 +48502,7 @@
       }
     },
     "Hugging Face" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -50870,6 +51209,15 @@
         }
       }
     },
+    "LAN" : {
+
+    },
+    "LAN · Tailcat" : {
+
+    },
+    "LAN Discovery" : {
+
+    },
     "Language (optional)" : {
       "localizations" : {
         "de" : {
@@ -50927,6 +51275,9 @@
           }
         }
       }
+    },
+    "Last connected" : {
+
     },
     "Launch Nola at login" : {
       "extractionState" : "stale",
@@ -52093,6 +52444,9 @@
         }
       }
     },
+    "Loading Host directories…" : {
+
+    },
     "Loading model weights" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -52262,6 +52616,9 @@
           }
         }
       }
+    },
+    "Local" : {
+
     },
     "Local agent" : {
       "localizations" : {
@@ -53250,6 +53607,9 @@
         }
       }
     },
+    "Local Models (%lld)" : {
+
+    },
     "Local models run privately with a 64K context window. Runtime memory is an estimate and varies with prompt length and generation cache." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -53310,6 +53670,7 @@
       }
     },
     "Local UI interaction requires a valid surface submission." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -59651,7 +60012,6 @@
       }
     },
     "mac.data_center.permission.continue" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -59888,7 +60248,6 @@
     },
     "mac.data_center.permission.settings" : {
       "comment" : "System Settings",
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -98003,6 +98362,9 @@
         }
       }
     },
+    "Message %@…" : {
+
+    },
     "Message Nola" : {
       "localizations" : {
         "de" : {
@@ -100505,6 +100867,9 @@
         }
       }
     },
+    "Models available on the connected Nola Server" : {
+
+    },
     "Models stay scoped to their execution environment" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -100623,6 +100988,7 @@
       }
     },
     "ModelScope" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -104068,6 +104434,9 @@
         }
       }
     },
+    "No models configured on this Host." : {
+
+    },
     "No Notifications" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -104596,6 +104965,12 @@
         }
       }
     },
+    "No saved Hosts yet. Scan your LAN or connect to a Nola Server below to add it to your roster." : {
+
+    },
+    "No shared folders configured. Remote clients can only use the default workspace." : {
+
+    },
     "No source usage yet" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -104654,6 +105029,9 @@
           }
         }
       }
+    },
+    "No subdirectories available in this location." : {
+
     },
     "No Synced Health Summary" : {
       "extractionState" : "stale",
@@ -107332,6 +107710,9 @@
         }
       }
     },
+    "Not Configured" : {
+
+    },
     "Not connected" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -108205,6 +108586,9 @@
           }
         }
       }
+    },
+    "Offline" : {
+
     },
     "Offset" : {
       "localizations" : {
@@ -111801,6 +112185,9 @@
         }
       }
     },
+    "Online" : {
+
+    },
     "Only warnings and errors are recorded until debug logging is enabled in Settings." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -114397,6 +114784,9 @@
         }
       }
     },
+    "Pair" : {
+
+    },
     "Pair a desktop Host in Server settings." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -116071,6 +116461,122 @@
         }
       }
     },
+    "Please reconnect to the Host bound to this conversation." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bitte verbinden Sie sich erneut mit dem an diese Unterhaltung gebundenen Host."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Please reconnect to the Host bound to this conversation."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vuelve a conectarte al Host vinculado a esta conversación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Veuillez vous reconnecter au Host lié à cette conversation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話に紐づく Host に再接続してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 대화에 연결된 Host에 다시 연결해 주세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пожалуйста, повторно подключитесь к Host, привязанному к этому диалогу."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请重新连接此会话绑定的 Host。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請重新連接此對話綁定的 Host。"
+          }
+        }
+      }
+    },
+    "Please resolve the pending remote submission for this conversation first." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bitte klären Sie zuerst die ausstehende Remote-Übermittlung für diese Unterhaltung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Please resolve the pending remote submission for this conversation first."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resuelve primero el envío remoto pendiente de esta conversación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Veuillez d’abord résoudre l’envoi distant en attente pour cette conversation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先にこの会話の未完了のリモート送信を解決してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "먼저 이 대화의 대기 중인 원격 제출을 해결해 주세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сначала завершите ожидающую удалённую отправку для этого диалога."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先确认此会话尚未完成的远程提交。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先確認此對話尚未完成的遠端提交。"
+          }
+        }
+      }
+    },
     "Plugins" : {
       "localizations" : {
         "de" : {
@@ -116125,6 +116631,64 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "插件"
+          }
+        }
+      }
+    },
+    "Pointer clicked" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeiger geklickt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pointer clicked"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se hizo clic con el puntero"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pointeur cliqué"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ポインタをクリックしました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "포인터를 클릭했습니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выполнен клик указателем"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已点击指针位置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已點擊指標位置"
           }
         }
       }
@@ -118569,6 +119133,9 @@
         }
       }
     },
+    "Provider Models (%lld)" : {
+
+    },
     "Purple" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -119155,6 +119722,9 @@
           }
         }
       }
+    },
+    "Quote" : {
+
     },
     "Read" : {
       "extractionState" : "stale",
@@ -120380,6 +120950,9 @@
         }
       }
     },
+    "Recent & Shared Workspaces" : {
+
+    },
     "Recent Usage" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -120438,6 +121011,9 @@
           }
         }
       }
+    },
+    "Recent Workspaces" : {
+
     },
     "Recommended for higher-quality writing, reasoning, and tool use." : {
       "comment" : "Local model description",
@@ -120615,6 +121191,9 @@
           }
         }
       }
+    },
+    "Reconnect" : {
+
     },
     "Recording" : {
       "extractionState" : "stale",
@@ -121380,6 +121959,9 @@
         }
       }
     },
+    "Refresh Host Models" : {
+
+    },
     "Refresh this source to fetch its current content." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -121555,6 +122137,9 @@
           }
         }
       }
+    },
+    "Regenerate response" : {
+
     },
     "Reintroduce expert" : {
       "extractionState" : "manual",
@@ -121966,6 +122551,7 @@
       }
     },
     "Remote Workspace" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -122197,6 +122783,12 @@
         }
       }
     },
+    "Remove Host" : {
+
+    },
+    "Remove saved Host?" : {
+
+    },
     "Removed" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -122372,6 +122964,9 @@
           }
         }
       }
+    },
+    "Rename Host" : {
+
     },
     "Rename…" : {
       "localizations" : {
@@ -127324,6 +127919,15 @@
         }
       }
     },
+    "Sandbox" : {
+
+    },
+    "Sandbox Default" : {
+
+    },
+    "Sandbox directory notice: temporary sandbox files are not synced across hosts." : {
+
+    },
     "Saturday" : {
       "localizations" : {
         "de" : {
@@ -127910,6 +128514,12 @@
           }
         }
       }
+    },
+    "Scan LAN" : {
+
+    },
+    "Scanning local network for Nola Hosts…" : {
+
     },
     "Schedule" : {
       "extractionState" : "stale",
@@ -129788,6 +130398,9 @@
         }
       }
     },
+    "Searching for `_nola._tcp` hosts on your local network…" : {
+
+    },
     "Seed" : {
       "localizations" : {
         "de" : {
@@ -129847,7 +130460,6 @@
       }
     },
     "Select" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -130374,6 +130986,9 @@
           }
         }
       }
+    },
+    "Selected %@" : {
+
     },
     "Selection does not start the model. Start it only when you need local inference." : {
       "extractionState" : "stale",
@@ -131018,6 +131633,12 @@
           }
         }
       }
+    },
+    "Shared Root Directories" : {
+
+    },
+    "Shared Roots" : {
+
     },
     "Shell and Git" : {
       "extractionState" : "stale",
@@ -134705,6 +135326,9 @@
         }
       }
     },
+    "Start a conversation to switch its Host workspace directory. You can still browse shared directories below." : {
+
+    },
     "Start Authorization" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -135983,6 +136607,9 @@
         }
       }
     },
+    "Stop Scan" : {
+
+    },
     "Stop sequences" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -136782,6 +137409,9 @@
         }
       }
     },
+    "Switch" : {
+
+    },
     "Switch Git worktree or create a new isolated worktree" : {
       "localizations" : {
         "de" : {
@@ -136839,6 +137469,15 @@
           }
         }
       }
+    },
+    "Switch Host" : {
+
+    },
+    "Switch Host or Host Workspace Directory" : {
+
+    },
+    "Switched Host workspace directory." : {
+
     },
     "Sync Now" : {
       "extractionState" : "stale",
@@ -140341,6 +140980,64 @@
         }
       }
     },
+    "The conversation source has changed. Connect to the original Host to check the submission result." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Quelle der Unterhaltung hat sich geändert. Verbinden Sie sich mit dem ursprünglichen Host, um das Übermittlungsergebnis zu prüfen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The conversation source has changed. Connect to the original Host to check the submission result."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El origen de la conversación ha cambiado. Conéctate al Host original para comprobar el resultado del envío."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La source de la conversation a changé. Connectez-vous au Host d’origine pour vérifier le résultat de l’envoi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話の接続元が変更されました。送信結果を確認するには元の Host に接続してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대화 원본이 변경되었습니다. 제출 결과를 확인하려면 원래 Host에 연결하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Источник диалога изменился. Подключитесь к исходному Host, чтобы проверить результат отправки."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话来源已改变，请连接原 Host 后查询提交结果。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "對話來源已變更，請連接原 Host 後查詢提交結果。"
+          }
+        }
+      }
+    },
     "The conversation will continue without replacing the original context." : {
       "localizations" : {
         "de" : {
@@ -140967,6 +141664,64 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "表單已更新，請重新確認。"
+          }
+        }
+      }
+    },
+    "The form has been updated. Please review and submit again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Formular wurde aktualisiert. Bitte überprüfen und erneut absenden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The form has been updated. Please review and submit again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El formulario se ha actualizado. Revísalo y vuelve a enviarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le formulaire a été mis à jour. Veuillez vérifier et soumettre à nouveau."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "フォームが更新されました。内容を確認して再送信してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "양식이 업데이트되었습니다. 다시 확인한 후 제출해 주세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Форма была обновлена. Проверьте данные и отправьте снова."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "表单已更新，请重新确认后提交。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "表單已更新，請重新確認後提交。"
           }
         }
       }
@@ -142251,6 +143006,7 @@
       }
     },
     "The Nola Application Service rejected the operation." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -145635,6 +146391,7 @@
       }
     },
     "This conversation runs on a remote Host. Its workspace is managed on that Host." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -146038,6 +146795,64 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此宿主機不支持重新引入專家。"
+          }
+        }
+      }
+    },
+    "This Host does not support form interactions." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Host unterstützt keine Formularinteraktionen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Host does not support form interactions."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este Host no admite interacciones con formularios."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce Host ne prend pas en charge les interactions de formulaire."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この Host はフォーム操作に対応していません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 Host는 양식 상호작용을 지원하지 않습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот Host не поддерживает взаимодействие с формами."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 Host 不支持表单交互。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 Host 不支援表單互動。"
           }
         }
       }
@@ -148195,6 +149010,7 @@
       }
     },
     "UI interaction was not committed." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -148253,6 +149069,7 @@
       }
     },
     "UI interaction was rejected." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -148820,6 +149637,64 @@
         }
       }
     },
+    "Unable to verify the source Host for this conversation." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Quell-Host dieser Unterhaltung kann nicht überprüft werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unable to verify the source Host for this conversation."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede verificar el Host de origen de esta conversación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de vérifier le Host source de cette conversation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話の接続元 Host を確認できません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 대화의 원본 Host를 확인할 수 없습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось подтвердить исходный Host для этого диалога."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确认此会话的来源 Host。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法確認此對話的來源 Host。"
+          }
+        }
+      }
+    },
     "Unauthorized." : {
       "localizations" : {
         "de" : {
@@ -149169,6 +150044,7 @@
       }
     },
     "Unexpected UI interaction response." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -149803,6 +150679,12 @@
           }
         }
       }
+    },
+    "Unverified" : {
+
+    },
+    "Up" : {
+
     },
     "Up to date" : {
       "extractionState" : "stale",
@@ -150563,6 +151445,9 @@
         }
       }
     },
+    "Use Current Directory" : {
+
+    },
     "Use default model" : {
       "localizations" : {
         "de" : {
@@ -150678,6 +151563,9 @@
           }
         }
       }
+    },
+    "Use Default Workspace" : {
+
     },
     "Use for Chat" : {
       "extractionState" : "stale",
@@ -151258,6 +152146,9 @@
           }
         }
       }
+    },
+    "Use Sandbox Default" : {
+
     },
     "Use the expert’s latest configuration?" : {
       "localizations" : {
@@ -152068,6 +152959,9 @@
           }
         }
       }
+    },
+    "Wait for the current response or stop it before regenerating." : {
+
     },
     "Waiting" : {
       "localizations" : {
@@ -155496,470 +156390,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "連接 API 密鑰"
-          }
-        }
-      }
-    },
-    "Unable to verify the source Host for this conversation." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Der Quell-Host dieser Unterhaltung kann nicht überprüft werden."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unable to verify the source Host for this conversation."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se puede verificar el Host de origen de esta conversación."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Impossible de vérifier le Host source de cette conversation."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話の接続元 Host を確認できません。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 대화의 원본 Host를 확인할 수 없습니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Не удалось подтвердить исходный Host для этого диалога."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法确认此会话的来源 Host。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法確認此對話的來源 Host。"
-          }
-        }
-      }
-    },
-    "Please reconnect to the Host bound to this conversation." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bitte verbinden Sie sich erneut mit dem an diese Unterhaltung gebundenen Host."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Please reconnect to the Host bound to this conversation."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vuelve a conectarte al Host vinculado a esta conversación."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Veuillez vous reconnecter au Host lié à cette conversation."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この会話に紐づく Host に再接続してください。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 대화에 연결된 Host에 다시 연결해 주세요."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Пожалуйста, повторно подключитесь к Host, привязанному к этому диалогу."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请重新连接此会话绑定的 Host。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "請重新連接此對話綁定的 Host。"
-          }
-        }
-      }
-    },
-    "Conversation storage is unavailable." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Der Unterhaltungsspeicher ist nicht verfügbar."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Conversation storage is unavailable."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El almacenamiento de conversaciones no está disponible."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le stockage des conversations est indisponible."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "会話ストレージが利用できません。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "대화 저장소를 사용할 수 없습니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Хранилище диалогов недоступно."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "会话存储不可用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "對話儲存空間無法使用。"
-          }
-        }
-      }
-    },
-    "The conversation source has changed. Connect to the original Host to check the submission result." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Quelle der Unterhaltung hat sich geändert. Verbinden Sie sich mit dem ursprünglichen Host, um das Übermittlungsergebnis zu prüfen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The conversation source has changed. Connect to the original Host to check the submission result."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El origen de la conversación ha cambiado. Conéctate al Host original para comprobar el resultado del envío."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La source de la conversation a changé. Connectez-vous au Host d’origine pour vérifier le résultat de l’envoi."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "会話の接続元が変更されました。送信結果を確認するには元の Host に接続してください。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "대화 원본이 변경되었습니다. 제출 결과를 확인하려면 원래 Host에 연결하세요."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Источник диалога изменился. Подключитесь к исходному Host, чтобы проверить результат отправки."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "会话来源已改变，请连接原 Host 后查询提交结果。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "對話來源已變更，請連接原 Host 後查詢提交結果。"
-          }
-        }
-      }
-    },
-    "The form has been updated. Please review and submit again." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Das Formular wurde aktualisiert. Bitte überprüfen und erneut absenden."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The form has been updated. Please review and submit again."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El formulario se ha actualizado. Revísalo y vuelve a enviarlo."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le formulaire a été mis à jour. Veuillez vérifier et soumettre à nouveau."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "フォームが更新されました。内容を確認して再送信してください。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "양식이 업데이트되었습니다. 다시 확인한 후 제출해 주세요."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Форма была обновлена. Проверьте данные и отправьте снова."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "表单已更新，请重新确认后提交。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "表單已更新，請重新確認後提交。"
-          }
-        }
-      }
-    },
-    "Please resolve the pending remote submission for this conversation first." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bitte klären Sie zuerst die ausstehende Remote-Übermittlung für diese Unterhaltung."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Please resolve the pending remote submission for this conversation first."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Resuelve primero el envío remoto pendiente de esta conversación."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Veuillez d’abord résoudre l’envoi distant en attente pour cette conversation."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "先にこの会話の未完了のリモート送信を解決してください。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "먼저 이 대화의 대기 중인 원격 제출을 해결해 주세요."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сначала завершите ожидающую удалённую отправку для этого диалога."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请先确认此会话尚未完成的远程提交。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "請先確認此對話尚未完成的遠端提交。"
-          }
-        }
-      }
-    },
-    "This Host does not support form interactions." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dieser Host unterstützt keine Formularinteraktionen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This Host does not support form interactions."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Este Host no admite interacciones con formularios."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ce Host ne prend pas en charge les interactions de formulaire."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この Host はフォーム操作に対応していません。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 Host는 양식 상호작용을 지원하지 않습니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Этот Host не поддерживает взаимодействие с формами."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此 Host 不支持表单交互。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此 Host 不支援表單互動。"
-          }
-        }
-      }
-    },
-    "Pointer clicked" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zeiger geklickt"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pointer clicked"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se hizo clic con el puntero"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pointeur cliqué"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ポインタをクリックしました"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "포인터를 클릭했습니다"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Выполнен клик указателем"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已点击指针位置"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已點擊指標位置"
           }
         }
       }

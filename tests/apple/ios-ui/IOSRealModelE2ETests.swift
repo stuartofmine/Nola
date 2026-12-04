@@ -14,6 +14,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         let wire: String
         let verifySearchAccess: Bool
         let sampleSourceURL: String?
+        let syntheticHealthAverage: Int?
     }
 
     private func loadRealLLMConfig() throws -> RealLLMConfig {
@@ -34,7 +35,21 @@ final class IOSRealModelE2ETests: XCTestCase {
         let model = (env["NOLA_REAL_LLM_MODEL"].flatMap { $0.isEmpty ? nil : $0 })
             ?? fixture?["model"]
             ?? "qwen3.8-flash-next-iq3_s"
-        return RealLLMConfig(endpoint: endpoint, model: model, apiKey: apiKey, wire: env["NOLA_REAL_LLM_PROTOCOL"] ?? fixture?["protocol"] ?? "chat_completions", verifySearchAccess: env["NOLA_REAL_LLM_VERIFY_ACCESS"] == "1" || fixture?["verifyAccess"] == "1", sampleSourceURL: env["NOLA_REAL_LLM_SAMPLE_SOURCE"] ?? fixture?["sampleSource"])
+        let syntheticHealthAverage = (env["NOLA_REAL_LLM_SYNTHETIC_HEALTH_AVERAGE"] ?? fixture?["syntheticHealthAverage"]).flatMap(Int.init)
+        if syntheticHealthAverage != nil {
+            #if targetEnvironment(simulator)
+            guard env["SIMULATOR_DEVICE_NAME"]?.hasPrefix("Nola-Synthetic-Health-") == true else {
+                throw XCTSkip("Synthetic Health E2E requires a dedicated Nola-Synthetic-Health- simulator")
+            }
+            #else
+            throw XCTSkip("Synthetic Health E2E only runs in a disposable simulator")
+            #endif
+        }
+        return RealLLMConfig(endpoint: endpoint, model: model, apiKey: apiKey,
+            wire: env["NOLA_REAL_LLM_PROTOCOL"] ?? fixture?["protocol"] ?? "chat_completions",
+            verifySearchAccess: syntheticHealthAverage != nil || env["NOLA_REAL_LLM_VERIFY_ACCESS"] == "1" || fixture?["verifyAccess"] == "1",
+            sampleSourceURL: env["NOLA_REAL_LLM_SAMPLE_SOURCE"] ?? fixture?["sampleSource"],
+            syntheticHealthAverage: syntheticHealthAverage)
     }
 
     private func evidenceDirectory() -> URL {
@@ -190,24 +205,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertTrue(health.isHittable)
         XCTAssertEqual(health.value as? String, "0")
         health.tap()
-        let healthAuth = app.buttons["UIA.Health.Allow.Button"].firstMatch
-        if healthAuth.waitForExistence(timeout: 5) {
-            let steps = app.switches.matching(NSPredicate(format: "label IN %@", ["Steps", "步数", "步數"])).firstMatch
-            if steps.exists, steps.value as? String == "0" { steps.tap() }
-            saveEvidenceScreenshot("ios-conversation-health-system-permission.png")
-            for _ in 0..<4 where !healthAuth.isHittable { app.swipeUp() }
-            XCTAssertTrue(healthAuth.isHittable)
-            healthAuth.tap()
-            let recent = app.staticTexts["过去30天及后续数据"].firstMatch
-            if !recent.waitForExistence(timeout: 2), healthAuth.exists, healthAuth.isHittable {
-                healthAuth.tap()
-            }
-            if recent.waitForExistence(timeout: 3) {
-                recent.tap()
-                saveEvidenceScreenshot("ios-health-permission-confirmation.png")
-                app.buttons["允许"].firstMatch.tap()
-            }
-        }
+        grantHealthStepsIfPresented(in: app)
         let settings = app.buttons["chat.access.open_system_settings"]
         if health.value as? String != "1", !settings.exists { app.swipeUp() }
         let resolved = NSPredicate { _, _ in health.value as? String == "1" || settings.exists }
@@ -414,11 +412,14 @@ final class IOSRealModelE2ETests: XCTestCase {
         let composer = app.textViews["chat.composer.input"]
         XCTAssertTrue(composer.waitForExistence(timeout: 8))
         composer.tap()
-        composer.typeText("Tell me a fact about the Moon.")
+        let expertPrompt = env["NOLA_UI_TEST_EXPERT_PROMPT"]
+        let expected = try expertPrompt.map { _ in try XCTUnwrap(env["NOLA_UI_TEST_EXPERT_RESULT"]) } ?? "PAIRED_OK"
+        let prompt = expertPrompt ?? "Tell me a fact about the Moon."
+        composer.typeText(prompt)
         app.buttons["chat.composer.send"].tap()
         let reply = app.otherElements.matching(identifier: "chat.assistant.bubble").descendants(matching: .staticText)
-            .matching(NSPredicate(format: "label CONTAINS %@", "PAIRED_OK")).firstMatch
-        guard reply.waitForExistence(timeout: 20) else {
+            .matching(NSPredicate(format: "label CONTAINS %@", expected)).firstMatch
+        guard reply.waitForExistence(timeout: expertPrompt == nil ? 20 : 150) else {
             saveEvidenceScreenshot("ios-host-reply-failure.png")
             XCTFail(app.debugDescription); return
         }
@@ -428,8 +429,59 @@ final class IOSRealModelE2ETests: XCTestCase {
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.conversation.'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
-        XCTAssertTrue(reply.waitForExistence(timeout: 8))
+        guard reply.waitForExistence(timeout: 8) else {
+            saveEvidenceScreenshot("ios-host-reopen-failure.png")
+            XCTFail(app.debugDescription)
+            return
+        }
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", prompt)).firstMatch.exists)
+        if let product = env["NOLA_UI_TEST_EXPERT_PRODUCT"], let value = Int(product) {
+            let grouped = value.formatted(.number.locale(Locale(identifier: "en_US")))
+            let answer = app.otherElements.matching(identifier: "chat.assistant.bubble").descendants(matching: .staticText)
+            XCTAssertTrue(answer.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", product, grouped)).firstMatch.exists)
+        }
+        for identifier in ["chat.host_workspace.pill", "chat.host_model.pill"] {
+            let button = app.buttons[identifier]
+            XCTAssertTrue(button.isHittable)
+            XCTAssertTrue(app.frame.contains(button.frame))
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            button.tap()
+            let tabID = identifier == "chat.host_workspace.pill" ? "workspace" : "models"
+            let tab = app.buttons["chat.host_sheet.tab." + tabID]
+            XCTAssertTrue(tab.waitForExistence(timeout: 5))
+            XCTAssertTrue(tab.isSelected)
+            app.buttons["Close"].tap()
+        }
         saveEvidenceScreenshot("ios-host-sealed-reply.png")
+        if let recoveryMarker = env["NOLA_UI_TEST_RECOVERY_RESULT"] {
+            composer.tap()
+            composer.typeText("Have LedgerReader open retired.txt first. If that fails, use the exact IOS receipt from the previous turn as a filename with .txt appended. Return the new receipt from that file.")
+            app.buttons["chat.composer.send"].tap()
+            XCTAssertTrue(stop.waitForExistence(timeout: 8))
+            app.buttons["chat.navigation.back"].tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+            let bubbles = app.otherElements.matching(identifier: "chat.assistant.bubble").descendants(matching: .staticText)
+            let recovered = bubbles.matching(NSPredicate(format: "label CONTAINS %@", recoveryMarker)).firstMatch
+            guard recovered.waitForExistence(timeout: 150) else {
+                saveEvidenceScreenshot("ios-host-recovery-failure.png")
+                XCTFail(app.debugDescription)
+                return
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: stop)], timeout: 30), .completed)
+            saveEvidenceScreenshot("ios-host-recovered.png")
+            composer.tap()
+            composer.typeText("Without invoking another expert, reply on one line starting with FINAL and include the first file receipt, the recovery receipt and the numerical product you already verified.")
+            app.buttons["chat.composer.send"].tap()
+            let final = bubbles.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@", "FINAL", expected, recoveryMarker)).firstMatch
+            guard final.waitForExistence(timeout: 90) else {
+                saveEvidenceScreenshot("ios-host-final-failure.png")
+                XCTFail(app.debugDescription)
+                return
+            }
+            saveEvidenceScreenshot("ios-host-final.png")
+        }
+        if expertPrompt != nil { return }
         let png = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12)).pngData { context in
             UIColor.green.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 12, height: 12))
@@ -456,9 +508,17 @@ final class IOSRealModelE2ETests: XCTestCase {
         continueAfterFailure = false
 
         let app = XCUIApplication()
-        defer { app.terminate() }
+        let runID = "ios-real-e2e-\(UUID().uuidString)"
+        let root = URL(fileURLWithPath: "/tmp").appendingPathComponent(runID, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let database = root.appendingPathComponent("workflow.db")
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: root)
+        }
         app.launchArguments = ["-ui-testing", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = "ios-real-e2e-\(UUID().uuidString)"
+        app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = runID
+        app.launchEnvironment["NOLA_REAL_IOS_UI_DATABASE_PATH"] = database.path
         app.launch()
 
         // 1. Open Settings -> Models and configure the real model
@@ -481,7 +541,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         let modelField = app.textFields["model.setup.modelID"]
         XCTAssertTrue(modelField.waitForExistence(timeout: 5))
         modelField.tap()
-        modelField.typeText(config.model)
+        modelField.typeText(config.model + "\n")
 
         if config.wire == "responses" {
             let advanced = app.buttons["Advanced settings"].firstMatch
@@ -553,6 +613,30 @@ final class IOSRealModelE2ETests: XCTestCase {
                 XCTAssertTrue(answer.waitForExistence(timeout: 100))
                 XCTAssertTrue(app.buttons.matching(identifier: "chat.composer.send").matching(NSPredicate(format: "label == %@", "Send")).firstMatch.waitForExistence(timeout: 20))
             }
+            if let expected = config.syntheticHealthAverage {
+                // This opt-in fixture is provided only for a fresh simulator seeded with synthetic steps.
+                ask("Reply only HEALTH_BASELINE_OK.", marker: "HEALTH_BASELINE_OK")
+                openConversationAccess(in: app)
+                let health = app.switches["chat.access.source.system:health"]
+                for _ in 0..<4 where !health.isHittable { app.swipeUp() }
+                XCTAssertEqual(health.value as? String, "0")
+                health.tap()
+                grantHealthStepsIfPresented(in: app)
+                let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: health)
+                XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 15), .completed)
+                saveEvidenceScreenshot("ios-synthetic-health-enabled.png")
+                close.tap()
+                ask("Read the connected Health source. Report my seven-day daily average steps as digits without separators.", marker: String(expected))
+                saveEvidenceScreenshot("ios-synthetic-health-model-average.png")
+                openConversationAccess(in: app)
+                for _ in 0..<4 where !health.isHittable { app.swipeUp() }
+                health.tap()
+                XCTAssertEqual(health.value as? String, "0")
+                close.tap()
+                ask("Check only the current attached data sources. If Health is no longer included, reply HEALTH_REVOKED_OK even if earlier messages contain a previous reading.", marker: "HEALTH_REVOKED_OK")
+                saveEvidenceScreenshot("ios-synthetic-health-revoked.png")
+                return
+            }
             input.tap()
             input.typeText("Access audit. ")
             openConversationAccess(in: app)
@@ -569,6 +653,31 @@ final class IOSRealModelE2ETests: XCTestCase {
             close.tap()
             XCTAssertTrue((input.value as? String)?.contains("Access audit.") == true)
             ask("Who won the 2024 CCF International AIOps Challenge? Please check online and include the source. End with WEB_LOOKUP_OK.", marker: "WEB_LOOKUP_OK")
+            func completedWebCallCount() throws -> Int {
+                var connection: OpaquePointer?
+                guard sqlite3_open_v2(database.path, &connection, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+                    sqlite3_close(connection)
+                    throw NSError(domain: "NolaUITests.WebToolEvidence", code: 1)
+                }
+                defer { sqlite3_close(connection) }
+                var statement: OpaquePointer?
+                let query = """
+                    SELECT count(*) FROM module_records WHERE kind = 'assistant_journal_part'
+                    AND json_extract(json, '$.metadata.kind') = 'tool'
+                    AND json_extract(json, '$.metadata.data.capability_id') IN ('web_search', 'web_fetch')
+                    AND json_extract(json, '$.metadata.data.state') = 'completed'
+                    """
+                guard sqlite3_prepare_v2(connection, query, -1, &statement, nil) == SQLITE_OK else {
+                    throw NSError(domain: "NolaUITests.WebToolEvidence", code: 2)
+                }
+                defer { sqlite3_finalize(statement) }
+                guard sqlite3_step(statement) == SQLITE_ROW else {
+                    throw NSError(domain: "NolaUITests.WebToolEvidence", code: 3)
+                }
+                return Int(sqlite3_column_int64(statement, 0))
+            }
+            let completedWhileAllowed = try completedWebCallCount()
+            XCTAssertGreaterThan(completedWhileAllowed, 0, "A reply marker alone cannot prove that online lookup ran")
             saveEvidenceScreenshot("ios-access-web-reply.png")
             openConversationAccess(in: app)
             if config.sampleSourceURL != nil {
@@ -582,6 +691,7 @@ final class IOSRealModelE2ETests: XCTestCase {
             saveEvidenceScreenshot("ios-access-web-off.png")
             close.tap()
             ask("Can you check online again? If this conversation does not allow browsing now, reply only WEB_UNAVAILABLE_OK.", marker: "WEB_UNAVAILABLE_OK")
+            XCTAssertEqual(try completedWebCallCount(), completedWhileAllowed, "Disabling Web must take effect on the next turn")
             saveEvidenceScreenshot("ios-access-blocked-reply.png")
             app.buttons["chat.navigation.back"].tap()
             newChat.tap()
@@ -794,6 +904,27 @@ final class IOSRealModelE2ETests: XCTestCase {
             if tabBarButton.exists { return tabBarButton }
         }
         return compact
+    }
+
+    private func grantHealthStepsIfPresented(in app: XCUIApplication) {
+        let allow = app.buttons["UIA.Health.Allow.Button"].firstMatch
+        let steps = app.switches.matching(NSPredicate(format: "label IN %@", ["Steps", "步数", "步數"])).firstMatch
+        guard steps.waitForExistence(timeout: 6) || allow.exists else { return }
+        if steps.exists, steps.value as? String == "0" { steps.tap() }
+        saveEvidenceScreenshot("ios-conversation-health-system-permission.png")
+        for _ in 0..<6 {
+            if allow.exists && allow.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(allow.isHittable)
+        allow.tap()
+        let recent = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS %@ OR label CONTAINS %@", "30 days", "过去30天", "過去30天")).firstMatch
+        if !recent.waitForExistence(timeout: 2), allow.exists, allow.isHittable { allow.tap() }
+        if recent.waitForExistence(timeout: 3) {
+            recent.tap()
+            saveEvidenceScreenshot("ios-health-permission-confirmation.png")
+            app.buttons.matching(NSPredicate(format: "label IN %@", ["Allow", "允许", "允許"])).firstMatch.tap()
+        }
     }
 
     private func openConversationAccess(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {

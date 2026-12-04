@@ -22,6 +22,7 @@ export function resultStatus(value: string, locale: Locale): string {
     return ['answered', 'action_completed', 'delegation_accepted', 'incomplete', 'blocked', 'cancelled', 'failed', 'running', 'waiting_input', 'queued', 'idle'].includes(normalized) ? t(locale, `activity.status.${normalized}`) : value;
 }
 export function resultFormat(value: string, locale: Locale): string {
+    if (value === 'agent') return t(locale, 'activity.agent');
     if (value === 'rss' || value === 'json') return value.toUpperCase();
     return ['html', 'search', 'script', 'file', 'folder', 'icalendar'].includes(value) ? t(locale, `activity.format.${value}`) : value;
 }

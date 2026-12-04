@@ -322,6 +322,7 @@ pub(super) fn handle_plugin_cmd(
 
             let find_matching_plugin = |target: &str| -> Option<PluginRecord> {
                 let target_trimmed = target.trim();
+                let local_source = Path::new(target_trimmed).canonicalize().ok();
                 suite
                     .list_records::<PluginRecord>(KIND_PLUGIN)
                     .unwrap_or_default()
@@ -330,6 +331,8 @@ pub(super) fn handle_plugin_cmd(
                     .find(|r| {
                         r.id == target_trimmed
                             || r.name == target_trimmed
+                            || r.capabilities.iter().any(|cap| cap.strip_prefix("harness_remove:") == Some(target_trimmed))
+                            || local_source.as_deref() == Some(Path::new(&r.name))
                             || format!("{}@{}", r.name, r.version) == target_trimmed
                     })
             };
@@ -428,6 +431,24 @@ pub(super) fn handle_plugin_cmd(
                 .unwrap()
             );
             Ok(0)
+        }
+        Some(runtime @ ("pi" | "dsh")) if args.len() > 1 => {
+            let (profile, action_args) = match &args[1..] {
+                [flag, profile, rest @ ..] if flag == "--profile" => (profile.as_str(), rest),
+                rest => (if runtime == "pi" { "pi" } else { "terminal" }, rest),
+            };
+            let profile = if runtime == "dsh" && profile == "tui" { "terminal" } else { profile };
+            if !matches!((runtime, profile), ("pi", "pi") | ("dsh", "terminal" | "web")) {
+                return Err(format!("unsupported harness profile '{profile}'"));
+            }
+            match action_args {
+                [action] if action == "list" => {}
+                [action, _] if matches!(action.as_str(), "install" | "add" | "enable" | "disable" | "remove" | "uninstall") => {}
+                _ => return Err(format!("usage: nola plugin {runtime} [--profile {profile}] list|install <source>|enable|disable|remove <id>")),
+            }
+            let mut command = vec!["desktop-manage".into(), runtime.into(), profile.into()];
+            command.extend_from_slice(action_args);
+            handle_plugin_cmd(store, suite, db_path, &command)
         }
         Some("pi") | Some("dsh") => {
             let runtime = args[0].as_str();

@@ -6,6 +6,7 @@
 // - APIs:
 //   - none
 //
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -2041,6 +2042,34 @@ struct ChatContextSheet: View {
             Text(NSLocalizedString("inspector.focus_and_subagents", value: "Current Focus & Subagent Delegation", comment: "Focus and subagents section header"))
         }
         .task(id: conversationID) {
+            if let conversationID,
+               let execution = container.chatManager.executionForConversation(conversationID),
+               execution.selectedModelInfo?.isWebBackend == true || execution.remoteSubmissionProviders[conversationID.uuidString] != nil {
+                for await event in execution.remoteTaskObservation.$latestEvent.values {
+                    guard !Task.isCancelled else { return }
+                    guard let event, event.conversationId == conversationID.uuidString else {
+                        delegatedTasks = []
+                        planTodos = []
+                        continue
+                    }
+                    if let items = event.items {
+                        delegatedTasks = items.filter { $0.kind == "subagent" }.map { item in
+                            IOSDelegatedTaskNode(id: item.id, title: item.title, state: item.status, expertName: item.role,
+                                currentStep: item.summary, kind: item.kind, progress: nil,
+                                lineage: .init(parentTaskID: item.parent_task_id, childSessionID: item.child_session_id))
+                        }
+                        planTodos = items.filter { $0.kind == "todo" }.map { IOSPlanTodoNode(id: $0.id, content: $0.title, status: $0.status) }
+                    } else if let projection = event.projection {
+                        delegatedTasks = projection.orderedTasks.map { task in
+                            IOSDelegatedTaskNode(id: task.id, title: task.lineage?.title ?? task.id, state: task.state.rawValue,
+                                expertName: nil, currentStep: task.currentStep, kind: task.kind.rawValue, progress: task.progress,
+                                lineage: .init(parentTaskID: task.lineage?.parentTaskID, childSessionID: task.lineage?.childSessionID))
+                        }
+                        planTodos = []
+                    }
+                }
+                return
+            }
             await loadDelegationTree()
             while !Task.isCancelled && delegatedTasks.contains(where: { $0.isActive }) {
                 do {

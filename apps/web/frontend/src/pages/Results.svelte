@@ -22,6 +22,11 @@
     let filter = $state('all');
     let selected = $state('');
     let detail = $state<ResultDetail>();
+    const summary = $derived(detail?.llmSummaryText?.trim() || '');
+    const preview = $derived(detail?.previewText?.trim() || '');
+    const separatePreview = $derived(!!preview && !!summary && !summary.startsWith(preview));
+    const conclusion = $derived(separatePreview ? preview : summary || preview);
+    const failure = $derived(detail?.failureReason?.trim() || '');
     let detailError = $state('');
     let detailLoading = $state(false);
     let dialog: HTMLDialogElement;
@@ -88,7 +93,7 @@
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, 'activity.results')} — Nola</title>{/if}</svelte:head>
 <header class="page-header"><div><h1>{t($locale, 'activity.results')}</h1><p class="muted">{t($locale, 'activity.results_hint')}</p></div><button type="button" onclick={load} disabled={loading}>{loading ? t($locale, 'activity.refreshing') : t($locale, 'activity.refresh')}</button></header>
 <div class="content">
-    <div class="card"><p class="muted">{t($locale, 'activity.legacyResultScope')}</p><a class="button" href="/activity">{t($locale, 'chatInspector.list.activity')}</a></div>
+    <div class="activity-link">{#if results.length >= 100}<span>{t($locale, 'activity.legacyResultScope')}</span>{/if}<a href="/activity">{t($locale, 'chatInspector.list.activity')}</a></div>
     {#if sourceId !== null}<div class="card row between"><p>{t($locale, 'activity.sourceScope', { source: scopedResults[0]?.sourceName || sourceId })}</p><a class="button" href="/results">{t($locale, 'activity.allSources')}</a></div>{/if}
     {#if error}<div class="notice error" role="alert">{t($locale, error)} <button type="button" onclick={load} disabled={loading}>{t($locale, 'activity.retry')}</button></div>{/if}
     {#if !loaded && loading}<p role="status">{t($locale, 'activity.loading_results')}</p>{/if}
@@ -114,23 +119,28 @@
 </div>
 <dialog use:ownDialog use:dialogBackdropDismiss={() => close()} bind:this={dialog} oncancel={close} aria-labelledby="result-detail-title">
     <div class="result-section" aria-busy={detailLoading}>
-        <div class="row between"><h2 id="result-detail-title">{detail?.sourceName || t($locale, 'activity.detail')}</h2><button type="button" onclick={() => close()} aria-label={t($locale, 'activity.close_detail')}>{t($locale, 'activity.close')}</button></div>
+        <header class="detail-heading"><h2 id="result-detail-title">{detail?.sourceName || t($locale, 'activity.detail')}</h2><button type="button" onclick={() => close()} aria-label={t($locale, 'activity.close_detail')}>{t($locale, 'activity.close')}</button></header>
         {#if detailLoading}<p role="status">{t($locale, 'activity.loading_detail')}</p>{/if}
         {#if detailError}<p class="error" role="alert">{t($locale, detailError)} <button type="button" onclick={() => showDetail(selected)}>{t($locale, 'activity.retry')}</button></p>{/if}
         {#if detail}
-            {#if executionConversationLink(detail.conversationId, detail.runId)}<a class="button" href={executionConversationLink(detail.conversationId, detail.runId)}>{t($locale, 'modelTest.openConversation')}</a>{/if}
-            {#if detail.previewText || detail.llmSummaryText}<section><h2>{t($locale, 'activity.conclusion')}</h2><Markdown source={detail.previewText || detail.llmSummaryText || ''} /></section>{/if}
+            {#if failure}<section><h2 class="error">{t($locale, 'activity.failure')}</h2><Markdown source={failure} /></section>{/if}
+            {#if conclusion && conclusion !== failure}
+                <section><h2>{t($locale, 'activity.conclusion')}</h2><Markdown source={conclusion} /></section>
+            {/if}
+            {#if separatePreview && summary !== failure}<section><h2>{t($locale, 'activity.summary')}</h2><Markdown source={summary} /></section>{/if}
             <dl>
                 <dt>{t($locale, 'activity.status')}</dt><dd>{resultStatus(detail.status, $locale)}{detail.expired ? ` · ${t($locale, 'activity.expired')}` : ''}</dd>
-                <dt>{t($locale, 'activity.task_type')}</dt><dd>{resultFormat(detail.sourceFormat, $locale)}</dd>
-                <dt>{t($locale, 'activity.source')}</dt><dd>{detail.sourceName || detail.sourceId}</dd>
-                <dt>{t($locale, 'activity.location')}</dt><dd>{#if resultLink(detail.sourceUrl)}<a href={resultLink(detail.sourceUrl)} target="_blank" rel="noopener noreferrer">{detail.sourceUrl}</a>{:else}{detail.sourceUrl || '—'}{/if}</dd>
-                <dt>{t($locale, 'activity.scheduled_time')}</dt><dd>{resultTime(detail.scheduledAt, $locale)}</dd><dt>{t($locale, 'activity.completed_time')}</dt><dd>{resultTime(detail.fetchedAt, $locale)}</dd>
-                <dt>{t($locale, 'activity.ack_count')}</dt><dd>{detail.ackCount}</dd>
+                {#if detail.sourceFormat}<dt>{t($locale, 'activity.task_type')}</dt><dd>{resultFormat(detail.sourceFormat, $locale)}</dd>{/if}
+                {#if detail.sourceUrl}<dt>{t($locale, 'activity.location')}</dt><dd>{#if resultLink(detail.sourceUrl)}<a href={resultLink(detail.sourceUrl)} target="_blank" rel="noopener noreferrer">{detail.sourceUrl}</a>{:else}{detail.sourceUrl}{/if}</dd>{/if}
+                {#if detail.scheduledAt}<dt>{t($locale, 'activity.scheduled_time')}</dt><dd>{resultTime(detail.scheduledAt, $locale)}</dd>{/if}
+                {#if detail.fetchedAt}<dt>{t($locale, 'activity.completed_time')}</dt><dd>{resultTime(detail.fetchedAt, $locale)}</dd>{/if}
+                {#if detail.ackCount > 0}<dt>{t($locale, 'activity.ack_count')}</dt><dd>{detail.ackCount}</dd>{/if}
             </dl>
-            <details class="muted"><summary>{t($locale, 'activity.result_id')}</summary><code>{detail.resultId}</code></details>
-            {#if detail.failureReason}<section><h2>{t($locale, 'activity.failure')}</h2><p class="error prose">{detail.failureReason}</p></section>{/if}
-            {#if detail.llmSummaryText && detail.previewText && detail.llmSummaryText !== detail.previewText}<section><h2>{t($locale, 'activity.summary')}</h2><Markdown source={detail.llmSummaryText} /></section>{/if}
+            {#if executionConversationLink(detail.conversationId, detail.runId)}<a class="button open-conversation" href={executionConversationLink(detail.conversationId, detail.runId)}>{t($locale, 'modelTest.openConversation')}</a>{/if}
+            <details class="muted" ontoggle={(event) => {
+                const disclosure = event.currentTarget;
+                if (disclosure.open) disclosure.scrollIntoView({ block: 'nearest' });
+            }}><summary>{t($locale, 'activity.result_id')}</summary><code>{detail.resultId}</code></details>
             {#if detail.htmlSnapshot}
                 <section class="card"><h2>{String(detail.htmlSnapshot.title || t($locale, 'activity.snapshot'))}</h2><p class="prose">{String(detail.htmlSnapshot.summary || '')}</p><small>HTTP {String(detail.htmlSnapshot.statusCode ?? '—')} · {String(detail.htmlSnapshot.contentType || '')}</small>
                     {#if resultLink(detail.htmlSnapshot.url)}<a href={resultLink(detail.htmlSnapshot.url)} target="_blank" rel="noopener noreferrer">{t($locale, 'activity.view_source')}</a>{/if}
@@ -147,6 +157,14 @@
     </div>
 </dialog>
 <style>
+    .activity-link { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 12px; color: var(--muted); }
+    .detail-heading { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; background: var(--dialog-bg, var(--surface)); padding-block: 16px 8px; }
+    .detail-heading h2 { margin: 0; align-self: center; overflow-wrap: anywhere; }
+    .detail-heading button { flex-shrink: 0; min-height: 44px; }
+    .open-conversation { justify-self: start; }
+    dialog { padding-block-start: 0; }
+    dialog .result-section { min-width: 0; overflow-wrap: anywhere; }
+    dialog summary { padding-block: 10px; }
     .result-section { display: grid; gap: 16px; } .result { width: 100%; text-align: start; overflow-wrap: anywhere; }
     .preview { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
     .prose, pre { white-space: pre-wrap; overflow-wrap: anywhere; } pre { max-height: 400px; overflow: auto; padding: 14px; background: var(--panel); border: 1px solid var(--glass-rim); border-radius: 14px; }

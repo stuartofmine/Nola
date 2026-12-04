@@ -670,7 +670,7 @@ pub(super) fn collect_conversation_context_blocks(
     }
 
     // 2. Per-conversation goal (`conv_goal:{id}`)
-    if let Ok(Some(goal)) = store.get_kv(&format!("conv_goal:{conversation_id}")) {
+    if let Ok(goal) = current_conversation_goal(store, conversation_id) {
         if let Some(obj) = goal.as_object() {
             let title = obj
                 .get("title")
@@ -1123,6 +1123,71 @@ pub(super) fn handle_workspace_worktrees(
     )
 }
 
+fn historical_goal_is_bound(
+    store: &Store,
+    conv_id: &str,
+    goal_id: &str,
+    binding: &Value,
+) -> Result<bool, nola_store::StoreError> {
+    let owner = binding["conversation_id"]
+        .as_str()
+        .or(binding["conversationId"].as_str());
+    if owner != Some(conv_id) {
+        return Ok(false);
+    }
+    if binding["owns_record"] == true {
+        return Ok(true);
+    }
+    let key = format!("conv_goal:{conv_id}");
+    Ok(!store
+        .list_kv_prefix("conv_goal:")?
+        .iter()
+        .any(|(other, value)| other != &key && value["id"].as_str() == Some(goal_id)))
+}
+
+pub(super) fn current_conversation_goal(
+    store: &Store,
+    conv_id: &str,
+) -> Result<Value, nola_store::StoreError> {
+    let mut binding = store
+        .get_kv(&format!("conv_goal:{conv_id}"))?
+        .unwrap_or(Value::Null);
+    let Some(id) = binding["id"].as_str() else {
+        return Ok(binding);
+    };
+    if !historical_goal_is_bound(store, conv_id, id, &binding)? {
+        return Ok(Value::Null);
+    }
+    let Some(record) = store.get_module_record::<ExtendedGoalRecord>("goal", id)? else {
+        return Ok(Value::Null);
+    };
+    let state = match record.status {
+        GoalStatus::Failed if binding["cancelled"] == true => "cancelled",
+        GoalStatus::Pending if record.next_retry_at_ms.is_some() => "scheduled",
+        GoalStatus::Pending => "pending",
+        GoalStatus::Running => "running",
+        GoalStatus::Paused if record.is_needs_user() => "needs_user",
+        GoalStatus::Paused => "paused",
+        GoalStatus::Completed => "completed",
+        GoalStatus::Failed => "failed",
+    };
+    if let Value::Object(row) = serde_json::to_value(&record)? {
+        binding
+            .as_object_mut()
+            .expect("goal binding has an ID")
+            .extend(row);
+    }
+    binding["description"] = json!(record.objective);
+    binding["controlState"] = json!(state);
+    binding["updatedAt"] = json!(ms_to_rfc3339(record.updated_at_ms));
+    binding["next_wake_at_epoch_ms"] = json!(record.next_retry_at_ms);
+    Ok(binding)
+}
+
+pub(super) fn clear_conversation_goal(store: &Store, conv_id: &str) -> Result<(), nola_store::StoreError> {
+    store.with_write_tx(|tx| tx.clear_conversation_goal(conv_id))
+}
+
 pub(super) fn handle_conversation_goal_control(
     store: &Store,
     suite: &Arc<ModulesSuite>,
@@ -1132,7 +1197,29 @@ pub(super) fn handle_conversation_goal_control(
 ) -> (u16, Value) {
     let epoch = ensure_source_store_epoch(store);
     let key = format!("conv_goal:{conv_id}");
-    let existing_kv = store.get_kv(&key).ok().flatten();
+    let tombstone_key = format!("conversation_tombstone:{conv_id}");
+    match store.get_kv(&tombstone_key) {
+        Ok(Some(_)) => return (410, json!({"error":"conversation_deleted"})),
+        Err(err) => return (500, json!({"error":err.to_string()})),
+        Ok(None) => {}
+    }
+    let existing_kv = match store.get_kv(&key) {
+        Ok(value) => value,
+        Err(err) => return (500, json!({"error": err.to_string()})),
+    };
+    if let Some(expected) = body
+        .get("expectedRevision")
+        .or_else(|| body.get("expected_revision"))
+    {
+        if expected.as_u64().is_none()
+            || expected.as_u64()
+                != existing_kv
+                    .as_ref()
+                    .and_then(|row| row["revision"].as_u64())
+        {
+            return (409, json!({"error":"goal_revision_conflict"}));
+        }
+    }
     let control_obj = body.get("control").filter(|v| v.is_object());
     let raw_action = body
         .get("action")
@@ -1163,68 +1250,89 @@ pub(super) fn handle_conversation_goal_control(
             && body.get("description").is_none()
         {
             "run"
+        } else if existing_kv
+            .as_ref()
+            .and_then(|v| v["id"].as_str())
+            .is_some()
+        {
+            "update"
         } else {
             "create"
         }
     });
 
     let now = now_ms();
-    let mut record = existing_id
-        .as_deref()
-        .and_then(|gid| {
-            suite
-                .get_record::<ExtendedGoalRecord>("goal", gid)
-                .ok()
-                .flatten()
-        })
-        .unwrap_or_else(|| {
-            let gid = existing_id.clone().unwrap_or_else(new_id);
-            let title = body
-                .get("title")
-                .or_else(|| control_obj.and_then(|c| c.get("title")))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    existing_kv
-                        .as_ref()
-                        .and_then(|g| g.get("title").and_then(|v| v.as_str()))
+    let bound_id = existing_kv.as_ref().and_then(|value| value["id"].as_str());
+    if bound_id.is_some() && existing_id.as_deref() != bound_id {
+        return (409, json!({"error":"goal_ownership_mismatch"}));
+    }
+    let original = if let Some(id) = existing_id.as_deref() {
+        match store.get_module_record::<ExtendedGoalRecord>("goal", id) {
+            Ok(record) => record,
+            Err(err) => return (500, json!({"error":err.to_string()})),
+        }
+    } else {
+        None
+    };
+    if let (Some(bound), Some(binding)) = (bound_id, existing_kv.as_ref()) {
+        match historical_goal_is_bound(store, conv_id, bound, binding) {
+            Ok(true) if original.is_some() => {}
+            Ok(_) => return (409, json!({"error":"goal_ownership_mismatch"})),
+            Err(err) => return (500, json!({"error":err.to_string()})),
+        }
+    } else if original.is_some() {
+        return (409, json!({"error":"goal_ownership_mismatch"}));
+    } else if !matches!(action.to_ascii_lowercase().as_str(), "create" | "upsert" | "schedule" | "start") {
+        return (404, json!({"error":"goal_not_found"}));
+    }
+    let mut record = original.clone().unwrap_or_else(|| {
+        let gid = existing_id.clone().unwrap_or_else(new_id);
+        let title = body
+            .get("title")
+            .or_else(|| control_obj.and_then(|c| c.get("title")))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                existing_kv
+                    .as_ref()
+                    .and_then(|g| g.get("title").and_then(|v| v.as_str()))
+            })
+            .unwrap_or("Conversation Goal")
+            .to_string();
+        let objective = body
+            .get("objective")
+            .or_else(|| body.get("description"))
+            .or_else(|| control_obj.and_then(|c| c.get("objective").or_else(|| c.get("goal"))))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                existing_kv.as_ref().and_then(|g| {
+                    g.get("objective")
+                        .or_else(|| g.get("description"))
+                        .and_then(|v| v.as_str())
                 })
-                .unwrap_or("Conversation Goal")
-                .to_string();
-            let objective = body
-                .get("objective")
-                .or_else(|| body.get("description"))
-                .or_else(|| control_obj.and_then(|c| c.get("objective").or_else(|| c.get("goal"))))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    existing_kv.as_ref().and_then(|g| {
-                        g.get("objective")
-                            .or_else(|| g.get("description"))
-                            .and_then(|v| v.as_str())
-                    })
-                })
-                .unwrap_or(&title)
-                .to_string();
-            ExtendedGoalRecord {
-                id: gid,
-                title,
-                objective,
-                workspace_root: suite.workspace_root.display().to_string(),
-                status: GoalStatus::Pending,
-                progress_notes: Vec::new(),
-                created_at_ms: now,
-                updated_at_ms: now,
-                lease_until_ms: None,
-                retry_count: 0,
-                next_retry_at_ms: None,
-                needs_user_question: None,
-                acceptance_criteria: Vec::new(),
-                accepted: false,
-            }
-        });
+            })
+            .unwrap_or(&title)
+            .to_string();
+        ExtendedGoalRecord {
+            id: gid,
+            title,
+            objective,
+            workspace_root: suite.workspace_root.display().to_string(),
+            status: GoalStatus::Pending,
+            progress_notes: Vec::new(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            lease_until_ms: None,
+            retry_count: 0,
+            next_retry_at_ms: None,
+            needs_user_question: None,
+            acceptance_criteria: Vec::new(),
+            accepted: false,
+        }
+    });
 
     if let Some(t) = body
         .get("title")
@@ -1275,7 +1383,8 @@ pub(super) fn handle_conversation_goal_control(
                 .and_then(|g| g.get("next_wake_at_epoch_ms").and_then(|v| v.as_i64()))
         });
     match action.to_ascii_lowercase().as_str() {
-        "create" | "upsert" => {
+        "update" if record.status == GoalStatus::Paused => {}
+        "create" | "upsert" | "update" => {
             record.status = GoalStatus::Pending;
             record.lease_until_ms = None;
             record.next_retry_at_ms = None;
@@ -1341,7 +1450,6 @@ pub(super) fn handle_conversation_goal_control(
         }
     }
     record.updated_at_ms = now;
-    let _ = suite.upsert_record("goal", &record.id, &record);
 
     let control_state = if cancelled {
         "cancelled"
@@ -1391,6 +1499,15 @@ pub(super) fn handle_conversation_goal_control(
         });
     let mut goal_json = serde_json::to_value(&record).unwrap_or_else(|_| json!({}));
     if let Some(obj) = goal_json.as_object_mut() {
+        obj.insert(
+            "owns_record".into(),
+            json!(
+                original.is_none()
+                    || existing_kv
+                        .as_ref()
+                        .is_some_and(|g| g["owns_record"] == true)
+            ),
+        );
         obj.insert("conversationId".into(), json!(conv_id));
         obj.insert("conversation_id".into(), json!(conv_id));
         obj.insert("description".into(), json!(record.objective));
@@ -1408,7 +1525,6 @@ pub(super) fn handle_conversation_goal_control(
             json!(ms_to_rfc3339(record.updated_at_ms)),
         );
     }
-    let _ = store.set_kv(&key, &goal_json);
 
     let operation_id = body
         .get("operationId")
@@ -1424,35 +1540,26 @@ pub(super) fn handle_conversation_goal_control(
     let cmd_bytes = serde_json::to_vec(control_obj.unwrap_or(body)).unwrap_or_default();
     let command_sha256 = sha256_hex(&cmd_bytes);
     let ops_key = format!("conv_goal_ops:{conv_id}");
-    let mut applied_ops = store
-        .get_kv(&ops_key)
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    applied_ops.insert(
-        operation_id.clone(),
-        json!({
-            "command_sha256": command_sha256,
-            "goal_revision": goal_revision,
-            "rejection": Value::Null
-        }),
-    );
-    let _ = store.set_kv(&ops_key, &Value::Object(applied_ops));
+    let saved = store.with_write_tx(|tx| {
+        if tx.get_kv(&tombstone_key)?.is_some() || tx.get_kv(&key)? != existing_kv || tx.get_module_record::<ExtendedGoalRecord>("goal", &record.id)? != original {
+            return Ok(false);
+        }
+        tx.put_module_record("goal", &record.id, &record)?;
+        tx.set_kv(&key, &goal_json)?;
+        let mut operations = tx.get_kv(&ops_key)?.unwrap_or_else(|| json!({}));
+        operations[&operation_id] = json!({"command_sha256":command_sha256,"goal_revision":goal_revision,"rejection":null});
+        tx.set_kv(&ops_key, &operations)?;
+        tx.append_event(conv_id, "goal_updated", json!({
+            "action":action,"goal_id":record.id,"status":control_state,"title":record.title,"operation_id":operation_id
+        }), 50_000)?;
+        Ok(true)
+    });
+    match saved {
+        Ok(true) => {}
+        Ok(false) => return (409, json!({"error":"goal_revision_conflict"})),
+        Err(err) => return (500, json!({"error":err.to_string()})),
+    }
     let goal_projection = build_goal_projection(store, conv_id, &goal_json);
-
-    let _ = store.append_event(
-        conv_id,
-        "goal_updated",
-        json!({
-            "action": action,
-            "goal_id": record.id,
-            "status": control_state,
-            "title": record.title,
-            "operation_id": operation_id
-        }),
-        50_000,
-    );
 
     // If caller asked to "run"/"start", trigger an immediate background GoalWorker turn when a route is configured.
     if matches!(action.to_ascii_lowercase().as_str(), "run" | "start") {
@@ -1469,7 +1576,7 @@ pub(super) fn handle_conversation_goal_control(
                     true,
                 );
                 let _ = std::thread::Builder::new()
-                    .name(format!("nola-goal-run-{}", &gid_bg[..gid_bg.len().min(8)]))
+                    .name(format!("nola-goal-run-{}", gid_bg.chars().take(8).collect::<String>()))
                     .spawn(move || {
                         let _ = GoalWorker::execute_goal(
                             &suite_bg,

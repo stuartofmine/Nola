@@ -13,6 +13,67 @@ import XCTest
 @testable import Nola
 
 final class IOSCoreContractsTests: XCTestCase {
+    func testFormActionCommitsValuesAndQueuesOneOwnedMessage() throws {
+        let database = try makeTempDirectory("form-action").appendingPathComponent("state.db")
+        let runtime = try IOSApplicationRuntime(databaseURL: database)
+        let conversation = UUID().uuidString
+        let spec: [String: Any] = [
+            "type": "render_ui_surface", "conversation_id": conversation, "surface_id": "trip",
+            "sendDataModel": true, "root_id": "root", "data_model": ["days": 5],
+            "components": [
+                ["id": "root", "component": "Column", "children": ["days", "go"]],
+                ["id": "days", "component": "Slider", "label": "天数", "bind": "/days", "max": 30],
+                ["id": "go", "component": "Button", "child": "label"],
+                ["id": "label", "component": "Text", "text": "生成行程"]
+            ]
+        ]
+        let command = try JSONDecoder().decode(AgentCoreJSONValue.self,
+            from: JSONSerialization.data(withJSONObject: spec))
+        let surface = try JSONDecoder().decode(AppleUISnapshot<AgentCoreJSONValue>.self,
+            from: JSONEncoder().encode(runtime.executeAgentCommand(command)))
+        let action = try XCTUnwrap(surface.nodes["go"]?.actions.values.first)
+        let id = UUID().uuidString
+        let receipt = try runtime.submitUIInteraction(.init(interaction: .init(identity: surface.identity,
+            expected_surface_revision: surface.revision,
+            edits: [.set(instanceID: "days", binding: "value", value: .signedInteger(10))], action: action),
+            submission_id: id, submitted_at_ms: 1))
+        XCTAssertEqual(receipt.submission_text, "生成行程\n天数: 10")
+        let queued = try runtime.executeAgentCommand(.object(["type": .string("peek_agent_command"),
+            "session_id": .string(conversation)]))
+        let data = try XCTUnwrap(queued.objectFields?["payload_json"]?.stringScalar)
+        let item = try JSONDecoder().decode(AppleUIQueuedSubmission.self, from: Data(data.utf8)).item(commandID: id)
+        XCTAssertEqual(item.action.summary, receipt.submission_text)
+        XCTAssertEqual(item.id, "ui:\(id):user")
+    }
+
+    @MainActor
+    func testCoalescedJournalNotificationRequiresNewerHeadOfSameMessage() async throws {
+        let owner = IOSAssistantJournalIdentity(source_store_epoch: "store", conversation_id: "chat",
+                                                run_id: "run", assistant_message_id: "reply")
+        let start = IOSAssistantJournalCursor(identity: owner, sequence: "0", record_digest: "initial")
+        let hint = IOSAssistantJournalCursor(identity: owner, sequence: "2", record_digest: "old")
+        let latest = IOSAssistantJournalCursor(identity: owner, sequence: "4", record_digest: "new")
+        let oldPage = IOSAssistantJournalPage.records(.init(after: start, through: hint,
+                                                            records: [], next: hint, complete: true))
+        var applied: [IOSAssistantJournalCursor] = []
+        let accepted = try await AppleLiveJournalCatchUp.receive(hint, synchronize: { cursor in
+            if cursor == hint { _ = try oldPage.validatedRecords(after: start, through: hint) }
+            applied.append(cursor)
+            return cursor
+        }, heads: { _ in [latest] })
+        XCTAssertEqual(accepted, latest)
+        XCTAssertEqual(applied, [latest])
+
+        let other = IOSAssistantJournalIdentity(source_store_epoch: "another-store", conversation_id: "chat",
+                                                run_id: "run", assistant_message_id: "reply")
+        do {
+            _ = try await AppleLiveJournalCatchUp.receive(hint, synchronize: { _ in
+                throw IOSAssistantJournalCatchUpError.snapshotRequired
+            }, heads: { _ in [.init(identity: other, sequence: "4", record_digest: "new")] })
+            XCTFail("A different source epoch cannot supersede a retired revision")
+        } catch IOSAssistantJournalCatchUpError.invalidPage {}
+    }
+
     @MainActor
     func testBackgroundShardTransferPersistsReceiptForReattachment() async throws {
         let suite = "nola-background-test-" + UUID().uuidString
@@ -662,24 +723,15 @@ final class IOSCoreContractsTests: XCTestCase {
         let reclaimed = try modelClaims(at: nowMs + 1_001)
         XCTAssertEqual(try DeviceAgentCoordinator.newHostDeliveries(reclaimed, seen: &seenLeases).count, 1)
 
-        let interruptResult = try runtime.executeAgentCommand(.object([
-            "type": .string("reduce_and_commit_active_submission"),
-            "input": .object([
-                "conversation_id": .string(convID),
-                "run_id": .string(runID),
-                "transition_id": .string("tx-interrupt-\(UUID().uuidString.lowercased())"),
-                "submission": .object([
-                    "type": .string("interrupt"),
-                    "cancellation_id": .string("cancel-ios-1"),
-                    "reason": .string("user_stop"),
-                ]),
-            ]),
+        // A disappearing producer cannot acknowledge a stop. Recover its issued
+        // lease, then exercise the explicit unknown-outcome decision.
+        let orphaned = try runtime.executeAgentCommand(.object([
+            "type": .string("recover_observed_orphaned_run"),
+            "conversation_id": .string(convID),
+            "expected_run_id": .string(runID),
+            "interrupted_at_ms": .signedInteger(nowMs + 2_002),
         ]))
-        let controlFields = try XCTUnwrap(interruptResult.objectFields?["control"]?.objectFields)
-        XCTAssertEqual(controlFields["turn_status"]?.stringScalar, "cancelled")
-
-        // An older interrupted run can be closed from the recovery card. No model
-        // retry or physical-stop confirmation is implied by ending the wait.
+        XCTAssertEqual(orphaned.objectFields?["recovered"], .bool(true))
         let inspection = try XCTUnwrap(runtime.inspectUnknownEffectRecovery(conversationID: convID,
             runID: runID, assistantMessageID: assistantMsgID))
         XCTAssertFalse(inspection.retry_allowed)

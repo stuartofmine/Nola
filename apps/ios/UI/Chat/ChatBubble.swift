@@ -470,9 +470,7 @@ struct ChatBubble: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-                if sourceAllowsEditing && readOnlyHistoryOwner == nil && ownerIsRunning {
-                    Text("chat.message.editWait").font(.caption2).foregroundStyle(.secondary)
-                }
+
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -505,6 +503,7 @@ struct ChatBubble: View {
             .contentShape(Rectangle())
         }
         .disabled(ownerIsRunning)
+        .accessibilityHint(ownerIsRunning ? String(localized: "chat.message.editWait") : "")
         .accessibilityIdentifier("chat.message.edit.\(message.id.uuidString.lowercased())")
     }
 
@@ -1135,8 +1134,8 @@ struct ChatBubble: View {
                     onQuote(copyableText)
                 } label: {
                     Image(systemName: "quote.bubble")
-                        .font(.system(size: 13.5, weight: .regular))
-                        .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.82))
+                        .font(.body)
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -1148,8 +1147,8 @@ struct ChatBubble: View {
             if !copyableText.isEmpty {
                 ShareLink(item: copyableText) {
                     Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 13.5, weight: .regular))
-                        .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.82))
+                        .font(.body)
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -1163,29 +1162,11 @@ struct ChatBubble: View {
                     NolaHaptics.selection()
                     onRetry()
                 } label: {
-                    if isCompletedLatestAssistant {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 12.5, weight: .medium))
-                            Text(retryActionTitle)
-                                .font(.caption.weight(.medium))
-                        }
+                    Image(systemName: "arrow.clockwise")
+                        .font(.body)
                         .foregroundStyle(DesignTokens.secondaryContentColor)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 32)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
-                        )
-                        .frame(minHeight: 44)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 13.5, weight: .regular))
-                            .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.82))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
                 }
                 .buttonStyle(.nolaTactileControl)
                 .disabled(isStreaming)

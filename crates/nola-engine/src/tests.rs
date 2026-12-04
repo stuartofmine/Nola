@@ -186,6 +186,10 @@ fn gate4_multi_turn_kv_prefix_byte_equality_across_all_4_protocols() {
     let reqs = caller.captured.lock().unwrap();
     assert_eq!(reqs.len(), 3);
 
+    let calendar = reqs[0].frozen_system_prefix.iter().find(|b| b.id == "host_calendar").unwrap();
+    let day = calendar.text.strip_prefix("Host local date: ").unwrap().split_whitespace().next().unwrap();
+    assert!(chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok());
+    assert!(reqs.iter().all(|request| request.frozen_system_prefix.iter().filter(|b| b.id == "host_calendar").map(|b| &b.text).eq([&calendar.text])));
     // Verify tool catalog prefix stability: Turn 2 strictly appended `code_exec` at the tail!
     let t0_names: Vec<&str> = reqs[0]
         .prefix_stable_tools
@@ -4161,7 +4165,7 @@ fn spawn_agent_and_delegate_expert_inherit_editable_prompt_and_tool_suite_and_fi
                 "role": "researcher",
                 "description": "Searches public web sources",
                 "system_prompt": "Always cite primary web URLs.",
-                "allowed_tools": ["read_file", "grep"],
+                "allowed_tools": ["read_file", "grep", "code_exec"],
                 "availability": "active",
                 "model_override": null,
                 "defaults": { "subagentCallable": true, "modelSelectionID": "configured-model", "expertReasoningEffort": "high" },
@@ -4246,7 +4250,7 @@ fn spawn_agent_and_delegate_expert_inherit_editable_prompt_and_tool_suite_and_fi
     assert_eq!(experts.len(), 1);
     assert_eq!(experts[0]["name"], "Web Researcher");
     assert_eq!(experts[0]["model_override"], "configured-model");
-    assert_eq!(experts[0]["allowed_tools"], json!(["read_file", "grep"]));
+    assert_eq!(experts[0]["allowed_tools"], json!(["read_file", "grep", "code_exec"]));
 
     // 2. spawn_agent(expert=...) directly invokes the saved expert with its prompt & scoped tool suite.
     let spawned = reg.get("spawn_agent").unwrap().execute(
@@ -4258,7 +4262,9 @@ fn spawn_agent_and_delegate_expert_inherit_editable_prompt_and_tool_suite_and_fi
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("Always cite primary web URLs."));
     let tools = caller.captured_tool_names.lock().unwrap();
-    assert!(tools[0].iter().all(|name| name == "read_file" || name == "grep"));
+    let mut visible = tools[0].clone();
+    visible.sort();
+    assert_eq!(visible, ["code_exec", "grep", "read_file"]);
     drop(prompts);
     drop(tools);
 
@@ -4272,7 +4278,7 @@ fn spawn_agent_and_delegate_expert_inherit_editable_prompt_and_tool_suite_and_fi
     let blocked_by_name = spawn.execute(&ctx, json!({"role": "Private Draft", "prompt": "Write draft"}));
     assert!(blocked_by_name.is_error);
     for (requested, expected) in [
-        (json!([]), vec!["grep", "read_file"]),
+        (json!([]), vec!["code_exec", "grep", "read_file"]),
         (json!(["read_file", "bash"]), vec!["read_file"]),
         (json!(["bash"]), vec![]),
     ] {
@@ -4296,6 +4302,25 @@ fn spawn_agent_and_delegate_expert_inherit_editable_prompt_and_tool_suite_and_fi
     assert_eq!(experts[0]["reasoning_effort"], "high");
     assert!(caller.captured_routes.lock().unwrap().iter().all(|route|
         route.reasoning_effort.as_deref() == Some("high") && route.model == "configured-model"));
+
+    // Executor errors must never fall through to a successful ordinary model call.
+    let previous_calls = caller.captured_routes.lock().unwrap().len();
+    let mut offline = ctx.clone();
+    offline.network_allowed = false;
+    for backend in ["codex", "unknown"] {
+        duplicate["defaults"]["expertExecutor"] = json!({"backend":backend});
+        store.put_module_record("expert_peer", "exp-duplicate", &duplicate).unwrap();
+        for (tool, args) in [
+            ("delegate_expert", json!({"expert_id":"exp-duplicate","task":"Review"})),
+            ("spawn_agent", json!({"expert":"exp-duplicate","prompt":"Review"})),
+        ] {
+            let result = reg.get(tool).unwrap().execute(&offline, args);
+            assert!(result.is_error, "{tool} ignored {backend}");
+            let message = result.payload.to_model_value().to_string();
+            assert!(message.contains(if backend == "codex" { "network_denied" } else { "unsupported_expert_executor" }), "{message}");
+        }
+    }
+    assert_eq!(previous_calls, caller.captured_routes.lock().unwrap().len());
 
 }
 

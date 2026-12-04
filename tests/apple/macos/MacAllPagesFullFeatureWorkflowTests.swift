@@ -1194,6 +1194,46 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
     // MARK: - 6. Settings, Local Models, Backup/Restore & Onboarding
 
+    func testFirstRunAndLocalSharingControls() async throws {
+        let root = try makeTempDirectory("first-run-sharing")
+        let suite = "NolaFirstRun." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let environment = MacAppEnvironment(applicationSupportRoot: root, cachesRoot: root)
+        let server = MacManagedNolaServer(environment: environment, bindAddress: "127.0.0.1", port: 0, defaults: defaults)
+        defer { server.stop() }
+
+        let firstRun = MacOnboardingRootView(bypass: false) {
+            MacSettingsView(snapshotHostState: .notConfigured, initialCategory: "connections", managedServer: server)
+        }.defaultAppStorage(defaults)
+        try await renderHostedView(firstRun, label: "MacFirstRun.before", size: NSSize(width: 800, height: 780))
+        try await renderHostedView(firstRun, label: "MacFirstRun.after", size: NSSize(width: 800, height: 780)) { view in
+            try await self.click(x: 300, y: 405, in: view)
+            try await self.click(x: 300, y: 627, in: view)
+            try await Task.sleep(for: .milliseconds(350))
+            XCTAssertTrue(defaults.bool(forKey: "nola.mac.onboarding.completed.v2"))
+        }
+        try await renderHostedView(firstRun, label: "MacLocalSharing.before", size: NSSize(width: 940, height: 920))
+        try await renderHostedView(firstRun, label: "MacLocalSharing.ready", size: NSSize(width: 940, height: 920)) { view in
+            try await self.click(x: 560, y: 132, in: view)
+            for _ in 0..<150 {
+                if case .ready = server.state { break }
+                if case .failed = server.state { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard case .ready(let info) = server.state else { return XCTFail("Local sharing failed: \(server.state)") }
+            XCTAssertTrue(defaults.bool(forKey: MacManagedNolaServer.enabledKey))
+            XCTAssertEqual(info.origin.host, "127.0.0.1")
+            let (_, response) = try await URLSession.shared.data(from: info.origin.appendingPathComponent("api/health"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+        try await renderHostedView(firstRun, label: "MacLocalSharing.off", size: NSSize(width: 940, height: 920)) { view in
+            try await self.click(x: 560, y: 132, in: view)
+            XCTAssertFalse(defaults.bool(forKey: MacManagedNolaServer.enabledKey))
+            XCTAssertEqual(server.state, .stopped)
+        }
+    }
+
     func testSettingsLocalModelsBackupRestoreAndOnboardingUI() async throws {
         let root = try makeTempDirectory("settings-models-backup")
         let sourceDB = root.appendingPathComponent("source.db")

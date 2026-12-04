@@ -667,6 +667,8 @@ pub(super) fn normalize_acquisition_candidate(
     source: &str,
     device: &str,
 ) -> Option<Value> {
+    let requires_hub_file = source.eq_ignore_ascii_case("huggingface")
+        && matches!(engine.to_ascii_lowercase().as_str(), "llama.cpp" | "llama" | "lmstudio");
     let repo = item
         .get("repository")
         .or_else(|| item.get("id"))
@@ -681,22 +683,18 @@ pub(super) fn normalize_acquisition_candidate(
         .unwrap_or("main")
         .to_string();
     let is_mlx = engine.eq_ignore_ascii_case("mlx");
-    let variant = item
-        .get("variant")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string)
-        .or_else(|| {
-            if is_mlx {
-                None
-            } else {
-                let short = repo.rsplit('/').next().unwrap_or(&repo);
-                Some(format!("{short}.gguf"))
-            }
+    let variant = item.get("variant").and_then(Value::as_str).map(str::to_owned);
+    let (variant, dl_bytes) = if requires_hub_file {
+        item.pointer("/plan/url")?.as_str()?;
+        let bytes = item.pointer("/plan/expectedBytes")?.as_i64().filter(|v| *v > 0)?;
+        (Some(variant?), bytes)
+    } else {
+        let variant = variant.or_else(|| {
+            (!is_mlx).then(|| format!("{}.gguf", repo.rsplit('/').next().unwrap_or(&repo)))
         });
-    let dl_bytes = item
-        .get("downloadBytes")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(4_000_000_000);
+        let bytes = item.get("downloadBytes").and_then(Value::as_i64).unwrap_or(4_000_000_000);
+        (variant, bytes)
+    };
     let est_mem = item
         .get("estimatedMemoryBytes")
         .and_then(|v| v.as_i64())
@@ -893,6 +891,12 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 )
             };
 
+            let raw_candidates = if source.eq_ignore_ascii_case("huggingface")
+                && matches!(engine.to_ascii_lowercase().as_str(), "llama.cpp" | "llama" | "lmstudio") {
+                nola_modules::local_models_plugins::resolve_hub_gguf_candidates(&raw_candidates)
+            } else {
+                raw_candidates
+            };
             let candidates: Vec<Value> = raw_candidates
                 .iter()
                 .filter_map(|c| normalize_acquisition_candidate(c, engine, source, device))
@@ -933,6 +937,7 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("main");
             let models_root = resolve_local_models_root();
+            fs::create_dir_all(&models_root).map_err(|error| error.to_string())?;
             let safe_repo_dir: String = repo
                 .chars()
                 .map(|c| {
@@ -1067,9 +1072,8 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 std::thread::sleep(Duration::from_millis(80));
                 let cur = store
                     .get_kv(&format!("local_model_download:{download_id}"))
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| mgr.current_status(store));
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| format!("missing state for download {download_id}"))?;
                 let status = cur
                     .get("status")
                     .and_then(|v| v.as_str())
@@ -1081,7 +1085,7 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                     .unwrap_or(last_downloaded);
                 let total_bytes = cur.get("totalBytes").and_then(|v| v.as_u64());
 
-                if status == "completed" {
+                if matches!(status.as_str(), "installed" | "completed") {
                     let model_id = cur
                         .get("modelId")
                         .and_then(|v| v.as_str())
@@ -1100,12 +1104,12 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                         .and_then(|s| s.to_str())
                         .unwrap_or(&safe_file)
                         .to_string();
-                    let _ = write_local_snapshot_manifest(
+                    write_local_snapshot_manifest(
                         &eff_snapshot_dir,
                         &[(rel_name, actual_bytes)],
                         actual_bytes,
-                    );
-                    let _ = upsert_mac_local_model_catalog_entry(
+                    )?;
+                    upsert_mac_local_model_catalog_entry(
                         &models_root,
                         &MacLocalCatalogRecordInput {
                             id: &model_id,
@@ -1128,7 +1132,7 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                             artifact_path: Some(&dest_path),
                             artifact_bytes: actual_bytes as i64,
                         },
-                    );
+                    )?;
                     emit_compact_json_line(&json!({
                         "model": { "id": model_id },
                         "downloadedBytes": dl_bytes,
@@ -1527,18 +1531,7 @@ pub(super) fn upsert_model_connection_module_record(
 }
 
 pub(super) fn resolve_local_models_root() -> PathBuf {
-    std::env::var("NOLA_MODELS_ROOT")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            if std::env::consts::OS == "macos" {
-                default_home_dir().join("Library/Caches/models")
-            } else {
-                default_home_dir().join(".nola/models")
-            }
-        })
+    nola_modules::local_models_plugins::acquisition_models_root(&default_home_dir())
 }
 
 pub(super) struct MacLocalCatalogRecordInput<'a> {

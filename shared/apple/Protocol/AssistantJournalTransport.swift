@@ -315,8 +315,61 @@ nonisolated struct AppleAssistantJournalReceptionState: Decodable, Sendable {
     let complete: Bool
 }
 
-nonisolated enum AppleAssistantJournalCatchUpError: Error {
+nonisolated enum AppleAssistantJournalCatchUpError: LocalizedError {
     case snapshotRequired
+    case invalidPage
+
+    var errorDescription: String? {
+        switch self {
+        case .snapshotRequired: String(localized: "a2ui.history.unavailable")
+        case .invalidPage: String(localized: "autogen.NolaError.ad08ccdc")
+        }
+    }
+}
+
+// A live notification can arrive after the Host has coalesced that revision.
+// Only advance to a newer head of the same message from the authenticated Host.
+// Terminal manifest readers continue to require their exact sealed cursor.
+nonisolated enum AppleLiveJournalCatchUp {
+    static func receive(
+        _ hint: AppleAssistantJournalCursor,
+        isolation: isolated (any Actor)? = #isolation,
+        synchronize: (AppleAssistantJournalCursor) async throws -> AppleAssistantJournalCursor,
+        heads: (String?) async throws -> [AppleAssistantJournalCursor]
+    ) async throws -> AppleAssistantJournalCursor? {
+        do {
+            return try await synchronize(hint)
+        } catch AppleAssistantJournalCatchUpError.snapshotRequired {
+            var after: String?
+            for _ in 0..<64 {
+                try Task.checkCancellation()
+                let page = try await heads(after)
+                guard page.count <= 64 else { throw AppleAssistantJournalCatchUpError.invalidPage }
+                for head in page {
+                    let id = head.identity.assistant_message_id
+                    guard head.identity.conversation_id == hint.identity.conversation_id,
+                          head.identity.run_id == hint.identity.run_id, !id.isEmpty,
+                          after.map({ $0.utf8.lexicographicallyPrecedes(id.utf8) }) ?? true else {
+                        throw AppleAssistantJournalCatchUpError.invalidPage
+                    }
+                    after = id
+                    guard id == hint.identity.assistant_message_id else { continue }
+                    guard head.identity == hint.identity, let latest = UInt64(head.sequence),
+                          let old = UInt64(hint.sequence), latest > old else {
+                        throw AppleAssistantJournalCatchUpError.invalidPage
+                    }
+                    do {
+                        return try await synchronize(head)
+                    } catch AppleAssistantJournalCatchUpError.snapshotRequired {
+                        // The next notification or terminal manifest will catch up.
+                        return nil
+                    }
+                }
+                if page.count < 64 { break }
+            }
+            throw AppleAssistantJournalCatchUpError.invalidPage
+        }
+    }
 }
 
 nonisolated enum AppleAssistantJournalPage<JSON: JournalJSONValue>: Decodable, Sendable {
@@ -327,6 +380,26 @@ nonisolated enum AppleAssistantJournalPage<JSON: JournalJSONValue>: Decodable, S
         let next: AppleAssistantJournalCursor
         let complete: Bool
     }
+    func validatedRecords(after: AppleAssistantJournalCursor, through: AppleAssistantJournalCursor) throws -> [AppleAssistantJournalRecord<JSON>] {
+        guard case .records(let page) = self else { throw AppleAssistantJournalCatchUpError.snapshotRequired }
+        guard page.after == after, page.through == through, after.identity == through.identity,
+              page.records.count <= 32, let limit = UInt64(through.sequence),
+              var previous = UInt64(after.sequence) else { throw AppleAssistantJournalCatchUpError.invalidPage }
+        for record in page.records {
+            guard record.header.identity == through.identity, let seq = UInt64(record.header.sequence),
+                  seq > previous, seq <= limit else { throw AppleAssistantJournalCatchUpError.invalidPage }
+            previous = seq
+        }
+        if page.next == through && page.complete && page.records.last?.cursor != through {
+            // Older Hosts always advertised the requested endpoint on short/limited pages.
+            if page.records.count == 32 && previous < limit { return page.records }
+            if previous < limit { throw AppleAssistantJournalCatchUpError.snapshotRequired }
+        }
+        guard !page.records.isEmpty, page.next == page.records.last?.cursor,
+              page.complete == (page.next == through) else { throw AppleAssistantJournalCatchUpError.invalidPage }
+        return page.records
+    }
+
     case records(Records)
     case snapshotRequired
     private enum CodingKeys: String, CodingKey { case status }

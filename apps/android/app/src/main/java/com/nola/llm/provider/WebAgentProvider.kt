@@ -257,7 +257,7 @@ class WebAgentProvider @Inject constructor(
         val captured = configuration.copy()
         require(captured.expectedHostId.isNotBlank())
         val response = webHostApi.generativeUi(captured.hostBaseUrl, captured.token, "interactions", buildJsonObject {
-            put("expected_host_id", captured.expectedHostId)
+            put("expected_host_id", captured.expectedHostId); put("client_id", captured.clientId)
             put("input", uiJson.parseToJsonElement(uiJson.encodeToString(input)))
         }, captured.pinnedCertificateSha256)
         require(response["source_host_id"]?.jsonPrimitive?.content == captured.expectedHostId)

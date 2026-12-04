@@ -1628,7 +1628,7 @@
     <!-- GitHub Skill Search & Install -->
     <string name="skill_github_install_button">GitHub からインストール</string>
     <string name="skill_github_sheet_title">GitHub からインストール</string>
-    <string name="skill_github_sheet_subtitle">GitHub リポジトリを検索するか、owner/repo または GitHub URL を入力して Nola ホストにスキルをインストールします。</string>
+    <string name="skill_github_sheet_subtitle">GitHub を検索するか、リポジトリ URL を入力してください。接続中のホストがあればホストに、なければこの端末にインストールします。</string>
     <string name="skill_github_search_section">GitHub を検索</string>
     <string name="skill_github_search_placeholder">GitHub でスキルを検索…</string>
     <string name="skill_github_search_action">検索</string>

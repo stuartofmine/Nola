@@ -680,6 +680,13 @@ impl AgentEngine {
         on_event: impl FnMut(AgentEvent),
     ) -> Result<AgentRunResult, AgentError> {
         let session_id = cfg.session_id.get_or_insert_with(new_id).clone();
+        // Recompute on resume, but keep a stable prefix throughout this run.
+        cfg.frozen_system_blocks.retain(|block| block.id != "host_calendar");
+        cfg.frozen_system_blocks.push(FrozenSystemBlock {
+            id: "host_calendar".into(),
+            text: format!("Host local date: {}. Resolve relative dates against this date. Distinguish a source's publication date from the date of this request.",
+                chrono::Local::now().format("%Y-%m-%d (%:z)")),
+        });
         let started_at = now_ms();
         let cancel = Arc::clone(&cfg.cancel);
         let session_key = format!("cancel_requested:{session_id}");

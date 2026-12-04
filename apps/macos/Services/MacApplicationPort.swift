@@ -4515,23 +4515,17 @@ nonisolated final class MacApplicationPort:
 
     /// Observation only: the Host still claims the FIFO head and validates
     /// idle admission transactionally before it can execute this input.
-    func idleQueuedUserCommand(conversationID: String, nowMS: Int64) throws -> String? {
+    func idleQueuedUserCommand(conversationID: String, nowMS: Int64) throws -> MacUIQueueHead? {
         struct ActiveQuery: Encodable { let type = "active_run"; let conversation_id: String }
         struct Active: Decodable { let run_id: String }
         let active: Active? = try execute(ActiveQuery(conversation_id: conversationID))
         guard active == nil else { return nil }
         struct HeadQuery: Encodable { let type = "peek_agent_command"; let session_id: String }
-        struct Head: Decodable {
-            let command_id: String
-            let kind: String
-            let user_message_id: String?
-            let lease_until_ms: Int64?
-        }
-        let head: Head? = try execute(HeadQuery(session_id: conversationID))
+        let head: MacUIQueueHead? = try execute(HeadQuery(session_id: conversationID))
         guard let head, head.kind == "user_input",
               head.user_message_id == "ui:\(head.command_id):user",
               head.lease_until_ms.map({ $0 <= nowMS }) ?? true else { return nil }
-        return head.command_id
+        return head
     }
 
     func listUISurfaces(conversationID: String) throws -> [AppleUISnapshot<MacCanonicalJSONValue>] {

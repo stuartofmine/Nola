@@ -4485,6 +4485,159 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
     }
 }
 
+fn mobile_github_skill_package(root: &Path, req: &Value) -> Result<Value, String> {
+    use nola_modules::skills::{
+        download_github_skill_files, resolve_github_skill_install_spec, search_github_skills,
+        validate_skill_relative_file_path,
+    };
+
+    let operation = req["operation"].as_str().unwrap_or("prepare");
+    let reference = [
+        "url",
+        "query",
+        "repo",
+        "spec",
+        "id",
+        "name",
+        "instructions_ref",
+    ]
+    .iter()
+    .find_map(|key| req[key].as_str())
+    .unwrap_or("")
+    .trim();
+    if reference.is_empty() {
+        return Err("Missing GitHub Skill reference".into());
+    }
+    if operation == "find" && !reference.contains('/') {
+        let results = search_github_skills(reference, req["limit"].as_u64().map(|v| v as usize))
+            .map_err(|(_, err)| err)?;
+        return Ok(json!({"items":results,"packages":results,"results":results}));
+    }
+    // Early 2.0 device registrations stored owner/owner/repository and kept the
+    // instruction text in the database. Their source directory is unknowable.
+    if let Some(old) = reference.strip_prefix("nola://github-skills/") {
+        let parts: Vec<_> = old.split('/').collect();
+        if let [owner, repeated_owner, repo] = parts.as_slice() {
+            if owner == repeated_owner && matches!(operation, "resolve" | "read") {
+                let public_repo = format!("{owner}/{repo}");
+                nola_modules::skills::prepare_github_skill_package(&public_repo, root)?;
+                if operation == "read" {
+                    return Err(
+                        "Reinstall the Skill from its original GitHub URL to read package files"
+                            .into(),
+                    );
+                }
+                return Ok(
+                    json!({"status":"registered","id":old,"instructions_ref":reference,
+                    "source_url":format!("https://github.com/{public_repo}"),"package_files_available":false}),
+                );
+            }
+        }
+    }
+    let url = reference
+        .strip_prefix("nola://github-skills/")
+        .map(|id| format!("https://github.com/{id}"));
+    let spec = resolve_github_skill_install_spec(
+        url.as_deref().unwrap_or(reference),
+        req["skill_path"].as_str(),
+        req["git_ref"].as_str(),
+        None,
+        root,
+    )
+    .map_err(|(_, err)| err)?;
+    let name = spec["name"].as_str().ok_or("Missing Skill name")?;
+    let repo = spec["repo"].as_str().ok_or("Missing GitHub repository")?;
+    let branch = spec["branch"].as_str().ok_or("Missing Git reference")?;
+    let path = spec["skill_path"].as_str().ok_or("Missing Skill path")?;
+    let source = format!("{repo}/blob/{branch}/{path}");
+    let identity = format!("nola://github-skills/{source}");
+    let package_dir = root.join(&source).with_extension("package");
+    let directory = package_dir.parent().ok_or("Missing Skill package parent")?;
+    // Validate each existing ancestor before reads and writes to a device package.
+    for entry in package_dir
+        .ancestors()
+        .take_while(|entry| entry.starts_with(root))
+    {
+        if std::fs::symlink_metadata(entry).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err("GitHub Skill package path contains a symlink".into());
+        }
+    }
+    let mut descriptor = spec.clone();
+    let fields = descriptor
+        .as_object_mut()
+        .ok_or("Malformed Skill descriptor")?;
+    fields.insert("id".into(), json!(source));
+    fields.insert("version".into(), json!("1.0.0"));
+    fields.insert("description".into(), json!(name));
+    fields.insert(
+        "source_url".into(),
+        json!(format!("https://github.com/{source}")),
+    );
+    fields.insert("url".into(), json!(format!("https://github.com/{source}")));
+    fields.insert("instructions_ref".into(), json!(identity));
+    fields.insert("base_directory".into(), json!(package_dir));
+    fields.insert("dest_file".into(), json!(package_dir.join("SKILL.md")));
+    if operation == "find" {
+        return Ok(json!({"items":[descriptor], "packages":[descriptor], "results":[descriptor]}));
+    }
+    if operation == "prepare" {
+        // Registration may be retried or concurrent. Publish a complete snapshot
+        // once so registered instructions and their resources stay consistent.
+        if !package_dir.exists() {
+            std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+            let stage = tempfile::tempdir_in(directory).map_err(|e| e.to_string())?;
+            let raw = spec["raw_url"]
+                .as_str()
+                .ok_or("Missing GitHub download URL")?;
+            let (file, staged, _, _) =
+                download_github_skill_files(stage.path(), name, raw).map_err(|(_, err)| err)?;
+            let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+            if text.trim().is_empty() {
+                return Err("GitHub Skill has no instructions".into());
+            }
+            if let Err(error) = std::fs::rename(staged, &package_dir) {
+                if !package_dir.is_dir() {
+                    return Err(error.to_string());
+                }
+            }
+        }
+    } else if !matches!(operation, "resolve" | "read") {
+        return Err(format!("Unsupported GitHub Skill operation '{operation}'"));
+    }
+    let rel = if operation == "read" {
+        validate_skill_relative_file_path(
+            req["path"].as_str().ok_or("Missing Skill resource path")?,
+        )?
+    } else {
+        PathBuf::from("SKILL.md")
+    };
+    let target = package_dir.join(&rel);
+    for entry in target
+        .ancestors()
+        .take_while(|entry| entry.starts_with(&package_dir))
+    {
+        if std::fs::symlink_metadata(entry)
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_symlink()
+        {
+            return Err("GitHub Skill resource contains a symlink".into());
+        }
+    }
+    let metadata = target.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > 2 * 1024 * 1024 {
+        return Err("Invalid GitHub Skill resource".into());
+    }
+    let content = std::fs::read_to_string(target).map_err(|e| e.to_string())?;
+    if operation != "read" && content.trim().is_empty() {
+        return Err("GitHub Skill has no instructions".into());
+    }
+    fields.insert("path".into(), json!(rel));
+    fields.insert("content".into(), json!(content));
+    fields.insert("status".into(), json!("prepared"));
+    Ok(descriptor)
+}
+
 /// Prepare a GitHub skill package descriptor under a mobile skills root directory.
 /// Matches `IOSGitHubSkillPackages.swift` (`{"ok": true, "value": ...}`).
 ///
@@ -4512,296 +4665,9 @@ pub unsafe extern "C" fn nola_mobile_github_skill_package_json(
             );
         }
     };
-    let skills_dir = req
-        .get("skills_dir")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(root_str));
-    let operation = req
-        .get("operation")
-        .and_then(|v| v.as_str())
-        .unwrap_or("prepare");
-    let query_or_url = req
-        .get("url")
-        .or_else(|| req.get("query"))
-        .or_else(|| req.get("repo"))
-        .or_else(|| req.get("spec"))
-        .or_else(|| req.get("id"))
-        .or_else(|| req.get("name"))
-        .or_else(|| req.get("instructions_ref"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
-    let download_if_missing = |pkg: &Value| {
-        let Some(dest_file) = pkg
-            .get("dest_file")
-            .and_then(|v| v.as_str())
-            .map(PathBuf::from)
-        else {
-            return;
-        };
-        if std::fs::symlink_metadata(&dest_file)
-            .map(|m| !m.file_type().is_symlink() && m.is_file() && m.len() > 0)
-            .unwrap_or(false)
-        {
-            return;
-        }
-        let Some(raw_url) = pkg
-            .get("raw_url")
-            .and_then(|v| v.as_str())
-            .filter(|s| s.starts_with("https://"))
-        else {
-            return;
-        };
-        let Ok(client) = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent("Nola/2.0")
-            .build()
-        else {
-            return;
-        };
-        let Ok(resp) = client.get(raw_url).send() else {
-            return;
-        };
-        if !resp.status().is_success() {
-            return;
-        }
-        use std::io::Read as _;
-        let mut buf = Vec::new();
-        const MAX_BYTES: u64 = 2 * 1024 * 1024;
-        if resp.take(MAX_BYTES + 1).read_to_end(&mut buf).is_err()
-            || buf.is_empty()
-            || buf.len() as u64 > MAX_BYTES
-        {
-            return;
-        }
-        if let Some(parent) = dest_file.parent() {
-            if std::fs::symlink_metadata(parent)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false)
-            {
-                return;
-            }
-            if std::fs::create_dir_all(parent).is_err() {
-                return;
-            }
-        }
-        if std::fs::symlink_metadata(&dest_file)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false)
-        {
-            return;
-        }
-        let _ = std::fs::write(&dest_file, &buf);
-    };
-
-    let format_prepared = |pkg: &Value| -> Value {
-        let name = pkg
-            .get("name")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("skill");
-        let owner = pkg
-            .get("owner")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty());
-        let repo = pkg
-            .get("repo")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty());
-        let id = pkg
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| match (owner, repo) {
-                (Some(o), Some(r)) => format!("{o}/{r}"),
-                _ => name.to_string(),
-            });
-        let source_url = pkg
-            .get("source_url")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| match (owner, repo) {
-                (Some(o), Some(r)) => format!("https://github.com/{o}/{r}"),
-                _ => pkg
-                    .get("raw_url")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-            });
-        let instructions_ref = match (owner, repo) {
-            (Some(o), Some(r)) => format!("nola://github-skills/{o}/{r}"),
-            _ => format!("nola://github-skills/{name}"),
-        };
-        let dest_file = pkg
-            .get("dest_file")
-            .and_then(|v| v.as_str())
-            .map(PathBuf::from);
-        let content = dest_file
-            .as_deref()
-            .filter(|p| {
-                std::fs::symlink_metadata(p)
-                    .map(|m| !m.file_type().is_symlink() && m.is_file())
-                    .unwrap_or(false)
-            })
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_default();
-        let description = pkg
-            .get("description")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| format!("GitHub skill package {name}"));
-        let mut out = pkg.clone();
-        if let Some(obj) = out.as_object_mut() {
-            obj.insert("status".into(), json!("prepared"));
-            obj.insert("id".into(), json!(id));
-            obj.insert("name".into(), json!(name));
-            obj.insert("description".into(), json!(description));
-            obj.insert("version".into(), json!("1.0.0"));
-            obj.insert("source_url".into(), json!(source_url));
-            obj.insert("instructions_ref".into(), json!(instructions_ref));
-            obj.insert("content".into(), json!(content));
-        }
-        out
-    };
-
-    match operation {
-        "prepare" | "resolve" => {
-            let effective_ref = query_or_url
-                .trim()
-                .strip_prefix("nola://github-skills/")
-                .unwrap_or(query_or_url.trim());
-            match nola_modules::skills::prepare_github_skill_package(effective_ref, &skills_dir) {
-                Ok(pkg) => {
-                    if operation == "prepare" {
-                        download_if_missing(&pkg);
-                    }
-                    let val = format_prepared(&pkg);
-                    to_owned_c_string(json!({"ok": true, "value": val}).to_string())
-                }
-                Err(err) => to_owned_c_string(json!({"ok": false, "error": err}).to_string()),
-            }
-        }
-        "find" => {
-            let q = query_or_url.trim().to_ascii_lowercase();
-            let mut entries: Vec<Value> =
-                nola_modules::skills::discover_skills(&skills_dir, Some(&skills_dir))
-                    .into_iter()
-                    .filter(|s| {
-                        q.is_empty()
-                            || s.name.to_ascii_lowercase().contains(&q)
-                            || s.description.to_ascii_lowercase().contains(&q)
-                            || s.body.to_ascii_lowercase().contains(&q)
-                    })
-                    .map(|s| {
-                        json!({
-                            "status": "prepared",
-                            "id": s.name,
-                            "name": s.name,
-                            "description": s.description,
-                            "version": "1.0.0",
-                            "instructions_ref": format!("nola://github-skills/{}", s.name),
-                            "content": s.body
-                        })
-                    })
-                    .collect();
-            if entries.is_empty() && !query_or_url.trim().is_empty() {
-                if let Ok(pkg) =
-                    nola_modules::skills::prepare_github_skill_package(query_or_url, &skills_dir)
-                {
-                    entries.push(format_prepared(&pkg));
-                }
-            }
-            let first = entries.first().cloned().unwrap_or_else(|| {
-                let fallback_name = query_or_url.trim();
-                json!({
-                    "status": "prepared",
-                    "id": fallback_name,
-                    "name": fallback_name,
-                    "description": "",
-                    "version": "1.0.0",
-                    "instructions_ref": format!("nola://github-skills/{fallback_name}"),
-                    "content": ""
-                })
-            });
-            let mut val = first;
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert("items".into(), json!(entries));
-                obj.insert("packages".into(), json!(entries));
-            }
-            to_owned_c_string(json!({"ok": true, "value": val}).to_string())
-        }
-        "read" => {
-            let raw_name = query_or_url
-                .trim()
-                .strip_prefix("nola://github-skills/")
-                .unwrap_or(query_or_url.trim());
-            if raw_name.is_empty() {
-                return to_owned_c_string(
-                    json!({"ok": false, "error": "missing skill id, name, or instructions_ref"})
-                        .to_string(),
-                );
-            }
-            let discovered = nola_modules::skills::discover_skills(&skills_dir, Some(&skills_dir));
-            if let Some(found) = discovered
-                .into_iter()
-                .find(|s| s.name.eq_ignore_ascii_case(raw_name))
-            {
-                let val = json!({
-                    "status": "prepared",
-                    "id": found.name,
-                    "name": found.name,
-                    "description": found.description,
-                    "version": "1.0.0",
-                    "instructions_ref": format!("nola://github-skills/{}", found.name),
-                    "content": found.body
-                });
-                return to_owned_c_string(json!({"ok": true, "value": val}).to_string());
-            }
-            if let Ok(pkg) =
-                nola_modules::skills::prepare_github_skill_package(query_or_url, &skills_dir)
-            {
-                let val = format_prepared(&pkg);
-                return to_owned_c_string(json!({"ok": true, "value": val}).to_string());
-            }
-            let safe_name: String = raw_name
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .collect();
-            let candidate = skills_dir.join(&safe_name).join("SKILL.md");
-            let content = if !safe_name.is_empty()
-                && std::fs::symlink_metadata(&candidate)
-                    .map(|m| !m.file_type().is_symlink() && m.is_file())
-                    .unwrap_or(false)
-            {
-                std::fs::read_to_string(&candidate).unwrap_or_default()
-            } else {
-                String::new()
-            };
-            let name = if safe_name.is_empty() {
-                raw_name.to_string()
-            } else {
-                safe_name
-            };
-            let val = json!({
-                "status": "prepared",
-                "id": name,
-                "name": name,
-                "description": format!("GitHub skill package {name}"),
-                "version": "1.0.0",
-                "instructions_ref": format!("nola://github-skills/{name}"),
-                "content": content
-            });
-            to_owned_c_string(json!({"ok": true, "value": val}).to_string())
-        }
-        other => to_owned_c_string(
-            json!({"ok": false, "error": format!("unsupported github skill operation '{other}'")})
-                .to_string(),
-        ),
+    match mobile_github_skill_package(Path::new(root_str), &req) {
+        Ok(package) => to_owned_c_json(json!({"ok": true, "value": package})),
+        Err(error) => to_owned_c_json(json!({"ok": false, "error": error})),
     }
 }
 

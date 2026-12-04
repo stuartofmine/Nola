@@ -27,7 +27,7 @@ use nola_llm::LlmClient;
 use nola_mcp::McpManager;
 use nola_modules::local_models_plugins::active_desktop_plugin_pages;
 use nola_modules::a2ui::{
-    commit_ui_interaction, list_conversation_surfaces, preview_ui_surface, read_ui_surface_changes,
+    commit_ui_submission, list_conversation_surfaces, preview_ui_surface, read_ui_surface_changes,
     read_ui_surface_revision, UiDraftPreviewInput, UiInteraction, UiSurfaceIdentity,
     UiSurfaceRevisionRef,
 };
@@ -83,6 +83,10 @@ mod model_import;
 mod model_inventory;
 mod network_guard;
 mod oauth;
+fn paired_ui_queue_key(conversation: &str, client: &str) -> String {
+    format!("ui_queue:{}", json!([conversation, client]))
+}
+
 mod paired;
 mod static_assets;
 mod tailcat;
@@ -436,9 +440,8 @@ pub fn run_web_server(
 
     // Spawn background automation scheduler so Web-created automations execute on schedule.
     let scheduler_llm = LlmClient::new(300).ok().map(Arc::new);
-    let scheduler_stop = nola_modules::spawn_background_scheduler_dynamic(
-        store.clone(),
-        suite.workspace_root.clone(),
+    let scheduler_stop = nola_modules::scheduler::spawn_host_scheduler(
+        Arc::clone(&suite),
         scheduler_llm,
         crate::daemon::scheduler_route_resolver(store.clone()),
     );
@@ -1895,6 +1898,30 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 || (method == Method::Post
                     && (body.get("expected_source_store_epoch").is_some()
                         || body.get("client_id").is_some()));
+            if paired_events && method == Method::Post && body["expected_source_store_epoch"].is_string()
+                && body["client_id"].is_string() {
+                let client = body["client_id"].as_str().unwrap_or_default();
+                let key = paired_ui_queue_key(&id, client);
+                let state = store.with_kv_snapshot(|read| {
+                    let queue = read(&key)?;
+                    let head = queue.as_ref().and_then(|q| q.get(0));
+                    let mut view = json!({"head":null,"dispatch":null});
+                    if let Some(head) = head {
+                        view["head"] = json!({"command_id":head["command_id"],"kind":head["kind"],
+                            "user_message_id":head["user_message_id"],"submission_text":head["submission_text"]});
+                        if let Some(command) = head["command_id"].as_str() {
+                            view["dispatch"] = read(&format!("remote_sub_server_receipt:{id}:{command}"))?
+                                .filter(|r| r["identity"]["client_id"] == client).unwrap_or(Value::Null);
+                        }
+                    }
+                    Ok(view)
+                });
+                match state {
+                    Ok(state) => { let _ = respond_api_json(req, 200, &wrap_paired_envelope(&store, host_id, state), crypto_tok); }
+                    Err(e) => { let _ = respond_api_json(req, 500, &json!({"error":e.to_string()}), crypto_tok); }
+                }
+                return;
+            }
             match store.events_after(&id, after, 500) {
                 Ok(EventPage::Events(ev)) => {
                     let inner = if is_ui_queue_query {
@@ -2737,14 +2764,32 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let _ = store.set_kv(
-                        &format!("cancelled_ui_command:{id}:{command_id}"),
-                        &json!({
-                            "command_id": command_id,
-                            "request_digest": body.get("request_digest").cloned().unwrap_or(Value::Null),
-                            "cancelled_at_ms": now_ms()
-                        }),
-                    );
+                let cancelled = store.with_write_tx(|tx| {
+                    if let Some(client) = body["client_id"].as_str() {
+                        let queue_key = paired_ui_queue_key(&id, client);
+                        if tx.get_kv(&queue_key)?.is_some_and(|q| q.as_array()
+                            .is_some_and(|rows| rows.iter().any(|r| r["command_id"] == command_id))) {
+                            let receipt = tx.get_kv(&format!("remote_sub_server_receipt:{id}:{command_id}"))?
+                                .unwrap_or(Value::Null);
+                            if receipt["identity"]["client_id"] != client
+                                || receipt["identity"]["conversation_id"] != id
+                                || receipt["identity"]["source_host_id"] != host_id.as_str()
+                                || !body["request_digest"].is_string()
+                                || receipt["request_digest"] != body["request_digest"]
+                                || !matches!(receipt["phase"].as_str(), Some("rejected" | "cancelled")) {
+                                return Err(nola_store::StoreError::Other("queued action receipt mismatch".into()));
+                            }
+                            nola_modules::a2ui::consume_ui_action(tx, &queue_key, command_id, None, None)?;
+                        }
+                    }
+                    tx.set_kv(&format!("cancelled_ui_command:{id}:{command_id}"), &json!({
+                        "command_id":command_id,"request_digest":body["request_digest"],"cancelled_at_ms":now_ms()
+                    }))
+                });
+                if let Err(error) = cancelled {
+                    let _ = respond_api_json(req, 409, &json!({"error":error.to_string()}), crypto_tok);
+                    return;
+                }
                 let inner = json!({
                     "cancelled": true,
                     "command_id": command_id
@@ -3104,7 +3149,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or(payload);
             match serde_json::from_value::<UiInteraction>(interaction_val) {
                 Ok(interaction) if interaction.identity.owner.conversation_id == conv_id => {
-                    match commit_ui_interaction(&store, &interaction) {
+                    let queue_key = body["client_id"].as_str().filter(|c| paired && !c.is_empty())
+                        .map(|client| paired_ui_queue_key(&conv_id, client));
+                    match commit_ui_submission(&store, &interaction, queue_key.as_deref().map(|key| (key, queued_submission_id.as_str()))) {
                         Ok(committed) => {
                             let receipt_sub_id = if committed.action_id.is_some() {
                                 Some(queued_submission_id)
@@ -3113,12 +3160,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             };
                             let mut inner = json!({
                                 "status": "committed",
+                                "uiAction": committed.model_action(),
                                 "snapshot": committed.snapshot,
                                 "dataModel": committed.data_model,
                                 "actionId": committed.action_id,
                                 "summary": committed.summary,
                                 "receipt": {
                                     "snapshot": committed.snapshot,
+                                    "submission_text": committed.submission_text,
                                     "queued_submission_id": receipt_sub_id,
                                     "action_id": committed.action_id
                                 }
@@ -3294,8 +3343,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/goal"),
             );
-            let key = format!("conv_goal:{conv_id}");
-            let goal = store.get_kv(&key).ok().flatten().unwrap_or(Value::Null);
+            let goal = match current_conversation_goal(&store, &conv_id) {
+                Ok(goal) => goal,
+                Err(err) => {
+                    let _ = respond_api_json(req, 500, &json!({"error": err.to_string()}), crypto_tok);
+                    return;
+                }
+            };
             let epoch = ensure_source_store_epoch(&store);
             let _ = respond_api_json(
                 req,
@@ -3336,8 +3390,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/goal"),
             );
-            let _ = store.set_kv(&format!("conv_goal:{conv_id}"), &Value::Null);
-            let _ = respond_api_json(req, 200, &json!({"ok": true, "deleted": true}), crypto_tok);
+            match clear_conversation_goal(&store, &conv_id) {
+                Ok(()) => { let _ = respond_api_json(req, 200, &json!({"ok": true, "deleted": true}), crypto_tok); }
+                Err(err) => { let _ = respond_api_json(req, 500, &json!({"error":err.to_string()}), crypto_tok); }
+            }
         }
         (Method::Post, p)
             if (p.starts_with("/api/chat/conversations/") && p.ends_with("/device-tool"))
@@ -3484,11 +3540,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let todos = load_session_todos(&store, &conv_id);
             let plan = load_session_plan(&store, &conv_id);
             let plan_mode = is_plan_mode(&store, &conv_id);
-            let goal = store
-                .get_kv(&format!("conv_goal:{conv_id}"))
-                .ok()
-                .flatten()
-                .unwrap_or(Value::Null);
+            let goal = current_conversation_goal(&store, &conv_id).unwrap_or(Value::Null);
             let goal_projection = build_goal_projection(&store, &conv_id, &goal);
             let expected_host_q = parse_query_str(query, "expected_host_id")
                 .or_else(|| {
@@ -3616,11 +3668,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let todos = load_session_todos(&store, &conv_id);
                 let plan = load_session_plan(&store, &conv_id);
                 let plan_mode = is_plan_mode(&store, &conv_id);
-                let goal = store
-                    .get_kv(&format!("conv_goal:{conv_id}"))
-                    .ok()
-                    .flatten()
-                    .unwrap_or(Value::Null);
+                let goal = current_conversation_goal(&store, &conv_id).unwrap_or(Value::Null);
                 let pending_perm = pending_interactions.pending_permission_for(&conv_id);
                 let pending_q = pending_interactions.pending_question_for(&conv_id);
                 let inner = json!({
@@ -4125,9 +4173,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let subagent_c = Arc::clone(subagent_manager);
             let host_id_c = host_id.clone();
             let crypto_tok_owned = crypto_tok.map(ToString::to_string);
-            let paired_mobile = is_mobile
-                && req_authenticated
-                && header_value(&req, "x-nola-mobile-auth").is_some();
+            // Native clients sign both the canonical and the /mobile alias routes.
+            // A detached observer must not cancel a paired, Host-owned generation.
+            let paired_mobile = req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some();
             handle_sse_chat_turn(
                 req,
                 store_c,
@@ -8551,7 +8599,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         let secret_bg =
                             (!expected_secret.trim().is_empty()).then(|| expected_secret.clone());
                         let _ = std::thread::Builder::new()
-                            .name(format!("nola-webhook-{}", &id_bg[..id_bg.len().min(8)]))
+                            .name(format!("nola-webhook-{}", id_bg.chars().take(8).collect::<String>()))
                             .spawn(move || {
                                 let _ = handle_inbound_webhook_turn_with_secret(
                                     &store_bg,

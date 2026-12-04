@@ -113,7 +113,25 @@ struct MacMessageView: View {
 
     private var showsMessageMetadata: Bool {
         guard message.role == .assistant else { return true }
-        return assistantOutputIsComplete && hasAssistantResponse
+        return hasCopyableText || (assistantOutputIsComplete && hasAssistantResponse)
+    }
+
+    private var hasCopyableText: Bool {
+        if message.role != .assistant { return true }
+        if let reference = message.journalReference,
+           let parts = journalPresentationOwner?.projection(matching: reference)?.parts {
+            return parts.contains { part in
+                if case .text(let text) = part.metadata {
+                    return text.visibility == "public" && part.order_key.section == "transcript"
+                        && part.bodies.contains { $0.field == "markdown" && $0.utf8_bytes != "0" }
+                }
+                if case .historical(let part) = part.metadata {
+                    return part.canonical_kind == "text" && !message.text.isEmpty
+                }
+                return false
+            }
+        }
+        return !message.text.isEmpty || (message.journalReference != nil && assistantOutputIsComplete)
     }
 
     private var assistantOutputIsComplete: Bool {
@@ -535,6 +553,7 @@ struct MacMessageView: View {
                             }
                             .buttonStyle(MacMessageActionButtonStyle())
                             .foregroundStyle(copied ? MacDesignColor.success : .secondary)
+                            .disabled(!hasCopyableText)
                             .help(copied ? String(localized: "Copied") : String(localized: "Copy"))
                             .accessibilityLabel(copied ? String(localized: "Copied") : String(localized: "Copy"))
                             if (message.role == .assistant || message.role == .user) && !transcriptReadOnly && quoteMessage.enabled {
@@ -573,7 +592,7 @@ struct MacMessageView: View {
                         .foregroundStyle(.secondary)
                         // Reveal action controls cleanly on hover while keeping
                         // hit targets active for keyboard/pointer accessibility.
-                        .opacity(isHovering || copied ? 1.0 : 0.0)
+                        .opacity(message.role == .assistant || isHovering || copied ? 1.0 : 0.0)
                     }
                     .frame(minHeight: 32)
                     .frame(maxWidth: .infinity, alignment: message.role == .assistant ? .leading : .trailing)
@@ -619,7 +638,7 @@ struct MacMessageView: View {
         .accessibilityLabel(accessibleAuthor)
         .accessibilityValue(message.text)
         .accessibilityAction(named: "Copy") {
-            if message.role != .assistant || assistantOutputIsComplete { copyMessage() }
+            if hasCopyableText { copyMessage() }
         }
         .accessibilityAction(named: "Preview") {
             openAttachments(uncoveredLocalAttachmentURLs)
@@ -628,15 +647,15 @@ struct MacMessageView: View {
             Button("Select Text…") {
                 selectableResponse = .init(reference: message.journalReference, fallback: message.text)
             }
-            .disabled(message.role == .assistant && !assistantOutputIsComplete)
+            .disabled(!hasCopyableText)
             Button("Copy") {
                 copyMessage()
             }
-            .disabled(message.role == .assistant && !assistantOutputIsComplete)
+            .disabled(!hasCopyableText)
             Button("Copy as Markdown") {
                 copyMessage(asMarkdown: true)
             }
-            .disabled(message.role == .assistant && !assistantOutputIsComplete)
+            .disabled(!hasCopyableText)
             if !uncoveredLocalAttachmentURLs.isEmpty {
                 Divider()
                 Button(String(localized: "Preview")) {
@@ -1565,6 +1584,10 @@ private struct MacCanonicalPartFlowView: View {
                         attentionState: states.contains(.waitingForPermission) ? "waiting_for_permission"
                             : states.contains(.waitingForInput) ? "waiting_for_input" : nil,
                         reasoningOnly: !segment.parts.contains { if case .tool = $0 { true } else { false } },
+                        hasLiveReasoning: delivery == .running && segment.parts.contains {
+                            if case .reasoning(let reasoning) = $0 { return reasoning.state == .running }
+                            return false
+                        },
                         currentActivityTitle: delivery == .running ? MacCanonicalPartFlow.currentActivityTitle(segment.parts) : nil) {
                             ForEach(segment.parts, id: \.partID) { part in partView(part) }
                         }

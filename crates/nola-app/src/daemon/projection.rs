@@ -687,32 +687,22 @@ pub(super) fn dispatch_commit_received_assistant_run_terminal(
                     && m.get("run_id").and_then(|v| v.as_str()) == Some(run_id))
         });
         if !already_has_assistant {
-            let mut body_texts: Vec<String> = Vec::new();
-            if let Ok(parts) = store.list_module_records::<Value>("assistant_journal_part") {
-                for p in parts {
-                    if p.pointer("/identity/conversation_id")
-                        .and_then(|v| v.as_str())
-                        == Some(conv_id)
-                        && p.pointer("/identity/run_id").and_then(|v| v.as_str()) == Some(run_id)
-                    {
-                        let pid = p.get("part_id").and_then(|v| v.as_str()).unwrap_or("");
-                        if let Some(bodies) = p.get("bodies").and_then(|v| v.as_array()) {
-                            for b in bodies {
-                                let field = b
-                                    .get("field")
-                                    .or_else(|| b.get("content_id"))
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(pid);
-                                if let Ok(Some(c)) = store.get_kv(&format!(
-                                    "assistant_journal_content:{conv_id}:{run_id}:{pid}:{field}"
-                                )) {
-                                    if let Some(t) = c.get("text").and_then(|v| v.as_str()) {
-                                        if !t.is_empty() {
-                                            body_texts.push(t.to_string());
-                                        }
-                                    }
-                                }
-                            }
+            // Tool inputs, outputs and reasoning remain in the expandable journal.
+            // Only disclosed Markdown belongs in the persisted reply.
+            let mut parts = store.list_module_records::<Value>("assistant_journal_part")
+                .map_err(|e| ("storage_error", e.to_string()))?;
+            parts.retain(|part| part["identity"] == seal["identity"]
+                && part.pointer("/metadata/kind").and_then(Value::as_str) == Some("text")
+                && part.pointer("/metadata/data/visibility").and_then(Value::as_str) == Some("public"));
+            parts.sort_by_key(|part| part.pointer("/order_key/position")
+                .and_then(Value::as_str).and_then(|position| position.parse::<u64>().ok()).unwrap_or(0));
+            let mut body_texts = Vec::new();
+            for part in parts {
+                if let Some(pid) = part["part_id"].as_str() {
+                    let key = format!("assistant_journal_content:{conv_id}:{run_id}:{pid}:markdown");
+                    if let Some(content) = store.get_kv(&key).map_err(|e| ("storage_error", e.to_string()))? {
+                        if let Some(text) = content["text"].as_str().filter(|s| !s.is_empty()) {
+                            body_texts.push(text.to_owned());
                         }
                     }
                 }
@@ -792,51 +782,46 @@ pub(super) fn dispatch_claim_next_agent_command(
         .unwrap_or(now + 300_000)
         .max(now + 1);
     let key = format!("agent_cmd_queue:{session_id}");
-    let mut queue = store
-        .get_kv(&key)
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-    let Some(head) = queue.first_mut() else {
-        return Ok(Value::Null);
-    };
-    let existing_owner = head.get("lease_owner").and_then(|v| v.as_str());
-    let existing_until = head
-        .get("lease_until_ms")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
-    if existing_owner.is_some_and(|o| !o.is_empty() && o != lease_owner) && existing_until > now {
-        return Ok(Value::Null);
-    }
-    let next_attempt = head
-        .get("delivery_attempt")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0)
-        + 1;
-    let cmd_id = head
-        .get("command_id")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string)
-        .unwrap_or_else(new_id);
-    let payload_json = head
-        .get("payload_json")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| "{}".to_string());
-    if let Some(obj) = head.as_object_mut() {
-        obj.insert("session_id".into(), json!(session_id));
-        obj.insert("command_id".into(), json!(cmd_id));
-        obj.insert("lease_owner".into(), json!(lease_owner));
-        obj.insert("lease_until_ms".into(), json!(lease_until));
-        obj.insert("delivery_attempt".into(), json!(next_attempt));
-        obj.insert("payload_json".into(), json!(payload_json));
-    }
-    let claimed = head.clone();
-    store
-        .set_kv(&key, &Value::Array(queue))
-        .map_err(|e| ("storage_error", e.to_string()))?;
-    Ok(claimed)
+    store.with_write_tx(|tx| {
+        let mut queue: Vec<Value> = serde_json::from_value(tx.get_kv(&key)?.unwrap_or_else(|| json!([])))?;
+        let Some(head) = queue.first_mut() else {
+            return Ok(Value::Null);
+        };
+        let existing_owner = head.get("lease_owner").and_then(|v| v.as_str());
+        let existing_until = head
+            .get("lease_until_ms")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if existing_owner.is_some_and(|o| !o.is_empty() && o != lease_owner) && existing_until > now {
+            return Ok(Value::Null);
+        }
+        let next_attempt = head
+            .get("delivery_attempt")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            + 1;
+        let cmd_id = head
+            .get("command_id")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string)
+            .unwrap_or_else(new_id);
+        let payload_json = head
+            .get("payload_json")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "{}".to_string());
+        if let Some(obj) = head.as_object_mut() {
+            obj.insert("session_id".into(), json!(session_id));
+            obj.insert("command_id".into(), json!(cmd_id));
+            obj.insert("lease_owner".into(), json!(lease_owner));
+            obj.insert("lease_until_ms".into(), json!(lease_until));
+            obj.insert("delivery_attempt".into(), json!(next_attempt));
+            obj.insert("payload_json".into(), json!(payload_json));
+        }
+        let claimed = head.clone();
+        tx.set_kv(&key, &Value::Array(queue))?;
+        Ok(claimed)
+    }).map_err(|e| ("storage_error", e.to_string()))
 }
 
 pub(super) fn dispatch_release_agent_command_lease(
@@ -857,29 +842,26 @@ pub(super) fn dispatch_release_agent_command_lease(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let key = format!("agent_cmd_queue:{session_id}");
-    let mut queue = store
-        .get_kv(&key)
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-    let mut released = false;
-    for item in queue.iter_mut() {
-        if item.get("command_id").and_then(|v| v.as_str()) == Some(command_id)
-            && (lease_owner.is_empty()
-                || item.get("lease_owner").and_then(|v| v.as_str()) == Some(lease_owner))
-        {
-            if let Some(obj) = item.as_object_mut() {
-                obj.insert("lease_owner".into(), Value::Null);
-                obj.insert("lease_until_ms".into(), json!(0));
+    store.with_write_tx(|tx| {
+        let mut queue: Vec<Value> = serde_json::from_value(tx.get_kv(&key)?.unwrap_or_else(|| json!([])))?;
+        let mut released = false;
+        for item in queue.iter_mut() {
+            if item.get("command_id").and_then(|v| v.as_str()) == Some(command_id)
+                && (lease_owner.is_empty()
+                    || item.get("lease_owner").and_then(|v| v.as_str()) == Some(lease_owner))
+            {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("lease_owner".into(), Value::Null);
+                    obj.insert("lease_until_ms".into(), json!(0));
+                }
+                released = true;
             }
-            released = true;
         }
-    }
-    if released {
-        let _ = store.set_kv(&key, &Value::Array(queue));
-    }
-    Ok(json!({"ok": true, "released": released}))
+        if released {
+            tx.set_kv(&key, &Value::Array(queue))?;
+        }
+        Ok(json!({"ok": true, "released": released}))
+    }).map_err(|e| ("storage_error", e.to_string()))
 }
 
 pub(super) fn dispatch_acknowledge_agent_command(
@@ -896,19 +878,16 @@ pub(super) fn dispatch_acknowledge_agent_command(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let key = format!("agent_cmd_queue:{session_id}");
-    let mut queue = store
-        .get_kv(&key)
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-    let before = queue.len();
-    queue.retain(|item| item.get("command_id").and_then(|v| v.as_str()) != Some(command_id));
-    let acknowledged = queue.len() < before;
-    if acknowledged {
-        let _ = store.set_kv(&key, &Value::Array(queue));
-    }
-    Ok(json!({"ok": true, "acknowledged": acknowledged}))
+    store.with_write_tx(|tx| {
+        let mut queue: Vec<Value> = serde_json::from_value(tx.get_kv(&key)?.unwrap_or_else(|| json!([])))?;
+        let before = queue.len();
+        queue.retain(|item| item.get("command_id").and_then(|v| v.as_str()) != Some(command_id));
+        let acknowledged = queue.len() < before;
+        if acknowledged {
+            tx.set_kv(&key, &Value::Array(queue))?;
+        }
+        Ok(json!({"ok": true, "acknowledged": acknowledged}))
+    }).map_err(|e| ("storage_error", e.to_string()))
 }
 
 pub(super) fn dispatch_execute_ui_tool(
