@@ -16,6 +16,9 @@ import com.nola.core.AndroidManagedResourceAccess
 import com.nola.core.AndroidManagedResourceAccessProjection
 import com.nola.data.local.datastore.MemoryProfileDataStore
 import com.nola.data.local.AndroidApplicationRuntime
+import com.nola.data.remote.api.GitHubSkillInstallResult
+import com.nola.data.remote.api.GitHubSkillSearchItem
+import com.nola.data.remote.api.extractGitHubSkillErrorMessage
 import kotlinx.serialization.json.jsonPrimitive
 import com.nola.domain.model.ChatMemoryProfile
 import com.nola.domain.model.McpServerConfig
@@ -40,6 +43,16 @@ enum class IntelligenceEntryKind {
     Memory
 }
 
+data class GitHubSkillSheetState(
+    val isSearching: Boolean = false,
+    val isInstalling: Boolean = false,
+    val installingSource: String? = null,
+    val results: List<GitHubSkillSearchItem> = emptyList(),
+    val hasSearched: Boolean = false,
+    val errorMessage: String? = null,
+    val installedMessage: String? = null,
+)
+
 data class IntelligenceUiState(
     val profile: ChatMemoryProfile = ChatMemoryProfile(),
     val isSaving: Boolean = false,
@@ -50,6 +63,7 @@ data class IntelligenceUiState(
     val saveRevision: Long = 0,
     val skillAccess: List<AndroidManagedResourceAccessProjection> = emptyList(),
     val mcpAccess: List<AndroidManagedResourceAccessProjection> = emptyList(),
+    val gitHubSkillState: GitHubSkillSheetState = GitHubSkillSheetState(),
 )
 
 @HiltViewModel
@@ -268,6 +282,163 @@ class IntelligenceViewModel @Inject constructor(
 
     fun clearError() {
         _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun clearGitHubSkillState() {
+        _uiState.update { it.copy(gitHubSkillState = GitHubSkillSheetState()) }
+    }
+
+    fun searchGitHubSkills(query: String, limit: Int = 10) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    gitHubSkillState = it.gitHubSkillState.copy(
+                        errorMessage = context.getString(R.string.skill_github_search_empty_query),
+                    )
+                )
+            }
+            return
+        }
+        if (_uiState.value.gitHubSkillState.isSearching) return
+        _uiState.update {
+            it.copy(
+                gitHubSkillState = it.gitHubSkillState.copy(
+                    isSearching = true,
+                    errorMessage = null,
+                    installedMessage = null,
+                )
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val host = prefs.pairedWebHost()
+                if (host == null) {
+                    _uiState.update {
+                        it.copy(
+                            gitHubSkillState = it.gitHubSkillState.copy(
+                                isSearching = false,
+                                errorMessage = context.getString(R.string.skill_github_host_required),
+                            )
+                        )
+                    }
+                    return@launch
+                }
+                val items = webHostApi.searchGitHubSkills(
+                    hostBaseUrl = host.address,
+                    token = host.token,
+                    query = trimmed,
+                    limit = limit,
+                    pinnedCertificateSha256 = host.pin,
+                )
+                _uiState.update {
+                    it.copy(
+                        gitHubSkillState = it.gitHubSkillState.copy(
+                            isSearching = false,
+                            results = items,
+                            hasSearched = true,
+                            errorMessage = null,
+                        )
+                    )
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                val message = extractGitHubSkillErrorMessage(failure.message)
+                    ?: failure.localizedMessage
+                    ?: failure.javaClass.simpleName
+                _uiState.update {
+                    it.copy(
+                        gitHubSkillState = it.gitHubSkillState.copy(
+                            isSearching = false,
+                            errorMessage = message,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun installGitHubSkill(
+        source: String,
+        skillPath: String? = null,
+        onInstalled: (GitHubSkillInstallResult) -> Unit = {},
+    ) {
+        val trimmedSource = source.trim()
+        val normalizedPath = skillPath?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmedSource.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    gitHubSkillState = it.gitHubSkillState.copy(
+                        errorMessage = context.getString(R.string.skill_github_source_required),
+                    )
+                )
+            }
+            return
+        }
+        if (_uiState.value.gitHubSkillState.isInstalling) return
+        _uiState.update {
+            it.copy(
+                gitHubSkillState = it.gitHubSkillState.copy(
+                    isInstalling = true,
+                    installingSource = trimmedSource,
+                    errorMessage = null,
+                    installedMessage = null,
+                )
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val host = prefs.pairedWebHost()
+                if (host == null) {
+                    _uiState.update {
+                        it.copy(
+                            gitHubSkillState = it.gitHubSkillState.copy(
+                                isInstalling = false,
+                                installingSource = null,
+                                errorMessage = context.getString(R.string.skill_github_host_required),
+                            )
+                        )
+                    }
+                    return@launch
+                }
+                val installed = webHostApi.installGitHubSkill(
+                    hostBaseUrl = host.address,
+                    token = host.token,
+                    source = trimmedSource,
+                    skillPath = normalizedPath,
+                    pinnedCertificateSha256 = host.pin,
+                )
+                val displayName = installed.name.ifBlank { trimmedSource }
+                _uiState.update {
+                    it.copy(
+                        gitHubSkillState = it.gitHubSkillState.copy(
+                            isInstalling = false,
+                            installingSource = null,
+                            errorMessage = null,
+                            installedMessage = context.getString(R.string.skill_github_installed_success, displayName),
+                        )
+                    )
+                }
+                reloadProfile()
+                onInstalled(installed)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                val message = extractGitHubSkillErrorMessage(failure.message)
+                    ?: failure.localizedMessage
+                    ?: failure.javaClass.simpleName
+                _uiState.update {
+                    it.copy(
+                        gitHubSkillState = it.gitHubSkillState.copy(
+                            isInstalling = false,
+                            installingSource = null,
+                            errorMessage = message,
+                        )
+                    )
+                }
+            }
+        }
     }
 
     private fun mutateMemory(onCommitted: () -> Unit = {}, transform: (ChatMemoryProfile) -> ChatMemoryProfile) {

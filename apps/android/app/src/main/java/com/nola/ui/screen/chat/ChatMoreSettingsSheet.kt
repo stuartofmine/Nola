@@ -623,6 +623,7 @@ fun ChatMoreSettingsScreen(
                         FilterChip(
                             selected = isSelected,
                             onClick = { localResponseStyle = style },
+                            shape = RoundedCornerShape(999.dp),
                             colors = com.nola.ui.components.nolaChoiceChipColors(),
                             border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
                             modifier = Modifier.heightIn(min = 48.dp),
@@ -873,6 +874,7 @@ private fun PromptTemplateSelectorBlock(
             FilterChip(
                 selected = noneSelected,
                 onClick = { onApply("") },
+                shape = RoundedCornerShape(999.dp),
                 colors = com.nola.ui.components.nolaChoiceChipColors(),
                 border = com.nola.ui.components.nolaChoiceChipBorder(selected = noneSelected),
                 label = { Text(stringResource(R.string.chat_prompt_template_none)) },
@@ -882,6 +884,7 @@ private fun PromptTemplateSelectorBlock(
                 FilterChip(
                     selected = templateSelected,
                     onClick = { onApply(content) },
+                    shape = RoundedCornerShape(999.dp),
                     colors = com.nola.ui.components.nolaChoiceChipColors(),
                     border = com.nola.ui.components.nolaChoiceChipBorder(selected = templateSelected),
                     label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },

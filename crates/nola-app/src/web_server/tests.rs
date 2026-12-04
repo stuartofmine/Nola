@@ -5582,3 +5582,165 @@ fn paired_ui_surface_endpoints_wrap_source_store_epoch_filter_deleted_and_reject
     srv_stop.store(true, Ordering::Release);
     srv_handle.join().unwrap();
 }
+
+#[test]
+fn github_skill_web_and_mobile_routes_validate_inputs_and_auth_without_network() {
+    use tiny_http::Server;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
+    let access_token = "test-gh-skill-tok".to_string();
+
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    let state = Arc::new(WebServerState {
+        store: store.clone(),
+        suite: Arc::clone(&suite),
+        ui_dir: dir.path().to_path_buf(),
+        static_dir: dir.path().to_path_buf(),
+        loopback: true,
+        env_token_override: false,
+        host_id: "nola-host-gh-skill".into(),
+        access_token: access_token.clone(),
+        sessions: Arc::new(Mutex::new(BTreeMap::new())),
+        handoffs: Arc::new(Mutex::new(HashMap::new())),
+        nonces: Arc::new(Mutex::new(BoundedNonceCache::default())),
+        active_cancels: Arc::new(Mutex::new(BTreeMap::new())),
+        pending_interactions: Arc::new(PendingInteractions::default()),
+        native_browser: Arc::new(NativeBrowserBridge::default()),
+        browser_manager: Arc::new(BrowserManager::default()),
+        tool_plans: Arc::new(Mutex::new(BTreeMap::new())),
+        mcp_manager: Arc::new(McpManager::new(None)),
+        pty_manager: Arc::new(PtyManager::default()),
+        shell_pipeline: Arc::new(ShellExecutionPipeline::default()),
+        subagent_manager: Arc::new(Mutex::new(None)),
+        tailcat: TailcatConfig {
+            ingress: false,
+            helper_path: None,
+            helper_sha256: None,
+            web_port: port,
+        },
+        tailcat_leases: Arc::new(TailcatLeaseManager::default()),
+        messaging_worker: Arc::new(Mutex::new(None)),
+        oauth_flows: Arc::new(Mutex::new(BTreeMap::new())),
+        auxiliary_ops: Arc::new(Mutex::new(BTreeMap::new())),
+        self_lan_host: None,
+    });
+
+    let srv_stop = Arc::new(AtomicBool::new(false));
+    let srv_stop_bg = Arc::clone(&srv_stop);
+    let srv_handle = std::thread::spawn(move || {
+        std::thread::scope(|scope| {
+            while !srv_stop_bg.load(Ordering::Acquire) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(25)) {
+                    let state = Arc::clone(&state);
+                    scope.spawn(move || handle_http_request(req, state));
+                }
+            }
+        });
+    });
+
+    let client = reqwest::blocking::Client::new();
+    let base = format!("http://127.0.0.1:{port}");
+
+    // 1. Empty query rejected with 400 on /api/skills/github/search
+    let empty_q = client
+        .get(format!("{base}/api/skills/github/search?q=%20%20"))
+        .header("Origin", &base)
+        .send()
+        .unwrap();
+    assert_eq!(empty_q.status().as_u16(), 400);
+    let empty_q_json: Value = empty_q.json().unwrap();
+    assert_eq!(empty_q_json["ok"], false);
+    assert_eq!(empty_q_json["error"], "invalid_argument");
+
+    // 2. /api/mobile/skills/github/search requires mobile auth (401 without token)
+    let mobile_unauth = client
+        .get(format!("{base}/api/mobile/skills/github/search?q=audit"))
+        .send()
+        .unwrap();
+    assert_eq!(mobile_unauth.status().as_u16(), 401);
+
+    // 3. /api/mobile/skills/github/search with Bearer token reaches handler and validates empty q
+    let mobile_empty_q = client
+        .get(format!("{base}/api/mobile/skills/github/search"))
+        .header("Authorization", format!("Bearer {access_token}"))
+        .send()
+        .unwrap();
+    assert_eq!(mobile_empty_q.status().as_u16(), 400);
+    let mobile_empty_q_json: Value = mobile_empty_q.json().unwrap();
+    assert_eq!(mobile_empty_q_json["error"], "invalid_argument");
+
+    // 4. POST /api/skills/github/install rejects missing source, non-GitHub URLs, http://, file://, and traversal
+    for bad_body in [
+        json!({}),
+        json!({"source": ""}),
+        json!({"source": "https://evil.example.com/acme/skill"}),
+        json!({"source": "http://github.com/acme/skill"}),
+        json!({"source": "file:///etc/passwd"}),
+        json!({"source": "javascript:alert(1)"}),
+        json!({"source": "acme/skills", "skill_path": "../secret/SKILL.md"}),
+        json!({"source": "acme/skills", "ref": "../../main"}),
+    ] {
+        let resp = client
+            .post(format!("{base}/api/skills/github/install"))
+            .header("Origin", &base)
+            .json(&bad_body)
+            .send()
+            .unwrap();
+        assert_eq!(
+            resp.status().as_u16(),
+            400,
+            "expected 400 for body {bad_body}"
+        );
+        let body_json: Value = resp.json().unwrap();
+        assert_eq!(body_json["ok"], false);
+    }
+
+    // 5. /api/mobile/skills/github/install enforces auth and rejects invalid source
+    let mobile_install_unauth = client
+        .post(format!("{base}/api/mobile/skills/github/install"))
+        .header("Origin", &base)
+        .json(&json!({"source": "acme/skills"}))
+        .send()
+        .unwrap();
+    assert_eq!(mobile_install_unauth.status().as_u16(), 401);
+
+    let mobile_install_bad = client
+        .post(format!("{base}/api/mobile/skills/github/install"))
+        .header("Authorization", format!("Bearer {access_token}"))
+        .json(&json!({"source": "https://not-github.example/a/b"}))
+        .send()
+        .unwrap();
+    assert_eq!(mobile_install_bad.status().as_u16(), 400);
+
+    // 6. network_policy = "deny" blocks valid search/install requests with 403 without hitting GitHub
+    let mut cfg = load_active_config(&store);
+    cfg.network_policy = Some("deny".into());
+    crate::config::save_applied_config(&store, &cfg).unwrap();
+
+    let denied_search = client
+        .get(format!("{base}/api/skills/github/search?q=audit&limit=5"))
+        .header("Origin", &base)
+        .send()
+        .unwrap();
+    assert_eq!(denied_search.status().as_u16(), 403);
+    assert_eq!(denied_search.json::<Value>().unwrap()["error"], "network_denied");
+
+    let denied_install = client
+        .post(format!("{base}/api/skills/github/install"))
+        .header("Origin", &base)
+        .json(&json!({"source": "acme/nola-skills", "skill_path": "skills/audit", "ref": "main"}))
+        .send()
+        .unwrap();
+    assert_eq!(denied_install.status().as_u16(), 403);
+    assert_eq!(denied_install.json::<Value>().unwrap()["error"], "network_denied");
+
+    srv_stop.store(true, Ordering::Release);
+    srv_handle.join().unwrap();
+}

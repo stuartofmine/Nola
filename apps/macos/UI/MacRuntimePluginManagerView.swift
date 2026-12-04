@@ -141,8 +141,8 @@ struct MacRuntimePluginManagerView: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .accessibilityLabel(String(localized: "More") + " · " + package.source)
         }
-        .padding(14)
-        .macPanel(cornerRadius: MacDesignTokens.Radius.panel)
+        .padding(16)
+        .macPanel(cornerRadius: MacDesignTokens.Radius.card)
     }
 
     private func errorMessage(_ message: String) -> some View {

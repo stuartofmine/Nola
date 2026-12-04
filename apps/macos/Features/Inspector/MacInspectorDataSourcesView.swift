@@ -120,9 +120,13 @@ struct MacInspectorDataSourcesView: View {
                 }
             }
             .background(
-                Color.primary.opacity(0.026),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                MacDesignColor.panel,
+                in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
             )
+            .overlay {
+                RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+            }
 
 
         }
@@ -179,7 +183,7 @@ struct MacInspectorDataSourcesView: View {
                 .frame(width: 26, height: 26)
                 .background(
                     (isAvailable ? Color.accentColor : Color.primary).opacity(isAvailable ? 0.075 : 0.028),
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    in: Circle()
                 )
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)

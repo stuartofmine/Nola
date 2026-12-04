@@ -359,10 +359,10 @@
         display: flex;
         flex-direction: column;
         gap: 2px;
-        padding: 8px 10px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        background: var(--canvas);
+        padding: 12px 14px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 16px;
+        background: var(--surface);
         font-size: 12px;
     }
     .bp-stat span {
@@ -380,8 +380,8 @@
     .browser-iframe {
         width: 100%;
         height: 180px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 16px;
         background: var(--canvas);
     }
     .browser-iframe.expanded {
@@ -403,16 +403,16 @@
         padding: 0;
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 8px;
     }
     .bp-item {
         display: flex;
         flex-direction: column;
-        gap: 4px;
-        padding: 8px 10px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        background: var(--canvas);
+        gap: 6px;
+        padding: 12px 14px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 16px;
+        background: var(--surface);
         font-size: 12px;
     }
     .bp-item a {
@@ -431,10 +431,10 @@
         align-items: center;
         justify-content: center;
         min-height: 28px;
-        padding: 3px 10px;
+        padding: 4px 12px;
         font-size: 11.5px;
         font-weight: 500;
-        border-radius: 7px;
+        border-radius: 999px;
         border: 1px solid var(--control-border);
         background: var(--surface);
         color: var(--content);
@@ -448,18 +448,18 @@
         border-color: var(--control-hover-border);
     }
     .bp-badge {
-        padding: 1px 6px;
+        padding: 2px 8px;
         border-radius: 999px;
-        border: 1px solid var(--border);
+        border: 1px solid var(--glass-rim);
         font-size: 10px;
         color: var(--muted);
     }
     .att-preview {
         margin: 0;
-        padding: 6px 8px;
-        border-radius: 6px;
+        padding: 10px 12px;
+        border-radius: 12px;
         background: var(--panel);
-        border: 1px solid var(--border);
+        border: 1px solid var(--glass-rim);
         font-size: 11px;
         max-height: 90px;
         overflow: hidden;
@@ -474,9 +474,10 @@
     }
     .bp-error {
         margin: 0;
-        padding: 6px 8px;
-        border: 1px solid var(--danger);
-        border-radius: 6px;
+        padding: 10px 12px;
+        border: 1px solid var(--danger-border);
+        background: var(--danger-bg);
+        border-radius: 14px;
         color: var(--danger);
         font-size: 12px;
     }

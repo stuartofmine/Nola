@@ -57,12 +57,12 @@ struct MacModelAcquisitionSheet: View {
                     .help(String(localized: "Clear", table: "ModelCenter"))
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(MacDesignColor.panel, in: Capsule(style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(nameFocused ? MacDesignColor.brand : MacDesignColor.borderSubtle, lineWidth: nameFocused ? 1.5 : 1)
+                Capsule(style: .continuous)
+                    .strokeBorder(nameFocused ? MacDesignColor.brand : MacDesignColor.glassRim, lineWidth: nameFocused ? 1.5 : 1)
             }
             .disabled(acquisition.downloading)
 
@@ -191,26 +191,23 @@ struct MacModelAcquisitionSheet: View {
             hardwarePill
             HStack(spacing: 8) {
                 HStack(spacing: 0) {
-                    Picker(String(localized: "Download Source", table: "ModelCenter"), selection: $source) {
-                        Text(verbatim: "ModelScope").tag("modelscope")
-                        Text(verbatim: "Hugging Face").tag("huggingface")
+                    MacSegmentedTabBar(
+                        options: ["modelscope", "huggingface"],
+                        selection: $source
+                    ) { value in
+                        value == "modelscope" ? "ModelScope" : "Hugging Face"
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 196)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("local-acquire-source")
 
                 HStack(spacing: 0) {
-                    Picker(String(localized: "Inference engine", table: "ModelCenter"), selection: $engine) {
-                        ForEach(MacLocalInferenceEngine.allCases, id: \.self) { value in
-                            Text(verbatim: value.title).tag(value)
-                        }
+                    MacSegmentedTabBar(
+                        options: Array(MacLocalInferenceEngine.allCases),
+                        selection: $engine
+                    ) { value in
+                        value.title
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 176)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("local-acquire-engine")
@@ -323,12 +320,12 @@ struct MacModelAcquisitionSheet: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         }
-        .padding(12)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 1)
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
     }
 
@@ -366,11 +363,11 @@ struct MacModelAcquisitionSheet: View {
                 ProgressView().controlSize(.small)
             }
         }
-        .padding(12)
-        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(16)
+        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 1)
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
     }
 
@@ -397,11 +394,11 @@ struct MacModelAcquisitionSheet: View {
                 .accessibilityIdentifier("local-acquire-retry")
             }
         }
-        .padding(12)
-        .background(MacDesignColor.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(16)
+        .background(MacDesignColor.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(MacDesignColor.danger.opacity(0.24), lineWidth: 1)
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
     }
 

@@ -84,6 +84,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
 import com.nola.data.local.db.entity.NotificationEntity
+import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaEmptyState
 import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.NolaSpacing
@@ -181,11 +182,11 @@ fun NotificationCenterScreen(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(999.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                         focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        unfocusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = NolaColors.glassBorder,
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
                     ),
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
@@ -213,6 +214,7 @@ fun NotificationCenterScreen(
                     FilterChip(
                         selected = !unreadOnly,
                         onClick = { unreadOnly = false },
+                        shape = RoundedCornerShape(999.dp),
                         colors = com.nola.ui.components.nolaChoiceChipColors(),
                         border = com.nola.ui.components.nolaChoiceChipBorder(selected = !unreadOnly),
                         label = {
@@ -222,6 +224,7 @@ fun NotificationCenterScreen(
                     FilterChip(
                         selected = unreadOnly,
                         onClick = { unreadOnly = true },
+                        shape = RoundedCornerShape(999.dp),
                         colors = com.nola.ui.components.nolaChoiceChipColors(),
                         border = com.nola.ui.components.nolaChoiceChipBorder(selected = unreadOnly),
                         label = {
@@ -239,7 +242,8 @@ fun NotificationCenterScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
                     color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
-                    shape = MaterialTheme.shapes.medium
+                    border = BorderStroke(1.dp, NolaColors.glassBorder),
+                    shape = RoundedCornerShape(20.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),
@@ -382,8 +386,8 @@ fun NotificationCard(
         modifier = Modifier.fillMaxWidth(),
         color = containerColor,
         tonalElevation = 0.dp,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = MaterialTheme.shapes.large
+        border = BorderStroke(1.dp, NolaColors.glassBorder),
+        shape = RoundedCornerShape(20.dp)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = NolaSpacing.md, vertical = 14.dp),

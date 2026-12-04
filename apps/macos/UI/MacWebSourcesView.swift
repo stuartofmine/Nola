@@ -336,9 +336,13 @@ private struct MacWebSourceDetail: View {
                             .font(.callout)
                             .foregroundStyle(.orange)
                             .textSelection(.enabled)
-                            .padding(14)
+                            .padding(16)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                            .background(MacDesignColor.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                            }
                     }
 
                     if source.cachedText.isEmpty {
@@ -448,7 +452,7 @@ private struct MacWebSourceDetail: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .macPanel(cornerRadius: MacDesignTokens.Radius.floating)
+        .macPanel(cornerRadius: MacDesignTokens.Radius.card)
     }
 }
 

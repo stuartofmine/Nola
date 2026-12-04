@@ -41,6 +41,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
+data class HostProbeStatus(
+    val online: Boolean,
+    val latencyMs: Int? = null,
+    val transportTag: String? = null,
+)
+
 data class ModelsUiState(
     val connectionInventory: com.nola.data.repository.ModelConnectionInventory? = null,
     val connectionInventoryLoading: Boolean = false,
@@ -73,6 +79,8 @@ data class ModelsUiState(
     val savedWebHosts: List<com.nola.data.local.datastore.SavedWebHostProfile> = emptyList(),
     val activeWebHostId: String? = null,
     val hostModelNames: List<String> = emptyList(),
+    val hostModelProfiles: List<com.nola.data.remote.dto.HostModelProfileDto> = emptyList(),
+    val hostDefaultModelName: String? = null,
     val hostWorkspaceRoot: String? = null,
     val hostDefaultWorkspaceDir: String? = null,
     val hostSharedRootDirs: List<String> = emptyList(),
@@ -80,6 +88,15 @@ data class ModelsUiState(
     val switchingWebHostId: String? = null,
     val hostMessaging: MessagingStatusDto? = null,
     val verifiedHostTransport: com.nola.data.remote.dto.VerifiedHostTransport? = null,
+    val activeHostOnline: Boolean = false,
+    val activeHostLatencyMs: Int? = null,
+    val activeHostTransportTag: String? = null,
+    val hostReachability: Map<String, HostProbeStatus> = emptyMap(),
+    val lanDiscoverySearching: Boolean = false,
+    val discoveredLanHosts: List<com.nola.data.remote.DiscoveredLanHost> = emptyList(),
+    val hostWorkspaceListing: com.nola.data.remote.api.HostWorkspaceDirectoryListing? = null,
+    val hostWorkspaceLoading: Boolean = false,
+    val hostWorkspaceError: String? = null,
     val openingHostManagement: Boolean = false,
     val showParameters: Boolean = false,
     val parameterTarget: ModelInfo? = null,
@@ -152,10 +169,22 @@ class ModelsViewModel @Inject constructor(
     private var modelTestJob: Job? = null
     private var modelTestGeneration = 0L
     private var activationGeneration = 0L
+    private var hostProbeJob: Job? = null
+    private val lanHostDiscovery by lazy { com.nola.data.remote.AndroidLanHostDiscovery(context) }
 
     init {
         loadConnectionInventory()
         loadModels()
+        viewModelScope.launch {
+            lanHostDiscovery.isSearching.collect { searching ->
+                _uiState.update { it.copy(lanDiscoverySearching = searching) }
+            }
+        }
+        viewModelScope.launch {
+            lanHostDiscovery.hosts.collect { hosts ->
+                _uiState.update { it.copy(discoveredLanHosts = hosts) }
+            }
+        }
         viewModelScope.launch {
             localLlamaProvider.state.collect { runtime ->
                 _uiState.update {
@@ -231,6 +260,7 @@ class ModelsViewModel @Inject constructor(
                 val webHostToken = host?.token.orEmpty()
                 val webHostCertificateSha256 = host?.pin.orEmpty()
                 val hasWebHostConfig = host != null
+                val probeStartMs = SystemClock.elapsedRealtime()
                 val hostSettings = if (hasWebHostConfig) try {
                     withTimeoutOrNull(3_000) {
                         webHostApi.getAgentSettings(
@@ -241,11 +271,27 @@ class ModelsViewModel @Inject constructor(
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null } else null
+                val activeLatencyMs = if (hostSettings != null) {
+                    (SystemClock.elapsedRealtime() - probeStartMs).coerceAtLeast(1L).toInt()
+                } else {
+                    null
+                }
+                val activeTransportTag = if (hasWebHostConfig) {
+                    com.nola.data.local.datastore.inferWebHostTransportTag(webHostUrl, hostSettings?.verifiedTransport)
+                } else {
+                    null
+                }
 
-                val hostModelNames = hostSettings?.modelProfiles
-                    ?.map { profile -> profile.displayName.ifBlank { profile.modelName.ifBlank { profile.profileId } } }
-                    ?.filter { it.isNotBlank() }
-                    .orEmpty()
+                val hostModelProfiles = hostSettings?.modelProfiles.orEmpty()
+                val hostModelNames = hostModelProfiles
+                    .map { profile -> profile.displayName.ifBlank { profile.modelName.ifBlank { profile.profileId } } }
+                    .filter { it.isNotBlank() }
+                val defaultProfileId = hostSettings?.defaultChatModelResolution?.profileId?.takeIf { it.isNotBlank() }
+                val hostDefaultModelName = hostModelProfiles
+                    .firstOrNull { defaultProfileId != null && it.profileId == defaultProfileId }
+                    ?.let { it.displayName.ifBlank { it.modelName.ifBlank { it.profileId } } }
+                    ?: hostSettings?.agentLlmModel?.takeIf { it.isNotBlank() }
+                    ?: hostModelNames.firstOrNull()
                 val hostWorkspaceRoot = hostSettings?.workspaceRoot?.takeIf { it.isNotBlank() }
                     ?: hostSettings?.defaultWorkspaceDir?.takeIf { it.isNotBlank() }
                 if (hostSettings != null && activeHostId != null) {
@@ -254,10 +300,25 @@ class ModelsViewModel @Inject constructor(
                         workspaceRoot = hostWorkspaceRoot,
                         modelNames = hostModelNames.takeIf { it.isNotEmpty() },
                         lastConnectedAtMs = System.currentTimeMillis(),
+                        lastLatencyMs = activeLatencyMs,
+                        lastTransportTag = activeTransportTag,
                     )
                 }
                 val savedHosts = prefs.listSavedWebHosts()
                 val activeSavedHost = savedHosts.firstOrNull { it.id == activeHostId }
+                val updatedReachability = buildMap<String, HostProbeStatus> {
+                    putAll(_uiState.value.hostReachability)
+                    if (activeHostId != null) {
+                        put(
+                            activeHostId,
+                            HostProbeStatus(
+                                online = hostSettings != null,
+                                latencyMs = activeLatencyMs,
+                                transportTag = activeTransportTag,
+                            )
+                        )
+                    }
+                }
 
                 installedLocalRecords = deviceModelStore.installedModels()
                 val configuredModels = modelRepo.listConfiguredModels()
@@ -285,11 +346,17 @@ class ModelsViewModel @Inject constructor(
                         savedWebHosts = savedHosts,
                         activeWebHostId = activeHostId,
                         hostModelNames = hostModelNames.ifEmpty { activeSavedHost?.lastModelNames.orEmpty() },
+                        hostModelProfiles = hostModelProfiles,
+                        hostDefaultModelName = hostDefaultModelName ?: activeSavedHost?.lastModelNames?.firstOrNull(),
                         hostWorkspaceRoot = hostWorkspaceRoot ?: activeSavedHost?.lastWorkspaceRoot,
                         hostDefaultWorkspaceDir = hostSettings?.defaultWorkspaceDir,
                         hostSharedRootDirs = hostSettings?.sharedRootDirs.orEmpty(),
                         hostIsScratchWorkspace = hostSettings?.isScratchWorkspace ?: false,
                         hostMessaging = hostSettings?.messaging,
+                        activeHostOnline = hostSettings != null,
+                        activeHostLatencyMs = activeLatencyMs ?: activeSavedHost?.lastLatencyMs,
+                        activeHostTransportTag = activeTransportTag ?: activeSavedHost?.lastTransportTag,
+                        hostReachability = updatedReachability,
                         verifiedHostTransport = hostSettings?.verifiedTransport ?: it.verifiedHostTransport.takeIf { _ ->
                             hasWebHostConfig && it.webHostUrl == webHostUrl && it.webHostToken == webHostToken &&
                                 it.webHostCertificateSha256 == webHostCertificateSha256
@@ -298,6 +365,7 @@ class ModelsViewModel @Inject constructor(
                         selectedModelSource = if (modelService.isPlaceholder) savedDefault?.source else modelService.currentModelSource.toModelSource()
                     )
                 }
+                probeInactiveSavedWebHosts(savedHosts, activeHostId)
 
                 val official = withTimeoutOrNull(3_000) {
                     modelRepo.listOfficialModels()
@@ -833,6 +901,144 @@ class ModelsViewModel @Inject constructor(
             val saved = prefs.listSavedWebHosts()
             _uiState.update { it.copy(savedWebHosts = saved) }
         }
+    }
+
+    fun startLanDiscovery() {
+        lanHostDiscovery.start()
+    }
+
+    fun stopLanDiscovery() {
+        lanHostDiscovery.stop()
+    }
+
+    fun toggleLanDiscovery() {
+        if (_uiState.value.lanDiscoverySearching) {
+            lanHostDiscovery.stop()
+        } else {
+            lanHostDiscovery.start()
+        }
+    }
+
+    fun browseActiveHostWorkspaceDirectories(path: String? = null) {
+        val state = _uiState.value
+        if (state.webHostUrl.isBlank() || state.webHostToken.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    hostWorkspaceLoading = false,
+                    hostWorkspaceError = context.getString(R.string.models_error_web_host_config_required),
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(hostWorkspaceLoading = true, hostWorkspaceError = null) }
+        viewModelScope.launch {
+            try {
+                val listing = withContext(Dispatchers.IO) {
+                    webHostApi.listWorkspaceDirectories(
+                        hostBaseUrl = state.webHostUrl,
+                        token = state.webHostToken,
+                        path = path,
+                        pinnedCertificateSha256 = state.webHostCertificateSha256,
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        hostWorkspaceListing = listing,
+                        hostWorkspaceLoading = false,
+                        hostWorkspaceError = null,
+                        hostWorkspaceRoot = it.hostWorkspaceRoot?.takeIf { root -> root.isNotBlank() }
+                            ?: listing.defaultWorkspaceDir?.takeIf { root -> root.isNotBlank() }
+                            ?: listing.path.takeIf { root -> root.isNotBlank() },
+                        hostIsScratchWorkspace = if (it.hostWorkspaceRoot.isNullOrBlank()) {
+                            listing.isScratchWorkspace
+                        } else {
+                            it.hostIsScratchWorkspace
+                        },
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(
+                        hostWorkspaceLoading = false,
+                        hostWorkspaceError = error.localizedMessage ?: error.message
+                            ?: context.getString(R.string.host_workspace_load_failed),
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearHostWorkspaceError() {
+        _uiState.update { it.copy(hostWorkspaceError = null) }
+    }
+
+    private fun probeInactiveSavedWebHosts(
+        hosts: List<com.nola.data.local.datastore.SavedWebHostProfile>,
+        activeHostId: String?,
+    ) {
+        hostProbeJob?.cancel()
+        val inactive = hosts.filter { it.id != activeHostId }
+        if (inactive.isEmpty()) return
+        hostProbeJob = viewModelScope.launch {
+            for (savedHost in inactive) {
+                val cfg = prefs.savedWebHostConfiguration(savedHost.id) ?: continue
+                val startMs = SystemClock.elapsedRealtime()
+                val settings = try {
+                    withTimeoutOrNull(2_000) {
+                        webHostApi.getAgentSettings(
+                            hostBaseUrl = cfg.address,
+                            token = cfg.token,
+                            pinnedCertificateSha256 = cfg.pin,
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                val latency = if (settings != null) {
+                    (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L).toInt()
+                } else {
+                    null
+                }
+                val transport = com.nola.data.local.datastore.inferWebHostTransportTag(
+                    cfg.address,
+                    settings?.verifiedTransport,
+                )
+                if (settings != null) {
+                    val ws = settings.workspaceRoot?.takeIf { it.isNotBlank() }
+                        ?: settings.defaultWorkspaceDir?.takeIf { it.isNotBlank() }
+                    val models = settings.modelProfiles
+                        .map { p -> p.displayName.ifBlank { p.modelName.ifBlank { p.profileId } } }
+                        .filter { it.isNotBlank() }
+                    prefs.updateWebHostMetadata(
+                        id = savedHost.id,
+                        workspaceRoot = ws,
+                        modelNames = models.takeIf { it.isNotEmpty() },
+                        lastLatencyMs = latency,
+                        lastTransportTag = transport,
+                    )
+                }
+                _uiState.update { current ->
+                    current.copy(
+                        hostReachability = current.hostReachability + (
+                            savedHost.id to HostProbeStatus(
+                                online = settings != null,
+                                latencyMs = latency,
+                                transportTag = transport,
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        lanHostDiscovery.stop()
+        super.onCleared()
     }
 
     fun saveWebHostConfig(

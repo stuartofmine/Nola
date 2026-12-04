@@ -90,6 +90,7 @@ internal fun ConversationProgressPanel(
     submitControl: suspend (String, JsonObject?) -> ConversationProgress,
     onClose: () -> Unit,
     discardControl: suspend (String) -> Unit = {},
+    initialObjective: String = "",
     expertChildren: @Composable (String) -> Unit = {}
 ) {
     val owner = state.conversationId
@@ -98,7 +99,10 @@ internal fun ConversationProgressPanel(
     var failed by remember(owner, host) { mutableStateOf(false) }
     var loading by remember(owner, host) { mutableStateOf(owner != null) }
     val scope = rememberCoroutineScope()
-    var objective by rememberSaveable(owner) { mutableStateOf("") }
+    var objective by rememberSaveable(owner) { mutableStateOf(initialObjective) }
+    LaunchedEffect(initialObjective) {
+        if (initialObjective.isNotBlank()) objective = initialObjective
+    }
     var constraintsText by rememberSaveable(owner) { mutableStateOf("") }
     var pending by remember(owner, host) { mutableStateOf(false) }
     var submitting by remember(owner, host) { mutableStateOf(false) }
@@ -461,10 +465,10 @@ private fun FocusAndDelegationOverview(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                    .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-                    .padding(10.dp),
+                    .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp))
+                    .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -529,7 +533,7 @@ private fun FocusAndDelegationOverview(
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(20.dp))
                                     .background(
                                         if (isFocused) {
                                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
@@ -538,9 +542,9 @@ private fun FocusAndDelegationOverview(
                                         },
                                     )
                                     .border(
-                                        width = if (isFocused) 1.dp else 0.75.dp,
-                                        color = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                        shape = RoundedCornerShape(10.dp),
+                                        width = 1.dp,
+                                        color = if (isFocused) MaterialTheme.colorScheme.primary else NolaColors.glassBorder,
+                                        shape = RoundedCornerShape(20.dp),
                                     )
                                     .clickable(role = Role.Button) { selectedFocusTaskId = task.id }
                                     .semantics { this.selected = isFocused }
@@ -737,9 +741,9 @@ internal fun ConversationResourcesPanel(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(20.dp))
                                     .background(androidx.compose.ui.graphics.Color.White)
-                                    .border(0.75.dp, NolaColors.hairlineBorder, RoundedCornerShape(12.dp)),
+                                    .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Image(
@@ -762,9 +766,9 @@ internal fun ConversationResourcesPanel(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(20.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .border(0.75.dp, NolaColors.hairlineBorder, RoundedCornerShape(14.dp))
+                                .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp))
                                 .padding(12.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -774,7 +778,7 @@ internal fun ConversationResourcesPanel(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 160.dp, max = 460.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
+                                    .clip(RoundedCornerShape(12.dp)),
                                 contentScale = ContentScale.Fit,
                             )
                         }
@@ -782,9 +786,9 @@ internal fun ConversationResourcesPanel(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(20.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .border(0.75.dp, NolaColors.hairlineBorder, RoundedCornerShape(14.dp))
+                                .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp))
                                 .horizontalScroll(rememberScrollState())
                                 .padding(14.dp)
                         ) {

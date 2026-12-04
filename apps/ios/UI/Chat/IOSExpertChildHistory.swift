@@ -323,7 +323,11 @@ struct IOSExpertPeerInputMessage: View {
             ChatMarkdownView(content: message.content)
                 .textSelection(.enabled)
                 .padding(12)
-                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 14))
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("room.expert.peer." + messageID)

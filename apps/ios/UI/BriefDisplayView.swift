@@ -77,8 +77,11 @@ struct BriefDisplayView: View {
             Spacer()
         }
         .padding()
-        .background(DesignTokens.surfaceColor)
-        .cornerRadius(12)
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        }
     }
 }
 

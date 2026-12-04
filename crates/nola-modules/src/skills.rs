@@ -458,6 +458,248 @@ pub fn prepare_github_skill_package(
     }))
 }
 
+fn github_http_client() -> Result<reqwest::blocking::Client, (&'static str, String)> {
+    reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("Nola/2.0")
+        .build()
+        .map_err(|e| ("http_error", e.to_string()))
+}
+
+/// Search GitHub repositories for Nola skills using the GitHub Search API.
+pub fn search_github_skills(
+    query: &str,
+    limit: Option<usize>,
+) -> Result<Vec<Value>, (&'static str, String)> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err(("invalid_argument", "query must not be empty".into()));
+    }
+    let per_page = limit.unwrap_or(10).clamp(1, 30);
+    let client = github_http_client()?;
+    let resp = client
+        .get("https://api.github.com/search/repositories")
+        .query(&[
+            ("q", format!("{trimmed} skill")),
+            ("per_page", per_page.to_string()),
+        ])
+        .send()
+        .map_err(|e| ("github_error", e.to_string()))?;
+    let status = resp.status();
+    let body: Value = resp
+        .json()
+        .map_err(|e| ("github_error", e.to_string()))?;
+    if !status.is_success() {
+        let detail = body
+            .get("message")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("GitHub search failed");
+        return Err(("github_error", format!("GitHub API HTTP {status}: {detail}")));
+    }
+    let items: Vec<Value> = body
+        .get("items")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|r| {
+                    json!({
+                        "repo": r["full_name"],
+                        "description": r["description"],
+                        "stars": r["stargazers_count"],
+                        "url": r["html_url"],
+                        "default_branch": r["default_branch"],
+                        "updated_at": r["updated_at"]
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(items)
+}
+
+/// Validate and resolve a GitHub skill install request (`source` plus optional `skill_path`,
+/// `git_ref`, and local `name` overrides) into a canonical installation descriptor without
+/// performing any network I/O.
+pub fn resolve_github_skill_install_spec(
+    source: &str,
+    skill_path: Option<&str>,
+    git_ref: Option<&str>,
+    name: Option<&str>,
+    skills_dir: &Path,
+) -> Result<Value, (&'static str, String)> {
+    let pkg = prepare_github_skill_package(source, skills_dir)
+        .map_err(|e| ("invalid_source", e))?;
+    let owner = pkg["owner"]
+        .as_str()
+        .ok_or(("invalid_source", "missing GitHub owner".into()))?
+        .to_string();
+    let repo = pkg["repository"]
+        .as_str()
+        .ok_or(("invalid_source", "missing GitHub repository".into()))?
+        .to_string();
+    let mut branch = pkg["branch"]
+        .as_str()
+        .unwrap_or("HEAD")
+        .to_string();
+    let mut clean_path = pkg["skill_path"]
+        .as_str()
+        .unwrap_or("SKILL.md")
+        .to_string();
+    let mut safe_name = pkg["name"]
+        .as_str()
+        .unwrap_or(&repo)
+        .to_string();
+
+    if let Some(raw_ref) = git_ref.map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_valid_github_segment(raw_ref) {
+            return Err(("invalid_ref", "invalid GitHub ref".into()));
+        }
+        branch = raw_ref.to_string();
+    }
+
+    if let Some(raw_path) = skill_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let stripped = raw_path.trim_start_matches('/').trim_end_matches('/');
+        if stripped.is_empty()
+            || stripped.contains('?')
+            || stripped.contains('#')
+            || stripped.contains('\\')
+            || !stripped.split('/').all(is_valid_github_segment)
+        {
+            return Err((
+                "invalid_path",
+                "invalid skill_path segment or traversal forbidden".into(),
+            ));
+        }
+        clean_path = if stripped.ends_with(".md") {
+            stripped.to_string()
+        } else {
+            format!("{stripped}/SKILL.md")
+        };
+        if name.map(str::trim).filter(|s| !s.is_empty()).is_none() {
+            let derived = Path::new(&clean_path)
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&repo);
+            let sanitized: String = derived
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            if sanitized.is_empty() {
+                return Err(("invalid_name", "could not derive valid local skill name".into()));
+            }
+            safe_name = sanitized;
+        }
+    }
+
+    if let Some(raw_name) = name.map(str::trim).filter(|s| !s.is_empty()) {
+        let sanitized: String = raw_name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if sanitized.is_empty() {
+            return Err(("invalid_name", "invalid skill name".into()));
+        }
+        safe_name = sanitized;
+    }
+
+    let raw_url = format!(
+        "https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{clean_path}"
+    );
+    let manifest_rel = match Path::new(&clean_path).parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            format!(
+                "{}/NOLA_MANIFEST.json",
+                parent.to_string_lossy().replace('\\', "/")
+            )
+        }
+        _ => "NOLA_MANIFEST.json".to_string(),
+    };
+    let manifest_url = format!(
+        "https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{manifest_rel}"
+    );
+    let dest_dir = skills_dir.join(&safe_name);
+    let dest_file = dest_dir.join("SKILL.md");
+
+    Ok(json!({
+        "name": safe_name,
+        "repo": format!("{owner}/{repo}"),
+        "owner": owner,
+        "repository": repo,
+        "branch": branch,
+        "skill_path": clean_path,
+        "raw_url": raw_url,
+        "manifest_url": manifest_url,
+        "base_directory": dest_dir.display().to_string(),
+        "dest_file": dest_file.display().to_string()
+    }))
+}
+
+/// Validate, download, and atomically install a GitHub skill into `<workspace_root>/.nola/skills`.
+pub fn install_github_skill(
+    suite: &ModulesSuite,
+    source: &str,
+    skill_path: Option<&str>,
+    git_ref: Option<&str>,
+    name: Option<&str>,
+) -> Result<Value, (&'static str, String)> {
+    let skills_dir = suite.workspace_root.join(".nola/skills");
+    let pkg = resolve_github_skill_install_spec(source, skill_path, git_ref, name, &skills_dir)?;
+    let safe_name = pkg["name"].as_str().unwrap_or("skill");
+    let raw_url = pkg["raw_url"]
+        .as_str()
+        .ok_or(("invalid_source", "missing raw_url".into()))?;
+    let client = github_http_client()?;
+    let fetch = |url: &str, optional: bool| -> Result<Option<Vec<u8>>, String> {
+        let response = client.get(url).send().map_err(|e| e.to_string())?;
+        if optional && response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(format!("{url}: HTTP {}", response.status()));
+        }
+        let mut bytes = Vec::new();
+        response
+            .take(MAX_SKILL_DOWNLOAD_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_SKILL_DOWNLOAD_BYTES {
+            return Err(format!("{url} exceeds {MAX_SKILL_DOWNLOAD_BYTES} bytes"));
+        }
+        Ok(Some(bytes))
+    };
+    let (dest, dest_dir, manifest_loaded, installed_files) =
+        fetch_and_install_skill(&skills_dir, safe_name, raw_url, fetch)?;
+    let catalog = discover_skills_detailed(
+        Some(&suite.store),
+        &suite.workspace_root,
+        suite.user_home.as_deref(),
+    );
+    let installed_entry = catalog
+        .iter()
+        .find(|skill| skill["path"].as_str().is_some_and(|path| Path::new(path) == dest));
+    let load_name = installed_entry.and_then(|skill| skill["name"].as_str());
+    let description = installed_entry
+        .and_then(|skill| skill["description"].as_str())
+        .unwrap_or("");
+    Ok(json!({
+        "name": safe_name,
+        "load_name": load_name,
+        "description": description,
+        "repo": pkg["repo"],
+        "branch": pkg["branch"],
+        "skill_path": pkg["skill_path"],
+        "raw_url": raw_url,
+        "path": dest.display().to_string(),
+        "base_directory": dest_dir.display().to_string(),
+        "manifest_loaded": manifest_loaded,
+        "supporting_files": installed_files
+    }))
+}
+
 fn parse_skill_md(path: &Path, raw: &str) -> Option<SkillDescriptor> {
     let fallback_name = path
         .parent()
@@ -599,50 +841,33 @@ impl ToolHandler for GithubSkillTool {
                 None,
             );
         }
-        let client = match reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent("Nola/2.0")
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => return ToolExecutionResult::err_structured("http_error", e.to_string(), None),
-        };
         match args.get("action").and_then(|v| v.as_str()).unwrap_or("find") {
             "find" => {
-                let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("SKILL.md");
-                let resp = client
-                    .get("https://api.github.com/search/repositories")
-                    .query(&[("q", format!("{q} skill")), ("per_page", "10".into())])
-                    .send();
-                match resp.and_then(|r| r.json::<Value>()) {
-                    Ok(body) => {
-                        let items: Vec<Value> = body
-                            .get("items")
-                            .and_then(|v| v.as_array())
-                            .map(|arr| {
-                                arr.iter()
-                                    .map(|r| {
-                                        json!({
-                                            "repo": r["full_name"],
-                                            "description": r["description"],
-                                            "stars": r["stargazers_count"],
-                                            "url": r["html_url"]
-                                        })
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
+                let q = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("SKILL.md");
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize);
+                match search_github_skills(q, limit) {
+                    Ok(items) => {
                         let count = items.len();
                         ToolExecutionResult::ok_structured(
                             json!({"count": count, "repositories": items}),
                             format!("Found {count} GitHub skill repo(s)"),
                         )
                     }
-                    Err(e) => ToolExecutionResult::err_structured("github_error", e.to_string(), None),
+                    Err((code, msg)) => ToolExecutionResult::err_structured(code, msg, None),
                 }
             }
             "install" => {
+                let client = match github_http_client() {
+                    Ok(c) => c,
+                    Err((code, msg)) => return ToolExecutionResult::err_structured(code, msg, None),
+                };
                 let Some(repo) = args.get("repo").and_then(|v| v.as_str()) else {
                     return ToolExecutionResult::err_structured("missing_param", "missing 'repo' (owner/name)", None);
                 };

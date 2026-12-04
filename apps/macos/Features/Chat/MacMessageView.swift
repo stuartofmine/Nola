@@ -93,6 +93,8 @@ struct MacMessageView: View {
     }
     @State private var attachmentOpenError: String?
     @Environment(\.macMessageEditAction) private var editMessage
+    @Environment(\.macMessageRegenerateAction) private var regenerateMessage
+    @Environment(\.macMessageQuoteAction) private var quoteMessage
     @Environment(\.macOpenFileReference) private var openFileReference
     @Environment(\.macTranscriptReadOnly) private var transcriptReadOnly
     @Environment(\.openURL) private var openURL
@@ -535,6 +537,28 @@ struct MacMessageView: View {
                             .foregroundStyle(copied ? MacDesignColor.success : .secondary)
                             .help(copied ? String(localized: "Copied") : String(localized: "Copy"))
                             .accessibilityLabel(copied ? String(localized: "Copied") : String(localized: "Copy"))
+                            if (message.role == .assistant || message.role == .user) && !transcriptReadOnly && quoteMessage.enabled {
+                                Button { quoteMessage.quote(conversationID, message) } label: {
+                                    Image(systemName: "quote.opening").frame(width: 28, height: 28).contentShape(Rectangle())
+                                }
+                                .buttonStyle(MacMessageActionButtonStyle())
+                                .help(String(localized: "Quote"))
+                                .accessibilityLabel(String(localized: "Quote"))
+                                .accessibilityIdentifier("mac-message-quote-" + message.id.uuidString)
+                            }
+                            if message.role == .assistant
+                                && !transcriptReadOnly
+                                && regenerateMessage.sourceAllowsRegenerating
+                                && regenerateMessage.latestAssistantMessageID == message.id {
+                                Button { regenerateMessage.regenerate(conversationID, message) } label: {
+                                    Image(systemName: "arrow.clockwise").frame(width: 28, height: 28).contentShape(Rectangle())
+                                }.buttonStyle(MacMessageActionButtonStyle()).disabled(!regenerateMessage.enabled)
+                                    .help(regenerateMessage.enabled
+                                        ? String(localized: "Regenerate response")
+                                        : String(localized: "Wait for the current response or stop it before regenerating."))
+                                    .accessibilityLabel(String(localized: "Regenerate response"))
+                                    .accessibilityIdentifier("mac-message-regenerate-" + message.id.uuidString)
+                            }
                             if message.role == .user && !transcriptReadOnly && editMessage.sourceAllowsEditing {
                                 Button { editMessage.open(conversationID, message) } label: {
                                     Image(systemName: "square.and.pencil").frame(width: 28, height: 28).contentShape(Rectangle())

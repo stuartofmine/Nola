@@ -73,7 +73,7 @@
     .header-actions { display: flex; align-items: center; gap: 8px; flex: none; }
     .desktop-open-chat { min-height: 36px; padding: 6px 14px; font-size: 13.5px; }
     h1 { font-size: 28px; line-height:36px; margin: 0; } h2 { font-size: 16px; font-weight: 600; margin: 0 0 10px; }
-    .today-section { margin-block: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-panel, var(--radius)); padding: 16px 20px; }
+    .today-section { margin-block: 20px; background: var(--surface); border: 1px solid var(--glass-rim); border-radius: var(--radius-card); padding: 18px 20px; }
     .today-section > :last-child { border-bottom: 0; padding-bottom: 0; }
     header button { border:0; background:transparent; width:44px; padding:10px; } header svg { width:20px; height:20px; stroke:currentColor; fill:none; stroke-width:1.5; } .muted, small { color: var(--muted); font-size: .875rem; line-height: 1.6; }
     @media (max-width: 760px) { .today-page { width: 100%; min-height: 0; flex: 1; } .desktop-open-chat { display: none; } }
@@ -89,6 +89,6 @@
     .matter-meta { color:var(--muted); font-size:12px; line-height:20px; margin:0 0 8px; }
     .pending-matter h3 { font-size:21px; line-height:31px; font-weight:550; letter-spacing:-.4px; margin:0; overflow-wrap:anywhere; }
     .matter-summary { margin:10px 0 0; font-size:15px; line-height:25px; color:var(--muted); }
-    .matter-action { display:inline-flex; align-items:center; gap:12px; min-height:44px; margin-top:14px; padding:8px 16px; border:1px solid var(--primary-border); border-radius:12px; background:var(--primary-bg); color:var(--on-primary); font-size:14px; font-weight:600; }
+    .matter-action { display:inline-flex; align-items:center; gap:12px; min-height:44px; margin-top:14px; padding:8px 18px; border:1px solid var(--primary-border); border-radius:999px; background:var(--primary-bg); color:var(--on-primary); font-size:14px; font-weight:600; }
     .matter-action:hover { color:var(--on-primary); background:var(--primary-hover-bg); border-color:var(--primary-hover-border); }
 </style>

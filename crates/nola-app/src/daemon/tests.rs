@@ -5525,3 +5525,79 @@ fn default_skills_and_starter_experts_seed_once_with_nine_locales() {
         }
     }
 }
+
+#[test]
+fn github_skill_daemon_domain_actions_validate_and_enforce_policy_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+
+    // 1. Empty query rejected
+    let err = dispatch_command(
+        &store,
+        &suite,
+        "skill",
+        &json!({"command": {"type": "github_search", "query": "   "}}),
+    )
+    .unwrap_err();
+    assert_eq!(err.0, "invalid_argument");
+
+    // 2. Invalid sources & traversal rejected without hitting network
+    for bad_cmd in [
+        json!({"type": "github_install"}),
+        json!({"type": "github_install", "source": "https://evil.example/a/b"}),
+        json!({"type": "github_install", "source": "http://github.com/a/b"}),
+        json!({"type": "github_install", "source": "acme/skills", "skill_path": "../x/SKILL.md"}),
+        json!({"type": "github_install", "source": "acme/skills", "ref": "bad/ref"}),
+    ] {
+        let err = dispatch_command(&store, &suite, "skill", &json!({"command": bad_cmd}))
+            .unwrap_err();
+        assert!(
+            matches!(err.0, "invalid_source" | "invalid_path" | "invalid_ref"),
+            "unexpected error code {:?} for {:?}",
+            err,
+            bad_cmd
+        );
+    }
+
+    // 3. Valid spec resolves cleanly with overrides
+    let spec = nola_modules::resolve_github_skill_install_spec(
+        "https://github.com/acme/nola-skills",
+        Some("skills/audit"),
+        Some("v2.0"),
+        None,
+        &dir.path().join(".nola/skills"),
+    )
+    .unwrap();
+    assert_eq!(spec["repo"], "acme/nola-skills");
+    assert_eq!(spec["branch"], "v2.0");
+    assert_eq!(spec["skill_path"], "skills/audit/SKILL.md");
+    assert_eq!(spec["name"], "audit");
+    assert_eq!(
+        spec["raw_url"],
+        "https://raw.githubusercontent.com/acme/nola-skills/v2.0/skills/audit/SKILL.md"
+    );
+
+    // 4. network_policy = "deny" blocks both actions cleanly
+    let mut cfg = crate::config::load_active_config(&store);
+    cfg.network_policy = Some("deny".into());
+    crate::config::save_applied_config(&store, &cfg).unwrap();
+
+    let denied_search = dispatch_command(
+        &store,
+        &suite,
+        "skill",
+        &json!({"command": {"type": "github_search", "query": "audit", "limit": 5}}),
+    )
+    .unwrap_err();
+    assert_eq!(denied_search.0, "network_denied");
+
+    let denied_install = dispatch_command(
+        &store,
+        &suite,
+        "skill",
+        &json!({"command": {"type": "github_install", "source": "acme/nola-skills", "skill_path": "skills/audit", "ref": "main"}}),
+    )
+    .unwrap_err();
+    assert_eq!(denied_install.0, "network_denied");
+}

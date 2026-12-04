@@ -435,8 +435,11 @@ struct ModelDownloadView: View {
             }
         }
         .padding()
-        .background(DesignTokens.secondaryBackgroundColor)
-        .cornerRadius(10)
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        }
     }
     
     private func selectLocalModel(_ model: ModelDownloader.ModelType) {

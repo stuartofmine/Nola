@@ -110,8 +110,8 @@
         const section = pageLocation.read().searchParams.get('section');
         const destination = resolveSettingsCategory(section);
         if (destination) select(destination);
-        if (section === 'notifications') void tick().then(() => {
-            if (!disposed && pageLocation.active()) pageElements.element('settings-notifications')?.scrollIntoView({block: 'start'});
+        if (section === 'notifications' || section === 'updates') void tick().then(() => {
+            if (!disposed && pageLocation.active()) pageElements.element(section === 'updates' ? 'settings-updates' : 'settings-notifications')?.scrollIntoView({block: 'start'});
         });
         void load(); return () => { disposed = true; reads.cancel(); };
     });
@@ -156,10 +156,6 @@
                 <button type="button" role="tab" id={`settings-tab-${category}`} aria-controls={`settings-panel-${category}`} aria-selected={selected === category} tabindex={selected === category ? 0 : -1} onclick={() => select(category)} onkeydown={event => navigate(event, category)}>{t($locale, `settings.category.${category}`)}</button>
             {/each}
         </div>
-        <nav class="settings-links" aria-label={t($locale, 'settings.workspace')}>
-            <a href="/capabilities">{t($locale, 'shell.nav.capabilities')}</a>
-            <a href="/scheduled-actions">{t($locale, 'shell.nav.automation')}</a>
-        </nav>
     </aside>
     <div class="settings-panels" hidden={showMobileOverview}>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-general" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-general"} hidden={selected !== 'general'}>
@@ -168,7 +164,7 @@
         <option value="system">{t($locale, 'shell.appearanceSystem')}</option><option value="light">{t($locale, 'shell.appearanceLight')}</option><option value="dark">{t($locale, 'shell.appearanceDark')}</option>
     </select></label></section>
     <div id="settings-notifications"><NotificationSettings /></div>
-    <SoftwareUpdateSettings />
+    <div id="settings-updates"><SoftwareUpdateSettings /></div>
     <DesktopSettings />
 
     </div>
@@ -219,16 +215,15 @@
     .settings-layout.overview{display:block}
     .settings-sidebar[hidden]{display:none}
     .settings-layout{display:grid;grid-template-columns:180px minmax(0,1fr);gap:32px;align-items:start}
-    .settings-sidebar{position:sticky;top:20px;min-width:0}.settings-sidebar [role=tablist],.settings-links{display:flex;flex-direction:column;gap:6px}
+    .settings-sidebar{position:sticky;top:20px;min-width:0}.settings-sidebar [role=tablist]{display:flex;flex-direction:column;gap:6px}
     .settings-sidebar button{border-color:transparent;background:transparent;box-shadow:none;color:var(--muted);border-radius:999px}
     .settings-sidebar button:hover:not(:disabled){background:var(--composer-pill-hover-bg);border-color:transparent;color:var(--content)}
-    .settings-sidebar button,.settings-links a{min-height:var(--control-hit-size);text-align:start;white-space:normal;overflow-wrap:anywhere;padding:10px 14px}
+    .settings-sidebar button{min-height:var(--control-hit-size);text-align:start;white-space:normal;overflow-wrap:anywhere;padding:10px 14px}
     .settings-sidebar button[aria-selected=true]{background:var(--glass-pill-bg);color:var(--content);border-color:var(--glass-pill-border);box-shadow:var(--glass-pill-shadow);font-weight:600;border-radius:999px}
-    .settings-links{margin-top:18px;border-top:1px solid var(--border);padding-top:12px}.settings-links a{color:var(--muted);text-decoration:none;border-radius:999px}
-    .settings-links a:hover{background:var(--composer-pill-hover-bg);color:var(--content)}.settings-panels{min-width:0}.settings-panels [role=tabpanel]{outline-offset:4px}.settings-panels > div:not([hidden]){display:grid;gap:24px}.settings-panels[hidden],.settings-panels > div[hidden]{display:none}
+    .settings-panels{min-width:0}.settings-panels [role=tabpanel]{outline-offset:4px}.settings-panels > div:not([hidden]){display:grid;gap:24px}.settings-panels[hidden],.settings-panels > div[hidden]{display:none}
     .settings-child-links { display: flex; flex-wrap: wrap; gap: 12px; }
     .settings-overview-groups { display: grid; gap: 16px; }
-    .settings-overview { display: grid; gap: 0; background: var(--surface); border: 1px solid var(--hairline); border-radius: 20px; overflow: hidden; }
+    .settings-overview { display: grid; gap: 0; background: var(--surface); border: 1px solid var(--glass-rim); border-radius: var(--radius-card); overflow: hidden; }
     .settings-overview a { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 18px; min-height: 54px; border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; transition: background-color var(--motion-fast) ease; }
     .settings-overview a:last-child { border-bottom: 0; }
     .settings-overview a > span:first-child { flex: 1; min-width: 0; display: grid; gap: 4px; }
@@ -242,8 +237,6 @@
         .settings-sidebar { position: static; }
         .settings-sidebar [role=tablist] { display: flex; flex-direction: row; overflow-x: auto; scrollbar-width: thin; gap: 4px; padding: 4px; scroll-padding-inline: 4px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 999px; }
         .settings-sidebar button { flex: 0 0 auto; text-align: center; padding: 8px 12px; white-space: nowrap; }
-        .settings-links { flex-direction: row; flex-wrap: wrap; margin-top: 10px; padding-top: 8px; gap: 4px; }
-        .settings-links a { padding: 6px 10px; }
     }
     @media (max-width: 760px) {
         .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }

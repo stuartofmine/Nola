@@ -2,6 +2,7 @@
     import { locale, t } from '../../lib/i18n';
     import { shouldShowMessageBody, stickReasoningToBottom } from '../../lib/chatHelpers';
     import { attachmentItemKey } from '../../lib/interactionQueue';
+    import { extractMessageSources } from '../../lib/messageSources';
     import type { UiInteraction, UiSubmissionOutcome } from '../../lib/generativeUi';
     import type { V2Attachment, V2Message } from '../../lib/v2Chat';
     import Markdown from '../Markdown.svelte';
@@ -61,6 +62,13 @@
         msg.expertName ? resolveAccent(msg.expertId, msg.expertName, msg.expertColor) : null,
     );
     const isStreamingMessage = $derived(streaming && isLast && msg.role === 'assistant');
+    const messageSources = $derived(
+        msg.role === 'assistant' && msg.content ? extractMessageSources(msg.content) : [],
+    );
+    let sourcesExpanded = $state(false);
+    const visibleSources = $derived(
+        sourcesExpanded ? messageSources : messageSources.slice(0, 3),
+    );
 </script>
 
 <article
@@ -226,6 +234,31 @@
                 <p class="user-text">{msg.content}</p>
             {/if}
         </div>
+    {/if}
+    {#if messageSources.length > 0 && !isStreamingMessage}
+        <section class="reply-references" aria-label={t($locale, 'chatPage.sourcesTitle')}>
+            <p class="reply-references-heading">
+                {t($locale, 'chatPage.sourcesTitle')} <span>{messageSources.length}</span>
+            </p>
+            <ol>
+                {#each visibleSources as src, idx (src.url)}
+                    <li>
+                        <span>[{idx + 1}]</span>
+                        <a href={src.url} title={src.url} target="_blank" rel="noopener noreferrer">{src.title}</a>
+                    </li>
+                {/each}
+            </ol>
+            {#if messageSources.length > 3}
+                <button
+                    type="button"
+                    class="reply-references-toggle"
+                    aria-expanded={sourcesExpanded}
+                    onclick={() => (sourcesExpanded = !sourcesExpanded)}
+                >
+                    {sourcesExpanded ? t($locale, 'chatPage.fewerSources') : t($locale, 'chatPage.allSources')}
+                </button>
+            {/if}
+        </section>
     {/if}
     {#if msg.outcome}
         <p class="turn-outcome" data-status={msg.outcome.status}>
@@ -563,5 +596,77 @@
     }
     .turn-outcome span {
         display: block;
+    }
+    .reply-references {
+        font-size: 12px;
+        color: var(--citation-muted, #606060);
+        margin-top: 6px;
+        padding-top: 8px;
+        border-top: 1px solid var(--hairline);
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .reply-references {
+            color: var(--citation-muted, #a3a3a3);
+        }
+    }
+    :global(:root[data-appearance='dark']) .reply-references {
+        color: var(--citation-muted, #a3a3a3);
+    }
+    .reply-references-heading {
+        margin: 0;
+        font-weight: 500;
+    }
+    .reply-references-heading span {
+        margin-inline-start: 4px;
+        font-variant-numeric: tabular-nums;
+    }
+    .reply-references ol {
+        list-style: none;
+        padding: 0;
+        margin: 4px 0 0;
+    }
+    .reply-references li {
+        display: flex;
+        gap: 6px;
+        align-items: baseline;
+        min-height: 26px;
+        padding-block: 3px;
+    }
+    .reply-references li > span {
+        flex: none;
+        font-variant-numeric: tabular-nums;
+    }
+    .reply-references a {
+        color: inherit;
+        text-decoration: none;
+        overflow-wrap: anywhere;
+        min-width: 0;
+    }
+    .reply-references a:hover,
+    .reply-references a:focus-visible {
+        color: var(--content);
+        text-decoration: underline;
+    }
+    .reply-references-toggle {
+        margin-top: 2px;
+        padding: 4px 0;
+        min-height: 28px;
+        min-width: 0;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+    }
+    .reply-references-toggle:hover,
+    .reply-references-toggle:focus-visible {
+        color: var(--content);
+        text-decoration: underline;
+    }
+    @media (pointer: coarse) {
+        .reply-references li,
+        .reply-references-toggle {
+            min-height: 44px;
+        }
     }
 </style>

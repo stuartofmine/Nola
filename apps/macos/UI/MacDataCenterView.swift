@@ -773,9 +773,13 @@ private struct MacDataSourceCard: View {
                                         .font(.system(size: 10, design: .monospaced))
                                         .foregroundStyle(.secondary)
                                         .textSelection(.enabled)
-                                        .padding(9)
+                                        .padding(12)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+                                        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                                                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                                        }
                                 }
                             }
                             if let error = contract.errorMessage {
@@ -1142,7 +1146,7 @@ private struct MacDataSourceUsageRow: View {
         HStack(spacing: 11) {
             Image(systemName: record.disclosedToCloud ? "cloud" : "macbook")
                 .font(.system(size: 11, weight: .medium)).foregroundStyle(record.disclosedToCloud ? MacDesignColor.info : MacDesignColor.success)
-                .frame(width: 28, height: 28).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                .frame(width: 28, height: 28).background(Color.primary.opacity(0.04), in: Circle())
             VStack(alignment: .leading, spacing: 2) {
                 Text(record.sourceTitle).font(.system(size: 11.5, weight: .semibold))
                 Text("\(localizedConsumer) · \(localizedPurpose)").font(.system(size: 9.5)).foregroundStyle(.secondary)

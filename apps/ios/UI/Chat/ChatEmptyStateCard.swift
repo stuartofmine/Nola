@@ -20,51 +20,38 @@ struct ChatEmptyStateCard: View {
 
     private var suggestions: [(String, String)] {
         [
-            ("waveform.path.ecg", NSLocalizedString("chat.suggest.brainstorm", value: "Summarize important changes in my recent data", comment: "Review recent personal signals")),
-            ("brain.head.profile", NSLocalizedString("chat.suggest.summary", value: "Based on what you remember about me, what should I focus on next?", comment: "Continue from personal memory")),
             ("calendar.badge.clock", NSLocalizedString("chat.suggest.schedule", value: "Plan today around my schedule and priorities", comment: "Plan today from priorities")),
+            ("waveform.path.ecg", NSLocalizedString("chat.suggest.brainstorm", value: "Summarize important changes in my recent data", comment: "Review recent personal signals")),
             ("doc.text.magnifyingglass", NSLocalizedString("chat.suggest.translate", value: "Analyze an uploaded file and highlight key facts and impact", comment: "Analyze an uploaded file"))
         ]
     }
 
     var body: some View {
-        VStack(spacing: 28) {
-            VStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(DesignTokens.surfaceColor)
-                        .frame(width: 48, height: 48)
-                        .overlay {
-                            Circle()
-                                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), lineWidth: 0.5)
-                        }
-                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.06), radius: 12, y: 4)
-                    Text(verbatim: "n")
-                        .font(.system(size: 24, weight: .bold, design: .serif))
-                        .foregroundStyle(DesignTokens.contentColor)
-                }
-                .accessibilityHidden(true)
-
+        VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text(NSLocalizedString("chat.empty.greeting", value: "Where shall we start?", comment: "Chat empty greeting"))
-                    .font(.system(size: 26, weight: .semibold, design: .default))
-                    .tracking(-0.3)
+                    .font(.system(size: 30, weight: .bold, design: .default))
+                    .tracking(-0.6)
                     .foregroundStyle(DesignTokens.contentColor)
-                    .multilineTextAlignment(.center)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 if let emptyStateDescription {
                     Text(emptyStateDescription)
                         .font(.subheadline)
+                        .lineSpacing(3)
                         .foregroundStyle(DesignTokens.secondaryContentColor)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 20)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("chat.empty.description")
                 }
             }
+            .padding(.horizontal, 4)
 
             if hasModels && modelIsReady {
                 let items = suggestions
                 if horizontalSizeClass == .compact {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 10) {
                         ForEach(items, id: \.0) { item in
                             suggestionButton(item)
                         }
@@ -86,6 +73,7 @@ struct ChatEmptyStateCard: View {
                         .font(.callout.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
+                .padding(.horizontal, 4)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("chat.empty.host_checking")
             } else {
@@ -100,7 +88,7 @@ struct ChatEmptyStateCard: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 24)
-        .frame(maxWidth: 600)
+        .frame(maxWidth: 600, alignment: .leading)
     }
 
     private func suggestionButton(_ item: (String, String)) -> some View {
@@ -122,20 +110,20 @@ struct ChatEmptyStateCard: View {
                     .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.65))
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
                     .fill(colorScheme == .dark ? Color.white.opacity(0.045) : DesignTokens.surfaceColor)
                     .overlay {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06), lineWidth: 0.5)
+                        RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                     }
             )
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         }
-        .buttonStyle(NolaPressableStyle())
+        .buttonStyle(.nolaTactileCard)
     }
 
     private func suggestionIcon(_ icon: String) -> some View {
@@ -173,7 +161,7 @@ struct ChatEmptyStateCard: View {
                 ? NSLocalizedString("chat.empty.mode.hybrid", value: "Your Mac can coordinate work and request approved actions on this device.", comment: "Hybrid empty chat description")
                 : NSLocalizedString("chat.empty.mode.host", value: "Connected to your Mac for project tools and longer-running work.", comment: "Host empty chat description")
         }
-        return nil
+        return L10n.chatEmptySubtitle
     }
 
     private var modelIsReady: Bool {

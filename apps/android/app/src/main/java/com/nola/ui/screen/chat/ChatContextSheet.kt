@@ -675,7 +675,8 @@ fun ChatContextScreen(
                                 Card(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                     colors = CardDefaults.cardColors(containerColor = tint.copy(alpha = 0.08f)),
-                                    shape = RoundedCornerShape(10.dp)
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, NolaColors.glassBorder),
+                                    shape = RoundedCornerShape(20.dp)
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
                                         Row(
@@ -774,6 +775,8 @@ fun ChatContextScreen(
                         searchResults.forEach { hit ->
                             Card(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                shape = RoundedCornerShape(20.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, NolaColors.glassBorder),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
                             ) {
                                 Column(modifier = Modifier.padding(NolaSpacing.sm)) {

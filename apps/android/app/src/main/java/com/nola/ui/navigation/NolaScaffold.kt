@@ -35,10 +35,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Settings
@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -127,6 +128,14 @@ fun NolaScaffold(
     onWelcomeDestinationOpened: () -> Unit = {},
 ) {
     val navController = rememberNavController()
+    val activityViewModel: com.nola.ui.screen.activity.ActivityViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+    val activityState by activityViewModel.state.collectAsState()
+    val pendingActivityCount = remember(activityState.entries) {
+        activityState.entries.count { it.needs_response }
+    }
+    LaunchedEffect(Unit) {
+        activityViewModel.resume(source = null, needsResponse = false, search = "")
+    }
     var chatDetailVisible by rememberSaveable { mutableStateOf(false) }
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
@@ -172,7 +181,7 @@ fun NolaScaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                if (showBottomBar) NolaBottomNavigation(selectedTab, navigateToTab)
+                if (showBottomBar) NolaBottomNavigation(selectedTab, navigateToTab, activityPendingCount = pendingActivityCount)
             },
             contentWindowInsets = if (usesSideNavigation) WindowInsets(0) else androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
         ) { padding ->
@@ -185,7 +194,8 @@ fun NolaScaffold(
                     NolaWideNavigation(
                         selectedTab = selectedTab,
                         onSelect = navigateToTab,
-                        expanded = usesExpandedSideNavigation
+                        expanded = usesExpandedSideNavigation,
+                        activityPendingCount = pendingActivityCount,
                     )
                 }
 
@@ -215,7 +225,8 @@ fun NolaScaffold(
 @Composable
 internal fun NolaBottomNavigation(
     selectedTab: NolaTab,
-    onSelect: (NolaTab) -> Unit
+    onSelect: (NolaTab) -> Unit,
+    activityPendingCount: Int = 0,
 ) {
     val haptics = rememberNolaHaptics()
     val reduceMotion = rememberReduceMotionEnabled()
@@ -307,7 +318,13 @@ internal fun NolaBottomNavigation(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
                 ) {
-                    NolaTabIcon(tab, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+                    NolaTabIcon(
+                        tab,
+                        contentDescription = null,
+                        tint = tint,
+                        showBadgeDot = tab == NolaTab.Activity && activityPendingCount > 0,
+                        modifier = Modifier.size(19.dp),
+                    )
                     if (!largeLabels) Text(
                         tabLabel,
                         maxLines = 1,
@@ -326,7 +343,8 @@ internal fun NolaBottomNavigation(
 private fun NolaWideNavigation(
     selectedTab: NolaTab,
     onSelect: (NolaTab) -> Unit,
-    expanded: Boolean
+    expanded: Boolean,
+    activityPendingCount: Int = 0,
 ) {
     val haptics = rememberNolaHaptics()
     val reduceMotion = com.nola.ui.components.rememberReduceMotionEnabled()
@@ -400,6 +418,7 @@ private fun NolaWideNavigation(
                         tab = tab,
                         selected = selectedTab == tab,
                         expanded = expanded,
+                        showBadgeDot = tab == NolaTab.Activity && activityPendingCount > 0,
                         onClick = {
                             if (selectedTab != tab) haptics.selection()
                             onSelect(tab)
@@ -437,6 +456,7 @@ private fun NolaSideNavigationItem(
     tab: NolaTab,
     selected: Boolean,
     expanded: Boolean,
+    showBadgeDot: Boolean = false,
     onClick: () -> Unit
 ) {
     val reduceMotion = rememberReduceMotionEnabled()
@@ -470,7 +490,12 @@ private fun NolaSideNavigationItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center
     ) {
-        NolaTabIcon(tab, contentDescription = if (expanded) null else stringResource(tab.labelRes), tint = contentColor)
+        NolaTabIcon(
+            tab,
+            contentDescription = if (expanded) null else stringResource(tab.labelRes),
+            tint = contentColor,
+            showBadgeDot = showBadgeDot,
+        )
         AnimatedVisibility(
             visible = expanded,
             enter = fadeIn(tween(if (reduceMotion) 0 else NolaMotion.base, easing = NolaMotion.emphasizedEasing)),
@@ -496,16 +521,29 @@ private fun NolaTabIcon(
     tab: NolaTab,
     contentDescription: String?,
     tint: androidx.compose.ui.graphics.Color? = null,
+    showBadgeDot: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val resolvedTint = tint ?: LocalContentColor.current
-    when (tab) {
-        NolaTab.Chat -> Icon(painterResource(R.drawable.nola_chat), contentDescription, tint = resolvedTint, modifier = modifier)
-        NolaTab.Activity -> Icon(Icons.Outlined.Notifications, contentDescription, tint = resolvedTint, modifier = modifier)
-        NolaTab.Information -> Icon(painterResource(R.drawable.nola_folder), contentDescription, tint = resolvedTint, modifier = modifier)
-        NolaTab.Intelligence -> Icon(Icons.Filled.Memory, contentDescription, tint = resolvedTint, modifier = modifier)
-        NolaTab.Models -> Icon(painterResource(R.drawable.nola_models), contentDescription, tint = resolvedTint, modifier = modifier)
-        NolaTab.Settings -> Icon(painterResource(R.drawable.nola_settings), contentDescription, tint = resolvedTint, modifier = modifier)
+    Box(contentAlignment = Alignment.Center) {
+        when (tab) {
+            NolaTab.Chat -> Icon(painterResource(R.drawable.nola_chat), contentDescription, tint = resolvedTint, modifier = modifier)
+            NolaTab.Activity -> Icon(painterResource(R.drawable.nola_bell), contentDescription, tint = resolvedTint, modifier = modifier)
+            NolaTab.Information -> Icon(painterResource(R.drawable.nola_folder), contentDescription, tint = resolvedTint, modifier = modifier)
+            NolaTab.Intelligence -> Icon(Icons.Filled.Memory, contentDescription, tint = resolvedTint, modifier = modifier)
+            NolaTab.Models -> Icon(painterResource(R.drawable.nola_models), contentDescription, tint = resolvedTint, modifier = modifier)
+            NolaTab.Settings -> Icon(painterResource(R.drawable.nola_settings), contentDescription, tint = resolvedTint, modifier = modifier)
+        }
+        if (showBadgeDot) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.error)
+                    .testTag("navigation.activity.badge")
+            )
+        }
     }
 }
 

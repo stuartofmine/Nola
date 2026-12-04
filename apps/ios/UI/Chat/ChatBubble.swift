@@ -1096,7 +1096,7 @@ struct ChatBubble: View {
                         Button {
                             onRetry()
                         } label: {
-                            Label(NSLocalizedString("common.retry", value: "Retry", comment: "Retry assistant response"), systemImage: "arrow.clockwise")
+                            Label(retryActionTitle, systemImage: "arrow.clockwise")
                         }
                     }
                 }
@@ -1110,6 +1110,16 @@ struct ChatBubble: View {
             copiedHint
                 .padding(.leading, 4)
         }
+    }
+
+    private var isCompletedLatestAssistant: Bool {
+        isLatestAssistant && !isStreaming && ChatResponseStatusPolicy.terminalState(message.metadata) == nil
+    }
+
+    private var retryActionTitle: String {
+        isCompletedLatestAssistant
+            ? String(localized: "chat.message.regenerate", defaultValue: "Regenerate")
+            : NSLocalizedString("common.retry", value: "Retry", comment: "Retry assistant response")
     }
 
     private var assistantActionRow: some View {
@@ -1153,15 +1163,33 @@ struct ChatBubble: View {
                     NolaHaptics.selection()
                     onRetry()
                 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13.5, weight: .regular))
-                        .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.82))
-                        .frame(width: 44, height: 44)
+                    if isCompletedLatestAssistant {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12.5, weight: .medium))
+                            Text(retryActionTitle)
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 32)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+                        )
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13.5, weight: .regular))
+                            .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.82))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
                 }
                 .buttonStyle(.nolaTactileControl)
                 .disabled(isStreaming)
-                .accessibilityLabel(NSLocalizedString("common.retry", value: "Retry", comment: "Retry assistant response"))
+                .accessibilityLabel(retryActionTitle)
                 .accessibilityIdentifier("chat.message.retry.\(message.id.uuidString.lowercased())")
             }
         }

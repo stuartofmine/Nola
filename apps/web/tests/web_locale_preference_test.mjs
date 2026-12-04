@@ -110,12 +110,7 @@ test('actual workspace and login controls use the current shared locale registry
     assert.match(settings, /import LanguagePreference from ['"]\.\.\/components\/LanguagePreference\.svelte['"]/);
     assert.match(settings, /<LanguagePreference\s*\/>/);
     const chat = readFileSync(new URL('../frontend/src/pages/Chat.svelte', import.meta.url), 'utf8');
-    assert.match(chat, /<WorkspaceListNavigation\s/);
-    assert.match(chat, /<WorkspaceResourceNavigation\s/);
-    const resources = readFileSync(new URL('../frontend/src/components/WorkspaceResourceNavigation.svelte', import.meta.url), 'utf8');
-    assert.doesNotMatch(resources, /\['\/activity',\s*'chatInspector\.list\.activity'\]/);
-    const lists = readFileSync(new URL('../frontend/src/components/WorkspaceListNavigation.svelte', import.meta.url), 'utf8');
-    assert.match(lists, /\['conversations', 'resources'\]/);
-    assert.doesNotMatch(lists, /'activity'/);
+    assert.match(chat, /<WorkspacePrimaryQuickNav\s/);
+    assert.doesNotMatch(chat, /<WorkspaceListNavigation\s/);
     assert.match(chat, /openManagementTab\('\/settings\?section=general'\)/);
 });

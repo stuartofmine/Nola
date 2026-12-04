@@ -2,6 +2,10 @@
 
 use super::*;
 
+fn is_readonly_safe_shell_command(cmd: &str) -> bool {
+    nola_engine::is_readonly_safe_shell_command(cmd, std::path::Path::new("."))
+}
+
 #[test]
 fn slash_command_parsing_handles_commands_args_and_escaped_literal() {
     assert_eq!(parse_user_input("   "), ParsedInput::Empty);

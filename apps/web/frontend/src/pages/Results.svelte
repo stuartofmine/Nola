@@ -149,7 +149,7 @@
 <style>
     .result-section { display: grid; gap: 16px; } .result { width: 100%; text-align: start; overflow-wrap: anywhere; }
     .preview { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-    .prose, pre { white-space: pre-wrap; overflow-wrap: anywhere; } pre { max-height: 400px; overflow: auto; padding: 12px; background: var(--panel); border-radius: 8px; }
+    .prose, pre { white-space: pre-wrap; overflow-wrap: anywhere; } pre { max-height: 400px; overflow: auto; padding: 14px; background: var(--panel); border: 1px solid var(--glass-rim); border-radius: 14px; }
     dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; margin: 0; } dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
     dialog { max-width: 760px; } dialog a:not(.button) { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; } summary { cursor: pointer; }
 </style>

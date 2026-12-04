@@ -29,7 +29,7 @@
 
 <style>
     .action-disclosure { position: relative; min-width: 0; }
-    summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: var(--control-hit-size); min-height: var(--control-hit-size); padding: 6px 8px; border-radius: var(--radius-control); color: var(--muted); list-style: none; cursor: pointer; font-size: .8125rem; }
+    summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: var(--control-hit-size); min-height: var(--control-hit-size); padding: 6px 10px; border-radius: 999px; color: var(--muted); list-style: none; cursor: pointer; font-size: .8125rem; }
     summary::-webkit-details-marker { display: none; }
     summary:hover, details[open] > summary { background: var(--panel); color: var(--content); }
     .compact-actions { flex: none; }
@@ -39,7 +39,7 @@
     }
     .disclosed-actions[popover] {
         position: fixed; inset: auto; margin: 0; box-sizing: border-box; overflow: auto;
-        padding: 6px; border: 1px solid var(--dialog-border); border-radius: 14px;
+        padding: 6px; border: 1px solid var(--glass-rim); border-radius: 16px;
         background: var(--dialog-bg, var(--surface)); color: var(--content); box-shadow: var(--dialog-shadow);
     }
     .disclosed-actions:popover-open { display: grid; gap: 0; }

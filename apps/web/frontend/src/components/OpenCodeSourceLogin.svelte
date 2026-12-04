@@ -119,7 +119,7 @@
 </section>
 
 <style>
-    .source-login {border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-top: 16px; min-width: 0; overflow-wrap: anywhere;}
+    .source-login {border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); padding: 20px; margin-top: 16px; min-width: 0; overflow-wrap: anywhere;}
     fieldset {border: 0; padding: 0; min-width: 0;}
     label {display: block; margin: 8px 0;}
     input:not([type='checkbox']), select {max-width: 100%; width: 100%; box-sizing: border-box;}
