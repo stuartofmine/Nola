@@ -1641,4 +1641,6 @@
     <string name="skill_github_source_required">请输入 GitHub 仓库或链接。</string>
     <string name="skill_github_host_required">请先连接 Nola 主机，再搜索并安装 GitHub 技能。</string>
     <string name="skill_github_installed_success">已安装技能“%1$s”。</string>
+    <string name="expert_host_expert_worker_unavailable">当前宿主无法执行此专家任务。你可以在主会话中继续，或切换到支持专家任务的宿主。</string>
+    <string name="expert_host_configuration_unavailable">请在专家库中为此专家选择可用模型，再将专家重新加入会话。</string>
 </resources>

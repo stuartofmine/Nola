@@ -474,6 +474,26 @@ impl StoreTx<'_> {
         Ok(affected > 0)
     }
 
+    pub fn automation_occurrence(&self, automation: &str, key: &str) -> Result<Option<Value>, StoreError> {
+        let raw: Option<String> = self.tx.query_row(
+            "SELECT json FROM module_records WHERE kind = 'automation_run'
+             AND json_extract(json, '$.automation_id') = ?1 AND json_extract(json, '$.occurrence_key') = ?2 LIMIT 1",
+            params![automation, key], |row| row.get(0),
+        ).optional()?;
+        Ok(raw.map(|record| serde_json::from_str(&record)).transpose()?)
+    }
+
+    pub fn next_queued_automation(&self, id: Option<&str>, now: i64) -> Result<Option<Value>, StoreError> {
+        let raw: Option<String> = self.tx.query_row(
+            "SELECT json FROM module_records WHERE kind = 'automation_run' AND (?1 IS NULL OR id = ?1)
+             AND json_extract(json, '$.status') IN ('queued','pending')
+             AND COALESCE(json_extract(json, '$.next_retry_at_ms'), 0) <= ?2
+             ORDER BY json_extract(json, '$.created_at_ms'), id LIMIT 1",
+            params![id, now], |row| row.get(0),
+        ).optional()?;
+        Ok(raw.map(|record| serde_json::from_str(&record)).transpose()?)
+    }
+
     pub fn list_module_record_ids(&self, kind: &str) -> Result<Vec<String>, StoreError> {
         let mut stmt = self.tx.prepare_cached("SELECT id FROM module_records WHERE kind = ?1")?;
         let rows = stmt.query_map(params![kind], |row| row.get(0))?;
@@ -494,6 +514,16 @@ impl StoreTx<'_> {
         id: &str,
         record: &T,
     ) -> Result<(), StoreError> {
+        if kind == "durable_task" {
+            let value = serde_json::to_value(record)?;
+            for field in ["parent_session_id", "session_id", "child_session_id"] {
+                if let Some(owner) = value[field].as_str() {
+                    if self.get_kv(&format!("conversation_tombstone:{owner}"))?.is_some() {
+                        return Err(StoreError::Other("Task conversation was deleted".into()));
+                    }
+                }
+            }
+        }
         let raw = serde_json::to_string(record)?;
         let ts = now_ms();
         let mut stmt = self.tx.prepare_cached(
@@ -536,6 +566,11 @@ impl Store {
     pub fn open_in_memory() -> Result<Self, StoreError> {
         let conn = Connection::open_in_memory()?;
         Self::init(conn)
+    }
+
+    /// On-disk location of the main database for resources scoped to this installation.
+    pub fn database_path(&self) -> Result<Option<std::path::PathBuf>, StoreError> {
+        self.with_conn(|conn| Ok(conn.path().filter(|path| !path.is_empty()).map(std::path::PathBuf::from)))
     }
 
     /// Returns true if both `Store` handles share the same underlying SQLite connection handle.
@@ -1009,6 +1044,41 @@ impl Store {
     }
 
     pub fn delete_session(&self, id: &str) -> Result<(), StoreError> {
+        self.delete_session_tree(id).map(|_| ())
+    }
+
+    /// Collect ownership and remove the entire tree under the same SQLite write lock.
+    pub fn delete_session_tree(&self, id: &str) -> Result<Vec<String>, StoreError> {
+        self.run_write_tx(|tx| {
+            let mut children = HashMap::<String, Vec<String>>::new();
+            let mut links = tx.prepare(
+                "SELECT json_extract(json,'$.parent_session_id'),
+                        COALESCE(json_extract(json,'$.session_id'),json_extract(json,'$.child_session_id'))
+                 FROM module_records WHERE kind='durable_task'
+                 UNION ALL SELECT json_extract(value_json,'$'), substr(key,length('conversation_access_parent:')+1)
+                 FROM kv WHERE key GLOB 'conversation_access_parent:*'"
+            )?;
+            for row in links.query_map([], |r| Ok((r.get::<_,Option<String>>(0)?, r.get::<_,Option<String>>(1)?)))? {
+                if let (Some(parent), Some(child)) = row? {
+                    if !child.is_empty() { children.entry(parent).or_default().push(child); }
+                }
+            }
+            drop(links);
+            let mut queue = vec![id.to_owned()];
+            let mut seen = HashSet::new();
+            let mut deleted = Vec::new();
+            while let Some(owner) = queue.pop() {
+                if !seen.insert(owner.clone()) { continue; }
+                queue.extend(children.remove(&owner).unwrap_or_default());
+                tx.execute("DELETE FROM module_records WHERE kind='durable_task' AND json_extract(json,'$.parent_session_id')=?1", [&owner])?;
+                Self::delete_session_tx(tx, &owner)?;
+                deleted.push(owner);
+            }
+            Ok(deleted)
+        })
+    }
+
+    fn delete_session_tx(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<(), StoreError> {
         let state_key = format!("session_state:{id}");
         let todos_key = format!("todos:{id}");
         let plan_key = format!("plan:{id}");
@@ -1027,59 +1097,57 @@ impl Store {
         let msg_admission_prefix = format!("msg_admission:{id}:");
         let msg_admission_upper = format!("{msg_admission_prefix}\u{10FFFF}");
         let ts = now_ms();
-        self.run_write_tx(|tx| {
-            let deleted = tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
-            // New conversations may have a draft before their first persisted message.
-            // Record explicit deletion so a delayed control patch cannot revive that draft.
-            StoreTx { tx }.set_kv(&format!("conversation_tombstone:{id}"), &Value::from(ts))?;
-            delete_paired_journals(tx, id)?;
-            tx.execute(
-                "DELETE FROM events WHERE scope IN (?1, ?2)",
-                params![id, proj_scope],
-            )?;
-            tx.execute(
-                "DELETE FROM events_fts WHERE scope_id IN (?1, ?2)",
-                params![id, proj_scope],
-            )?;
-            tx.execute(
-                "DELETE FROM event_watermarks WHERE scope IN (?1, ?2)",
-                params![id, proj_scope],
-            )?;
-            tx.execute(
-                "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    state_key,
-                    todos_key,
-                    plan_key,
-                    host_session_key,
-                    current_run_key,
-                    in_place_resend_key,
-                    edited_resend_key,
-                    draft_key,
-                    meta_key,
-                    plan_mode_key,
-                    conv_perm_key,
-                    conv_settings_key
-                ],
-            )?;
-            tx.execute(
-                "DELETE FROM kv WHERE ((key >= ?1 AND key < ?2) OR (key >= ?3 AND key < ?4))
-                 AND (json_extract(value_json, '$.conversation_id')=?5
-                   OR (json_extract(value_json, '$.conversation_id') IS NULL AND
-                       instr(substr(key,1+CASE WHEN key>=?1 AND key<?2 THEN length(?1) ELSE length(?3) END), ':')=0))",
-                params![
-                    exact_run_prefix,
-                    exact_run_upper,
-                    msg_admission_prefix,
-                    msg_admission_upper,
-                    id
-                ],
-            )?;
-            if deleted > 0 {
-                Self::bump_conversations_projection_tx(tx, "session_deleted", id, ts)?;
-            }
-            Ok(())
-        })
+        let deleted = tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
+        // New conversations may have a draft before their first persisted message.
+        // Record explicit deletion so a delayed control patch cannot revive that draft.
+        StoreTx { tx }.set_kv(&format!("conversation_tombstone:{id}"), &Value::from(ts))?;
+        delete_paired_journals(tx, id)?;
+        tx.execute(
+            "DELETE FROM events WHERE scope IN (?1, ?2)",
+            params![id, proj_scope],
+        )?;
+        tx.execute(
+            "DELETE FROM events_fts WHERE scope_id IN (?1, ?2)",
+            params![id, proj_scope],
+        )?;
+        tx.execute(
+            "DELETE FROM event_watermarks WHERE scope IN (?1, ?2)",
+            params![id, proj_scope],
+        )?;
+        tx.execute(
+            "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                state_key,
+                todos_key,
+                plan_key,
+                host_session_key,
+                current_run_key,
+                in_place_resend_key,
+                edited_resend_key,
+                draft_key,
+                meta_key,
+                plan_mode_key,
+                conv_perm_key,
+                conv_settings_key
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM kv WHERE ((key >= ?1 AND key < ?2) OR (key >= ?3 AND key < ?4))
+             AND (json_extract(value_json, '$.conversation_id')=?5
+               OR (json_extract(value_json, '$.conversation_id') IS NULL AND
+                   instr(substr(key,1+CASE WHEN key>=?1 AND key<?2 THEN length(?1) ELSE length(?3) END), ':')=0))",
+            params![
+                exact_run_prefix,
+                exact_run_upper,
+                msg_admission_prefix,
+                msg_admission_upper,
+                id
+            ],
+        )?;
+        if deleted > 0 {
+            Self::bump_conversations_projection_tx(tx, "session_deleted", id, ts)?;
+        }
+        Ok(())
     }
 
     // --- Per-Scope Append-Only Events with Isolated Retention ---
@@ -1647,6 +1715,9 @@ impl Store {
         id: &str,
         record: &T,
     ) -> Result<(), StoreError> {
+        if kind == "durable_task" {
+            return self.with_write_tx(|tx| tx.put_module_record(kind, id, record));
+        }
         let raw = serde_json::to_string(record)?;
         let ts = now_ms();
         self.with_write_conn(|conn| {
@@ -3078,6 +3149,15 @@ mod tests {
             .unwrap()
             .is_empty());
 
+        let edited = json!({"text":"amended turn"});
+        assert!(store.replace_user_turn("s1", e1.seq, replacement.seq, edited.clone()).unwrap());
+        assert!(!store.replace_user_turn("s1", e1.seq, replacement.seq, edited).unwrap());
+        let transcript = store.read_event_range("s1", 0, 10).unwrap();
+        assert_eq!(transcript.len(), 1);
+        assert_eq!(transcript[0].payload["text"], "amended turn");
+        assert!(transcript[0].seq > replacement.seq);
+        assert!(store.get_kv(&format!("msg_admission:s1:superseded:{}", e1.seq)).unwrap().is_some());
+
         // Per-scope pruning cleans events_fts
         for i in 0..4 {
             store
@@ -3528,7 +3608,22 @@ mod tests {
             store.set_kv(&format!("paired_latest:{owner}:phone"), &serde_json::json!(run)).unwrap();
         }
         store.set_kv("source_submission_req:shared", &serde_json::json!({"text":"shared request"})).unwrap();
+        let task = serde_json::json!({"parent_session_id":sid, "session_id":"child"});
+        store.put_module_record("durable_task", "worker", &task).unwrap();
+        store.set_kv("session_draft:child", &serde_json::json!({"draft_text":"keep on rollback"})).unwrap();
+        store.with_conn(|conn| Ok(conn.execute_batch(
+            "CREATE TEMP TRIGGER reject_child_delete BEFORE DELETE ON kv WHEN OLD.key='session_draft:child'
+             BEGIN SELECT RAISE(ABORT,'injected failure'); END;"
+        )?)).unwrap();
+        assert!(store.delete_session(sid).is_err());
+        assert!(store.get_session(sid).unwrap().is_some());
+        assert!(store.get_kv("session_draft:child").unwrap().is_some());
+        assert!(store.get_kv(&format!("conversation_tombstone:{sid}")).unwrap().is_none());
+        assert_eq!(store.list_module_records::<Value>("durable_task").unwrap().len(), 1);
+        store.with_conn(|conn| Ok(conn.execute_batch("DROP TRIGGER reject_child_delete")?)).unwrap();
         store.delete_session(sid).unwrap();
+        assert!(store.put_module_record("durable_task", "worker", &task).is_err());
+        assert!(store.get_kv("conversation_tombstone:child").unwrap().is_some());
         assert!(store.get_kv(&nested_receipt).unwrap().is_some());
 
         for key in [format!("run_admissions:{sid}:r1"),format!("assistant_journal_content:{sid}:r1:p:text"),format!("paired_latest:{sid}:phone")] {

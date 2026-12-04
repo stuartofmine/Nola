@@ -166,6 +166,7 @@ fn is_known_subcommand(cmd: &str) -> bool {
             | "run"
             | "web"
             | "server"
+            | "daemon"
             | "tui"
             | "resume"
             | "ask"
@@ -308,16 +309,20 @@ fn list_execution_backends_json() -> Value {
 }
 
 pub fn run_with_args(args: &[String]) -> Result<u8, String> {
+    if let Some(result) = crate::web_server::tailcat_client::run_if_requested(args) { return result.map(|_| 0); }
     let opts = parse_args(args)?;
 
     // Dispatch metadata and DB-free commands BEFORE opening SQLite (avoid side-effect DB creation).
     if let Some(cmd) = opts.positional.first().map(String::as_str) {
         let rest = &opts.positional[1..];
+        if opts.double_dash_pos.is_none() {
+            if let Some(result) = crate::web_server::tailcat_client::run_if_requested(&opts.positional) { return result.map(|_| 0); }
+        }
         if opts.double_dash_pos != Some(0)
             && is_known_subcommand(cmd)
             && subcommand_wants_help(cmd, rest, opts.double_dash_pos)
         {
-            print_help();
+            print_command_help(cmd);
             return Ok(0);
         }
         match cmd {
@@ -359,7 +364,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let db_path = opts.db_path.clone().unwrap_or_else(default_db_path);
-    let is_server_cmd = opts.positional.first().map(String::as_str) == Some("server");
+    let is_server_cmd = matches!(opts.positional.first().map(String::as_str), Some("server" | "daemon"));
     let archive_incompatible_dir: Option<PathBuf> = if is_server_cmd {
         let rest = &opts.positional[1..];
         let mut found_dir = None;
@@ -496,7 +501,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
                     opts.json_mode,
                 )
             }
-            "server" => {
+            "server" | "daemon" => {
                 let rest = &opts.positional[1..];
                 let wants_http = rest.iter().any(|a| {
                     a == "--host"
@@ -1202,9 +1207,7 @@ fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String]) -> Result
     }
 }
 
-fn print_help() {
-    println!(
-        "Nola v2 (Lean 8-Crate Full-Capability Architecture)\n\n\
+const CLI_USAGE: &str = "Nola v2 (Lean 8-Crate Full-Capability Architecture)\n\n\
          Usage:\n  \
            nola [options] [prompt]\n  \
            nola run [--json] [--host-request-stdin] [--session <id>] [--continue] [--project <dir>] [-m <model>] [--endpoint <url>] [--reasoning-effort <lvl>] [--profile <name>] [--no-tools] [--output <file>] [--lang <locale>] [--debug] [--allow-dir <dir>] [--no-skills] [--github-skill <id>]\n  \
@@ -1219,15 +1222,25 @@ fn print_help() {
            nola goal [list | create <title> | status <id> | run <id> | pause <id> | cancel <id>]\n  \
            nola room [list | send <room_id> <message> [--to <participant_id>]]\n  \
            nola scheduler [list | tick]\n  \
-           nola update [check [manifest_url] | verify-feed --source <path> --feed <path> | download <url> <dest_dir> --sha256 <hex>]\n  \
+           nola update [check [manifest_url] | verify-feed --source <path> --feed <path> | download <absolute-directory> | download <url> <dest_dir> --sha256 <hex>]\n  \
            nola wiki [workspace] [--json] [--output <file>]\n  \
            nola modules <kind|skills>\n  \
            nola version [--json]\n  \
-           nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json]\n  \
-           nola server [--socket <path>] [--parent-pid <pid>]\n  \
+           nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json] | --connect-host --help\n  \
+           nola server [--socket <path>] [--parent-pid <pid>] | --host <addr> --port <port>\n  \
            nola tui [--db <path>] [-m <model>] [--lang <locale>] [--permission-profile <profile>] [-y] [--resume]\n  \
-           nola resume [session-id|prefix] [--db <path>] [-m <model>] [--lang <locale>] [-y]"
-    );
+           nola resume [session-id|prefix] [--db <path>] [-m <model>] [--lang <locale>] [-y]";
+
+fn print_help() { println!("{CLI_USAGE}"); }
+
+fn print_command_help(cmd: &str) {
+    let canonical = match cmd { "daemon" => "server", "session" => "sessions", "skill" => "skills", "plugins" => "plugin", other => other };
+    let prefix = format!("nola {canonical} ");
+    if let Some(line) = CLI_USAGE.lines().map(str::trim).find(|s| s.starts_with(&prefix)) {
+        println!("{line}");
+    } else {
+        print_help();
+    }
 }
 
 #[cfg(test)]

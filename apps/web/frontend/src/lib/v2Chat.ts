@@ -507,6 +507,7 @@ export interface V2ModelChoice {
 }
 
 export interface V2SendOptions {
+    replacement?: { fromSeq: number; latestUserSeq: number };
     modelId?: string;
     modelSource?: string;
     permissionProfile?: V2PermissionProfile;
@@ -1366,6 +1367,7 @@ export async function streamV2ChatMessage(
         method: 'POST',
         body: JSON.stringify({
             content,
+            ...(options.replacement ? {replacement: options.replacement} : {}),
             ...(options.modelId ? { modelId: options.modelId } : {}),
             ...(options.modelSource !== undefined
                 ? { selectedModelSource: options.modelSource, modelSource: options.modelSource }
@@ -2502,7 +2504,7 @@ function parseWorktreeItem(raw: unknown, idx: number): V2GitWorktree | null {
     };
 }
 
-export async function listV2WorkspaceWorktrees(signal?: AbortSignal): Promise<V2GitWorktree[]> {
+export async function listV2WorkspaceWorktrees(signal?: AbortSignal): Promise<{isRepository: boolean; worktrees: V2GitWorktree[]}> {
     try {
         const res = await api<Record<string, unknown>>('/api/workspace/worktrees', { signal });
         const raw = Array.isArray(res.worktrees)
@@ -2512,9 +2514,9 @@ export async function listV2WorkspaceWorktrees(signal?: AbortSignal): Promise<V2
               : Array.isArray(res)
                 ? (res as unknown[])
                 : [];
-        return raw.map(parseWorktreeItem).filter((w): w is V2GitWorktree => !!w);
+        return { isRepository: res.isRepository !== false, worktrees: raw.map(parseWorktreeItem).filter((w): w is V2GitWorktree => !!w) };
     } catch (cause) {
-        if (cause instanceof ApiError && cause.status === 404) return [];
+        if (cause instanceof ApiError && cause.status === 404) return { isRepository: false, worktrees: [] };
         throw cause;
     }
 }
@@ -2773,7 +2775,8 @@ export type V2ConversationPhase = 'idle' | 'running' | 'waiting_interaction' | '
 
 export interface V2ConversationControlState {
     draft_text: string;
-    draft_attachments: unknown[];
+    draft_attachments: V2Attachment[];
+    draft_experts?: V2Expert[];
     permission_profile: V2PermissionProfile;
     plan_mode: boolean;
     projection_cursor: number;
@@ -2784,7 +2787,8 @@ export interface V2ConversationControlState {
 
 export interface V2ConversationControlPatch {
     draft_text?: string;
-    draft_attachments?: unknown[];
+    draft_attachments?: V2Attachment[];
+    draft_experts?: V2Expert[];
     permission_profile?: V2PermissionProfile;
     plan_mode?: boolean;
     projection_cursor?: number;
@@ -3026,7 +3030,8 @@ export function parseRuntimeSnapshot(
         pending_interactions,
         control: {
             draft_text: typeof ctrlRaw.draft_text === 'string' ? ctrlRaw.draft_text : '',
-            draft_attachments: Array.isArray(ctrlRaw.draft_attachments) ? ctrlRaw.draft_attachments : [],
+            draft_attachments: Array.isArray(ctrlRaw.draft_attachments) ? ctrlRaw.draft_attachments.filter(item => typeof item?.name === 'string' && typeof item?.mimeType === 'string') : [],
+            draft_experts: Array.isArray(ctrlRaw.draft_experts) ? ctrlRaw.draft_experts.map(parseExpertItem).filter((item): item is V2Expert => item !== null) : [],
             permission_profile: normalizeV2PermissionProfile(ctrlRaw.permission_profile),
             plan_mode: ctrlRaw.plan_mode === true,
             projection_cursor: Number(ctrlRaw.projection_cursor ?? 0),

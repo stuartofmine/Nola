@@ -19,11 +19,13 @@
 
     let {
         conversationId,
+        section,
         messages,
         refreshToken = 0,
         onpreview,
     }: {
         conversationId: string;
+        section: 'browser' | 'documents';
         messages: V2Message[];
         refreshToken?: number;
         onpreview?: (item: InspectorPreviewItem) => void;
@@ -121,39 +123,15 @@
         loading = true;
         error = '';
         try {
-            const [browserRes, pdfRes] = await Promise.allSettled([
-                getV2BrowserState(signal),
-                api(conversationResourcesUrl(id), { signal }).then(raw => {
-                    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
-                    const payload = raw as Record<string, unknown>;
-                    const list = Array.isArray(payload.resources) ? payload.resources : [];
-                    const pdfOnly = list.filter(
-                        item =>
-                            item &&
-                            typeof item === 'object' &&
-                            !Array.isArray(item) &&
-                            (item as Record<string, unknown>).mimeType === 'application/pdf',
-                    );
-                    return parseConversationPdfResources({ ...payload, resources: pdfOnly }, id);
-                }),
-            ]);
-            if (disposed || signal.aborted || conversationId !== id || loadToken !== token) return;
-            const errors: string[] = [];
-            if (browserRes.status === 'fulfilled') {
-                browserState = browserRes.value;
-            } else if (!isAbortError(browserRes.reason)) {
-                errors.push(errorMessage(browserRes.reason));
-            }
-            if (pdfRes.status === 'fulfilled') {
-                pdfResources = pdfRes.value;
+            if (section === 'browser') {
+                const next = await getV2BrowserState(signal);
+                if (!disposed && !signal.aborted && conversationId === id && token === loadToken) browserState = next;
             } else {
-                pdfResources = [];
-                if (!isAbortError(pdfRes.reason)) {
-                    errors.push(errorMessage(pdfRes.reason));
-                }
-            }
-            if (errors.length > 0) {
-                error = errors[0];
+                const response = await api<{conversationId: string; resources?: unknown[]}>(conversationResourcesUrl(id), { signal });
+                if (disposed || signal.aborted || conversationId !== id || token !== loadToken) return;
+                const resources = (Array.isArray(response.resources) ? response.resources : [])
+                    .filter(item => item && typeof item === 'object' && 'mimeType' in item && item.mimeType === 'application/pdf');
+                pdfResources = parseConversationPdfResources({ ...response, resources }, id);
             }
         } catch (cause) {
             if (!disposed && !signal.aborted && conversationId === id && loadToken === token) {
@@ -185,6 +163,8 @@
 </script>
 
 <div class="browser-pdf-panel">
+    {#if error}<p class="bp-error" role="alert">{error}</p>{/if}
+    {#if section === 'browser' && !browserState.nativeConnected}
     <section class="bp-section" aria-label={t($locale, 'chatBrowser.title')}>
         <div class="bp-head">
             <h3>{t($locale, 'chatBrowser.title')}</h3>
@@ -192,7 +172,6 @@
                 {t($locale, 'chatBrowser.refresh')}
             </button>
         </div>
-        {#if error}<p class="bp-error" role="alert">{error}</p>{/if}
         <div class="bp-status-grid">
             <div class="bp-stat">
                 <span>{t($locale, 'chatBrowser.managed')}</span>
@@ -252,6 +231,7 @@
         </div>
     </section>
 
+    {:else if section === 'documents'}
     <section class="bp-section" aria-label={t($locale, 'chatResource.title')}>
         <h3>{t($locale, 'chatResource.title')}</h3>
         {#if pdfResources.length === 0 && parsedAttachments.length === 0}
@@ -323,6 +303,7 @@
             {/if}
         {/if}
     </section>
+    {/if}
 </div>
 
 <style>

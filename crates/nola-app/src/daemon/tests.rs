@@ -2623,6 +2623,60 @@ fn model_connection_discover_enable_and_override_roundtrip() {
 }
 
 #[test]
+fn automation_occurrence_has_one_winner_across_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("automation.db");
+    let stores = [Store::open(&db).unwrap(), Store::open(&db).unwrap()];
+    let start = std::sync::Barrier::new(stores.len());
+    let results = std::thread::scope(|scope| {
+        let workers = stores.iter().enumerate().map(|(i, store)| {
+            let suite = ModulesSuite::new(store.clone(), dir.path().into(), None);
+            let start = &start;
+            scope.spawn(move || {
+                let execute = |args| dispatch_command(store, &suite, "automation", &args).unwrap();
+                start.wait();
+                let run = execute(json!({"operation":"enqueue","id":format!("run-{i}"),
+                    "automation_id":"daily","occurrence_key":"2026-12-01"}));
+                start.wait();
+                let token = format!("lease-{i}");
+                let claim = execute(json!({"operation":"claim","id":run["id"],"lease_token":token,"now_ms":100}));
+                (run["id"].clone(), claim, token)
+            })
+        }).collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(results[0].0, results[1].0);
+    let winners = results
+        .iter()
+        .filter(|(_, claim, _)| claim == true)
+        .collect::<Vec<_>>();
+    assert_eq!(winners.len(), 1);
+    let (id, _, token) = winners[0];
+    let store = &stores[0];
+    let suite = ModulesSuite::new(store.clone(), dir.path().into(), None);
+    let execute = |args| dispatch_command(store, &suite, "automation", &args).unwrap();
+    assert_eq!(
+        execute(json!({"operation":"retry","id":id,"lease_token":"wrong","now_ms":101})),
+        false
+    );
+    assert_eq!(
+        execute(json!({"operation":"complete","id":id,"lease_token":token,"now_ms":102})),
+        true
+    );
+    assert_eq!(
+        execute(json!({"operation":"heartbeat","id":id,"lease_token":token,"now_ms":103})),
+        false
+    );
+    assert_eq!(
+        execute(json!({"operation":"load","id":id}))["status"],
+        "succeeded"
+    );
+}
+
+#[test]
 fn list_activity_includes_waiting_and_automation_runs_and_filters_by_source() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_in_memory().unwrap();
@@ -3121,15 +3175,12 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
     for op_val in [
         json!({"kind": "derive_peer_authority", "request": {"host_id": "h1"}}),
         json!({"kind": "peer_directory", "source_context_id": "ctx-1", "source_run_id": "r-1"}),
-        json!({"kind": "prepare_peer_task", "exchange_id": "ex-1", "project_root": "/tmp"}),
-        json!({"kind": "admit_peer", "input": {"room_id": "room-1", "exchange_id": "ex-1"}}),
         json!({"kind": "load_peer", "room_id": "room-1", "exchange_id": "ex-1"}),
         json!({"kind": "load_peer_for_submission", "room_id": "room-1", "exchange_id": "ex-1"}),
         json!({"kind": "load_peer_for_effect", "request": {"payload": {"input": {"exchange_id": "ex-1"}}}}),
-        json!({"kind": "peer_task_action", "request": {"payload": {"input": {"action": "read", "exchange_id": "ex-1"}}}}),
-        json!({"kind": "preview_peer", "input": {"target_participant_id": "p-1", "source_context_id": "ctx-1"}}),
+        json!({"kind": "peer_task_action", "request": {"session_id":"ctx-1","payload": {"call_id":"list-1", "input": {"action": "directory"}}}}),
         json!({"kind": "clarify_peer", "exchange_id": "ex-1", "text": "clarification"}),
-        json!({"kind": "abort_peer_task_preparation", "exchange_id": "ex-1"}),
+        json!({"kind": "abort_peer_task_preparation", "exchange_id": "ex-1","request":{"session_id":"ctx-1"}}),
         json!({"kind": "load_child_instructions", "conversation_id": "conv-1", "expected_run_id": "r-1"}),
         json!({"kind": "load_prepared_resend", "conversation_id": "conv-tgt"}),
     ] {
@@ -3146,6 +3197,86 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
             res
         );
     }
+
+    for kind in ["preview_peer", "admit_peer"] {
+        let result = dispatch_command(
+            &store,
+            &suite,
+            "host_expert_template_operation",
+            &json!({
+                "operation": {"kind": kind, "input": {"source_context_id":"ctx-1", "target_participant_id":"p-1"}}
+            }),
+        );
+        assert_eq!(result.unwrap_err().0, "not_found");
+    }
+
+    let room = nola_types::AgentRoom {
+        id: "room-scoped".into(),
+        name: "Room".into(),
+        session_id: "parent".into(),
+        workspace_root: String::new(),
+        participant_expert_ids: vec!["expert".into()],
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    suite.upsert_record("agent_room", &room.id, &room).unwrap();
+    store.set_kv("room_participants:room-scoped", &json!([{
+        "id": "member", "agent_id": "expert", "agent_revision": 7, "context_conversation_id": "child", "active": true
+    }])).unwrap();
+    let preview = |source| {
+        dispatch_command(
+            &store,
+            &suite,
+            "host_expert_template_operation",
+            &json!({
+                "operation": {"kind": "preview_peer", "input": {"source_context_id":source, "target_participant_id":"member"}}
+            }),
+        )
+    };
+    assert_eq!(preview("child").unwrap_err().0, "not_found");
+    assert_eq!(
+        preview("parent").unwrap_err().0,
+        "configuration_unavailable"
+    );
+    suite
+        .upsert_record(
+            "expert_peer",
+            "expert",
+            &json!({"revision":7,"availability":"active","defaults":{},"model_override":"profile"}),
+        )
+        .unwrap();
+    store
+        .upsert_session(&Session {
+            id: "child".into(),
+            title: "Expert".into(),
+            workspace_root: String::new(),
+            model_id: None,
+            model_connection: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .unwrap();
+    store
+        .set_kv(
+            &crate::web_api::session_meta_key("child"),
+            &json!({"configurationRevision":9}),
+        )
+        .unwrap();
+    suite.upsert_record("model", "profile", &json!({"id":"profile","enabled":true,"revision":3,"provider":"openai","model_name":"configured-model","runtime":"remote","parameters_json":"{}"})).unwrap();
+    let peer = preview("parent").unwrap()["participants"][0].clone();
+    assert_eq!(peer["participant"]["agent_revision"], 7);
+    assert_eq!(peer["context_configuration_revision"], 9);
+    assert_eq!(peer["model_declaration"]["profile_revision"], 3);
+    assert_eq!(peer["model_declaration"]["model_name"], "configured-model");
+
+    let refusal = dispatch_command(&store, &suite, "host_expert_template_operation", &json!({"operation":{
+        "kind":"admit_peer", "input":{"source_context_id":"parent","target_participant_id":"member","call_id":"x"},
+        "context":{"selections":[{"context_conversation_id":"child","context_configuration_revision":9,
+            "model_profile":{"profile_id":"profile","admitted_revision":3}}]}
+    }})).unwrap_err();
+    assert_eq!(refusal.0, "expert_worker_unavailable");
+    assert!(store.get_kv("peer_exchange:x").unwrap().is_none());
+    assert!(store.get_kv("peer_task:x").unwrap().is_none());
 
     // 4. Goal execution contracts matching MacApplicationPort
     let goal_prep = dispatch_command(

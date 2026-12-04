@@ -265,6 +265,9 @@ fn normalize_lexically(path: &Path) -> PathBuf {
 /// Canonicalize the nearest existing ancestor + remaining tail so symlink escape checks
 /// work even for not-yet-created files OR paths containing `..` after a symlink!
 pub fn canonicalize_nearest_ancestor(path: &Path) -> PathBuf {
+    if let Ok(existing) = fs::canonicalize(path) {
+        return existing;
+    }
     let normalized = normalize_lexically(path);
     let mut ancestor = normalized.as_path();
     let mut tail: Vec<std::ffi::OsString> = Vec::new();

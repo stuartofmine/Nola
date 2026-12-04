@@ -40,6 +40,35 @@ fn conversation_projection_sequence(store: &Store, conversation_id: &str) -> u64
     raw.max(proj)
 }
 
+/// The stored profile owns a running turn. An older client can supply the
+/// initial profile once, when opening a conversation with no saved choice.
+pub(crate) fn permission_profile_for_turn(
+    store: &Store,
+    conversation_id: &str,
+    initial: PermissionProfile,
+) -> Result<PermissionProfile, nola_store::StoreError> {
+    let key = session_meta_key(conversation_id);
+    let read = |meta: &Value| -> Result<Option<PermissionProfile>, nola_store::StoreError> {
+        meta.get("permissionProfile").or_else(|| meta.get("permission_profile"))
+            .map(|value| PermissionProfile::parse_strict(value.as_str().unwrap_or(""))
+                .map_err(nola_store::StoreError::Other)).transpose()
+    };
+    if let Some(profile) = store.get_kv(&key)?.as_ref().map(read).transpose()?.flatten() {
+        return Ok(profile);
+    }
+    store.with_write_tx(|tx| {
+        if tx.get_kv(&format!("conversation_tombstone:{conversation_id}"))?.is_some() {
+            return Err(nola_store::StoreError::Other("conversation_deleted".into()));
+        }
+        let mut meta = tx.get_kv(&key)?.unwrap_or_else(|| json!({}));
+        if let Some(profile) = read(&meta)? { return Ok(profile); }
+        let fields = meta.as_object_mut().ok_or_else(|| nola_store::StoreError::Other("invalid conversation metadata".into()))?;
+        fields.insert("permissionProfile".into(), json!(initial.as_str()));
+        tx.set_kv(&key, &meta)?;
+        Ok(initial)
+    })
+}
+
 /// Hydrate durable control plane state for `conversation_id` from SQLite KV + event log.
 pub fn load_conversation_control_state(
     store: &Store,
@@ -117,6 +146,7 @@ pub fn load_conversation_control_state(
     ConversationControlState {
         draft_text,
         draft_attachments,
+        draft_experts: draft_kv["draft_experts"].as_array().cloned().unwrap_or_default(),
         permission_profile,
         plan_mode,
         projection_cursor: persisted_cursor.max(live_seq),
@@ -313,6 +343,9 @@ pub fn patch_conversation_control_state(
             {
                 draft["draft_attachments"] = attachments.clone();
             }
+            if let Some(experts) = field("draft_experts", "draftExperts").filter(|v| v.is_array()) {
+                draft["draft_experts"] = experts.clone();
+            }
             if let Some(cursor) =
                 field("projection_cursor", "projectionCursor").and_then(Value::as_u64)
             {
@@ -390,43 +423,6 @@ pub fn patch_conversation_control_state(
 
 /// Delete all `durable_task` records whose `parent_session_id == conversation_id`
 /// along with any child subagent sessions they reference.
-pub fn cleanup_conversation_durable_tasks(store: &Store, conversation_id: &str) -> usize {
-    let Ok(records) = store.list_module_records::<Value>("durable_task") else {
-        return 0;
-    };
-    let mut removed = 0usize;
-    for rec in records {
-        let parent = rec
-            .get("parent_session_id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if parent != conversation_id {
-            continue;
-        }
-        if let Some(task_id) = rec
-            .get("task_id")
-            .or_else(|| rec.get("id"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if store.delete_module_record("durable_task", task_id).is_ok() {
-                removed += 1;
-            }
-        }
-        if let Some(child_sid) = rec
-            .get("session_id")
-            .or_else(|| rec.get("child_session_id"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != conversation_id)
-        {
-            let _ = store.delete_session(child_sid);
-        }
-    }
-    removed
-}
-
 // Serialize publishing committed control changes into a shared in-process runtime with deletion.
 static CONTROL_COMMITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -440,8 +436,9 @@ pub fn delete_conversation_control_state(
     conversation_id: &str,
 ) -> Result<(), nola_store::StoreError> {
     let _guard = conversation_commit_guard();
-    store.delete_session(conversation_id)?;
-    runtime.delete_conversation(conversation_id);
+    for owner in store.delete_session_tree(conversation_id)? {
+        runtime.delete_conversation(&owner);
+    }
     Ok(())
 }
 
@@ -458,6 +455,9 @@ mod tests {
         let initial = hydrated_conversation_snapshot(&store, &runtime, conv_id);
         assert_eq!(initial.control.draft_text, "");
         assert_eq!(initial.control.permission_profile, "cautious");
+        assert_eq!(permission_profile_for_turn(&store, "fresh-turn", PermissionProfile::AllowAll).unwrap(), PermissionProfile::AllowAll);
+        patch_conversation_control_state(&store, &runtime, "fresh-turn", &json!({"permission_profile":"cautious"})).unwrap();
+        assert_eq!(permission_profile_for_turn(&store, "fresh-turn", PermissionProfile::AllowAll).unwrap(), PermissionProfile::Cautious);
         assert!(!initial.control.plan_mode);
         assert_eq!(initial.control.projection_cursor, 0);
 
@@ -743,14 +743,12 @@ mod tests {
         assert_eq!(second.updated_at_ms, 5_000);
         assert_eq!(second.summary.as_deref(), Some("All checks passed"));
 
-        // Deleting conv_a must immediately suppress ghost background_tasks even before
-        // durable_task cleanup, and cleanup_conversation_durable_tasks must remove only conv_a tasks.
+        // The same commit removes owned child tasks and tombstones their sessions.
         store.delete_session(conv_a).unwrap();
         let ghost_snap = hydrated_conversation_snapshot(&store, &runtime, conv_a);
         assert!(ghost_snap.background_tasks.is_empty());
 
-        let removed = cleanup_conversation_durable_tasks(&store, conv_a);
-        assert_eq!(removed, 2);
+        assert!(store.get_kv("conversation_tombstone:subagent:task-run-1").unwrap().is_some());
         let remaining: Vec<Value> = store.list_module_records("durable_task").unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(

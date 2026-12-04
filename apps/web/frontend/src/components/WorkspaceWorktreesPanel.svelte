@@ -23,6 +23,7 @@
     } = $props();
 
     let worktrees = $state<V2GitWorktree[]>([]);
+    let isRepository = $state<boolean | null>(null);
     let loading = $state(false);
     let busyId = $state<string | null>(null);
     let creating = $state(false);
@@ -42,7 +43,10 @@
         error = '';
         try {
             const items = await listV2WorkspaceWorktrees(signal);
-            if (!disposed && !signal.aborted) worktrees = items;
+            if (!disposed && !signal.aborted) {
+                worktrees = items.worktrees;
+                isRepository = items.isRepository;
+            }
         } catch (cause) {
             if (!disposed && !signal.aborted) error = errorMessage(cause);
         } finally {
@@ -143,38 +147,42 @@
         </button>
     </div>
 
-    <form
-        class="wt-form"
-        onsubmit={event => {
-            event.preventDefault();
-            void handleCreate();
-        }}
-    >
-        <input
-            type="text"
-            bind:value={branchDraft}
-            placeholder={t($locale, 'chatInspector.worktreeBranchPlaceholder')}
-            aria-label={t($locale, 'chatInspector.worktreeBranchPlaceholder')}
-            disabled={creating || busyId !== null}
-        />
-        <input
-            type="text"
-            bind:value={pathDraft}
-            placeholder={t($locale, 'chatInspector.worktreePathPlaceholder')}
-            aria-label={t($locale, 'chatInspector.worktreePathPlaceholder')}
-            disabled={creating || busyId !== null}
-        />
-        <button type="submit" class="primary wt-btn" disabled={creating || busyId !== null || !branchDraft.trim()}>
-            {t($locale, 'chatInspector.worktreeCreate')}
-        </button>
-    </form>
+    {#if isRepository}
+        <form
+            class="wt-form"
+            onsubmit={event => {
+                event.preventDefault();
+                void handleCreate();
+            }}
+        >
+            <input
+                type="text"
+                bind:value={branchDraft}
+                placeholder={t($locale, 'chatInspector.worktreeBranchPlaceholder')}
+                aria-label={t($locale, 'chatInspector.worktreeBranchPlaceholder')}
+                disabled={creating || busyId !== null}
+            />
+            <input
+                type="text"
+                bind:value={pathDraft}
+                placeholder={t($locale, 'chatInspector.worktreePathPlaceholder')}
+                aria-label={t($locale, 'chatInspector.worktreePathPlaceholder')}
+                disabled={creating || busyId !== null}
+            />
+            <button type="submit" class="primary wt-btn" disabled={creating || busyId !== null || !branchDraft.trim()}>
+                {t($locale, 'chatInspector.worktreeCreate')}
+            </button>
+        </form>
+    {/if}
 
     {#if notice}<p class="wt-notice" role="status">{notice}</p>{/if}
     {#if error}<p class="wt-error" role="alert">{error}</p>{/if}
 
     {#if loading && !worktrees.length}
         <p class="wt-muted">{t($locale, 'rooms.loading')}</p>
-    {:else if worktrees.length === 0}
+    {:else if isRepository === false}
+        <p class="wt-muted">{t($locale, 'chatInspector.worktreeRequiresGit')}</p>
+    {:else if !error && worktrees.length === 0}
         <p class="wt-muted">{t($locale, 'chatInspector.worktreeEmpty')}</p>
     {:else}
         <ul class="wt-list">

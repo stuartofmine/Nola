@@ -24,12 +24,12 @@ export function normalizeInspectorTab(tab?: string | null): InspectorRegion {
         case 'diff':
             return 'artifacts';
         case 'context':
+        case 'browser':
         case 'recall':
         case 'data-sources':
         case 'knowledge':
             return 'context';
         case 'tasks':
-        case 'browser':
         default:
             return 'tasks';
     }

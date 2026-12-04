@@ -32,12 +32,12 @@
         <p class="welcome-subtitle">{t($locale, 'chatPage.welcomeSubtitle')}</p>
     </div>
 
-    <div class="suggestion-grid" role="list">
+    <div class="suggestion-grid" role="group">
         {#each suggestions as prompt (prompt)}
             <button
                 type="button"
                 class="suggestion-card"
-                role="listitem"
+
                 onclick={() => onselectPrompt?.(prompt)}
             >
                 <span class="suggestion-text">{prompt}</span>

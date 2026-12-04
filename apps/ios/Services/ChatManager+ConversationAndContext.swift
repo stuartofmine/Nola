@@ -311,7 +311,7 @@ extension ChatManager {
         if let conversationID {
             hostPinnedSHA256Cache[conversationID] = sha
         }
-        if conversationID == currentConversationId {
+        if conversationID == currentConversationId, activeConversationHostPinnedSHA256 != sha {
             activeConversationHostPinnedSHA256 = sha
         }
     }

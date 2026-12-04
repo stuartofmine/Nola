@@ -89,6 +89,9 @@ struct HostPermissionDecisionCard: View {
                     .background(DesignTokens.rowFillColor, in: Capsule())
             }
 
+            if !request.canApprove {
+                Text(String(localized: "host.permission.review_missing")).foregroundStyle(.secondary)
+            }
             if let targetPreview {
                 HStack(alignment: .top, spacing: 6) {
                     Text(toolLower == "bash" || toolLower == "pty_exec" ? "$" : (isHighRisk ? "!" : "→"))
@@ -175,6 +178,7 @@ struct HostPermissionDecisionCard: View {
                 }
                 .buttonStyle(.nolaTactileControl)
                 .frame(maxWidth: .infinity)
+                .disabled(!request.canApprove)
                 .accessibilityIdentifier("chat.permission.allow_once")
 
                 let showAllowConv = request.deviceBridge != true && request.allowConversation
@@ -209,6 +213,7 @@ struct HostPermissionDecisionCard: View {
                         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.nolaTactileControl)
+                    .disabled(!request.canApprove)
                     .accessibilityIdentifier("chat.permission.allow_conversation")
                 }
 
@@ -369,6 +374,7 @@ struct HostPermissionDecisionCard: View {
         }
         .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_sm))
         .frame(maxWidth: .infinity)
+        .disabled(!request.canApprove)
         .accessibilityIdentifier("chat.permission.allow_once")
 
         Button(role: .cancel) {

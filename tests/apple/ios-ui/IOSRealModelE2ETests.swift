@@ -177,8 +177,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertFalse((memoryField.value as? String)?.contains("temporary note") == true)
         app.navigationBars.buttons.firstMatch.tap()
         app.buttons["chat.work_tools.close"].tap()
-        let access = app.buttons["chat.access.open"]
-        access.tap()
+        openConversationAccess(in: app)
         let web = app.switches["chat.access.web"]
         XCTAssertTrue(web.waitForExistence(timeout: 5))
         XCTAssertEqual(web.value as? String, "1")
@@ -379,9 +378,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         tapRootTab("chat", in: app)
         newChat.tap()
         XCTAssertTrue(app.staticTexts["무엇부터 시작할까요?"].waitForExistence(timeout: 5))
-        let accessButton = app.buttons["chat.access.open"]
-        XCTAssertTrue(accessButton.waitForExistence(timeout: 5))
-        accessButton.tap()
+        openConversationAccess(in: app)
         XCTAssertTrue(web.waitForExistence(timeout: 5))
         XCTAssertTrue(web.label.contains("웹 검색 및 탐색"), "Access choices must use the currently selected language")
         saveEvidenceScreenshot("ios-access-ko.png")
@@ -543,7 +540,6 @@ final class IOSRealModelE2ETests: XCTestCase {
         newChat.tap()
 
         if config.verifySearchAccess {
-            let access = app.buttons["chat.access.open"]
             let web = app.switches["chat.access.web"]
             let close = app.buttons["Close"]
             let input = app.textViews["chat.composer.input"]
@@ -557,10 +553,9 @@ final class IOSRealModelE2ETests: XCTestCase {
                 XCTAssertTrue(answer.waitForExistence(timeout: 100))
                 XCTAssertTrue(app.buttons.matching(identifier: "chat.composer.send").matching(NSPredicate(format: "label == %@", "Send")).firstMatch.waitForExistence(timeout: 20))
             }
-            XCTAssertTrue(access.waitForExistence(timeout: 8))
             input.tap()
             input.typeText("Access audit. ")
-            access.tap()
+            openConversationAccess(in: app)
             XCTAssertTrue(web.waitForExistence(timeout: 8))
             XCTAssertEqual(web.value as? String, "1")
             let sample = app.switches.matching(NSPredicate(format: "label == %@", "Sample bulletin")).firstMatch
@@ -575,7 +570,7 @@ final class IOSRealModelE2ETests: XCTestCase {
             XCTAssertTrue((input.value as? String)?.contains("Access audit.") == true)
             ask("Who won the 2024 CCF International AIOps Challenge? Please check online and include the source. End with WEB_LOOKUP_OK.", marker: "WEB_LOOKUP_OK")
             saveEvidenceScreenshot("ios-access-web-reply.png")
-            access.tap()
+            openConversationAccess(in: app)
             if config.sampleSourceURL != nil {
                 for _ in 0..<4 where !sample.isHittable { app.swipeUp() }
                 sample.tap()
@@ -590,7 +585,7 @@ final class IOSRealModelE2ETests: XCTestCase {
             saveEvidenceScreenshot("ios-access-blocked-reply.png")
             app.buttons["chat.navigation.back"].tap()
             newChat.tap()
-            access.tap()
+            openConversationAccess(in: app)
             XCTAssertTrue(web.waitForExistence(timeout: 8))
             XCTAssertEqual(web.value as? String, "1")
             saveEvidenceScreenshot("ios-access-second-chat.png")
@@ -799,6 +794,15 @@ final class IOSRealModelE2ETests: XCTestCase {
             if tabBarButton.exists { return tabBarButton }
         }
         return compact
+    }
+
+    private func openConversationAccess(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let more = app.buttons["chat.topbar.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5), file: file, line: line)
+        more.tap()
+        let access = app.buttons["chat.access.open"]
+        XCTAssertTrue(access.waitForExistence(timeout: 5), file: file, line: line)
+        access.tap()
     }
 
     private func tapRootTab(_ tab: String, in app: XCUIApplication, timeout: TimeInterval = 10) {

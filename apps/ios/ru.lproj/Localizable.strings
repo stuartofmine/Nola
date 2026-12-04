@@ -3595,3 +3595,7 @@
 "personal.capabilities.github.installed_badge" = "Установлено";
 "personal.capabilities.github.installed_notice" = "Установлено %@ на Host";
 "personal.capabilities.github.close" = "Готово";
+
+"host.permission.review_missing" = "Хост не предоставил сведения для проверки. Вы можете отклонить запрос.";
+"expert.host.expert_worker_unavailable" = "Этот хост не может запустить эксперта. Продолжите основной диалог или выберите хост с поддержкой экспертов.";
+"expert.host.configuration_unavailable" = "Выберите доступную модель в библиотеке экспертов и снова добавьте эксперта в диалог.";

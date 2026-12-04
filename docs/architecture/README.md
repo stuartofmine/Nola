@@ -16,7 +16,7 @@
 | [执行与故障恢复](总体设计/跨模块流程与恢复.md) | 编辑重发、长任务、压缩、断线与取消 |
 | [模型文件与启动](模块/08-模型配置与调用/MODEL_FILE_CONFIGURATION.md) | 文件优先级、事务发布、凭据绑定与失败行为 |
 | [API 入口](模块/01-领域与协议/API.zh-CN.md) | Rust Host HTTP、Service 命令和嵌入式端口 |
-| [版本与数据兼容](总体设计/VERSION_COMPATIBILITY.md) | 1.0.0 基线、版本协商、可回滚迁移与旧数据保护 |
+| [版本与数据兼容](总体设计/VERSION_COMPATIBILITY.md) | 2.0.0 基线、版本协商、可回滚迁移与旧数据保护 |
 | [分发与更新](总体设计/SOFTWARE_UPDATE_ARCHITECTURE.md) | 签名 feed、目标制品、平台安装交接 |
 
 - [所有权](总体设计/架构决策与所有权.md) · [Core、Application 与 Host](总体设计/CORE_HOST_ARCHITECTURE.md) · [部署分层](总体设计/CORE_HOST_LAYERING.md)

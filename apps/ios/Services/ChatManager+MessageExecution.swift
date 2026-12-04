@@ -942,7 +942,8 @@ extension ChatManager {
                             upsertV2UiSurface(snapshot)
                             applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
                         case .v2PermissionRequested(let requestID, let tool, let reason, let allowSessionGrant, let preview, let target):
-                            let id = requestID.isEmpty ? UUID().uuidString : requestID
+                            guard !requestID.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
+                            let id = requestID
                             applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
                             upsertHostToolEvent(HostAgentToolEvent(
                                 id: id,
@@ -963,7 +964,8 @@ extension ChatManager {
                                 reason: reason,
                                 message: reason.isEmpty ? tool : reason,
                                 hostId: journalProvider.journalSourceHostID,
-                                sessionId: conversationID
+                                sessionId: conversationID,
+                                requiresHostReview: true
                             )
                             startHostPermissionInteraction(
                                 v2Request,

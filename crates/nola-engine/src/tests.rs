@@ -2087,6 +2087,8 @@ fn compaction_reasoning_none_lineage_and_loop_breaker() {
     let sum_route = caller.captured_route.lock().unwrap().clone().expect("summarizer called");
     let sum_req = caller.captured_req.lock().unwrap().clone().unwrap();
     let sum_params = caller.captured_params.lock().unwrap().clone().unwrap();
+    assert!(sum_req.frozen_system_prefix[0].text.contains("halve the entire prior request"));
+    assert!(sum_req.max_output_tokens <= 2048);
     assert_eq!(sum_route.reasoning_effort.as_deref(), Some("none"));
     assert!(!sum_route.capabilities.reasoning);
     assert_eq!(sum_req.max_output_tokens, 2_048);
@@ -4744,6 +4746,21 @@ fn p0_2_noninteractive_cautious_middleware_returns_actionable_cli_hint() {
         msg.contains("--yes") && msg.contains("allow_all"),
         "expected actionable CLI hint in non-interactive error, got: {msg}"
     );
+    let store = Store::open_in_memory().unwrap();
+    store.set_kv("session_meta:owner", &json!({"permissionProfile":"cautious"})).unwrap();
+    let control = store.clone();
+    let mw = crate::ToolExecutionMiddleware::new(
+        EffectivePolicy { profile: PermissionProfile::AllowAll, ..Default::default() },
+        HookRunner::default(),
+        Some(Arc::new(move |_, _, _| {
+            control.set_kv("plan_mode:owner", &json!(true)).unwrap();
+            true
+        })),
+    ).with_persistence(store, "owner");
+    let blocked = mw.execute(&reg, &ctx, "write_file", json!({"path":"blocked.txt", "content":"changed"}));
+    assert_eq!(blocked.result.payload.to_model_value()["error"], "plan_mode_blocked");
+    assert_eq!(std::fs::read_to_string(dir.path().join("blocked.txt")).unwrap(), "existing");
+
 }
 
 #[test]

@@ -141,6 +141,8 @@ struct SignedFeedEnvelope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateManifest {
+    #[serde(default)]
+    pub kind: String,
     pub version: String,
     pub download_url: String,
     pub sha256: String,
@@ -161,6 +163,10 @@ pub struct UpdateManifest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateCheckResult {
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub current_build: u64,
     /// Truthful status: `"unconfigured"`, `"up_to_date"`, `"available"`,
     /// `"downgrade_rejected"`, `"incompatible_data"`, or `"unavailable"`.
     pub status: String,
@@ -486,6 +492,8 @@ pub fn evaluate_signed_feed(
     // Monotonic version/build downgrade protection
     if cand_ver < cur_ver || (cand_ver == cur_ver && payload.build < current_build) {
         return Ok(UpdateCheckResult {
+            current_build,
+            channel: payload.channel.clone(),
             status: "downgrade_rejected".into(),
             current_version: current_version.to_string(),
             target: target.to_string(),
@@ -497,6 +505,8 @@ pub fn evaluate_signed_feed(
     // Store schema / epoch compatibility gate
     if payload.store_schema != current_store_schema || payload.store_epoch != current_store_epoch {
         return Ok(UpdateCheckResult {
+            current_build,
+            channel: payload.channel.clone(),
             status: "incompatible_data".into(),
             current_version: current_version.to_string(),
             target: target.to_string(),
@@ -508,6 +518,8 @@ pub fn evaluate_signed_feed(
     // Exact same version and build -> up to date
     if cand_ver == cur_ver && payload.build == current_build {
         return Ok(UpdateCheckResult {
+            current_build,
+            channel: payload.channel.clone(),
             status: "up_to_date".into(),
             current_version: current_version.to_string(),
             target: target.to_string(),
@@ -528,6 +540,8 @@ pub fn evaluate_signed_feed(
 
     let Some(item) = matched else {
         return Ok(UpdateCheckResult {
+            current_build,
+            channel: payload.channel.clone(),
             status: "unavailable".into(),
             current_version: current_version.to_string(),
             target: target.to_string(),
@@ -549,6 +563,12 @@ pub fn evaluate_signed_feed(
             size,
             sha256,
         } => UpdateManifest {
+            kind: if matches!(&item.artifact, SignedArtifact::Installer { .. }) {
+                "installer"
+            } else {
+                "archive"
+            }
+            .into(),
             version: payload.version,
             download_url: url.clone(),
             sha256: sha256.clone(),
@@ -560,6 +580,7 @@ pub fn evaluate_signed_feed(
             release_id: Some(release_id),
         },
         SignedArtifact::Store { url } => UpdateManifest {
+            kind: "store".into(),
             version: payload.version,
             download_url: url.clone(),
             sha256: String::new(),
@@ -573,6 +594,8 @@ pub fn evaluate_signed_feed(
     };
 
     Ok(UpdateCheckResult {
+        current_build,
+        channel: payload.channel.clone(),
         status: "available".into(),
         current_version: current_version.to_string(),
         target: target.to_string(),
@@ -673,26 +696,49 @@ fn resolve_trust_root() -> Result<(String, Option<String>, u64), String> {
     Ok((pk, channel, build))
 }
 
+fn select_feed_url<'a>(
+    explicit: &'a str,
+    environment: &'a str,
+    source: &'a UpdateSource,
+) -> &'a str {
+    [
+        explicit,
+        environment,
+        source.feed_url.as_deref().unwrap_or_default(),
+    ]
+    .into_iter()
+    .map(str::trim)
+    .find(|url| !url.is_empty())
+    .unwrap_or_default()
+}
+
 /// Fetch a signed HTTPS update feed (DNS-pinned against SSRF, strict redirect allowlist,
 /// mandatory Ed25519 verification, lifetime/compatibility/downgrade gates) and check
 /// whether a newer version is available.
 ///
-/// When both `feed_url` and `NOLA_UPDATE_FEED_URL` are empty/unset, returns truthful
-/// `status: "unconfigured"` without making outbound network requests.
-pub fn check_for_update(feed_url: &str, current_version: &str) -> Result<UpdateCheckResult, String> {
+pub fn check_for_update(
+    feed_url: &str,
+    current_version: &str,
+) -> Result<UpdateCheckResult, String> {
+    check_for_target(feed_url, current_version, &current_update_target())
+}
+
+pub fn check_for_target(
+    feed_url: &str,
+    current_version: &str,
+    target: &str,
+) -> Result<UpdateCheckResult, String> {
+    let source = UpdateSource::bundled()?;
     let env_url = std::env::var("NOLA_UPDATE_FEED_URL").unwrap_or_default();
-    let effective_url = if !feed_url.trim().is_empty() {
-        feed_url.trim()
-    } else {
-        env_url.trim()
-    };
-    let target = current_update_target();
+    let effective_url = select_feed_url(feed_url, &env_url, &source);
 
     if effective_url.is_empty() {
         return Ok(UpdateCheckResult {
+            channel: source.channel,
+            current_build: source.build,
             status: "unconfigured".into(),
             current_version: current_version.to_string(),
-            target,
+            target: target.into(),
             update_available: false,
             latest: None,
         });
@@ -865,10 +911,7 @@ pub fn download_update_package_with_size(
                 .checked_add(n as u64)
                 .ok_or_else(|| "update package size overflow".to_string())?;
             if total_bytes > max_bytes {
-                return Err(format!(
-                    "update package exceeds {} byte limit",
-                    max_bytes
-                ));
+                return Err(format!("update package exceeds {} byte limit", max_bytes));
             }
             hasher.update(&buf[..n]);
             temp_file
@@ -979,19 +1022,16 @@ mod tests {
     }
 
     #[test]
-    fn updater_returns_unconfigured_when_feed_url_is_empty() {
-        let prev = std::env::var("NOLA_UPDATE_FEED_URL").ok();
-        std::env::remove_var("NOLA_UPDATE_FEED_URL");
-
-        let res = check_for_update("", "2.0.0").unwrap();
-        assert_eq!(res.status, "unconfigured");
-        assert!(!res.update_available);
-        assert!(res.latest.is_none());
-        assert!(!res.target.is_empty());
-
-        if let Some(v) = prev {
-            std::env::set_var("NOLA_UPDATE_FEED_URL", v);
-        }
+    fn feed_selection_prefers_explicit_then_environment_then_bundled() {
+        let mut source = UpdateSource::bundled().unwrap();
+        assert_eq!(select_feed_url(" explicit ", "env", &source), "explicit");
+        assert_eq!(select_feed_url("", "env", &source), "env");
+        assert_eq!(
+            select_feed_url("", "", &source),
+            source.feed_url.as_deref().unwrap_or_default()
+        );
+        source.feed_url = None;
+        assert_eq!(select_feed_url("", "", &source), "");
     }
 
     #[test]
@@ -1145,9 +1185,12 @@ mod tests {
         assert!(missing_sha.contains("expected_sha256 is required"));
 
         // Reject blank sha256
-        let blank_sha =
-            download_update_package("https://example.invalid/pkg.tar.gz", Some("   "), dir.path())
-                .unwrap_err();
+        let blank_sha = download_update_package(
+            "https://example.invalid/pkg.tar.gz",
+            Some("   "),
+            dir.path(),
+        )
+        .unwrap_err();
         assert!(blank_sha.contains("expected_sha256 is required"));
 
         // Reject non-https
@@ -1169,8 +1212,8 @@ mod tests {
         assert!(bad_sha.contains("64-char"));
 
         // Redirect allowlist checks
-        let gh = Url::parse("https://github.com/stuartofmine/Nola/releases/download/v2/a.dmg")
-            .unwrap();
+        let gh =
+            Url::parse("https://github.com/stuartofmine/Nola/releases/download/v2/a.dmg").unwrap();
         let gh_cdn = Url::parse("https://objects.githubusercontent.com/assets/a.dmg").unwrap();
         let gh_rel =
             Url::parse("https://release-assets.githubusercontent.com/assets/a.dmg").unwrap();

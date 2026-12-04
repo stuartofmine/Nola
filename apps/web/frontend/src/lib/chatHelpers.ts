@@ -221,8 +221,9 @@ export function mergeCanonicalWithPartialAssistant(
 }
 
 export function shouldShowMessageBody(msg: V2Message): boolean {
-    if (!msg.expertReplies?.length) return true;
     const trimmed = msg.content?.trim() ?? '';
+    if (msg.role === 'assistant' && msg.outcome?.error?.trim() === trimmed) return false;
+    if (!msg.expertReplies?.length) return true;
     if (!trimmed) return false;
     if (msg.expertReplies.some(reply => reply.content.trim() === trimmed)) return false;
     const joined = msg.expertReplies.map(reply => reply.content.trim()).filter(Boolean).join('\n\n');

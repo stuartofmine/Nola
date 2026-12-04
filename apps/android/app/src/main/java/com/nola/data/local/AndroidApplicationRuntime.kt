@@ -57,6 +57,7 @@ class AndroidApplicationRuntime(
         fun defaultDatabaseFile(context: Context): File =
             File(context.noBackupFilesDir, "nola-product.db")
     }
+    private val applicationContext = context.applicationContext
     internal val expertHostFactory by lazy { AndroidExpertHostFactory(context.applicationContext, this) }
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Any()
@@ -367,7 +368,11 @@ class AndroidApplicationRuntime(
             throw ExpertHostPending(error.getValue("request_id").jsonPrimitive.content,
                 error["reopen_required"] == JsonPrimitive(true))
         val code = error.getValue("code").jsonPrimitive.content
-        val message = error.getValue("message").jsonPrimitive.content
+        val message = when (code) {
+            "expert_worker_unavailable" -> applicationContext.getString(com.nola.R.string.expert_host_expert_worker_unavailable)
+            "configuration_unavailable" -> applicationContext.getString(com.nola.R.string.expert_host_configuration_unavailable)
+            else -> error.getValue("message").jsonPrimitive.content
+        }
         if (definitiveMutation) throw ExpertHostRejected(code, message)
         throw RejectedMutation("$code: $message", code)
     }

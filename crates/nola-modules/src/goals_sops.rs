@@ -120,9 +120,7 @@ pub fn register_tools(suite: &Arc<ModulesSuite>, registry: &mut ToolRegistry) {
     registry.register(Arc::new(GoalManageTool {
         suite: Arc::clone(suite),
     }));
-    registry.register(Arc::new(GoalCompleteTool {
-        suite: Arc::clone(suite),
-    }));
+    registry.register(Arc::new(GoalCompleteTool::new(Arc::clone(suite))));
     registry.register(Arc::new(SopManageTool {
         suite: Arc::clone(suite),
     }));
@@ -148,7 +146,7 @@ impl ToolHandler for GoalManageTool {
                         "id": { "type": "string" },
                         "title": { "type": "string" },
                         "objective": { "type": "string" },
-                        "status": { "type": "string", "enum": ["pending", "running", "paused", "needs_user", "completed", "failed"] },
+                        "status": { "type": "string", "enum": ["pending", "running", "paused", "needs_user", "failed"] },
                         "note": { "type": "string" },
                         "needs_user_question": { "type": "string" },
                         "user_answer": { "type": "string" },
@@ -230,8 +228,9 @@ impl ToolHandler for GoalManageTool {
                     acceptance_criteria,
                     accepted: false,
                 };
-                match self.suite.upsert_record(KIND_GOAL, &rec.id, &rec) {
-                    Ok(()) => ToolExecutionResult::ok_structured(
+                match self.suite.store.insert_module_record(KIND_GOAL, &rec.id, &rec) {
+                    Ok(false) => ToolExecutionResult::err_structured("goal_exists", format!("Goal {} already exists", rec.id), None),
+                    Ok(true) => ToolExecutionResult::ok_structured(
                         serde_json::to_value(&rec).unwrap_or(json!({})),
                         format!("Created goal '{}'", rec.title),
                     ),
@@ -259,6 +258,7 @@ impl ToolHandler for GoalManageTool {
                         None,
                     );
                 };
+                let previous = rec.clone();
                 if let Some(title) = args
                     .get("title")
                     .and_then(|v| v.as_str())
@@ -300,9 +300,8 @@ impl ToolHandler for GoalManageTool {
                             rec.lease_until_ms = None;
                         }
                         "completed" | "done" | "complete" => {
-                            rec.status = GoalStatus::Completed;
-                            rec.lease_until_ms = None;
-                            rec.needs_user_question = None;
+                            return ToolExecutionResult::err_structured("goal_acceptance_required",
+                                "Declare completion with goal_complete in the active Goal run.", None);
                         }
                         "failed" => {
                             rec.status = GoalStatus::Failed;
@@ -334,8 +333,13 @@ impl ToolHandler for GoalManageTool {
                     rec.progress_notes.push(note.to_string());
                 }
                 rec.updated_at_ms = now_ms();
-                match self.suite.upsert_record(KIND_GOAL, &rec.id, &rec) {
-                    Ok(()) => ToolExecutionResult::ok_structured(
+                match self.suite.store.update_module_record(KIND_GOAL, id, |current| {
+                    if current != &previous { return false; }
+                    *current = rec.clone();
+                    true
+                }) {
+                    Ok(None) => ToolExecutionResult::err_structured("goal_changed", "Goal changed concurrently; reload before updating.", None),
+                    Ok(Some(_)) => ToolExecutionResult::ok_structured(
                         serde_json::to_value(&rec).unwrap_or(json!({})),
                         format!("Updated goal '{}'", rec.title),
                     ),
@@ -384,14 +388,22 @@ impl ToolHandler for GoalManageTool {
     }
 }
 
-/// Structured acceptance-criteria verification & clean goal completion tool (`goal_complete`).
+/// Per-run receipts for successful, non-management tools. Declarations never mutate Goal status.
+#[derive(Default)]
+pub(crate) struct GoalRunEvidence {
+    pub receipts: std::collections::BTreeSet<String>,
+    pub declaration: Option<String>,
+}
+
 pub struct GoalCompleteTool {
-    suite: Arc<ModulesSuite>,
+    scope: Option<(GoalRecord, Arc<std::sync::Mutex<GoalRunEvidence>>)>,
 }
 
 impl GoalCompleteTool {
-    pub fn new(suite: Arc<ModulesSuite>) -> Self {
-        Self { suite }
+    pub fn new(_: Arc<ModulesSuite>) -> Self { Self { scope: None } }
+
+    pub(crate) fn for_run(goal: GoalRecord, evidence: Arc<std::sync::Mutex<GoalRunEvidence>>) -> Self {
+        Self { scope: Some((goal, evidence)) }
     }
 }
 
@@ -400,7 +412,7 @@ impl ToolHandler for GoalCompleteTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "goal_complete".into(),
-                description: "Verify acceptance criteria and mark an autonomous Goal cleanly completed (or paused if criteria failed).".into(),
+                description: "Declare completion of this Goal. For each frozen criterion cite a successful tool call ID from this run; the worker validates the declaration after the run ends.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -413,7 +425,7 @@ impl ToolHandler for GoalCompleteTool {
                                 "properties": {
                                     "criterion": { "type": "string" },
                                     "passed": { "type": "boolean" },
-                                    "evidence": { "type": "string" }
+                                    "evidence": { "type": "string", "description": "Successful tool call ID from this run" }
                                 },
                                 "required": ["criterion", "passed"]
                             }
@@ -450,17 +462,16 @@ impl ToolHandler for GoalCompleteTool {
         else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'summary'", None);
         };
-        let Ok(Some(mut rec)) = self.suite.get_record::<GoalRecord>(KIND_GOAL, goal_id) else {
-            return ToolExecutionResult::err_structured(
-                "not_found",
-                format!("goal '{goal_id}' not found"),
-                None,
-            );
+        let Some((rec, evidence)) = &self.scope else {
+            return ToolExecutionResult::err_structured("goal_run_required", "Only the active Goal worker can declare completion.", None);
         };
-
+        if rec.id != goal_id {
+            return ToolExecutionResult::err_structured("goal_run_mismatch", "The Goal belongs to a different run.", None);
+        }
+        let mut run = evidence.lock().unwrap_or_else(|e| e.into_inner());
+        run.declaration = None;
         let mut passed_count = 0usize;
         let mut failed_count = 0usize;
-        let mut recorded_criteria = Vec::new();
         let mut passed_criteria_norm = std::collections::HashSet::new();
         if let Some(arr) = args.get("criteria_results").and_then(|v| v.as_array()) {
             for item in arr {
@@ -487,17 +498,9 @@ impl ToolHandler for GoalCompleteTool {
                 };
                 let evidence = item.get("evidence").and_then(|v| v.as_str()).unwrap_or("");
                 if !crit.is_empty() {
-                    recorded_criteria.push(crit.to_string());
-                    if passed {
+                    if passed && run.receipts.contains(evidence) {
                         passed_criteria_norm.insert(crit.to_ascii_lowercase());
                     }
-                    let badge = if passed { "PASS" } else { "FAIL" };
-                    let note = if evidence.is_empty() {
-                        format!("[criteria:{badge}] {crit}")
-                    } else {
-                        format!("[criteria:{badge}] {crit} — {evidence}")
-                    };
-                    rec.progress_notes.push(note);
                 }
                 if passed {
                     passed_count += 1;
@@ -506,60 +509,32 @@ impl ToolHandler for GoalCompleteTool {
                 }
             }
         }
-        if rec.acceptance_criteria.is_empty() && !recorded_criteria.is_empty() {
-            rec.acceptance_criteria = recorded_criteria;
-        }
         let missing_criteria: Vec<String> = rec
             .acceptance_criteria
             .iter()
             .filter(|c| !passed_criteria_norm.contains(&c.trim().to_ascii_lowercase()))
             .cloned()
             .collect();
-        if !missing_criteria.is_empty() {
-            rec.progress_notes.push(format!(
-                "[criteria:MISSING] unverified acceptance criteria: {}",
-                missing_criteria.join("; ")
-            ));
+        let accepted = missing_criteria.is_empty() && failed_count == 0 && !run.receipts.is_empty()
+            && args.get("accepted").and_then(Value::as_bool) != Some(false);
+        if accepted {
+            let mut note = summary.to_owned();
+            if let Some(results) = args.get("criteria_results").and_then(Value::as_array) {
+                for item in results {
+                    if let (Some(criterion), Some(receipt)) = (item["criterion"].as_str(), item["evidence"].as_str()) {
+                        if run.receipts.contains(receipt) {
+                            note.push_str(&format!("\n{criterion} [{receipt}]"));
+                        }
+                    }
+                }
+            }
+            run.declaration = Some(note);
         }
-        let accepted = if !rec.acceptance_criteria.is_empty()
-            && (!missing_criteria.is_empty() || failed_count > 0)
-        {
-            false
-        } else {
-            args.get("accepted")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(failed_count == 0)
-        };
-        rec.accepted = accepted;
-        rec.status = if accepted {
-            GoalStatus::Completed
-        } else {
-            GoalStatus::Paused
-        };
-        rec.lease_until_ms = None;
-        rec.next_retry_at_ms = None;
-        rec.needs_user_question = None;
-        rec.progress_notes.push(format!("[complete] {summary}"));
-        rec.updated_at_ms = now_ms();
+        ToolExecutionResult::ok_structured(json!({
+            "goal_id": goal_id, "accepted": accepted, "criteria_passed": passed_count,
+            "criteria_failed": failed_count, "missing_criteria": missing_criteria
+        }), if accepted { "Goal completion declared" } else { "Goal requires successful tool evidence" })
 
-        match self.suite.upsert_record(KIND_GOAL, &rec.id, &rec) {
-            Ok(()) => ToolExecutionResult::ok_structured(
-                json!({
-                    "goal": rec,
-                    "accepted": accepted,
-                    "criteria_passed": passed_count,
-                    "criteria_failed": failed_count,
-                    "missing_criteria": missing_criteria
-                }),
-                format!(
-                    "Goal '{}' marked {} (passed={passed_count}, failed={failed_count}, missing={})",
-                    goal_id,
-                    if accepted { "completed" } else { "paused" },
-                    missing_criteria.len()
-                ),
-            ),
-            Err(e) => ToolExecutionResult::err_structured("goal_error", e.to_string(), None),
-        }
     }
 }
 
@@ -919,7 +894,10 @@ mod tests {
             store.get_module_record(KIND_GOAL, "goal-42").unwrap().unwrap();
         assert_eq!(base_rec.title, "Ship RAG");
 
-        // Complete goal with criteria verification
+        let evidence = Arc::new(std::sync::Mutex::new(GoalRunEvidence::default()));
+        evidence.lock().unwrap().receipts.extend(["call_index".into(), "call_search".into()]);
+        reg.register(Arc::new(GoalCompleteTool::for_run(suite.get_record(KIND_GOAL, "goal-42").unwrap().unwrap(), evidence.clone())));
+        // Completion declares evidence without changing the Goal before the run finishes.
         let completed = reg.execute(
             "goal_complete",
             &ctx,
@@ -927,15 +905,16 @@ mod tests {
                 "goal_id": "goal-42",
                 "summary": "All RAG checks verified",
                 "criteria_results": [
-                    {"criterion": "Index folder", "passed": true, "evidence": "20 chunks"},
-                    {"criterion": "Search hits", "passed": true, "evidence": "BM25 top-1"}
+                    {"criterion": "Index folder", "passed": true, "evidence": "call_index"},
+                    {"criterion": "Search hits", "passed": true, "evidence": "call_search"}
                 ]
             }),
         );
         assert!(!completed.is_error);
         let reloaded: GoalRecord = store.get_module_record(KIND_GOAL, "goal-42").unwrap().unwrap();
-        assert!(reloaded.accepted);
-        assert_eq!(reloaded.status, GoalStatus::Completed);
+        assert!(!reloaded.accepted);
+        assert_eq!(reloaded.status, GoalStatus::Pending);
+        assert!(evidence.lock().unwrap().declaration.is_some());
 
         // Create SOP and track step progress via sop_run_update
         let sop = reg.execute(
@@ -1017,6 +996,9 @@ mod tests {
         let rec_after_bad: GoalRecord = store.get_module_record(KIND_GOAL, "goal-strict").unwrap().unwrap();
         assert_eq!(rec_after_bad.status, GoalStatus::Running);
 
+        let evidence = Arc::new(std::sync::Mutex::new(GoalRunEvidence::default()));
+        evidence.lock().unwrap().receipts.insert("call_a".into());
+        reg.register(Arc::new(GoalCompleteTool::for_run(rec_after_bad, evidence)));
         // Missing criteria_results must NOT rubber-stamp Completed
         let incomplete1 = reg.execute(
             "goal_complete",
@@ -1026,7 +1008,6 @@ mod tests {
         assert!(!incomplete1.is_error);
         let v1 = incomplete1.payload.to_model_value();
         assert_eq!(v1["accepted"], false);
-        assert_eq!(v1["goal"]["status"], "paused");
         assert_eq!(v1["missing_criteria"].as_array().unwrap().len(), 2);
 
         // Partial criteria_results (omitting Criterion B) must also reject completion
@@ -1036,12 +1017,11 @@ mod tests {
             json!({
                 "goal_id": "goal-strict",
                 "summary": "Only A checked",
-                "criteria_results": [{"criterion": "Criterion A", "passed": true}]
+                "criteria_results": [{"criterion": "Criterion A", "passed": true, "evidence":"call_a"}]
             }),
         );
         let v2 = incomplete2.payload.to_model_value();
         assert_eq!(v2["accepted"], false);
-        assert_eq!(v2["goal"]["status"], "paused");
         assert_eq!(v2["missing_criteria"], json!(["Criterion B"]));
     }
 
@@ -1082,6 +1062,9 @@ mod tests {
         assert!(!listed.is_error);
         assert_eq!(listed.payload.to_model_value()["count"], 1);
 
+        let evidence = Arc::new(std::sync::Mutex::new(GoalRunEvidence::default()));
+        evidence.lock().unwrap().receipts.insert("call_check".into());
+        reg.register(Arc::new(GoalCompleteTool::for_run(suite.get_record(KIND_GOAL, "g-weak").unwrap().unwrap(), evidence)));
         // goal_complete: note alias, string "passed" and status: "passed"
         let comp = reg.execute(
             "goal_complete",
@@ -1090,14 +1073,13 @@ mod tests {
                 "id": "g-weak",
                 "note": "Everything verified",
                 "criteria_results": [
-                    {"criterion": "Check 1", "passed": "passed"},
-                    {"criterion": "Check 2", "status": "passed"}
+                    {"criterion": "Check 1", "passed": "passed", "evidence":"call_check"},
+                    {"criterion": "Check 2", "status": "passed", "evidence":"call_check"}
                 ]
             }),
         );
         assert!(!comp.is_error);
         assert_eq!(comp.payload.to_model_value()["accepted"], true);
-        assert_eq!(comp.payload.to_model_value()["goal"]["status"], "completed");
 
         // goal_manage: remove -> delete
         let del = reg.execute("goal_manage", &ctx, json!({"action": "remove", "goal_id": "g-weak"}));

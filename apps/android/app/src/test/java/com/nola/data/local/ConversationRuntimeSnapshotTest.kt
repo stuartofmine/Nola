@@ -80,6 +80,10 @@ class ConversationRuntimeSnapshotTest {
 
     @Test
     fun readOnlyClassificationCoversRuntimeSnapshotAndControlGet() {
+        assertTrue(ApplicationCommandEffect.isObservation(buildJsonObject {
+            put("type", "context")
+            put("command", buildJsonObject { put("type", "prepare_maintenance") })
+        }))
         assertTrue(
             ApplicationCommandEffect.isObservation(
                 buildJsonObject {

@@ -271,7 +271,7 @@ actor IOSLocalTaskHost {
             let values = try JSONDecoder().decode(Budget.self, from: JSONEncoder().encode(budget))
             guard let model = fields["model"]?.stringScalar, !model.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
             childRuntimeConfig = try await MainActor.run {
-                guard let id = UUID(uuidString: child), id.uuidString == child,
+                guard let id = UUID(uuidString: child),
                       let conversation = try LocalConversationStore(applicationRuntime: store).getConversation(conversationId: id) else {
                     throw IOSApplicationRuntimeError.invalidResponse
                 }

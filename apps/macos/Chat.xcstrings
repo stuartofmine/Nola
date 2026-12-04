@@ -1,6 +1,180 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "expert.host.configuration_unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the expert library and select an available model for this expert. Then add the expert to the conversation again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在专家库中为此专家选择可用模型，再将专家重新加入会话。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在專家庫中為此專家選擇可用的模型，再將專家重新加入對話。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "専門家ライブラリで使用可能なモデルを選び、専門家を会話に追加し直してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전문가 라이브러리에서 사용 가능한 모델을 선택한 후 전문가를 대화에 다시 추가하세요."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wähle in der Expertenbibliothek ein verfügbares Modell und füge den Experten erneut zur Unterhaltung hinzu."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige un modelo disponible en la biblioteca de expertos y vuelve a añadir al experto a la conversación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choisissez un modèle disponible dans la bibliothèque des experts, puis ajoutez à nouveau cet expert à la conversation."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите доступную модель в библиотеке экспертов и снова добавьте эксперта в диалог."
+          }
+        }
+      }
+    },
+    "expert.host.expert_worker_unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This host cannot run this expert. Continue in the main conversation or switch to a host that supports expert tasks."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前宿主无法执行此专家任务。你可以在主会话中继续，或切换到支持专家任务的宿主。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前的宿主無法執行此專家任務。你可以在主對話中繼續，或切換到支援專家任務的宿主。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このホストでは専門家を実行できません。メインの会話で続けるか、専門家に対応したホストに切り替えてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 호스트에서는 전문가 작업을 실행할 수 없습니다. 기본 대화에서 계속하거나 전문가 작업을 지원하는 호스트로 전환하세요."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser Host kann den Experten nicht ausführen. Setze die Hauptunterhaltung fort oder wechsle zu einem Host mit Expertenunterstützung."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este anfitrión no puede ejecutar al experto. Continúa en la conversación principal o cambia a un anfitrión compatible."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cet hôte ne peut pas exécuter cet expert. Continuez dans la conversation principale ou choisissez un hôte compatible."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот хост не может запустить эксперта. Продолжите основной диалог или выберите хост с поддержкой экспертов."
+          }
+        }
+      }
+    },
+    "host.permission.review_missing": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Host hat keine Details zur Prüfung bereitgestellt. Du kannst die Anfrage ablehnen."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "宿主机未提供操作详情。你可以拒绝此次请求。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホストから操作の詳細が提供されませんでした。この要求は拒否できます。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The host did not provide review details. You can deny this request."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El host no proporcionó detalles para revisar. Puedes denegar la solicitud."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트가 작업 세부 정보를 제공하지 않았습니다. 이 요청을 거부할 수 있습니다."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "宿主機未提供操作詳情。你可以拒絕此次請求。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Хост не предоставил сведения для проверки. Вы можете отклонить запрос."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’hôte n’a pas fourni de détails à vérifier. Vous pouvez refuser cette demande."
+          }
+        }
+      }
+    },
     "%lld completed tools": {
       "localizations": {
         "de": {

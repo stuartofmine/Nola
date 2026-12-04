@@ -832,6 +832,50 @@ impl LocalModelProcessManager {
         }
     }
 
+    /// Wait for the same managed process to advertise its usable OpenAI model.
+    /// Engines serving several models must identify the configured model by name.
+    pub fn wait_for_served_model(&self, id: &str, preferred: &str, timeout: Duration) -> Result<(String, String), String> {
+        let process = || {
+            let mut entries = self.processes.lock().map_err(|_| "process manager lock poisoned")?;
+            let entry = entries.get_mut(id).ok_or("local_model_not_running")?;
+            if entry.child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                return Err("local_model_stopped".to_owned());
+            }
+            Ok((entry.child.id(), entry.endpoint.clone()))
+        };
+        let (pid, endpoint) = process()?;
+        let base = format!("{endpoint}/v1");
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(2))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            if process()?.0 != pid {
+                return Err("local_model_stopped".into());
+            }
+            if let Ok(response) = client.get(format!("{base}/models")).send().and_then(|r| r.error_for_status()) {
+                let mut bytes = Vec::new();
+                if response.take(MAX_PROBE_BODY_BYTES + 1).read_to_end(&mut bytes).is_ok() && bytes.len() <= MAX_PROBE_BODY_BYTES as usize {
+                    if let Ok(catalog) = serde_json::from_slice::<Value>(&bytes) {
+                        let models: Vec<&str> = catalog["data"].as_array().into_iter().flatten()
+                            .filter_map(|item| item["id"].as_str()).filter(|name| !name.is_empty()).collect();
+                        if let Some(name) = models.iter().find(|name| **name == preferred)
+                            .or_else(|| (models.len() == 1).then(|| &models[0])) {
+                            if process()?.0 == pid { return Ok((base, (*name).to_owned())); }
+                        }
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err("local_model_not_ready".into());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
     pub fn list_running_models(&self) -> Vec<Value> {
         let Ok(mut guard) = self.processes.lock() else {
             return Vec::new();
@@ -2083,6 +2127,37 @@ fn validate_plugin_entry_rel(src_dir: &Path, entry_rel: &str) -> Result<PathBuf,
 /// Install a plugin package either by staging a local directory/manifest into
 /// `<workspace>/.nola/plugins/<name>/` (with SHA-256 verification) OR by invoking
 /// `pi`/`dsh` CLI when present on `PATH`, then recording `PluginRecord` in `Store`.
+fn run_harness_package_manager(store: &Store, runtime: &str, profile: &str, install: bool, source: &str) -> Result<(), String> {
+    if source.is_empty() || source.starts_with('-') { return Err("invalid plugin source".into()); }
+    let native_profile = match (runtime, profile) {
+        ("pi", "pi") => "pi",
+        ("dsh", "terminal" | "tui") => "tui",
+        ("dsh", "web") => "web",
+        _ => return Err("unsupported harness profile".into()),
+    };
+    let bin = find_binary_on_path(runtime).ok_or_else(|| format!("'{runtime}' CLI is not installed on PATH"))?;
+    let root = store.database_path().map_err(|e| e.to_string())?.ok_or("plugin installation requires a persistent database")?
+        .with_extension("plugins").join("harness").join(runtime);
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let mut command = Command::new(bin);
+    command.env_clear().current_dir(&root);
+    for name in ["PATH","HOME","USERPROFILE","APPDATA","LOCALAPPDATA","SYSTEMROOT","COMSPEC","PATHEXT","TEMP","TMP","TMPDIR","LANG","LC_ALL","HTTPS_PROXY","HTTP_PROXY","NO_PROXY","SSL_CERT_FILE"] {
+        if let Some(value) = std::env::var_os(name) { command.env(name, value); }
+    }
+    if runtime == "pi" {
+        command.env("PI_CODING_AGENT_DIR", root.join("profile"))
+            .args([if install { "install" } else { "remove" }, source]);
+    } else {
+        let spec = source.strip_prefix("npm:").unwrap_or(source);
+        let package = spec.rfind('@').filter(|i| *i > 0).map_or(spec, |i| &spec[..i]);
+        command.env("DSH_HOME", root.join("profile")).env("DSH_AGENTS_HOME", root.join("agents"))
+            .args(["plugin", "--profile", native_profile, if install { "add" } else { "remove" }, if install { source } else { package }]);
+    }
+    let result = command.output().map_err(|e| e.to_string())?;
+    if !result.status.success() { return Err(format!("{runtime} exited with {}: {}", result.status, String::from_utf8_lossy(&result.stderr).trim())); }
+    Ok(())
+}
+
 pub fn install_plugin_package(
     store: &Store,
     workspace_root: &Path,
@@ -2105,8 +2180,10 @@ pub fn install_plugin_package(
         profile.trim()
     };
 
+    let prof = if rt == "dsh" && prof == "tui" { "terminal" } else { prof };
     let src_path = Path::new(src_trimmed);
-    if src_path.exists() {
+    let native_local = src_path.is_dir() && !src_path.join("nola-plugin.json").exists() && src_path.join("package.json").is_file();
+    if src_path.exists() && !native_local {
         let (src_dir, manifest_path) = if src_path.is_file() {
             let parent = src_path
                 .parent()
@@ -2135,6 +2212,14 @@ pub fn install_plugin_package(
         let safe_name = sanitize_plugin_dir_name(raw_id);
         if safe_name.is_empty() {
             return Err("could not derive valid plugin directory name".into());
+        }
+
+        if let Some(existing) = store.get_module_record::<PluginRecord>(KIND_PLUGIN, &safe_name).map_err(|e| e.to_string())? {
+            if existing.capabilities.iter().any(|cap|
+                cap.strip_prefix("runtime:").is_some_and(|old| old != rt) ||
+                cap.strip_prefix("profile:").is_some_and(|old| old != prof)) {
+                return Err("plugin identifier belongs to another profile".into());
+            }
         }
 
         // Verify optional entry file path safety & SHA-256 digest declared in manifest before staging
@@ -2259,44 +2344,29 @@ pub fn install_plugin_package(
         ));
     }
 
-    // Remote / package-manager install via `pi` or `dsh` CLI if present on PATH
-    let cli_bin = match rt.to_ascii_lowercase().as_str() {
-        "pi" => "pi",
-        "dsh" => "dsh",
-        other => {
-            return Err(format!(
-                "plugin source '{src_trimmed}' not found locally and unsupported runtime '{other}'"
-            ));
+    let mut capabilities = vec![format!("runtime:{rt}"), format!("profile:{prof}")];
+    let source = if native_local {
+        let directory = src_path.canonicalize().map_err(|e| e.to_string())?;
+        if rt == "dsh" {
+            let bytes = fs::read(directory.join("package.json")).map_err(|e| e.to_string())?;
+            let manifest: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let name = manifest["name"].as_str().filter(|name| !name.is_empty() && !name.starts_with('-'))
+                .ok_or("package.json requires a package name")?;
+            capabilities.push(format!("harness_remove:{name}"));
         }
+        directory.to_string_lossy().into_owned()
+    } else {
+        src_trimmed.to_owned()
     };
-    let Some(bin_path) = find_binary_on_path(cli_bin) else {
-        return Err(format!(
-            "plugin source '{src_trimmed}' does not exist locally and '{cli_bin}' CLI is not installed on PATH"
-        ));
-    };
-    let out = Command::new(&bin_path)
-        .args(["install", src_trimmed])
-        .current_dir(workspace_root)
-        .output()
-        .map_err(|e| format!("failed to invoke '{cli_bin}': {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
-            "'{cli_bin} install {src_trimmed}' failed (exit {:?}): {}",
-            out.status.code(),
-            stderr.trim()
-        ));
-    }
-
-    let safe_id = sanitize_plugin_dir_name(src_trimmed);
-    let id = if safe_id.is_empty() { new_id() } else { safe_id };
+    run_harness_package_manager(store, rt, prof, true, &source)?;
+    let id = format!("harness:{rt}:{prof}:{source}");
     let rec = PluginRecord {
         id: id.clone(),
-        name: src_trimmed.to_string(),
+        name: source,
         version: "0.1.0".into(),
         entry_path: String::new(),
         enabled: true,
-        capabilities: vec![format!("runtime:{rt}"), format!("profile:{prof}")],
+        capabilities,
     };
     store
         .put_module_record(KIND_PLUGIN, &rec.id, &rec)
@@ -2307,6 +2377,15 @@ pub fn install_plugin_package(
 /// Remove only the package staged by this workspace's installer. Registered
 /// external entry paths remain owned by their source directory.
 pub fn remove_plugin_package(suite: &ModulesSuite, id: &str) -> Result<bool, nola_store::StoreError> {
+    if let Some(record) = suite.get_record::<PluginRecord>(KIND_PLUGIN, id)? {
+        let scope = |prefix: &str| record.capabilities.iter().find_map(|item| item.strip_prefix(prefix));
+        if record.entry_path.is_empty() {
+            if let (Some(runtime), Some(profile)) = (scope("runtime:"), scope("profile:")) {
+                run_harness_package_manager(&suite.store, runtime, profile, false, scope("harness_remove:").unwrap_or(&record.name))
+                    .map_err(nola_store::StoreError::Other)?;
+            }
+        }
+    }
     if !id.is_empty() && sanitize_plugin_dir_name(id) == id {
         let workspace = suite.workspace_root.canonicalize()?;
         let directory = workspace.join(".nola/plugins").join(id);
@@ -2660,13 +2739,15 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
                 .and_then(|v| v.as_str())
                 .unwrap_or("0.1.0")
                 .to_string();
-            let runtime = manifest
+            let stored = records.iter().find(|record| record.id == id);
+            let scope = |prefix: &str| stored.and_then(|record| record.capabilities.iter().find_map(|cap| cap.strip_prefix(prefix)));
+            let runtime = scope("runtime:").or_else(|| manifest
                 .get("runtime")
-                .and_then(|v| v.as_str())
+                .and_then(|v| v.as_str()))
                 .unwrap_or("dsh");
-            let profile = manifest
+            let profile = scope("profile:").or_else(|| manifest
                 .get("profile")
-                .and_then(|v| v.as_str())
+                .and_then(|v| v.as_str()))
                 .unwrap_or("web");
             let source = manifest
                 .get("source")
@@ -2708,6 +2789,7 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
                 .or(manifest["enabled"].as_bool())
                 .unwrap_or(true);
             let pkg_entry = json!({
+                "id": id, "enabled": enabled,
                 "source": source,
                 "pages": if enabled { pages } else { Vec::new() },
                 "links": if enabled { links } else { Vec::new() }
@@ -2735,8 +2817,9 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
         if discovered_plugins.iter().any(|p| p["id"] == rec.id) {
             continue;
         }
-        let src = format!("{}@{}", rec.name, rec.version);
+        let src = if rec.id.starts_with("harness:") { rec.name.clone() } else { format!("{}@{}", rec.name, rec.version) };
         let pkg_entry = json!({
+            "id": rec.id, "enabled": rec.enabled,
             "source": src,
             "pages": [],
             "links": []

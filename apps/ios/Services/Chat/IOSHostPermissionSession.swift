@@ -38,6 +38,7 @@ final class IOSHostPermissionSession {
 
     func resolve(requestID: String, decision: HostAgentPermissionDecision) {
         guard let request, request.id == requestID, let continuation else { return }
+        guard !decision.isAllowed || request.canApprove else { return }
         if case .provideInstruction(let instruction) = decision {
             guard request.allowsIntervention,
                   HostAgentPermissionDecision.validatedInstruction(

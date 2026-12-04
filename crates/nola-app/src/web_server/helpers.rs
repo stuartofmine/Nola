@@ -943,6 +943,24 @@ pub(super) fn parse_git_worktree_porcelain(raw: &str) -> Vec<Value> {
     out
 }
 
+pub(super) fn save_automation_revision(store: &Store, id: &str, revision: i64, updated: &Value) -> (u16, Value) {
+    let result = store.with_write_tx(|tx| {
+        let Some(current) = tx.get_module_record::<Value>("automation", id)? else {
+            return Ok(false);
+        };
+        if current["revision"].as_i64().unwrap_or(1) != revision {
+            return Ok(false);
+        }
+        tx.put_module_record("automation", id, updated)?;
+        Ok(true)
+    });
+    match result {
+        Ok(true) => (200, json!({"success": true, "ok": true, "action": updated})),
+        Ok(false) => (409, json!({"code": "automation_revision_conflict", "error": "revision_conflict"})),
+        Err(err) => (500, json!({"error": err.to_string()})),
+    }
+}
+
 pub(super) fn handle_workspace_worktrees(
     workspace_root: &Path,
     is_post: bool,
@@ -1027,6 +1045,13 @@ pub(super) fn handle_workspace_worktrees(
     let model_val = res.payload.to_model_value();
     let summary_text = res.payload.ui_summary().to_string();
     if res.is_error {
+        if git_action == "worktree_list"
+            && model_val["error"] == "git_failed"
+            && workspace_root.is_dir()
+            && !crate::web_api::workspace_is_git_repository(workspace_root)
+        {
+            return (200, json!({"ok": true, "action": git_action, "isRepository": false, "worktrees": []}));
+        }
         return (
             400,
             json!({
@@ -1050,6 +1075,7 @@ pub(super) fn handle_workspace_worktrees(
                 "ok": true,
                 "action": git_action,
                 "worktrees": worktrees,
+                "isRepository": true,
                 "output": stdout,
                 "summary": summary_text
             }),

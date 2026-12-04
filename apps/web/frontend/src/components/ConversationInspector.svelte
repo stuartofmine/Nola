@@ -78,7 +78,6 @@
     } = $props();
 
     let activeTab = $state<InspectorRegion>('tasks');
-    let browserSectionOpen = $state(false);
     let diffSectionOpen = $state(false);
     let recallSectionOpen = $state(false);
     let dataSourcesSectionOpen = $state(true);
@@ -86,7 +85,6 @@
     $effect(() => {
         if (!initialTab) return;
         activeTab = normalizeInspectorTab(initialTab);
-        if (initialTab === 'browser') browserSectionOpen = true;
         if (initialTab === 'diff') diffSectionOpen = true;
         if (initialTab === 'recall') recallSectionOpen = true;
         if (initialTab === 'data-sources') dataSourcesSectionOpen = true;
@@ -1418,19 +1416,10 @@
                 {/if}
             </section>
 
-            <!-- 5. Browser & PDF Status (collapsible, loaded on expand) -->
-            <details class="inspector-collapsible" bind:open={browserSectionOpen} data-testid="inspector-browser-section">
-                <summary class="inspector-collapsible-summary">
-                    <span>{t($locale, 'chatInspector.tabBrowser')}</span>
-                </summary>
-                <div class="inspector-collapsible-body">
-                    {#if browserSectionOpen}
-                        <InspectorBrowserPdfPanel {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
-                    {/if}
-                </div>
-            </details>
         {:else if activeTab === 'artifacts'}
             <InspectorArtifactsPanel {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
+
+            <InspectorBrowserPdfPanel section="documents" {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
 
             <!-- Workspace Git Diff, Checkpoints & Worktrees (collapsible) -->
             <details class="inspector-collapsible" bind:open={diffSectionOpen} data-testid="inspector-diff-section">
@@ -1523,14 +1512,18 @@
                         {/if}
                     </section>
 
-                    <WorkspaceWorktreesPanel
-                        compact={true}
-                        {refreshToken}
-                        onchanged={() => conversationId && void loadDiffAndCheckpoints(conversationId, nextTabSignal())}
-                    />
+                    {#if diffSectionOpen}
+                        <WorkspaceWorktreesPanel
+                            compact={true}
+                            {refreshToken}
+                            onchanged={() => conversationId && void loadDiffAndCheckpoints(conversationId, nextTabSignal())}
+                        />
+                    {/if}
                 </div>
             </details>
         {:else if activeTab === 'context'}
+            <InspectorBrowserPdfPanel section="browser" {conversationId} {messages} {refreshToken} />
+
             <section class="inspector-section">
                 <h3>{t($locale, 'chatInspector.tabContext')}</h3>
                 <div class="metrics-grid">
@@ -1968,6 +1961,9 @@
         display: flex;
         flex-direction: column;
         gap: 16px;
+    }
+    .inspector-body > :global(*) {
+        flex-shrink: 0;
     }
     .inspector-section {
         display: flex;

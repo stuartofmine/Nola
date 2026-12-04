@@ -994,6 +994,10 @@ fn encrypted_login_response_never_leaks_plaintext_session_token_when_aes_gcm_req
 fn workspace_worktrees_endpoint_lists_creates_and_removes_real_git_worktree() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().canonicalize().unwrap();
+    let (status, empty) = handle_workspace_worktrees(&repo, false, &json!({}));
+    assert_eq!(status, 200);
+    assert_eq!(empty["isRepository"], false);
+    assert_eq!(empty["worktrees"], json!([]));
     let init_ok = Command::new("git")
         .args(["init", "-q"])
         .current_dir(&repo)
@@ -3406,12 +3410,19 @@ fn stress_seven_subsystems_simultaneous_goals_scheduler_skills_mcp_plugins_subag
                                                         "note": "step-1 progressed under 7-subsystem load"
                                                     }).to_string()
                                                 }
+                                            }, {
+                                                "id": "call_goal_read",
+                                                "type": "function",
+                                                "function": {
+                                                    "name": "memory_search",
+                                                    "arguments": json!({"query":"stress"}).to_string()
+                                                }
                                             }]
                                         }
                                     }],
                                     "usage": {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20}
                                 })
-                            } else if tool_msg_count == 1 {
+                            } else if tool_msg_count == 2 {
                                 json!({
                                     "id": "chatcmpl-goal-step2",
                                     "object": "chat.completion",
@@ -3433,7 +3444,7 @@ fn stress_seven_subsystems_simultaneous_goals_scheduler_skills_mcp_plugins_subag
                                                         "criteria_results": [{
                                                             "criterion": "zero sqlite busy",
                                                             "passed": true,
-                                                            "evidence": "completed concurrently with 6 other subsystems"
+                                                            "evidence": "call_goal_read"
                                                         }],
                                                         "accepted": true
                                                     }).to_string()
@@ -4475,7 +4486,7 @@ fn paired_mobile_multi_turn_frontier_and_submission_e2e() {
         shell_pipeline: Arc::new(ShellExecutionPipeline::default()),
         subagent_manager: Arc::new(Mutex::new(None)),
         tailcat: TailcatConfig {
-            ingress: false,
+            ingress: true,
             helper_path: None,
             helper_sha256: None,
             web_port: port,
@@ -4508,6 +4519,11 @@ fn paired_mobile_multi_turn_frontier_and_submission_e2e() {
         .unwrap();
     let base = format!("http://127.0.0.1:{port}");
     let nonce_seq = std::sync::atomic::AtomicU64::new(1);
+
+    let session: Value = client.get(format!("{base}/api/web/session")).send().unwrap().json().unwrap();
+    assert_eq!(session["localTrust"], false);
+    assert_eq!(session["transportIngress"], "tailcat");
+    assert_eq!(client.get(format!("{base}/api/chat/conversations")).send().unwrap().status().as_u16(), 401);
 
     let send_mobile_post = |path: &str, plaintext_body: &Value| -> reqwest::blocking::Response {
         let encrypted_env = encrypt_mobile_json_envelope(plaintext_body, &access_token).unwrap();

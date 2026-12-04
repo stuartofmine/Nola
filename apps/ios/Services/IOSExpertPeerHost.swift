@@ -60,7 +60,7 @@ nonisolated struct IOSExpertTaskPreparationError: LocalizedError, Sendable {
                               skills: [IOSAgentSkillSnapshot], hostExecutor: IOSAgentHostExecutor) async throws -> AgentCoreJSONValue {
         let entry = material.entry, context = entry.participant.context_conversation_id
         guard material.view.target == entry.participant, material.view.exchangeID == entry.child_submission_id,
-              let owner = UUID(uuidString: context), owner.uuidString == context else {
+              let owner = UUID(uuidString: context) else {
             throw IOSApplicationRuntimeError.invalidResponse
         }
         let store = try LocalConversationStore(applicationRuntime: runtime)

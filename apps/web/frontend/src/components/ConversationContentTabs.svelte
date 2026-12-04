@@ -95,12 +95,11 @@
         </form>
     {:else}
         <div class="title-group">
-            <span
+            <h1
                 id={contentTabDomId('tab', ownerKey, activeDomKey)}
                 class="topbar-title-text"
                 title={displayTitle}
-                ondblclick={() => { if (isConversationSelected && canRename) void beginRename(); }}
-            >{displayTitle}</span>
+            ><span role="presentation" ondblclick={() => { if (isConversationSelected && canRename) void beginRename(); }}>{displayTitle}</span></h1>
             {#if isConversationSelected && canRename}
                 <button
                     type="button"
@@ -132,6 +131,7 @@
         max-width: 100%;
     }
     .topbar-title-text {
+        margin: 0;
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -194,8 +194,8 @@
     }
     @media (pointer: coarse) {
         .edit-hint {
-            min-width: 36px;
-            min-height: 36px;
+            min-width: 44px;
+            min-height: 44px;
             opacity: 0.85;
         }
     }

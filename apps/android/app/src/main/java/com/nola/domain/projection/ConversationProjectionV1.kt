@@ -248,8 +248,7 @@ data class ConversationProjectionV1(
         }
         /** Content suitable for the chat timeline; wire diagnostics stay in details. */
         val timelineText: String? get() = if (canonicalKind == "reasoning") null else decodedText ?: canonicalText
-        val statusLabel: String get() = "[Historical content · $canonicalKind · ${status.name.lowercase()}" +
-            ((unsupportedCode ?: notLoadedReason)?.let { " · $it" } ?: "") + "]" + (canonicalText?.let { "\n$it" } ?: "")
+
     }
     enum class HistoricalStatus { Supported, Deferred, Unsupported, NotLoaded }
     sealed interface HistoricalField {

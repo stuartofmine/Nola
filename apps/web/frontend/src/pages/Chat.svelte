@@ -85,7 +85,6 @@
         streamV2ChatMessage,
         streamV2ConversationObserve,
         submitV2UiInteraction,
-        truncateV2Conversation,
         updateV2ConversationPlan,
         type V2AgentRoom,
         type V2Attachment,
@@ -110,6 +109,7 @@
     import ExpertRoomManager from '../components/ExpertRoomManager.svelte';
     import PanelResizeHandle from '../components/PanelResizeHandle.svelte';
     import WorkspacePrimaryQuickNav from '../components/WorkspacePrimaryQuickNav.svelte';
+    import ActionDisclosure from '../components/ActionDisclosure.svelte';
     import ConversationContentTabsView from '../components/ConversationContentTabs.svelte';
     import WorkspacePageTab from '../components/WorkspacePageTab.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
@@ -123,6 +123,7 @@
 
     const NEW_DRAFT_KEY = '__new__';
 
+    let moreActions = $state<ActionDisclosure>();
     let viewportWidth = $state(typeof window === 'undefined' ? 1280 : window.innerWidth);
     let sidebarOpen = $state(true);
     let inspectorOpen = $state(false);
@@ -176,8 +177,6 @@
     let loading = $state(false);
     let sending = $state(false);
     let streaming = $state(false);
-    let truncating = $state(false);
-    let truncateToken = 0;
     let lastCompositionEndMs = 0;
 
     function openAttachmentInInspector(att: V2Attachment) {
@@ -361,7 +360,7 @@
                 hostWorkspaceIsScratch = listing.isScratchWorkspace;
             }
         } catch (err) {
-            workspacePickerError = formatDisplayError(err);
+            workspacePickerError = formatDisplayError(errorMessage(err));
         } finally {
             workspacePickerLoading = false;
         }
@@ -390,7 +389,7 @@
             hostWorkspaceIsScratch = updated.isScratchWorkspace;
             workspacePickerOpen = false;
         } catch (err) {
-            workspacePickerError = formatDisplayError(err);
+            workspacePickerError = formatDisplayError(errorMessage(err));
         } finally {
             workspaceSaving = false;
         }
@@ -433,7 +432,7 @@
         return -1;
     });
     const canRetryError = $derived(
-        !streaming && !sending && !truncating && (lastFailedPrompt !== null || lastUserMessageIndex >= 0),
+        !streaming && !sending && (lastFailedPrompt !== null || lastUserMessageIndex >= 0),
     );
 
     let contentTabs = $state<ConversationContentTabs>(emptyContentTabs());
@@ -457,11 +456,25 @@
         catch { return null; }
     }
 
+    function readPendingDraft(key: string): ConversationDraftState | null {
+        const raw = pendingDraft(key);
+        if (raw === null) return null;
+        if (raw.startsWith('nola-draft-v2:')) {
+            try {
+                const value = JSON.parse(raw.slice('nola-draft-v2:'.length));
+                if (typeof value.text === 'string' && Array.isArray(value.attachments) && Array.isArray(value.experts)) return value;
+            } catch { /* Preserve an older plaintext draft with the same prefix. */ }
+        }
+        return { text: raw, attachments: [], experts: [] };
+    }
+
     function stageDraft(key: string, text: string | null) {
         try {
             if (text === null) sessionStorage.removeItem('nola:pending-draft:' + key);
             else sessionStorage.setItem('nola:pending-draft:' + key, text);
-        } catch { /* Restricted browsers can still save through the Host. */ }
+        } catch {
+            if (text !== null && key === NEW_DRAFT_KEY) error = t($locale, 'chatDraft.storageFull');
+        }
     }
 
     function cancelDraftSyncTimer(key: string) {
@@ -480,14 +493,19 @@
     }
 
     function persistDraftToRuntime(key: string, text: string, immediate = false) {
-        if (!key || key === NEW_DRAFT_KEY) return;
+        if (!key) return;
         cancelDraftSyncTimer(key);
-        stageDraft(key, text);
+        const staged = conversationDrafts.get(key);
+        const draft_attachments = [...(staged?.attachments ?? [])];
+        const draft_experts = (staged?.experts ?? []).map(({ id, name, revision }) => ({ id, name, revision }));
+        const serialized = 'nola-draft-v2:' + JSON.stringify({ text, attachments: draft_attachments, experts: draft_experts });
+        stageDraft(key, serialized);
+        if (key === NEW_DRAFT_KEY) return;
         const push = (keepalive = false) => {
             const save = async () => {
                 try {
-                    await patchV2ConversationRuntimeState(key, { draft_text: text }, undefined, keepalive);
-                    if (pendingDraft(key) === text && draftWrites.get(key) === write) stageDraft(key, null);
+                    await patchV2ConversationRuntimeState(key, { draft_text: text, draft_attachments, draft_experts }, undefined, keepalive);
+                    if (pendingDraft(key) === serialized && draftWrites.get(key) === write) stageDraft(key, null);
                 } catch (cause) {
                     if (currentDraftKey() === key) error = errorMessage(cause);
                 }
@@ -533,8 +551,8 @@
     }
 
     function restoreDraftForKey(key: string) {
-        const saved = conversationDrafts.get(key);
-        draft = saved?.text ?? pendingDraft(key) ?? '';
+        const saved = conversationDrafts.get(key) ?? readPendingDraft(key);
+        draft = saved?.text ?? '';
         attachments = saved ? [...saved.attachments] : [];
         selectedExperts = saved ? [...saved.experts] : [];
     }
@@ -1231,12 +1249,10 @@
     function leaveConversation() {
         ++generation;
         clearTimeout(observeRetry);
-        ++truncateToken;
         detachStream();
         sending = false;
         cancelling = false;
         reconnecting = false;
-        truncating = false;
         loading = false;
     }
 
@@ -1322,9 +1338,12 @@
                     pendingQuestions = enqueueByRequestId(pendingQuestions, q);
                 }
                 if (!conversationDrafts.has(conv.conversationId)) {
-                    const pending = pendingDraft(conv.conversationId);
-                    draft = pending ?? snap.control.draft_text;
-                    if (pending !== null) persistDraftToRuntime(conv.conversationId, pending, true);
+                    const pending = readPendingDraft(conv.conversationId);
+                    draft = pending?.text ?? snap.control.draft_text;
+                    attachments = pending?.attachments ?? snap.control.draft_attachments;
+                    selectedExperts = pending?.experts ?? snap.control.draft_experts ?? [];
+                    conversationDrafts.set(conv.conversationId, { text: draft, attachments, experts: selectedExperts });
+                    if (pending !== null) persistDraftToRuntime(conv.conversationId, pending.text, true);
                 }
                 if (planResult.status !== 'fulfilled' && snap.control.plan_mode) {
                     conversationPlan = { ...conversationPlan, enabled: true };
@@ -1562,9 +1581,10 @@
         rawText: string,
         attached: V2Attachment[] = [],
         uiAction?: V2UiActionPayload,
-        options: { preserveDraft?: boolean; experts?: V2Expert[] } = {},
+        options: { preserveDraft?: boolean; experts?: V2Expert[]; replacement?: { fromSeq: number; latestUserSeq: number } } = {},
     ) {
         const preserveDraft = Boolean(options.preserveDraft);
+        const draftKeyBeforeSend = currentDraftKey();
         const text = rawText.trim();
         if ((!text && !attached.length && !uiAction) || streaming || cancelling || sending) return;
         sending = true;
@@ -1575,13 +1595,13 @@
             lastFailedPrompt = null;
             setStatusNotice('');
             needsModelConfig = false;
-            confirmEditIndex = null;
+            if (!options.replacement) confirmEditIndex = null;
             expertPickerOpen = false;
             expertTriggerRange = null;
             closeSlashPicker();
 
             // Lightweight slash commands
-            if (text === '/compact' && active) {
+            if (!options.replacement && text === '/compact' && active) {
                 const convId = active.conversationId;
                 try {
                     const res = await compactV2Conversation(convId);
@@ -1600,7 +1620,7 @@
                 }
                 return;
             }
-            if (text === '/clear') {
+            if (!options.replacement && text === '/clear') {
                 try {
                     const fresh = await createV2Conversation({
                         ...(selectedModelId
@@ -1650,13 +1670,18 @@
             const sentText = text;
             const sentAttachments = [...attached];
             const sentExperts = options.experts ?? (preserveDraft ? [] : [...selectedExperts]);
-            const preSendMessageCount = messages.length;
+            const boundary = options.replacement?.fromSeq;
+            const preSendMessageCount = boundary === undefined ? messages.length
+                : messages.filter(message => message.seq !== undefined && message.seq < boundary).length;
             let streamErrored = false;
             let sawTerminalEvent = false;
             let acceptedByHost = false;
             if (!preserveDraft) {
                 draft = '';
-                conversationDrafts.set(NEW_DRAFT_KEY, { text: '', attachments: [], experts: [] });
+                if (draftKeyBeforeSend === NEW_DRAFT_KEY) {
+                    conversationDrafts.delete(NEW_DRAFT_KEY);
+                    stageDraft(NEW_DRAFT_KEY, null);
+                }
                 conversationDrafts.set(conv.conversationId, { text: '', attachments: [], experts: [] });
                 persistDraftToRuntime(conv.conversationId, '', true);
                 attachments = [];
@@ -1745,7 +1770,13 @@
                     conv.conversationId,
                     sentText,
                     {
-                        onAccepted: () => { acceptedByHost = true; },
+                        onAccepted: () => {
+                            acceptedByHost = true;
+                            if (options.replacement && isCurrentConversation(conv.conversationId, serial)) {
+                                confirmEditIndex = null;
+                                messages = messages.filter(m => (m.seq !== undefined && m.seq < options.replacement!.fromSeq) || m.id === userId || m.id === assistantId);
+                            }
+                        },
                         onStreamReset: () => {
                             if (serial !== generation) return;
                             if (deltaFlushRaf) {
@@ -1880,6 +1911,7 @@
                         modelSource: selectedModelId ? resolveModelSource(selectedModelId) : undefined,
                         permissionProfile,
                         reasoningEffort: reasoningEffort === 'automatic' ? undefined : reasoningEffort,
+                        replacement: options.replacement,
                         attachments: sentAttachments,
                         selectedExperts: sentExperts.length ? sentExperts.map(e => e.id) : undefined,
                         uiAction,
@@ -1966,8 +1998,9 @@
                 flushStreamDeltas();
                 if (!controller.signal.aborted) {
                     const unavailableExpert = cause instanceof ApiError && cause.code === 'expert_unavailable';
-                    const msg = unavailableExpert ? t($locale, 'rooms.mentionUnavailable') : errorMessage(cause);
-                    const isBusyConflict = cause instanceof ApiError && cause.status === 409 && !unavailableExpert;
+                    const staleEdit = options.replacement && cause instanceof ApiError && cause.status === 409 && errorMessage(cause).includes('conversation_revision_conflict');
+                    const msg = staleEdit ? t($locale, 'chatEdit.stale') : unavailableExpert ? t($locale, 'rooms.mentionUnavailable') : errorMessage(cause);
+                    const isBusyConflict = cause instanceof ApiError && cause.status === 409 && !unavailableExpert && !options.replacement;
                     const missingModel =
                         (cause instanceof ApiError &&
                             (cause.code === 'model_not_configured' || cause.code === 'no_model_configured')) ||
@@ -2083,7 +2116,6 @@
     }
 
     async function send() {
-        if (truncating) return;
         await sendPrompt(draft, attachments);
     }
 
@@ -2205,96 +2237,30 @@
     }
 
     function requestEditAndResend(index: number) {
-        if (streaming || sending || truncating || !active) return;
+        if (streaming || sending || !active) return;
         confirmEditIndex = confirmEditIndex === index ? null : index;
     }
 
-    async function confirmEditAndResend(msg: V2Message, index: number) {
-        if (streaming || sending || truncating || !active) return;
-        confirmEditIndex = null;
-        const convId = active.conversationId;
-        const serial = generation;
-        const token = ++truncateToken;
-        truncating = true;
-        error = '';
-        try {
-            let targetSeq = msg.seq;
-            if (typeof targetSeq !== 'number') {
-                const canonical = await loadV2MessagesWithUsage(convId);
-                if (!isCurrentConversation(convId, serial)) return;
-                targetSeq = canonical.messages[index]?.seq;
-            }
-            if (typeof targetSeq !== 'number') return;
-            await truncateV2Conversation(convId, targetSeq);
-            if (!isCurrentConversation(convId, serial)) return;
-            try {
-                await reloadActiveConversation(convId, serial);
-            } catch {
-                if (!isCurrentConversation(convId, serial)) return;
-                messages = messages.slice(0, index);
-            }
-            if (!isCurrentConversation(convId, serial)) return;
-            draft = msg.content;
-            attachments = msg.attachments?.length ? msg.attachments.map(att => ({ ...att })) : [];
-            selectedExperts = [...(msg.expertMentions ?? [])];
-            saveDraftForKey(convId);
-            await tick();
-            if (isCurrentConversation(convId, serial)) {
-                composerEl?.focus();
-            }
-        } catch (cause) {
-            if (isCurrentConversation(convId, serial)) {
-                error = errorMessage(cause);
-            }
-        } finally {
-            if (truncateToken === token) truncating = false;
+    async function replaceMessage(msg: V2Message, text: string) {
+        if (streaming || sending || !active) return;
+        const latestUser = messages.slice().reverse().find(item => item.role === 'user');
+        if (msg.seq === undefined || latestUser?.seq === undefined) {
+            error = t($locale, 'chatConversations.invalidResponse');
+            return;
         }
+        await sendPrompt(text, msg.attachments ?? [], undefined, {
+            preserveDraft: true, experts: msg.expertMentions ?? [],
+            replacement: { fromSeq: msg.seq, latestUserSeq: latestUser.seq },
+        });
     }
 
     async function regenerateFrom(index: number) {
-        if (streaming || sending || truncating || !active) return;
-        let userIdx = index - 1;
-        while (userIdx >= 0 && messages[userIdx].role !== 'user') userIdx--;
-        if (userIdx < 0) return;
-        const userMsg = messages[userIdx];
-        const convId = active.conversationId;
-        const serial = generation;
-        const token = ++truncateToken;
-        truncating = true;
-        error = '';
-        let readyToResend = false;
-        try {
-            let targetSeq = userMsg.seq;
-            if (typeof targetSeq !== 'number') {
-                const canonical = await loadV2MessagesWithUsage(convId);
-                if (!isCurrentConversation(convId, serial)) return;
-                targetSeq = canonical.messages[userIdx]?.seq;
-            }
-            if (typeof targetSeq !== 'number') return;
-            await truncateV2Conversation(convId, targetSeq);
-            if (!isCurrentConversation(convId, serial)) return;
-            try {
-                await reloadActiveConversation(convId, serial);
-            } catch {
-                if (!isCurrentConversation(convId, serial)) return;
-                messages = messages.slice(0, userIdx);
-            }
-            if (!isCurrentConversation(convId, serial)) return;
-            readyToResend = true;
-        } catch (cause) {
-            if (isCurrentConversation(convId, serial)) {
-                error = errorMessage(cause);
-            }
-        } finally {
-            if (truncateToken === token) truncating = false;
-        }
-        if (readyToResend && isCurrentConversation(convId, serial)) {
-            await sendPrompt(userMsg.content, userMsg.attachments ?? [], undefined, { preserveDraft: true, experts: userMsg.expertMentions ?? [] });
-        }
+        const msg = messages.slice(0, index).reverse().find(item => item.role === 'user');
+        if (msg) await replaceMessage(msg, msg.content);
     }
 
     async function retryFailedTurn() {
-        if (streaming || sending || truncating) return;
+        if (streaming || sending) return;
         const failed = lastFailedPrompt;
         const userIdx = lastUserMessageIndex;
         const userMsg = userIdx >= 0 ? messages[userIdx] : null;
@@ -2417,7 +2383,7 @@
 
     function handleSelectWelcomePrompt(prompt: string) {
         draft = prompt;
-        scheduleDraftPersistence(active?.conversationId ?? null, prompt);
+        saveDraftForKey(currentDraftKey());
         void tick().then(() => {
             if (composerEl) {
                 composerEl.style.height = 'auto';
@@ -2429,6 +2395,7 @@
     }
 
     onMount(() => {
+        if (!active) restoreDraftForKey(NEW_DRAFT_KEY);
         const handleContentNav = (event: Event) => {
             if (!(event instanceof CustomEvent) || typeof event.detail !== 'string') return;
             const target = new URL(event.detail, window.location.origin);
@@ -2684,47 +2651,69 @@
             />
             {#if isConversationTabActive}
                 <div class="topbar-actions">
-                    <button
-                        type="button"
-                        class="topbar-pill topbar-icon-pill"
-                        class:active={Boolean(attachedRoom)}
-                        title={t($locale, 'rooms.manageExperts')}
-                        aria-label={t($locale, 'rooms.manageExperts')}
-                        onclick={() => (expertManagerOpen = true)}
-                    >
-                        <span>@</span>
-                        <span class="topbar-btn-label">
-                            {attachedRoom ? attachedRoom.name : t($locale, 'rooms.experts')}
-                        </span>
-                    </button>
-                    {#if active}
+                    {#snippet secondaryActions()}
                         <button
                             type="button"
                             class="topbar-pill topbar-icon-pill"
-                            title={t($locale, 'chatInspector.review')}
-                            aria-label={t($locale, 'chatInspector.review')}
-                            onclick={() => openManagementTab(`/workspace-review?conversation=${encodeURIComponent(active!.conversationId)}`)}
+                            class:active={Boolean(attachedRoom)}
+                            title={t($locale, 'rooms.manageExperts')}
+                            aria-label={t($locale, 'rooms.manageExperts')}
+                            onclick={() => { moreActions?.close(true); expertManagerOpen = true; }}
                         >
-                            <PrototypeIcon name="review" size={14} />
-                            <span class="topbar-btn-label">{t($locale, 'chatInspector.review')}</span>
+                            <span>@</span>
+                            <span class="topbar-btn-label">
+                                {attachedRoom ? attachedRoom.name : t($locale, 'rooms.experts')}
+                            </span>
                         </button>
-                        <button
-                            type="button"
-                            class="topbar-pill topbar-icon-pill branch-btn"
-                            title={t($locale, 'chatInspector.branch')}
-                            aria-label={t($locale, 'chatInspector.branch')}
-                            disabled={streaming || branching || !messages.length}
-                            onclick={branchActiveConversation}
-                        >
-                            <svg class="topbar-svg-icon" aria-hidden="true" viewBox="0 0 16 16">
-                                <circle cx="4.5" cy="3.5" r="1.75" />
-                                <circle cx="4.5" cy="12.5" r="1.75" />
-                                <circle cx="11.5" cy="5.5" r="1.75" />
-                                <path d="M4.5 5.25v5.5M11.5 7.25c0 2.5-2.5 3.5-7 3.5" />
-                            </svg>
-                            <span class="topbar-btn-label">{t($locale, 'chatInspector.branch')}</span>
-                        </button>
-                    {/if}
+                        {#if active}
+                            <button
+                                type="button"
+                                class="topbar-pill topbar-icon-pill"
+                                title={t($locale, 'chatInspector.review')}
+                                aria-label={t($locale, 'chatInspector.review')}
+                                onclick={() => { moreActions?.close(true); openManagementTab(`/workspace-review?conversation=${encodeURIComponent(active!.conversationId)}`); }}
+                            >
+                                <PrototypeIcon name="review" size={14} />
+                                <span class="topbar-btn-label">{t($locale, 'chatInspector.review')}</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="topbar-pill topbar-icon-pill branch-btn"
+                                title={t($locale, 'chatInspector.branch')}
+                                aria-label={t($locale, 'chatInspector.branch')}
+                                disabled={streaming || branching || !messages.length}
+                                onclick={() => { moreActions?.close(true); void branchActiveConversation(); }}
+                            >
+                                <svg class="topbar-svg-icon" aria-hidden="true" viewBox="0 0 16 16">
+                                    <circle cx="4.5" cy="3.5" r="1.75" />
+                                    <circle cx="4.5" cy="12.5" r="1.75" />
+                                    <circle cx="11.5" cy="5.5" r="1.75" />
+                                    <path d="M4.5 5.25v5.5M11.5 7.25c0 2.5-2.5 3.5-7 3.5" />
+                                </svg>
+                                <span class="topbar-btn-label">{t($locale, 'chatInspector.branch')}</span>
+                            </button>
+                        {/if}
+                        {#if hostOnline && !isUnauthorizedError}
+                            <button
+                                type="button"
+                                class="topbar-pill topbar-icon-pill host-status-pill online"
+                                data-testid="host-status-pill"
+                                title={t($locale, 'chatPage.hostOnlinePill', { host: hostDisplayName || t($locale, 'chatPage.localHost') })}
+                                aria-label={t($locale, 'chatPage.hostOnlinePill', { host: hostDisplayName || t($locale, 'chatPage.localHost') })}
+                                onclick={() => { moreActions?.close(true); openWorkspacePicker(); }}
+                            >
+                                <span class="host-status-dot" aria-hidden="true"></span>
+                                <svg class="topbar-svg-icon host-monitor-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <rect x="2" y="3" width="20" height="14" rx="2" />
+                                    <path d="M8 21h8M12 17v4" />
+                                </svg>
+                                <span class="host-status-text">
+                                    {hostDisplayName || t($locale, 'chatPage.localHost')} · {t($locale, 'chatPage.hostOnline')}
+                                </span>
+                            </button>
+                        {/if}
+                    {/snippet}
+                    {#if viewportWidth > 600}{@render secondaryActions()}{/if}
                     {#if active && !inspectorOpen && activeBackgroundTaskCount > 0}
                         <button
                             type="button"
@@ -2760,24 +2749,12 @@
                         <PrototypeIcon name="overview" size={14} />
                         <span class="topbar-btn-label">{t($locale, 'chatPage.details')}</span>
                     </button>
-                    {#if hostOnline && !isUnauthorizedError}
-                        <button
-                            type="button"
-                            class="topbar-pill topbar-icon-pill host-status-pill online"
-                            data-testid="host-status-pill"
-                            title={t($locale, 'chatPage.hostOnlinePill', { host: hostDisplayName || t($locale, 'chatPage.localHost') })}
-                            aria-label={t($locale, 'chatPage.hostOnlinePill', { host: hostDisplayName || t($locale, 'chatPage.localHost') })}
-                            onclick={openWorkspacePicker}
-                        >
-                            <span class="host-status-dot" aria-hidden="true"></span>
-                            <svg class="topbar-svg-icon host-monitor-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <rect x="2" y="3" width="20" height="14" rx="2" />
-                                <path d="M8 21h8M12 17v4" />
-                            </svg>
-                            <span class="host-status-text">
-                                {hostDisplayName || t($locale, 'chatPage.localHost')} · {t($locale, 'chatPage.hostOnline')}
-                            </span>
-                        </button>
+                    {#if viewportWidth <= 600}
+                        <div class="topbar-more">
+                            <ActionDisclosure bind:this={moreActions} iconOnly label={t($locale, 'chatInspector.moreActions')}>
+                                {@render secondaryActions()}
+                            </ActionDisclosure>
+                        </div>
                     {/if}
                 </div>
             {/if}
@@ -2785,7 +2762,7 @@
 
         <div
             class="chat-stage"
-            role="tabpanel"
+            role="region"
             id={contentTabDomId('panel', ownerKey, conversationTabKey)}
             aria-labelledby={contentTabDomId('tab', ownerKey, conversationTabKey)}
             hidden={managementContentSelected}
@@ -2818,17 +2795,17 @@
                                     {@const isStreamingMsg = streaming && msgIndex === messages.length - 1 && msg.role === 'assistant'}
                                     <ChatMessageItem
                                         {msg}
+                                        activeError={msgIndex === messages.length - 1 ? error : ''}
                                         isLast={msgIndex === messages.length - 1}
                                         {streaming}
                                         {sending}
-                                        {truncating}
                                         copied={Boolean(copiedMessageIds[msg.id])}
                                         confirmingEdit={confirmEditIndex === msgIndex}
                                         reasoningOpen={isReasoningOpen(msg.id, isStreamingMsg)}
                                         resolveAccent={resolveExpertAccent}
                                         oncopy={() => copyMessage(msg)}
                                         onrequestEdit={() => requestEditAndResend(msgIndex)}
-                                        onconfirmEdit={() => void confirmEditAndResend(msg, msgIndex)}
+                                        onconfirmEdit={text => void replaceMessage(msg, text)}
                                         oncancelEdit={() => (confirmEditIndex = null)}
                                         onregenerate={() => regenerateFrom(msgIndex)}
                                         onopenAttachment={openAttachmentInInspector}
@@ -3127,7 +3104,7 @@
                                                 class="primary composer-send-btn"
                                                 title={t($locale, 'chatPage.send')}
                                                 aria-label={t($locale, 'chatPage.send')}
-                                                disabled={(!draft.trim() && !attachments.length) || loading || sending || truncating}
+                                                disabled={(!draft.trim() && !attachments.length) || loading || sending}
                                             >
                                                 <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24">
                                                     <path d="M12 19V5M5 12l7-7 7 7" />
@@ -3185,7 +3162,7 @@
             {#if tab.kind === 'page'}
                 <div
                     class="management-panel"
-                    role="tabpanel"
+                    role="region"
                     id={contentTabDomId('panel', ownerKey, tab.key)}
                     aria-labelledby={contentTabDomId('tab', ownerKey, tab.key)}
                     hidden={contentTabs.selected !== tab.key}
@@ -4209,10 +4186,47 @@
     }
     @media (max-width: 760px) {
         .workspace-topbar .host-status-pill {
-            width: auto;
-            max-width: 140px;
-            padding: 0 10px;
+            width: 44px;
+            padding: 0;
+            gap: 2px;
         }
+        .host-status-text { display: none; }
+        .topbar-actions {
+            max-width: calc(100% - 128px);
+            overflow-x: auto;
+            scrollbar-width: none;
+        }
+        .topbar-actions .topbar-icon-pill { flex: none; }
+    }
+    @media (max-width: 600px) {
+        .topbar-actions { overflow: visible; max-width: none; }
+        .topbar-more { --control-hit-size: 44px; }
+        .topbar-more .topbar-icon-pill {
+            display: flex;
+            justify-content: flex-start;
+            width: 100%;
+            min-height: 44px;
+            height: auto;
+            gap: 10px;
+            padding: 6px 12px;
+            border: 0;
+            border-radius: 10px;
+            background: transparent;
+            color: var(--content);
+            box-shadow: none;
+            backdrop-filter: none;
+        }
+        .topbar-more .topbar-icon-pill:hover { background: var(--panel); }
+        .topbar-more .topbar-btn-label, .topbar-more .host-status-text {
+            display: block;
+            position: static;
+            width: auto;
+            height: auto;
+            clip-path: none;
+            white-space: normal;
+            text-align: start;
+        }
+        .topbar-more .host-status-dot { display: none; }
     }
     .workspace-sandbox-banner {
         display: flex;

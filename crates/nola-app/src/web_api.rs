@@ -2432,8 +2432,8 @@ fn run_git_bounded(
     ))
 }
 
-pub fn build_workspace_review(host_id: &str, conversation_id: &str, root: &Path) -> Value {
-    let is_git = root.join(".git").exists()
+pub(crate) fn workspace_is_git_repository(root: &Path) -> bool {
+    root.join(".git").exists()
         || run_git_bounded(
             root,
             &["rev-parse", "--is-inside-work-tree"],
@@ -2441,9 +2441,11 @@ pub fn build_workspace_review(host_id: &str, conversation_id: &str, root: &Path)
             256,
         )
         .map(|(out, _)| out.trim() == "true")
-        .unwrap_or(false);
+        .unwrap_or(false)
+}
 
-    if !is_git {
+pub fn build_workspace_review(host_id: &str, conversation_id: &str, root: &Path) -> Value {
+    if !workspace_is_git_repository(root) {
         let mut files = Vec::new();
         let mut truncated = false;
         let mut dir_error: Option<String> = None;

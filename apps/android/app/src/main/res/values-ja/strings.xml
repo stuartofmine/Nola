@@ -1643,4 +1643,6 @@
     <string name="skill_github_source_required">GitHub リポジトリまたは URL を入力してください。</string>
     <string name="skill_github_host_required">GitHub スキルを検索・インストールするには、まず Nola ホストに接続してください。</string>
     <string name="skill_github_installed_success">スキル「%1$s」をインストールしました。</string>
+    <string name="expert_host_expert_worker_unavailable">このホストでは専門家を実行できません。メインの会話で続けるか、専門家に対応したホストに切り替えてください。</string>
+    <string name="expert_host_configuration_unavailable">専門家ライブラリで使用可能なモデルを選び、専門家を会話に追加し直してください。</string>
 </resources>

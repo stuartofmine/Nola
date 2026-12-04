@@ -414,13 +414,25 @@ class RealModelE2EAndroidTest {
             composeRule.onNode(create).performProductClick()
             val expertName = "QA editor " + UUID.randomUUID().toString().take(8)
             composeRule.onNodeWithTag("expert.editor.name").performTextReplacement(expertName)
-            val save = composeRule.onNodeWithTag("expert.editor.save").performProductScrollTo()
+            val save = composeRule.onNodeWithTag("expert.editor.save").assertIsDisplayed()
             val navigation = composeRule.onAllNodesWithTag("navigation.bottom").fetchSemanticsNodes().singleOrNull()
             if (navigation != null) assertTrue(save.fetchSemanticsNode().boundsInRoot.bottom <= navigation.boundsInRoot.top)
-            composeRule.onNodeWithText(context.getString(R.string.common_cancel)).performTouchInput { click() }
-            composeRule.onNodeWithText(context.getString(R.string.scheduled_keep_editing)).performProductClick()
-            save.performTouchInput { click() }
-            composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("expert.directory.list").fetchSemanticsNodes().isNotEmpty() }
+            captureScreenshot("android-expert-before-cancel.png")
+            composeRule.onNodeWithTag("expert.editor.cancel").assertIsDisplayed().performTouchInput { click() }
+            val keepEditing = hasText(context.getString(R.string.scheduled_keep_editing))
+            composeRule.waitUntil(10_000) { composeRule.onAllNodes(keepEditing).fetchSemanticsNodes().size == 1 }
+            captureScreenshot("android-expert-discard-dialog.png")
+            composeRule.onNode(keepEditing).performProductClick()
+            composeRule.waitUntil(10_000) { composeRule.onAllNodes(keepEditing).fetchSemanticsNodes().isEmpty() }
+            composeRule.onNodeWithTag("expert.editor.name").assert(hasText(expertName))
+            captureScreenshot("android-expert-retained-draft.png")
+            save.assert(isEnabled()).assertIsDisplayed().performProductClick()
+            try {
+                composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("expert.directory.list").fetchSemanticsNodes().isNotEmpty() }
+            } catch (failure: Throwable) {
+                captureScreenshot("android-expert-save-failure.png")
+                throw failure
+            }
             composeRule.onNodeWithText(expertName).assertExists()
             instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         }
@@ -519,7 +531,12 @@ class RealModelE2EAndroidTest {
         url.performTextReplacement(staleDraft)
         runtime.configureMcpServer(original, original.server.copy(url = externalUrl))
         composeRule.onNodeWithText(context.getString(R.string.common_save)).performProductScrollTo().performProductClick()
-        composeRule.waitUntil(15_000) { composeRule.onAllNodesWithText(context.getString(R.string.ui_edit_review_version)).fetchSemanticsNodes().isNotEmpty() }
+        try {
+            composeRule.waitUntil(15_000) { composeRule.onAllNodesWithText(context.getString(R.string.ui_edit_review_version)).fetchSemanticsNodes().isNotEmpty() }
+        } catch (failure: Throwable) {
+            captureScreenshot("android-mcp-conflict-failure.png")
+            throw failure
+        }
         url.assert(hasText(staleDraft))
         composeRule.onNodeWithText(context.getString(R.string.common_save)).assertIsNotEnabled()
         captureScreenshot("android-mcp-concurrent-edit.png")

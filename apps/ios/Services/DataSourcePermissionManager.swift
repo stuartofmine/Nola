@@ -51,7 +51,7 @@ public final class DataSourcePermissionManager {
         // `authorizationStatus(for:)` reports write permission and is invalid
         // for this read-only data source. Track completion of the HealthKit
         // authorization flow; individual metric reads remain authoritative.
-        return HealthDataSource.hasCompletedAuthorizationRequest ? .authorized : .notDetermined
+        return .notDetermined
     }
     
     public func checkAllPermissions() -> [DataSourceType: AuthorizationStatus] {
