@@ -27,6 +27,8 @@ class VersionPreparationTests(unittest.TestCase):
             (root/'apps/android/app/build.gradle.kts').write_text('versionCode = 1\nversionName = "1.0.0"')
             (root/'apple/Nola.xcodeproj/project.pbxproj').write_text('CURRENT_PROJECT_VERSION = 1;\nMARKETING_VERSION = 1.0;')
             (root/'untouched.db').write_bytes(b'user-data')
+            (root/'Cargo.toml').write_text('[workspace]\nmembers = [\n    "crates/nola-app",\n]\n[workspace.package]\nversion = "1.0.0"\n')
+            (root/'Cargo.lock').write_text('[[package]]\nname = "nola-app"\nversion = "1.0.0"\n')
             before = (root/'release/update-source.json').read_bytes()
             prepare.prepare(root, '1.1.0', 2, True)
             self.assertEqual((root/'release/update-source.json').read_bytes(), before)

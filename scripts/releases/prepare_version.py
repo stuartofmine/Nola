@@ -7,6 +7,29 @@ from pathlib import Path
 import re
 
 
+def rust_version_edits(root, old, new):
+    edits = {}
+    manifest = root / 'Cargo.toml'
+    text = manifest.read_text()
+    pattern = r'(?m)(^\[workspace\.package\]\s*\nversion = ")' + re.escape(old) + '"'
+    text, count = re.subn(pattern, lambda m: m[1] + new + '"', text)
+    if count != 1:
+        raise ValueError('Rust workspace version differs')
+    edits[manifest] = text
+    lock = root / 'Cargo.lock'
+    text = lock.read_text()
+    members = re.findall(r'^    "crates/(nola-[\w-]+)",$', manifest.read_text(), re.M)
+    if not members:
+        raise ValueError('Rust workspace members missing')
+    for member in members:
+        pattern = r'(?m)(^name = "' + re.escape(member) + r'"\nversion = ")' + re.escape(old) + '"'
+        text, count = re.subn(pattern, lambda m: m[1] + new + '"', text)
+        if count != 1:
+            raise ValueError('Rust lockfile version differs: ' + member)
+    edits[lock] = text
+    return edits
+
+
 def prepare(root, version, build, dry_run=False):
     if not re.fullmatch(r'(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})', version):
         raise ValueError('Version must contain three numeric components')
@@ -14,8 +37,9 @@ def prepare(root, version, build, dry_run=False):
     source = json.loads(source_path.read_text())
     if build > 2_100_000_000 or build <= source['build']:
         raise ValueError('A release build must increase monotonically')
+    edits = rust_version_edits(root, source['version'], version)
     source.update(version=version, build=build)
-    edits = {source_path: json.dumps(source, indent=4) + '\n'}
+    edits[source_path] = json.dumps(source, indent=4) + '\n'
     for name in ('apps/windows/package.json', 'apps/windows/package-lock.json'):
         path = root / name; value = json.loads(path.read_text()); value['version'] = version
         if 'packages' in value:
@@ -42,6 +66,7 @@ def prepare(root, version, build, dry_run=False):
 def validate_identity(root):
     source = json.loads((root / 'release/update-source.json').read_text())
     version, build = source['version'], source['build']
+    rust_version_edits(root, version, version)
     for name in ('apps/windows/package.json', 'apps/windows/package-lock.json'):
         value = json.loads((root / name).read_text())
         if value['version'] != version or ('packages' in value and value['packages']['']['version'] != version):
