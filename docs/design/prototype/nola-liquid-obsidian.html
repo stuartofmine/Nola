@@ -817,34 +817,63 @@
 
     <!-- 6. Activity Center -->
     <div class="frame-col">
-      <div class="frame-label">06 · 动态中心（Activity · 全状态色与详情）</div>
+      <div class="frame-label">06 · 活动中心（Activity · 待我处理 / 正在进行 / 最近产出）</div>
       <div class="phone">
         <div class="status-bar"><span>9:48</span><div class="dynamic-island"></div><span>5G 100%</span></div>
-        <div class="screen-body page-pad">
-          <div class="page-title-row"><h3>动态</h3><div class="glass-circle" style="width:36px;height:36px;">↻</div></div>
-          <div class="drawer-search" style="flex:none;height:38px;">搜索运行记录、自动化或任务…</div>
+        <div class="screen-body page-pad" style="gap:10px;">
+          <div class="page-title-row"><h3>活动</h3><div style="display:flex;gap:8px;"><div class="glass-circle" style="width:34px;height:34px;font-size:13px;">⌕</div><div class="glass-circle" style="width:34px;height:34px;">↻</div></div></div>
           <div class="seg-bar">
             <div class="seg-item active">全部</div>
-            <div class="seg-item">待处理</div>
-            <div class="seg-item">自动化</div>
+            <div class="seg-item">待处理 <span style="opacity:.75;margin-left:2px;">2</span></div>
+            <div class="seg-item">后台与定时</div>
           </div>
-          <div class="card">
-            <div class="list-row">
-              <div><div class="row-title">每周论文进度汇总</div><div class="row-sub">自动化 · 今天 08:00</div></div>
-              <span class="badge warn">等待输入</span>
+
+          <div style="font-size:11.5px;font-weight:600;color:var(--ink-2);display:flex;align-items:center;gap:6px;margin-top:2px;">
+            <span style="width:7px;height:7px;border-radius:50%;background:var(--warn);"></span>待我处理
+          </div>
+          <div class="card" style="padding:11px 12px;display:grid;gap:8px;">
+            <div>
+              <div class="row-title" style="font-size:13.5px;">允许写入项目配置文件</div>
+              <div class="row-sub">正在编辑 deploy.yaml · 来自「发布脚本重构」· 刚刚</div>
             </div>
-            <div class="list-row">
-              <div><div class="row-title">全仓 Rust 单测回归</div><div class="row-sub">后台任务 · 329/329</div></div>
-              <span class="badge success">已完成</span>
+            <div style="display:flex;gap:8px;">
+              <span class="mini-btn primary" style="flex:1;text-align:center;padding:6px 0;">批准</span>
+              <span class="mini-btn" style="flex:1;text-align:center;padding:6px 0;">查看详情</span>
             </div>
-            <div class="list-row">
-              <div><div class="row-title">代码库 Wiki 增量索引</div><div class="row-sub">数据源 · 进行中</div></div>
-              <span class="badge info">运行中</span>
+          </div>
+          <div class="card" style="padding:10px 12px;">
+            <div class="list-row" style="padding:0;border:0;">
+              <div>
+                <div class="row-title" style="font-size:13.5px;display:flex;align-items:center;gap:6px;"><span style="width:6px;height:6px;border-radius:50%;background:var(--danger);flex:none;"></span>每日竞品简报执行失败</div>
+                <div class="row-sub">网络请求超时 · 12 分钟前</div>
+              </div>
+              <span class="mini-btn">重试</span>
             </div>
-            <div class="list-row">
-              <div><div class="row-title">远端 MCP 工具同步</div><div class="row-sub">连接超时 · 可重试</div></div>
-              <span class="badge danger">失败</span>
+          </div>
+
+          <div style="font-size:11.5px;font-weight:600;color:var(--ink-2);display:flex;align-items:center;gap:6px;margin-top:2px;">
+            <span style="width:7px;height:7px;border-radius:50%;background:var(--info);"></span>正在进行
+          </div>
+          <div class="card" style="padding:10px 12px;display:grid;gap:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div>
+                <div class="row-title" style="font-size:13.5px;">代码审查子代理运行中</div>
+                <div class="row-sub">正在检查鉴权模块 (4/6) · 42 秒</div>
+              </div>
+              <span class="mini-btn">进度</span>
             </div>
+            <div class="progress-track" style="margin:0;"><div class="progress-fill" style="width:66%;"></div></div>
+          </div>
+
+          <div style="font-size:11.5px;font-weight:600;color:var(--ink-2);display:flex;align-items:center;gap:6px;margin-top:2px;">
+            <span style="width:7px;height:7px;border-radius:50%;background:var(--success);"></span>今天 · 最近产出
+          </div>
+          <div class="card" style="padding:10px 12px;display:grid;gap:4px;">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+              <div class="row-title" style="font-size:13.5px;">早间科技与 AI 简报</div>
+              <span style="font-size:11px;color:var(--ink-3);white-space:nowrap;">08:30</span>
+            </div>
+            <div class="row-sub" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.45;">已整理 8 条核心动态：Rust 1.100.1 正式发布、macOS 沙箱更新要点与安全修复汇总…</div>
           </div>
         </div>
         <div class="bottom-dock">

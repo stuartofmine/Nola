@@ -269,11 +269,17 @@ struct ChatConversationsList: View {
     }
 
     var body: some View {
-        List {
-            listHeader
-                .listRowInsets(EdgeInsets())
-                .listRowSeparator(.hidden)
-                .listRowBackground(DesignTokens.backgroundColor)
+        VStack(spacing: 0) {
+            pinnedTopBar
+                .padding(.horizontal, pageInset)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+                .background(DesignTokens.backgroundColor)
+            List {
+                listHeader
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(DesignTokens.backgroundColor)
             if let loadError {
                 Section {
                     Text(loadError).foregroundStyle(.secondary)
@@ -377,11 +383,13 @@ struct ChatConversationsList: View {
         .scrollContentBackground(.hidden)
         .background(DesignTokens.backgroundColor)
         .accessibilityIdentifier("chat.conversations.list")
+        .scrollDismissesKeyboard(.interactively)
+        }
+        .background(DesignTokens.backgroundColor.ignoresSafeArea())
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(horizontalSizeClass == .compact ? .hidden : .visible, for: .navigationBar)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .scrollDismissesKeyboard(.interactively)
         .task { await refresh() }
         .refreshable { await refresh(forcePreviews: true) }
         .task(id: SearchIndexIdentity(active: !query.isEmpty, revision: previewRefreshRevision)) {
@@ -657,29 +665,33 @@ struct ChatConversationsList: View {
         .padding(.horizontal, 24)
     }
 
+    private var pinnedTopBar: some View {
+        HStack {
+            IOSWorkspacePageHeading(title: L10n.chatTitle)
+            HStack {
+                Button {
+                    dismissSearchKeyboard()
+                    if let id = container.chatManager.startConversation(title: nil, language: nil) {
+                        onSelect(id)
+                    } else { loadError = String(localized: "chat.history.create_failed") }
+                } label: {
+                    Image("nola-edit").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 17, height: 17)
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(width: 44, height: 44)
+                        .glassSurface(in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.nolaTactileControl)
+                .accessibilityLabel(Text(String(localized: "chat.history.empty.action")))
+                .accessibilityIdentifier("chat.conversations.new")
+            }
+        }
+        .frame(minHeight: 52)
+    }
+
     private var listHeader: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                IOSWorkspacePageHeading(title: L10n.chatTitle)
-                HStack {
-                    Button {
-                        dismissSearchKeyboard()
-                        if let id = container.chatManager.startConversation(title: nil, language: nil) {
-                            onSelect(id)
-                        } else { loadError = String(localized: "chat.history.create_failed") }
-                    } label: {
-                        Image("nola-edit").renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 17, height: 17)
-                            .foregroundStyle(DesignTokens.contentColor)
-                            .frame(width: 44, height: 44)
-                            .glassSurface(in: Circle())
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.nolaTactileControl)
-                    .accessibilityLabel(Text(String(localized: "chat.history.empty.action")))
-                    .accessibilityIdentifier("chat.conversations.new")
-                }
-            }.frame(minHeight: 56)
             HStack(spacing: 9) {
                 Image("nola-search").renderingMode(.template).resizable().scaledToFit()
                     .frame(width: 16, height: 16).foregroundStyle(.secondary)

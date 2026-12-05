@@ -849,24 +849,71 @@ private struct NolaGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     let showShadow: Bool
     let borderColor: Color?
     let borderWidth: CGFloat
+    let interactive: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .background {
-                if reduceTransparency {
-                    shape.fill(DesignTokens.surfaceColor)
-                } else {
-                    ZStack {
-                        shape.fill(.ultraThinMaterial)
-                        shape.fill(DesignTokens.glassTintColor(for: colorScheme, strong: strong))
+        if reduceTransparency {
+            content
+                .background(shape.fill(DesignTokens.surfaceColor))
+                .overlay {
+                    shape.strokeBorder(
+                        borderColor ?? DesignTokens.glassRimColor(for: colorScheme),
+                        lineWidth: borderWidth
+                    )
+                    .allowsHitTesting(false)
+                }
+        } else {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                content
+                    .glassEffect(
+                        interactive ? .regular.interactive() : .regular,
+                        in: shape
+                    )
+                    .overlay {
+                        if let borderColor {
+                            shape.strokeBorder(borderColor, lineWidth: borderWidth)
+                                .allowsHitTesting(false)
+                        }
                     }
+            } else {
+                legacyGlassBody(content)
+            }
+            #else
+            legacyGlassBody(content)
+            #endif
+        }
+    }
+
+    private func legacyGlassBody(_ content: Content) -> some View {
+        let rimGradient = LinearGradient(
+            colors: [
+                colorScheme == .dark ? Color.white.opacity(0.26) : Color.white.opacity(0.88),
+                colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.08)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        return content
+            .background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(
+                        colorScheme == .dark
+                            ? Color(white: 0.14).opacity(strong ? 0.44 : 0.30)
+                            : Color.white.opacity(strong ? 0.56 : 0.40)
+                    )
                 }
             }
             .overlay {
-                shape.strokeBorder(
-                    borderColor ?? DesignTokens.glassRimColor(for: colorScheme),
-                    lineWidth: borderWidth
-                )
+                ZStack {
+                    shape.strokeBorder(rimGradient, lineWidth: borderWidth)
+                    if let borderColor {
+                        shape.strokeBorder(borderColor, lineWidth: borderWidth)
+                    }
+                }
+                .allowsHitTesting(false)
             }
             .shadow(
                 color: showShadow ? DesignTokens.floatingShadowColor(for: colorScheme) : .clear,
@@ -883,7 +930,8 @@ extension View {
         strong: Bool = false,
         showShadow: Bool = true,
         borderColor: Color? = nil,
-        borderWidth: CGFloat = 1
+        borderWidth: CGFloat = 1,
+        interactive: Bool = true
     ) -> some View {
         modifier(
             NolaGlassSurfaceModifier(
@@ -891,7 +939,8 @@ extension View {
                 strong: strong,
                 showShadow: showShadow,
                 borderColor: borderColor,
-                borderWidth: borderWidth
+                borderWidth: borderWidth,
+                interactive: interactive
             )
         )
     }

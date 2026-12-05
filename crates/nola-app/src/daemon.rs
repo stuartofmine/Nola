@@ -2094,6 +2094,12 @@ pub fn dispatch_command(
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+            let section_filter = input
+                .get("section")
+                .or_else(|| args.get("section"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
             let needs_response_filter = input
                 .get("needs_response")
                 .or_else(|| args.get("needs_response"))
@@ -2105,33 +2111,201 @@ pub fn dispatch_command(
                 .map(|s| s.trim().to_ascii_lowercase())
                 .filter(|s| !s.is_empty());
 
-            let mut entries: Vec<Value> = Vec::new();
-            let include_conversation = source_filter.is_none_or(|src| {
-                src.eq_ignore_ascii_case("conversation") || src.eq_ignore_ascii_case("agent")
-            });
-            let include_automation =
-                source_filter.is_none_or(|src| src.eq_ignore_ascii_case("automation"));
-
-            if include_conversation {
-                let sessions = store
-                    .list_sessions(200)
-                    .map_err(|e| ("storage_error", e.to_string()))?;
-                for (idx, s) in sessions.into_iter().enumerate() {
-                    let is_agent_session = s.id.starts_with("agent-")
-                        || store
-                            .get_kv(&format!("conv_room_assoc:{}", s.id))
-                            .ok()
-                            .flatten()
-                            .is_some();
-                    let entry_source = if is_agent_session
-                        && source_filter.is_some_and(|f| f.eq_ignore_ascii_case("agent"))
-                    {
-                        "agent"
+            let clean_summary = |raw: &str, max_chars: usize| -> String {
+                let mut out = String::new();
+                let mut last_space = false;
+                for ch in raw.chars() {
+                    if ch == '#' || ch == '*' || ch == '`' || ch == '>' {
+                        continue;
+                    }
+                    if ch.is_whitespace() {
+                        if !last_space && !out.is_empty() {
+                            out.push(' ');
+                            last_space = true;
+                        }
                     } else {
-                        "conversation"
-                    };
-                    if let Some(src) = source_filter {
-                        if src.eq_ignore_ascii_case("agent") && !is_agent_session {
+                        out.push(ch);
+                        last_space = false;
+                    }
+                    if out.chars().count() >= max_chars {
+                        break;
+                    }
+                }
+                out.trim().to_string()
+            };
+
+            let matches_query = |title: &str, summary: &str, extra: &str| -> bool {
+                match query_filter {
+                    None => true,
+                    Some(ref q) => {
+                        title.to_ascii_lowercase().contains(q)
+                            || summary.to_ascii_lowercase().contains(q)
+                            || extra.to_ascii_lowercase().contains(q)
+                    }
+                }
+            };
+
+            let include_interactions = source_filter.is_none_or(|src| {
+                src.eq_ignore_ascii_case("conversation")
+                    || src.eq_ignore_ascii_case("attention")
+                    || src.eq_ignore_ascii_case("interaction")
+            });
+            let include_explicit_conversations =
+                source_filter.is_some_and(|src| src.eq_ignore_ascii_case("conversation"));
+            let include_background_tasks = source_filter.is_none_or(|src| {
+                src.eq_ignore_ascii_case("agent") || src.eq_ignore_ascii_case("background")
+            });
+            let include_automation = source_filter.is_none_or(|src| {
+                src.eq_ignore_ascii_case("automation") || src.eq_ignore_ascii_case("background")
+            });
+            let include_goals = source_filter.is_none_or(|src| {
+                src.eq_ignore_ascii_case("goal") || src.eq_ignore_ascii_case("background")
+            });
+
+            let sessions = store
+                .list_sessions(200)
+                .map_err(|e| ("storage_error", e.to_string()))?;
+            let session_titles: std::collections::HashMap<String, String> = sessions
+                .iter()
+                .map(|s| (s.id.clone(), s.title.clone()))
+                .collect();
+
+            let mut entries: Vec<Value> = Vec::new();
+            let mut live_interaction_conv_ids = std::collections::HashSet::<String>::new();
+
+            // 1. Live InteractionHub pending approvals, questions & device tools (authoritative FIFO).
+            if include_interactions {
+                let rt = crate::shared_conversation_runtime();
+                for pending in rt.interactions().all_pending() {
+                    let conv_id = pending.conversation_id().to_string();
+                    let conv_title = session_titles
+                        .get(&conv_id)
+                        .cloned()
+                        .unwrap_or_else(|| conv_id.clone());
+                    let created_ms = pending.created_at_ms();
+                    let req_id = pending.request_id().to_string();
+                    let run_id = pending
+                        .run_id()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("interaction-{req_id}"));
+                    live_interaction_conv_ids.insert(conv_id.clone());
+
+                    let (title, summary, kind, section, action_kind, status, needs_resp) =
+                        match &pending {
+                            nola_engine::PendingInteractionView::Approval {
+                                tool_name,
+                                target_key,
+                                reason,
+                                target_preview,
+                                ..
+                            } => {
+                                let preview = target_preview
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or(target_key);
+                                let title = if preview.is_empty() {
+                                    tool_name.clone()
+                                } else {
+                                    format!("{tool_name} · {preview}")
+                                };
+                                let detail = if !reason.trim().is_empty() {
+                                    format!("{} · {}", clean_summary(reason, 120), conv_title)
+                                } else {
+                                    conv_title.clone()
+                                };
+                                (
+                                    title,
+                                    detail,
+                                    "approval",
+                                    "attention",
+                                    "approve",
+                                    "waiting",
+                                    true,
+                                )
+                            }
+                            nola_engine::PendingInteractionView::UserQuestion {
+                                question,
+                                options,
+                                ..
+                            } => {
+                                let detail = if options.is_empty() {
+                                    conv_title.clone()
+                                } else {
+                                    format!("{} · {}", options.join(" / "), conv_title)
+                                };
+                                (
+                                    clean_summary(question, 100),
+                                    clean_summary(&detail, 160),
+                                    "question",
+                                    "attention",
+                                    "reply",
+                                    "waiting",
+                                    true,
+                                )
+                            }
+                            nola_engine::PendingInteractionView::DeviceTool {
+                                tool_name,
+                                capability,
+                                ..
+                            } => (
+                                format!("{tool_name} ({capability})"),
+                                conv_title.clone(),
+                                "device_tool",
+                                "running",
+                                "inspect",
+                                "running",
+                                false,
+                            ),
+                        };
+
+                    if needs_response_filter == Some(true) && !needs_resp {
+                        continue;
+                    }
+                    if section_filter.is_some_and(|sec| !sec.eq_ignore_ascii_case(section)) {
+                        continue;
+                    }
+                    if !matches_query(&title, &summary, &conv_title) {
+                        continue;
+                    }
+                    entries.push(json!({
+                        "id": format!("interaction:{req_id}"),
+                        "activity_id": format!("interaction:{req_id}"),
+                        "run_id": run_id,
+                        "conversation_id": conv_id,
+                        "interaction_request_id": req_id,
+                        "assistant_message_id": "",
+                        "source": "conversation",
+                        "kind": kind,
+                        "section": section,
+                        "action_kind": action_kind,
+                        "title": title,
+                        "summary": summary,
+                        "status": status,
+                        "needs_response": needs_resp,
+                        "is_current": false,
+                        "message_count": 0,
+                        "event_count": 0,
+                        "created_at": crate::web_api::ms_to_rfc3339(created_ms),
+                        "updated_at": crate::web_api::ms_to_rfc3339(created_ms),
+                        "created_at_ms": created_ms,
+                        "completed_at_ms": created_ms,
+                        "updated_at_ms": created_ms
+                    }));
+                }
+            }
+
+            // 2. Sessions with persisted open_waits (or explicit legacy `source: "conversation"` query).
+            //    Ordinary idle chat sessions are NO LONGER dumped into the default Activity feed.
+            if include_interactions || include_explicit_conversations {
+                for (idx, s) in sessions.iter().enumerate() {
+                    let open_waits = store
+                        .get_kv(&format!("open_waits:{}", s.id))
+                        .ok()
+                        .flatten()
+                        .and_then(|v| v.as_array().map(|a| !a.is_empty()))
+                        .unwrap_or(false);
+                    if !include_explicit_conversations {
+                        if !open_waits || live_interaction_conv_ids.contains(&s.id) {
                             continue;
                         }
                     }
@@ -2147,23 +2321,18 @@ pub fn dispatch_command(
                     let last_summary = msgs
                         .last()
                         .and_then(|m| m.get("content").and_then(|v| v.as_str()))
-                        .map(|t| t.chars().take(160).collect::<String>())
+                        .map(|t| clean_summary(t, 160))
                         .unwrap_or_default();
-                    let open_waits = store
-                        .get_kv(&format!("open_waits:{}", s.id))
-                        .ok()
-                        .flatten()
-                        .and_then(|v| v.as_array().map(|a| !a.is_empty()))
-                        .unwrap_or(false);
+                    let section = if open_waits { "attention" } else { "outcome" };
+                    let action_kind = if open_waits { "reply" } else { "open" };
                     if needs_response_filter == Some(true) && !open_waits {
                         continue;
                     }
-                    if let Some(ref q) = query_filter {
-                        let title_match = s.title.to_ascii_lowercase().contains(q);
-                        let summary_match = last_summary.to_ascii_lowercase().contains(q);
-                        if !title_match && !summary_match {
-                            continue;
-                        }
+                    if section_filter.is_some_and(|sec| !sec.eq_ignore_ascii_case(section)) {
+                        continue;
+                    }
+                    if !matches_query(&s.title, &last_summary, &s.id) {
+                        continue;
                     }
                     entries.push(json!({
                         "id": s.id,
@@ -2171,8 +2340,10 @@ pub fn dispatch_command(
                         "run_id": format!("run-{}", s.id),
                         "conversation_id": s.id,
                         "assistant_message_id": assistant_message_id,
-                        "source": entry_source,
-                        "kind": entry_source,
+                        "source": "conversation",
+                        "kind": if open_waits { "question" } else { "conversation" },
+                        "section": section,
+                        "action_kind": action_kind,
                         "title": s.title,
                         "summary": last_summary,
                         "status": if open_waits { "waiting" } else { "completed" },
@@ -2189,6 +2360,116 @@ pub fn dispatch_command(
                 }
             }
 
+            // 3. Durable background subagent tasks (`durable_task`).
+            if include_background_tasks {
+                if let Ok(tasks) = store.list_module_records::<Value>("durable_task") {
+                    for t in tasks {
+                        let task_id = t
+                            .get("task_id")
+                            .or_else(|| t.get("id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if task_id.is_empty() {
+                            continue;
+                        }
+                        let conv_id = t
+                            .get("parent_session_id")
+                            .or_else(|| t.get("conversation_id"))
+                            .or_else(|| t.get("session_id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let status_raw = t
+                            .get("status")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("completed")
+                            .to_ascii_lowercase();
+                        let (status, section, action_kind, needs_resp) = match status_raw.as_str() {
+                            "running" | "in_progress" | "queued" | "pending" => {
+                                ("running", "running", "inspect", false)
+                            }
+                            "failed" | "error" | "interrupted" => {
+                                ("failed", "attention", "retry", true)
+                            }
+                            "waiting" | "needs_response" | "needs_user" => {
+                                ("waiting", "attention", "reply", true)
+                            }
+                            _ => ("completed", "outcome", "open", false),
+                        };
+                        if needs_response_filter == Some(true) && !needs_resp {
+                            continue;
+                        }
+                        if section_filter.is_some_and(|sec| !sec.eq_ignore_ascii_case(section)) {
+                            continue;
+                        }
+                        let title = t
+                            .get("title")
+                            .or_else(|| t.get("role"))
+                            .or_else(|| t.get("agent_name"))
+                            .or_else(|| t.get("prompt"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| clean_summary(s, 80))
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| format!("Background Task {}", task_id));
+                        let summary_raw = t
+                            .get("summary")
+                            .or_else(|| t.get("result"))
+                            .or_else(|| t.get("output"))
+                            .or_else(|| t.get("error"))
+                            .or_else(|| t.get("progress"))
+                            .or_else(|| t.get("prompt"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let summary = clean_summary(summary_raw, 160);
+                        let progress_text = t
+                            .get("progress")
+                            .or_else(|| t.get("progress_text"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| clean_summary(s, 80))
+                            .filter(|s| !s.is_empty());
+                        if !matches_query(&title, &summary, &conv_id) {
+                            continue;
+                        }
+                        let created_ms = t
+                            .get("created_at_ms")
+                            .or_else(|| t.get("started_at_ms"))
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or_else(now_ms);
+                        let updated_ms = t
+                            .get("updated_at_ms")
+                            .or_else(|| t.get("completed_at_ms"))
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(created_ms);
+                        entries.push(json!({
+                            "id": task_id,
+                            "activity_id": task_id,
+                            "run_id": task_id,
+                            "conversation_id": conv_id,
+                            "assistant_message_id": "",
+                            "source": "agent",
+                            "kind": "background_task",
+                            "section": section,
+                            "action_kind": action_kind,
+                            "progress_text": progress_text,
+                            "title": title,
+                            "summary": summary,
+                            "status": status,
+                            "needs_response": needs_resp,
+                            "is_current": false,
+                            "message_count": 0,
+                            "event_count": 0,
+                            "created_at": crate::web_api::ms_to_rfc3339(created_ms),
+                            "updated_at": crate::web_api::ms_to_rfc3339(updated_ms),
+                            "created_at_ms": created_ms,
+                            "completed_at_ms": updated_ms,
+                            "updated_at_ms": updated_ms
+                        }));
+                    }
+                }
+            }
+
+            // 4. Scheduled automation runs (`automation_run`).
             if include_automation {
                 let runs = suite
                     .list_records::<Value>("automation_run")
@@ -2227,30 +2508,33 @@ pub fn dispatch_command(
                         .get("summary")
                         .or_else(|| r.get("output"))
                         .or_else(|| r.get("result"))
+                        .or_else(|| r.get("error"))
                         .and_then(|v| v.as_str())
-                        .map(|t| t.chars().take(160).collect::<String>())
+                        .map(|t| clean_summary(t, 160))
                         .unwrap_or_default();
                     let status = r
                         .get("status")
                         .and_then(|v| v.as_str())
                         .unwrap_or("completed");
-                    let needs_resp =
-                        r.get("needs_response")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(matches!(
-                                status,
-                                "waiting" | "needs_response" | "needs_user"
-                            ));
+                    let status_lc = status.to_ascii_lowercase();
+                    let (section, action_kind, default_needs_resp) = match status_lc.as_str() {
+                        "waiting" | "needs_response" | "needs_user" => ("attention", "reply", true),
+                        "failed" | "error" => ("attention", "retry", true),
+                        "running" | "in_progress" => ("running", "inspect", false),
+                        _ => ("outcome", "open", false),
+                    };
+                    let needs_resp = r
+                        .get("needs_response")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(default_needs_resp);
                     if needs_response_filter == Some(true) && !needs_resp {
                         continue;
                     }
-                    if let Some(ref q) = query_filter {
-                        let title_match = title.to_ascii_lowercase().contains(q);
-                        let summary_match = summary.to_ascii_lowercase().contains(q);
-                        let id_match = auto_id.to_ascii_lowercase().contains(q);
-                        if !title_match && !summary_match && !id_match {
-                            continue;
-                        }
+                    if section_filter.is_some_and(|sec| !sec.eq_ignore_ascii_case(section)) {
+                        continue;
+                    }
+                    if !matches_query(title, &summary, auto_id) {
+                        continue;
                     }
                     let created_ms = r
                         .get("created_at_ms")
@@ -2276,6 +2560,8 @@ pub fn dispatch_command(
                         "assistant_message_id": assistant_msg_id,
                         "source": "automation",
                         "kind": "automation",
+                        "section": section,
+                        "action_kind": action_kind,
                         "title": title,
                         "summary": summary,
                         "status": status,
@@ -2292,10 +2578,111 @@ pub fn dispatch_command(
                 }
             }
 
+            // 5. Long-running goals (`goal`).
+            if include_goals {
+                let goals = suite.list_records::<Value>("goal").unwrap_or_default();
+                for g in goals {
+                    let goal_id = g
+                        .get("id")
+                        .or_else(|| g.get("goal_id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if goal_id.is_empty() {
+                        continue;
+                    }
+                    let status_raw = g
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("active")
+                        .to_ascii_lowercase();
+                    if matches!(status_raw.as_str(), "archived" | "cancelled" | "draft") {
+                        continue;
+                    }
+                    let (status, section, action_kind, needs_resp) = match status_raw.as_str() {
+                        "running" | "in_progress" | "active" => {
+                            ("running", "running", "inspect", false)
+                        }
+                        "blocked" | "waiting" | "needs_input" => {
+                            ("waiting", "attention", "reply", true)
+                        }
+                        "failed" | "error" => ("failed", "attention", "retry", true),
+                        _ => ("completed", "outcome", "open", false),
+                    };
+                    if needs_response_filter == Some(true) && !needs_resp {
+                        continue;
+                    }
+                    if section_filter.is_some_and(|sec| !sec.eq_ignore_ascii_case(section)) {
+                        continue;
+                    }
+                    let title = g
+                        .get("title")
+                        .or_else(|| g.get("name"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| clean_summary(s, 80))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| goal_id.clone());
+                    let summary = g
+                        .get("summary")
+                        .or_else(|| g.get("description"))
+                        .or_else(|| g.get("last_outcome"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| clean_summary(s, 160))
+                        .unwrap_or_default();
+                    let conv_id = g
+                        .get("conversation_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !matches_query(&title, &summary, &goal_id) {
+                        continue;
+                    }
+                    let created_ms = g
+                        .get("created_at_ms")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or_else(now_ms);
+                    let updated_ms = g
+                        .get("updated_at_ms")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(created_ms);
+                    entries.push(json!({
+                        "id": format!("goal:{goal_id}"),
+                        "activity_id": format!("goal:{goal_id}"),
+                        "run_id": format!("goal-{goal_id}"),
+                        "conversation_id": conv_id,
+                        "assistant_message_id": "",
+                        "source": "goal",
+                        "kind": "goal",
+                        "section": section,
+                        "action_kind": action_kind,
+                        "title": title,
+                        "summary": summary,
+                        "status": status,
+                        "needs_response": needs_resp,
+                        "is_current": false,
+                        "message_count": 0,
+                        "event_count": 0,
+                        "created_at": crate::web_api::ms_to_rfc3339(created_ms),
+                        "updated_at": crate::web_api::ms_to_rfc3339(updated_ms),
+                        "created_at_ms": created_ms,
+                        "completed_at_ms": updated_ms,
+                        "updated_at_ms": updated_ms
+                    }));
+                }
+            }
+
+            let section_rank = |e: &Value| -> u8 {
+                match e.get("section").and_then(|v| v.as_str()) {
+                    Some("attention") => 0,
+                    Some("running") => 1,
+                    _ => 2,
+                }
+            };
             entries.sort_by(|a, b| {
-                let b_ts = b.get("updated_at_ms").and_then(|v| v.as_i64()).unwrap_or(0);
-                let a_ts = a.get("updated_at_ms").and_then(|v| v.as_i64()).unwrap_or(0);
-                b_ts.cmp(&a_ts)
+                section_rank(a).cmp(&section_rank(b)).then_with(|| {
+                    let b_ts = b.get("updated_at_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let a_ts = a.get("updated_at_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                    b_ts.cmp(&a_ts)
+                })
             });
             entries.truncate(limit);
 

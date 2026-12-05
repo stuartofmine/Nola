@@ -25,10 +25,10 @@
     color: var(--content); background: var(--canvas); font-size: 100%; line-height: 1.5;
     --canvas: #F6F6F8; --surface: #FFFFFF; --surface-subtle: #EFEFF2; --surface-elevated: #FFFFFF; --rail: #EFEFF2; --panel: #EFEFF2; --border: #E5E5EA; --muted: #52525B; --ink-muted: #63636E;
     --hairline: rgba(0, 0, 0, 0.07); --dashed-border: rgba(0, 0, 0, 0.16);
-    --glass-bg: rgba(255, 255, 255, 0.84); --glass-rim: rgba(0, 0, 0, 0.08);
+    --glass-bg: rgba(255, 255, 255, 0.70); --glass-rim: rgba(0, 0, 0, 0.08);
     --scrim-top: linear-gradient(180deg, rgba(246, 246, 248, 0.94) 0%, rgba(246, 246, 248, 0.72) 58%, rgba(246, 246, 248, 0) 100%);
     --scrim-bottom: linear-gradient(0deg, rgba(246, 246, 248, 0.96) 0%, rgba(246, 246, 248, 0.76) 60%, rgba(246, 246, 248, 0) 100%);
-    --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.08);
+    --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.82);
     --user-bubble: #18181B; --user-bubble-bg: var(--user-bubble); --user-bubble-border: #18181B; --user-bubble-ink: #FFFFFF;
     --topbar-height: 52px;
     --primary: #18181B; --on-primary: #FFFFFF;
@@ -72,10 +72,10 @@
     :root:not([data-appearance="light"]) {
         --content: #F5F5F7; --canvas: #000000; --surface: #1C1C1E; --surface-subtle: #161618; --surface-elevated: #242426; --rail: #1C1C1E; --panel: #161618; --border: #262629; --muted: #A1A1AA; --ink-muted: #95959F;
         --hairline: rgba(255, 255, 255, 0.08); --dashed-border: rgba(255, 255, 255, 0.17);
-        --glass-bg: rgba(24, 24, 26, 0.82); --glass-rim: rgba(255, 255, 255, 0.13);
+        --glass-bg: rgba(26, 26, 30, 0.68); --glass-rim: rgba(255, 255, 255, 0.14);
         --scrim-top: linear-gradient(180deg, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.68) 58%, rgba(0, 0, 0, 0) 100%);
         --scrim-bottom: linear-gradient(0deg, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.75) 60%, rgba(0, 0, 0, 0) 100%);
-        --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.55);
+        --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.16);
         --user-bubble: #2C2C2E; --user-bubble-bg: var(--user-bubble); --user-bubble-border: #3A3A3D; --user-bubble-ink: #F5F5F7;
         --primary: #F5F5F7; --on-primary: #FFFFFF;
         --primary-bg: rgba(255, 255, 255, 0.16); --primary-border: rgba(255, 255, 255, 0.24); --primary-hover-bg: rgba(255, 255, 255, 0.22); --primary-hover-border: rgba(255, 255, 255, 0.32); --primary-active-bg: rgba(255, 255, 255, 0.28);
@@ -342,10 +342,10 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
 :root[data-appearance="dark"] {
     --content: #F5F5F7; --canvas: #000000; --surface: #1C1C1E; --surface-subtle: #161618; --surface-elevated: #242426; --rail: #1C1C1E; --panel: #161618; --border: #262629; --muted: #A1A1AA; --ink-muted: #95959F;
     --hairline: rgba(255, 255, 255, 0.08); --dashed-border: rgba(255, 255, 255, 0.17);
-    --glass-bg: rgba(24, 24, 26, 0.82); --glass-rim: rgba(255, 255, 255, 0.13);
+    --glass-bg: rgba(26, 26, 30, 0.68); --glass-rim: rgba(255, 255, 255, 0.14);
     --scrim-top: linear-gradient(180deg, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.68) 58%, rgba(0, 0, 0, 0) 100%);
     --scrim-bottom: linear-gradient(0deg, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.75) 60%, rgba(0, 0, 0, 0) 100%);
-    --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.55);
+    --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.16);
     --user-bubble: #2C2C2E; --user-bubble-bg: var(--user-bubble); --user-bubble-border: #3A3A3D; --user-bubble-ink: #F5F5F7;
     --primary: #F5F5F7; --on-primary: #FFFFFF;
     --primary-bg: rgba(255, 255, 255, 0.16); --primary-border: rgba(255, 255, 255, 0.24); --primary-hover-bg: rgba(255, 255, 255, 0.22); --primary-hover-border: rgba(255, 255, 255, 0.32); --primary-active-bg: rgba(255, 255, 255, 0.28);

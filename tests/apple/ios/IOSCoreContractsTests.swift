@@ -637,18 +637,26 @@ final class IOSCoreContractsTests: XCTestCase {
             updatedAtMs: nowMs + 500
         ))
 
-        // 6a. list_activity with needs_response: false (must include conversations & automation runs)
+        // 6a. list_activity with needs_response: false (excludes idle chats by default, includes automation runs)
         let allActivity = try IOSWorkspaceReadFacts.activity(
             runtime: runtime,
             query: AppleActivityQuery(source: nil, needs_response: false, query: "", cursor: nil, limit: 50)
         )
-        XCTAssertTrue(
+        XCTAssertFalse(
             allActivity.entries.contains(where: { $0.conversation_id == actualConvID && $0.source == "conversation" }),
-            "list_activity(needs_response: false) must include conversation entries"
+            "default list_activity must exclude ordinary idle conversations"
         )
         XCTAssertTrue(
             allActivity.entries.contains(where: { $0.run_id == autoRunID && $0.source == "automation" }),
             "list_activity(needs_response: false) must include automation runs"
+        )
+        let explicitConvActivity = try IOSWorkspaceReadFacts.activity(
+            runtime: runtime,
+            query: AppleActivityQuery(source: "conversation", needs_response: false, query: "", cursor: nil, limit: 50)
+        )
+        XCTAssertTrue(
+            explicitConvActivity.entries.contains(where: { $0.conversation_id == actualConvID && $0.source == "conversation" }),
+            "list_activity(source: \"conversation\") preserves 2.0.0 compatibility"
         )
 
         // 6b. list_activity with source: "automation" (filters strictly to automation runs)

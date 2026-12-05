@@ -2724,7 +2724,25 @@ fn list_activity_includes_waiting_and_automation_runs_and_filters_by_source() {
         )
         .unwrap();
 
-    // Absent needs_response or false MUST NOT filter out waiting conversations, and MUST include automation_run
+    // Seed a running background subagent (`durable_task`)
+    store
+        .put_module_record(
+            "durable_task",
+            "bg-task-1",
+            &json!({
+                "task_id": "bg-task-1",
+                "parent_session_id": "conv-done",
+                "title": "Code Review Subagent",
+                "status": "running",
+                "progress": "Checked 4/6 files",
+                "created_at_ms": now - 500,
+                "updated_at_ms": now - 100
+            }),
+        )
+        .unwrap();
+
+    // Default feed excludes ordinary idle chat sessions (`conv-done`), while surfacing
+    // waiting items (`attention`), running background tasks (`running`), and automation outcomes (`outcome`).
     let all = dispatch_command(
         &store,
         &suite,
@@ -2734,17 +2752,45 @@ fn list_activity_includes_waiting_and_automation_runs_and_filters_by_source() {
     .unwrap();
     let entries = all["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 3);
-    assert!(entries
-        .iter()
-        .any(|e| e["id"] == "conv-wait" && e["needs_response"] == true));
-    assert!(entries
-        .iter()
-        .any(|e| e["id"] == "conv-done" && e["needs_response"] == false));
-    assert!(entries
-        .iter()
-        .any(|e| e["id"] == "auto-run-1" && e["source"] == "automation"));
+    assert_eq!(entries[0]["id"], "conv-wait");
+    assert_eq!(entries[0]["section"], "attention");
+    assert_eq!(entries[0]["needs_response"], true);
+    assert_eq!(entries[1]["id"], "bg-task-1");
+    assert_eq!(entries[1]["section"], "running");
+    assert_eq!(entries[1]["progress_text"], "Checked 4/6 files");
+    assert_eq!(entries[2]["id"], "auto-run-1");
+    assert_eq!(entries[2]["section"], "outcome");
+    assert_eq!(entries[2]["source"], "automation");
+    assert!(
+        !entries.iter().any(|e| e["id"] == "conv-done"),
+        "ordinary idle chat sessions must not clutter the default activity feed"
+    );
 
-    // needs_response == true filters ONLY to waiting items
+    // Explicit source == "conversation" preserves 2.0.0 compatibility and includes idle chats
+    let conv_only = dispatch_command(
+        &store,
+        &suite,
+        "list_activity",
+        &json!({"source": "conversation"}),
+    )
+    .unwrap();
+    let conv_entries = conv_only["entries"].as_array().unwrap();
+    assert!(conv_entries.iter().any(|e| e["id"] == "conv-done"));
+
+    // source == "background" includes durable_task + automation_run
+    let bg_only = dispatch_command(
+        &store,
+        &suite,
+        "list_activity",
+        &json!({"source": "background"}),
+    )
+    .unwrap();
+    let bg_entries = bg_only["entries"].as_array().unwrap();
+    assert_eq!(bg_entries.len(), 2);
+    assert!(bg_entries.iter().any(|e| e["id"] == "bg-task-1"));
+    assert!(bg_entries.iter().any(|e| e["id"] == "auto-run-1"));
+
+    // needs_response == true filters ONLY to waiting/attention items
     let waiting_only = dispatch_command(
         &store,
         &suite,

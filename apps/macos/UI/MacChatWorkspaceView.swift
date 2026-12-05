@@ -1627,14 +1627,7 @@ struct MacChatWorkspaceView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .frame(maxWidth: 460, alignment: .leading)
-            .background(
-                MacDesignColor.glassSurfaceStrong,
-                in: Capsule(style: .continuous)
-            )
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
-            }
+            .macGlassSurface(in: Capsule(style: .continuous), strong: true, showShadow: false, interactive: false)
         } else if canRename {
             Button(action: beginInlineTitle) {
                 HStack(spacing: 6) {
@@ -1652,14 +1645,7 @@ struct MacChatWorkspaceView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
-                .background(
-                    isTitleHovered ? MacDesignColor.glassSurfaceStrong : MacDesignColor.glassSurface,
-                    in: Capsule(style: .continuous)
-                )
-                .overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(isTitleHovered ? MacDesignColor.glassRim : MacDesignColor.hairline, lineWidth: 1)
-                }
+                .macGlassSurface(in: Capsule(style: .continuous), strong: isTitleHovered, showShadow: false, interactive: true)
                 .contentShape(Capsule(style: .continuous))
             }
             .buttonStyle(.plain)
@@ -1673,11 +1659,7 @@ struct MacChatWorkspaceView: View {
                 .truncationMode(.middle)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
-                .background(MacDesignColor.glassSurface, in: Capsule(style: .continuous))
-                .overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(MacDesignColor.hairline, lineWidth: 1)
-                }
+                .macGlassSurface(in: Capsule(style: .continuous), strong: false, showShadow: false, interactive: false)
         }
     }
 

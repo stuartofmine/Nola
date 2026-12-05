@@ -136,6 +136,14 @@ impl PendingInteractionView {
         }
     }
 
+    pub fn created_at_ms(&self) -> i64 {
+        match self {
+            Self::Approval { created_at_ms, .. }
+            | Self::UserQuestion { created_at_ms, .. }
+            | Self::DeviceTool { created_at_ms, .. } => *created_at_ms,
+        }
+    }
+
     pub fn expires_at_ms(&self) -> i64 {
         match self {
             Self::Approval { expires_at_ms, .. }
@@ -629,6 +637,21 @@ impl InteractionHub {
             .get(conversation_id)
             .map(|q| q.iter().map(|r| r.view.clone()).collect())
             .unwrap_or_default()
+    }
+
+    /// Ordered snapshot of all active pending interactions across all conversations
+    /// (preserving FIFO arrival order by `created_at_ms`).
+    pub fn all_pending(&self) -> Vec<PendingInteractionView> {
+        let now = now_ms();
+        let mut st = self.state.lock().unwrap();
+        Self::prune_expired_locked(&mut st, now);
+        let mut out: Vec<PendingInteractionView> = st
+            .queues
+            .values()
+            .flat_map(|q| q.iter().map(|r| r.view.clone()))
+            .collect();
+        out.sort_by_key(|v| v.created_at_ms());
+        out
     }
 
     pub fn conversation_needs_response(&self, conversation_id: &str) -> bool {

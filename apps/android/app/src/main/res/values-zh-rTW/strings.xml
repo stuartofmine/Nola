@@ -1634,4 +1634,18 @@
     <string name="skill_github_installed_success">已安裝技能「%1$s」。</string>
     <string name="expert_host_expert_worker_unavailable">目前的宿主無法執行此專家任務。你可以在主對話中繼續，或切換到支援專家任務的宿主。</string>
     <string name="expert_host_configuration_unavailable">請在專家庫中為此專家選擇可用的模型，再將專家重新加入對話。</string>
+    <string name="activity_tab_attention">待處理</string>
+    <string name="activity_tab_background">背景與排程</string>
+    <string name="activity_section_attention">待我處理</string>
+    <string name="activity_section_running">正在進行</string>
+    <string name="activity_section_outcomes">最近產出</string>
+    <string name="activity_action_view_progress">查看進度</string>
+    <string name="activity_action_open">開啟</string>
+    <string name="activity_section_personal">近期關注 · 日程與生日</string>
+    <string name="activity_personal_birthday">聯絡人生日</string>
+    <string name="activity_personal_calendar">日程</string>
+    <string name="activity_personal_reminder">注意事項</string>
+    <string name="activity_personal_today">今天</string>
+    <string name="activity_personal_tomorrow">明天</string>
+    <string name="activity_personal_in_days">%d 天後</string>
 </resources>
