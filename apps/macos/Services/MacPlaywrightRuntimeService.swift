@@ -33,6 +33,34 @@ actor MacPlaywrightRuntimeService {
         let result: MacAgentTraceJSONValue
     }
 
+    private final class ManagedProcessBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+
+        func set(_ process: Process?) {
+            lock.lock()
+            self.process = process
+            lock.unlock()
+        }
+
+        func clearIfMatches(_ target: Process) {
+            lock.lock()
+            if self.process === target {
+                self.process = nil
+            }
+            lock.unlock()
+        }
+
+        func take() -> Process? {
+            lock.lock()
+            let current = process
+            process = nil
+            lock.unlock()
+            return current
+        }
+    }
+
+    private let managedProcessBox = ManagedProcessBox()
     private var process: Process?
     private var endpoint: ControlEndpoint?
     private var pendingControlURL: URL?
@@ -40,11 +68,15 @@ actor MacPlaywrightRuntimeService {
     private var startupTask: Task<ControlEndpoint?, Never>?
     private var startupWaiters: [UUID: CheckedContinuation<ControlEndpoint?, Never>] = [:]
     private init() {
+        let box = managedProcessBox
         _ = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil,
             queue: nil
         ) { [weak self] _ in
+            if let runningProcess = box.take() {
+                MacOwnedChildProcessRegistry.shared.stop(runningProcess)
+            }
             Task { await self?.stop() }
         }
     }
@@ -227,6 +259,7 @@ actor MacPlaywrightRuntimeService {
                 return nil
             }
             self.process = process
+            managedProcessBox.set(process)
             pendingControlURL = controlURL
             pendingToken = token
             launchedProcess = process
@@ -247,6 +280,7 @@ actor MacPlaywrightRuntimeService {
         }
         if self.process === launchedProcess {
             self.process = nil
+            managedProcessBox.clearIfMatches(launchedProcess)
             endpoint = nil
             pendingControlURL = nil
             pendingToken = nil
@@ -259,7 +293,7 @@ actor MacPlaywrightRuntimeService {
     private func stop() {
         startupTask?.cancel()
         finishStartup(result: nil)
-        let runningProcess = process
+        let runningProcess = managedProcessBox.take() ?? process
         process = nil
         endpoint = nil
         pendingControlURL = nil

@@ -116,17 +116,29 @@ final class ChatPasteAwareTextView: UITextView {
 
     override func paste(_ sender: Any?) {
         let pasteboard = UIPasteboard.general
-        if let urls = ChatPasteboardAttachmentResolver.attachmentURLs(
-            from: pasteboard,
-            onFailure: { [weak self] in self?.onPasteFailure?($0) },
-            writeImage: { data in
-                let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("nola-pasted-image-\(UUID().uuidString).png")
-                guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
-                return url
+        if let urls = pasteboard.urls, !urls.isEmpty, urls.allSatisfy(\.isFileURL) {
+            onPasteFiles?(urls)
+            return
+        }
+        // A copied web link belongs in the text draft. Only local files and
+        // actual bitmap representations enter the attachment pipeline.
+        if let image = pasteboard.image {
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let url: URL? = {
+                    guard let data = image.pngData() else { return nil }
+                    let target = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("nola-pasted-image-\(UUID().uuidString).png")
+                    guard (try? data.write(to: target, options: .atomic)) != nil else { return nil }
+                    return target
+                }()
+                await MainActor.run { [weak self] in
+                    if let url {
+                        self?.onPasteFiles?([url])
+                    } else {
+                        self?.onPasteFailure?(CocoaError(.fileWriteUnknown))
+                    }
+                }
             }
-        ) {
-            if !urls.isEmpty { onPasteFiles?(urls) }
             return
         }
         super.paste(sender)

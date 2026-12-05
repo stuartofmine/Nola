@@ -8,6 +8,8 @@ use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -63,11 +65,27 @@ impl HookRunner {
         tool_name: &str,
         payload: &Value,
     ) -> Vec<HookDecision> {
+        self.run_event_cancellable(event, tool_name, payload, None)
+    }
+
+    pub fn run_event_cancellable(
+        &self,
+        event: HookEvent,
+        tool_name: &str,
+        payload: &Value,
+        cancel: Option<&AtomicBool>,
+    ) -> Vec<HookDecision> {
         let mut decisions = Vec::new();
         let mut current_payload = payload.clone();
         for hook in &self.hooks {
             if hook.event != event || !matcher_matches(&hook.matcher, tool_name) {
                 continue;
+            }
+            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                decisions.push(HookDecision::Block {
+                    reason: "hook cancelled".into(),
+                });
+                break;
             }
             let input_json = json!({
                 "event": event,
@@ -75,7 +93,7 @@ impl HookRunner {
                 "workspace_root": self.workspace_root.display().to_string(),
                 "payload": current_payload
             });
-            let decision = execute_single_hook(hook, &self.workspace_root, &input_json);
+            let decision = execute_single_hook(hook, &self.workspace_root, &input_json, cancel);
             if let HookDecision::ModifyInput { ref input } = decision {
                 current_payload = input.clone();
             }
@@ -163,7 +181,14 @@ fn execute_single_hook(
     hook: &CommandHookConfig,
     workspace_root: &Path,
     input_json: &Value,
+    cancel: Option<&AtomicBool>,
 ) -> HookDecision {
+    if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+        return HookDecision::Block {
+            reason: "hook cancelled".into(),
+        };
+    }
+
     let mut cmd = build_hook_command(&hook.command, workspace_root);
 
     let mut child = match cmd.spawn() {
@@ -180,33 +205,45 @@ fn execute_single_hook(
     };
 
     // Write stdin and drain stdout/stderr concurrently to avoid pipe deadlocks on large I/O!
-    let stdin_handle = child.stdin.take().map(|mut stdin| {
+    // Use bounded channels rather than unconditional JoinHandle::join() so a detached
+    // grandchild holding inherited pipe FDs open can never block timeout/cancel/exit forever.
+    let _stdin_handle = child.stdin.take().map(|mut stdin| {
         let bytes = serde_json::to_vec(input_json).unwrap_or_default();
         thread::spawn(move || {
             let _ = stdin.write_all(&bytes);
         })
     });
-    let stdout_handle = child.stdout.take().map(|out| thread::spawn(move || read_capped(out)));
-    let stderr_handle = child.stderr.take().map(|err| thread::spawn(move || read_capped(err)));
+    let stdout_rx = child.stdout.take().map(|out| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let _ = tx.send(read_capped(out));
+        });
+        rx
+    });
+    let stderr_rx = child.stderr.take().map(|err| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let _ = tx.send(read_capped(err));
+        });
+        rx
+    });
 
     let timeout = Duration::from_millis(hook.timeout_ms.clamp(100, 60_000));
     let deadline = Instant::now() + timeout;
     let status = loop {
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            terminate_hook_child(&mut child);
+            let _ = child.wait();
+            return HookDecision::Block {
+                reason: "hook cancelled".into(),
+            };
+        }
         match child.try_wait() {
             Ok(Some(st)) => break Some(st),
             Ok(None) => {
                 if Instant::now() >= deadline {
                     terminate_hook_child(&mut child);
                     let _ = child.wait();
-                    if let Some(h) = stdin_handle {
-                        let _ = h.join();
-                    }
-                    if let Some(h) = stdout_handle {
-                        let _ = h.join();
-                    }
-                    if let Some(h) = stderr_handle {
-                        let _ = h.join();
-                    }
                     return if hook.fail_closed {
                         HookDecision::Block {
                             reason: format!("hook timed out after {}ms (fail_closed)", hook.timeout_ms),
@@ -221,14 +258,12 @@ fn execute_single_hook(
         }
     };
 
-    if let Some(h) = stdin_handle {
-        let _ = h.join();
-    }
-    let stdout_bytes = stdout_handle
-        .and_then(|h| h.join().ok())
+    let drain_grace = Duration::from_millis(250);
+    let stdout_bytes = stdout_rx
+        .and_then(|rx| rx.recv_timeout(drain_grace).ok())
         .unwrap_or_default();
-    let stderr_bytes = stderr_handle
-        .and_then(|h| h.join().ok())
+    let stderr_bytes = stderr_rx
+        .and_then(|rx| rx.recv_timeout(drain_grace).ok())
         .unwrap_or_default();
 
     let Some(status) = status else {
@@ -274,5 +309,77 @@ fn execute_single_hook(
                 HookDecision::Allow
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_runner_respects_cooperative_cancel_immediately() {
+        let ws = tempfile::tempdir().unwrap();
+        let runner = HookRunner::from_configs(
+            ws.path().to_path_buf(),
+            vec![CommandHookConfig {
+                event: HookEvent::PreToolUse,
+                matcher: "*".into(),
+                command: "sleep 30".into(),
+                timeout_ms: 30_000,
+                fail_closed: true,
+            }],
+        );
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let trigger = std::sync::Arc::clone(&cancel);
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            trigger.store(true, Ordering::SeqCst);
+        });
+
+        let started = Instant::now();
+        let decisions = runner.run_event_cancellable(
+            HookEvent::PreToolUse,
+            "bash",
+            &json!({}),
+            Some(&cancel),
+        );
+        let elapsed = started.elapsed();
+        handle.join().unwrap();
+
+        assert_eq!(decisions.len(), 1);
+        assert!(matches!(decisions[0], HookDecision::Block { .. }));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "hook should terminate quickly on cancel, took {elapsed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hook_runner_timeout_does_not_hang_on_detached_grandchild_holding_pipes() {
+        let ws = tempfile::tempdir().unwrap();
+        // Spawn a grandchild in a new session (python3 os.setsid) that inherits stdout/stderr
+        // and sleeps 5s while the direct hook shell sleeps 30s and times out at 150ms.
+        let runner = HookRunner::from_configs(
+            ws.path().to_path_buf(),
+            vec![CommandHookConfig {
+                event: HookEvent::PreToolUse,
+                matcher: "*".into(),
+                command: "python3 -c 'import os, time; os.setsid(); time.sleep(5)' & sleep 30".into(),
+                timeout_ms: 150,
+                fail_closed: true,
+            }],
+        );
+
+        let started = Instant::now();
+        let decisions = runner.run_event(HookEvent::PreToolUse, "bash", &json!({}));
+        let elapsed = started.elapsed();
+
+        assert_eq!(decisions.len(), 1);
+        assert!(matches!(decisions[0], HookDecision::Block { .. }));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "hook timeout must not hang waiting on detached grandchild pipe FDs, took {elapsed:?}"
+        );
     }
 }

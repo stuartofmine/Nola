@@ -31,6 +31,7 @@ const MAX_CAPTURED_BYTES: usize = 256 * 1024;
 const FOREGROUND_HEAD_BYTES: usize = 64 * 1024;
 const FOREGROUND_TAIL_BYTES: usize = 192 * 1024;
 const MAX_SPOOL_BYTES: usize = 32 * 1024 * 1024;
+const MAX_RETAINED_EXITED_JOBS: usize = 32;
 
 /// Head+Tail bounded pipe accumulator + full-output spool file when output exceeds 256 KiB
 /// so huge build/test logs NEVER permanently destroy middle bytes before `OutputStore` sees them!
@@ -220,6 +221,20 @@ fn drain_head_tail(reader: &mut dyn Read, target: &Mutex<HeadTailCapture>) {
     }
 }
 
+#[cfg(unix)]
+fn child_exited_without_reap(pid: libc::pid_t) -> bool {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    rc == 0 && info.si_pid == pid
+}
+
 fn kill_process_group(child: &mut Child) {
     #[cfg(unix)]
     {
@@ -230,13 +245,13 @@ fn kill_process_group(child: &mut Child) {
             }
             let grace_deadline = Instant::now() + Duration::from_millis(150);
             while Instant::now() < grace_deadline {
-                if matches!(child.try_wait(), Ok(Some(_))) {
+                if child_exited_without_reap(pgid) {
                     break;
                 }
                 thread::sleep(Duration::from_millis(15));
             }
-            // Always SIGKILL the entire process group so any SIGTERM-ignoring
-            // grandchild holding stdout/stderr pipes cannot hang pipe readers.
+            // Send SIGKILL to the process group BEFORE reaping `child` so the PGID
+            // cannot be recycled while any SIGTERM-ignoring grandchild is still alive.
             unsafe {
                 libc::kill(-pgid, libc::SIGKILL);
             }
@@ -266,6 +281,7 @@ fn configure_process_group(cmd: &mut std::process::Command) {
 }
 
 struct BackgroundJob {
+    seq: u64,
     owner: String,
     command: String,
     child: Mutex<Child>,
@@ -352,6 +368,29 @@ impl ShellExecutionPipeline {
             .collect()
     }
 
+    fn prune_exited_locked(jobs: &mut BTreeMap<String, Arc<BackgroundJob>>) {
+        Self::prune_exited_locked_with_limit(jobs, MAX_RETAINED_EXITED_JOBS);
+    }
+
+    fn prune_exited_locked_with_limit(
+        jobs: &mut BTreeMap<String, Arc<BackgroundJob>>,
+        max_retained: usize,
+    ) {
+        let mut exited: Vec<(u64, String)> = jobs
+            .iter()
+            .filter(|(_, job)| job.observed_exit_code().is_some())
+            .map(|(id, job)| (job.seq, id.clone()))
+            .collect();
+        if exited.len() <= max_retained {
+            return;
+        }
+        exited.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let to_evict = exited.len() - max_retained;
+        for (_, id) in exited.into_iter().take(to_evict) {
+            jobs.remove(&id);
+        }
+    }
+
     fn spawn_background(&self, mut cmd: std::process::Command, raw_command: &str, owner: &str) -> Result<String, String> {
         configure_process_group(&mut cmd);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -371,12 +410,13 @@ impl ShellExecutionPipeline {
             readers.push(thread::spawn(move || drain_pipe(&mut stderr, &buf)));
         }
 
-        let id = {
+        let (seq, id) = {
             let mut n = self.next_id.lock().unwrap();
             *n += 1;
-            format!("job_{}", *n)
+            (*n, format!("job_{}", *n))
         };
         let job = Arc::new(BackgroundJob {
+            seq,
             command: raw_command.to_string(),
             owner: owner.to_owned(),
             child: Mutex::new(child),
@@ -387,7 +427,9 @@ impl ShellExecutionPipeline {
             stderr_cursor: Mutex::new(0),
             exit_code: Mutex::new(None),
         });
-        self.jobs.lock().unwrap().insert(id.clone(), job);
+        let mut guard = self.jobs.lock().unwrap();
+        guard.insert(id.clone(), job);
+        Self::prune_exited_locked(&mut guard);
         Ok(id)
     }
 
@@ -672,9 +714,13 @@ impl ToolHandler for BashTool {
         let deadline = started + Duration::from_secs(timeout_secs);
         let mut timed_out = false;
         let mut cancelled = false;
+        let mut reaped = false;
         let mut exit_code = loop {
             match child.try_wait() {
-                Ok(Some(st)) => break st.code().unwrap_or(-1),
+                Ok(Some(st)) => {
+                    reaped = true;
+                    break st.code().unwrap_or(-1);
+                }
                 Ok(None) => {
                     if ctx
                         .cancel
@@ -683,11 +729,13 @@ impl ToolHandler for BashTool {
                     {
                         cancelled = true;
                         kill_process_group(&mut child);
+                        reaped = true;
                         break 130;
                     }
                     if Instant::now() >= deadline {
                         timed_out = true;
                         kill_process_group(&mut child);
+                        reaped = true;
                         break 124;
                     }
                     thread::sleep(Duration::from_millis(20));
@@ -718,13 +766,17 @@ impl ToolHandler for BashTool {
                 thread::sleep(Duration::from_millis(10));
             }
             if !pipes_finished(&t_out, &t_err) {
-                kill_process_group(&mut child);
+                if !reaped {
+                    kill_process_group(&mut child);
+                    reaped = true;
+                }
                 let kill_deadline = Instant::now() + Duration::from_millis(200);
                 while !pipes_finished(&t_out, &t_err) && Instant::now() < kill_deadline {
                     thread::sleep(Duration::from_millis(10));
                 }
             }
         }
+        let _ = reaped;
         if let Some(h) = t_out {
             if h.is_finished() {
                 let _ = h.join();
@@ -970,5 +1022,70 @@ mod tests {
         assert_eq!(stopped["running"], json!(false));
         assert_eq!(stopped["exit_code"], json!(-1));
         assert_eq!(stopped["local_stop"], json!(true));
+    }
+
+    #[test]
+    fn p2_37_shell_pipeline_prunes_oldest_exited_jobs_and_retains_running_jobs() {
+        let pipeline = ShellExecutionPipeline::default();
+
+        // Spawn one long-running job that must never be evicted
+        let mut sleep_cmd = std::process::Command::new("/bin/bash");
+        sleep_cmd.args(["-lc", "sleep 30"]);
+        let running_id = pipeline
+            .spawn_background(sleep_cmd, "sleep 30", "owner")
+            .unwrap();
+
+        // Spawn more finished jobs than MAX_RETAINED_EXITED_JOBS
+        let mut finished_ids = Vec::new();
+        for i in 0..(MAX_RETAINED_EXITED_JOBS + 3) {
+            let cmd = std::process::Command::new("true");
+            let id = pipeline
+                .spawn_background(cmd, &format!("true_{i}"), "owner")
+                .unwrap();
+            let polled = pipeline.poll_job(&id, "owner", 2_000, false, None).unwrap();
+            assert_eq!(polled["running"], json!(false));
+            finished_ids.push(id);
+        }
+
+        // Trigger one more spawn so all prior finished jobs are observed as exited and pruned
+        let final_cmd = std::process::Command::new("true");
+        let final_id = pipeline
+            .spawn_background(final_cmd, "true_final", "owner")
+            .unwrap();
+        let _ = pipeline
+            .poll_job(&final_id, "owner", 2_000, false, None)
+            .unwrap();
+
+        let jobs = pipeline.jobs.lock().unwrap();
+        assert!(
+            jobs.contains_key(&running_id),
+            "running job must never be evicted"
+        );
+        // Oldest finished jobs must have been evicted
+        assert!(
+            !jobs.contains_key(&finished_ids[0]),
+            "oldest finished job should be evicted"
+        );
+        assert!(
+            !jobs.contains_key(&finished_ids[1]),
+            "second oldest finished job should be evicted"
+        );
+        // Most recent finished jobs must be retained
+        assert!(
+            jobs.contains_key(finished_ids.last().unwrap()),
+            "newest finished job should be retained"
+        );
+        let exited_count = jobs
+            .values()
+            .filter(|j| j.observed_exit_code().is_some())
+            .count();
+        assert!(
+            exited_count <= MAX_RETAINED_EXITED_JOBS + 1,
+            "exited jobs should remain bounded near MAX_RETAINED_EXITED_JOBS (got {exited_count})"
+        );
+        drop(jobs);
+
+        // Clean up the running sleep job
+        let _ = pipeline.poll_job(&running_id, "owner", 0, true, None);
     }
 }

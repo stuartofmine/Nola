@@ -1241,11 +1241,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         ])
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         do {
             let (data, response) = try await session.data(for: request)
             try validateHTTP(response: response, data: data)
@@ -1280,11 +1275,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         applyMobileAuth(to: &request, token: token)
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         do {
             let (data, response) = try await session.data(for: request)
             try validateHTTP(response: response, data: data)
@@ -1327,11 +1317,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         applyMobileAuth(to: &request, token: token)
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         do {
             let (data, response) = try await session.data(for: request)
             try validateHTTP(response: response, data: data)
@@ -1378,9 +1363,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         applyMobileAuth(to: &request, token: token)
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        defer {
-            if session !== URLSession.shared { session.finishTasksAndInvalidate() }
-        }
         do {
             let (data, response) = try await session.data(for: request)
             try validateHTTP(response: response, data: data)
@@ -1430,11 +1412,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         applyMobileAuth(to: &request, token: token)
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         do {
             let (data, response) = try await session.data(for: request)
             try validateHTTP(response: response, data: data)
@@ -1487,11 +1464,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         applyMobileAuth(to: &request, token: token)
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         do {
             let (data, response) = try await session.data(for: request)
             try validateHTTP(response: response, data: data)
@@ -1546,11 +1518,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         applyMobileAuth(to: &request, token: token)
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         do {
             let (data, response) = try await session.data(for: request)
             try validateHTTP(response: response, data: data)
@@ -1637,11 +1604,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         applyMobileAuth(to: &request, token: token)
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         do {
             let (data, response) = try await session.data(for: request)
             try validateHTTP(response: response, data: data)
@@ -1696,11 +1658,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         applyMobileAuth(to: &request, token: token)
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         let (data, response) = try await session.data(for: request)
         try validateHTTP(response: response, data: data)
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -1829,11 +1786,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         applyMobileAuth(to: &request, token: token)
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         do {
             let (data, response) = try await session.data(for: request)
             try validateMobileHTTP(response: response, data: data, token: token)
@@ -1922,11 +1874,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         applyMobileAuth(to: &request, token: token)
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         do {
             let (data, response) = try await session.data(for: request)
             try validateMobileHTTP(response: response, data: data, token: token)
@@ -2190,7 +2137,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             data = collected; response = loaded.response
         } else {
             let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-            defer { if session !== URLSession.shared { session.finishTasksAndInvalidate() } }
             (data, response) = try await session.data(for: request)
         }
         try Self.validateHTTP(response: response, data: data)
@@ -2506,11 +2452,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let session = Self.makeURLSession(
             pinnedCertificateSHA256: config.pinnedCertificateSHA256
         )
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         let (data, response) = try await session.data(for: request)
         try Self.validateHTTP(response: response, data: data)
     }
@@ -2553,11 +2494,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let session = Self.makeURLSession(
             pinnedCertificateSHA256: config.pinnedCertificateSHA256
         )
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         let (data, response) = try await session.data(for: request)
         try Self.validateHTTP(response: response, data: data)
     }
@@ -2634,11 +2570,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                     let session = Self.makeURLSession(
                         pinnedCertificateSHA256: config.pinnedCertificateSHA256
                     )
-                    defer {
-                        if session !== URLSession.shared {
-                            session.finishTasksAndInvalidate()
-                        }
-                    }
                     let (bytes, response) = try await session.bytes(for: request)
                     if let http = response as? HTTPURLResponse,
                        !(200 ... 299).contains(http.statusCode) {
@@ -2715,11 +2646,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let session = Self.makeURLSession(
             pinnedCertificateSHA256: config.pinnedCertificateSHA256
         )
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         let (data, response) = try await session.data(for: request)
         try Self.validateHTTP(response: response, data: data)
         guard let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -2758,11 +2684,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let session = Self.makeURLSession(
             pinnedCertificateSHA256: config.pinnedCertificateSHA256
         )
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         let (data, response) = try await session.data(for: request)
         try Self.validateHTTP(response: response, data: data)
     }
@@ -3042,7 +2963,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         req.httpMethod = "POST"
         try encodeV2Body(["request_id": requestID, "allow": allow, "scope": scope], onto: &req)
         let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-        defer { if session !== URLSession.shared { session.finishTasksAndInvalidate() } }
         let (_, resp) = try await session.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NolaError.llm(.invalidResponse(reason: "Permission response failed (\(http.statusCode))"))
@@ -3056,7 +2976,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         if let answer { body["answer"] = answer }
         try encodeV2Body(body, onto: &req)
         let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-        defer { if session !== URLSession.shared { session.finishTasksAndInvalidate() } }
         let (_, resp) = try await session.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NolaError.llm(.invalidResponse(reason: "User input response failed (\(http.statusCode))"))
@@ -3070,7 +2989,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         try encodeV2Body(interaction, onto: &req)
         let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-        defer { if session !== URLSession.shared { session.finishTasksAndInvalidate() } }
         let (data, resp) = try await session.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NolaError.llm(.invalidResponse(reason: "UI interaction submission failed (\(http.statusCode))"))
@@ -3088,7 +3006,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         Self.applyMobileAuth(to: &req, token: config.token)
         let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-        defer { if session !== URLSession.shared { session.finishTasksAndInvalidate() } }
         let (data, resp) = try await session.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NolaError.llm(.invalidResponse(reason: "UI surfaces fetch failed (\(http.statusCode))"))
@@ -3120,7 +3037,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         req.httpMethod = "POST"
         try encodeV2Body(["fromSeq": fromSeq], onto: &req)
         let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-        defer { if session !== URLSession.shared { session.finishTasksAndInvalidate() } }
         let (_, resp) = try await session.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NolaError.llm(.invalidResponse(reason: "Truncate failed (\(http.statusCode))"))
@@ -3226,7 +3142,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                         try await consumeEvents(bytes: loaded.bytes, response: loaded.response, continuation: continuation)
                     } else {
                         let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-                        defer { if session !== URLSession.shared { session.finishTasksAndInvalidate() } }
                         let (bytes, response) = try await session.bytes(for: request)
                         try await consumeEvents(bytes: bytes, response: response, continuation: continuation)
                     }
@@ -3354,7 +3269,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             return try await collect(loaded.bytes, response: loaded.response)
         }
         let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-        defer { if session !== URLSession.shared { session.finishTasksAndInvalidate() } }
         let (bytes, response) = try await session.bytes(for: request)
         return try await collect(bytes, response: response)
     }
@@ -3451,11 +3365,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let session = Self.makeURLSession(
             pinnedCertificateSHA256: config.pinnedCertificateSHA256
         )
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
         let (bytes, response) = try await session.bytes(for: request)
         try await consumeEvents(
             bytes: bytes,
@@ -3601,7 +3510,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             response = loaded.response
         } else {
             let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-            defer { if session !== URLSession.shared { session.finishTasksAndInvalidate() } }
             (data, response) = try await session.data(for: request)
         }
         try Self.validateHTTP(response: response, data: data)
@@ -4300,14 +4208,34 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return data
     }
 
+    private final class PinnedSessionCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sessions: [String: URLSession] = [:]
+
+        func session(for normalizedSHA256: String) -> URLSession {
+            lock.withLock {
+                if let cached = sessions[normalizedSHA256] {
+                    return cached
+                }
+                let configuration = NolaTailcatTransport.sessionConfiguration()
+                configuration.urlCache = nil
+                configuration.httpCookieStorage = nil
+                configuration.urlCredentialStorage = nil
+                let delegate = PinnedCertificateDelegate(expectedSHA256: normalizedSHA256)
+                let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+                sessions[normalizedSHA256] = session
+                return session
+            }
+        }
+    }
+
+    private static let pinnedSessionCache = PinnedSessionCache()
+
     private static func makeURLSession(pinnedCertificateSHA256: String?) -> URLSession {
-        let configuration = NolaTailcatTransport.sessionConfiguration()
-        guard let pinnedCertificateSHA256 else { return URLSession(configuration: configuration) }
-        configuration.urlCache = nil
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        let delegate = PinnedCertificateDelegate(expectedSHA256: pinnedCertificateSHA256)
-        return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        guard let normalized = Config.normalizedFingerprint(pinnedCertificateSHA256) else {
+            return NolaTailcatTransport.session
+        }
+        return pinnedSessionCache.session(for: normalized)
     }
 
     public static func fetchHostResource(
@@ -4325,11 +4253,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        defer {
-            if session !== URLSession.shared {
-                session.finishTasksAndInvalidate()
-            }
-        }
 
         let (data, response) = try await session.data(for: request)
         try validateHTTP(response: response, data: data)

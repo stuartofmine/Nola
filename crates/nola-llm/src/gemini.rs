@@ -79,10 +79,11 @@ fn sanitize_gemini_schema(val: &mut Value) {
 }
 
 fn push_gemini_cont_part(cont_parts: &mut Vec<Value>, part: &Value) {
-    let is_plain_text = part.get("text").and_then(|v| v.as_str()).is_some()
-        && part.get("functionCall").is_none()
-        && part.get("thoughtSignature").is_none();
-    if is_plain_text {
+    if let Some(add) = part
+        .get("text")
+        .and_then(|v| v.as_str())
+        .filter(|_| part.get("functionCall").is_none() && part.get("thoughtSignature").is_none())
+    {
         let is_thought = part.get("thought").and_then(|v| v.as_bool()).unwrap_or(false);
         if let Some(last) = cont_parts.last_mut() {
             let last_plain = last.get("text").and_then(|v| v.as_str()).is_some()
@@ -94,16 +95,9 @@ fn push_gemini_cont_part(cont_parts: &mut Vec<Value>, part: &Value) {
                     .unwrap_or(false)
                     == is_thought;
             if last_plain {
-                if let (Some(prev), Some(add)) = (
-                    last.get("text")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string),
-                    part.get("text").and_then(|v| v.as_str()),
-                ) {
-                    if let Some(obj) = last.as_object_mut() {
-                        obj.insert("text".into(), Value::String(format!("{prev}{add}")));
-                        return;
-                    }
+                if let Some(Value::String(prev)) = last.get_mut("text") {
+                    prev.push_str(add);
+                    return;
                 }
             }
         }

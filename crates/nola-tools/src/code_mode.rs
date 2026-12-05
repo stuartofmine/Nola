@@ -153,16 +153,16 @@ Object.defineProperty(globalThis, 'tools', {{
                             })
                             .to_string();
                         }
-                        if !allowed_tools.is_empty() && !allowed_tools.contains(&name) {
+                        let Some(ref dispatch) = dispatcher else {
+                            return json!({"__nola_err": "host tool dispatch is not enabled in this context"})
+                                .to_string();
+                        };
+                        if !allowed_tools.contains(&name) {
                             return json!({
                                 "__nola_err": format!("tool '{name}' is not allowed in this code_exec context")
                             })
                             .to_string();
                         }
-                        let Some(ref dispatch) = dispatcher else {
-                            return json!({"__nola_err": "host tool dispatch is not enabled in this context"})
-                                .to_string();
-                        };
                         let prev = call_count_cb.fetch_add(1, Ordering::SeqCst);
                         if prev >= MAX_CODE_MODE_TOOL_CALLS {
                             return json!({

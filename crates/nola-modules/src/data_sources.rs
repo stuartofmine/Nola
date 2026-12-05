@@ -324,7 +324,8 @@ pub fn test_data_source_connection(record: &Value) -> Value {
                 }),
             }
         }
-        "localfolder" | "local_folder" | "folder" | "dir" | "directory" => {
+        "localfolder" | "local_folder" | "localdirectory" | "local_directory" | "folder"
+        | "dir" | "directory" => {
             let path = Path::new(location);
             if is_sensitive_local_path(path) {
                 return json!({
@@ -599,7 +600,8 @@ fn collect_source_files(kind: &str, location: &Path) -> Result<Vec<(String, Path
                 .to_string();
             Ok(vec![(name, location.to_path_buf())])
         }
-        "localfolder" | "local_folder" | "folder" | "dir" | "directory" => {
+        "localfolder" | "local_folder" | "localdirectory" | "local_directory" | "folder"
+        | "dir" | "directory" => {
             if is_sensitive_local_path(location) {
                 return Err(format!(
                     "refused to index sensitive local path: {}",
@@ -899,6 +901,22 @@ impl ToolHandler for DocumentSearchTool {
     }
 }
 
+fn is_local_source_kind(kind: &str) -> bool {
+    matches!(
+        kind.trim().to_ascii_lowercase().as_str(),
+        "localfile"
+            | "local_file"
+            | "file"
+            | "localfolder"
+            | "local_folder"
+            | "localdirectory"
+            | "local_directory"
+            | "folder"
+            | "dir"
+            | "directory"
+    )
+}
+
 struct DataSourceManageTool {
     suite: Arc<ModulesSuite>,
 }
@@ -981,6 +999,16 @@ impl ToolHandler for DataSourceManageTool {
                     usage_count: 0,
                     updated_at_ms: now_ms(),
                 };
+                if is_local_source_kind(&rec.kind)
+                    && !rec.location.trim().is_empty()
+                    && is_sensitive_local_path(Path::new(rec.location.trim()))
+                {
+                    return ToolExecutionResult::err_structured(
+                        "sensitive_path_denied",
+                        format!("refused to register sensitive local path: {}", rec.location),
+                        None,
+                    );
+                }
                 match self
                     .suite
                     .store
@@ -991,10 +1019,20 @@ impl ToolHandler for DataSourceManageTool {
                         "Source ID already exists",
                         None,
                     ),
-                    Ok(true) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&rec).unwrap_or(json!({})),
-                        format!("Registered data source '{}'", rec.name),
-                    ),
+                    Ok(true) => {
+                        if !ctx.session_id.trim().is_empty() {
+                            let _ = crate::source_access::set_conversation_override(
+                                &self.suite.store,
+                                &ctx.session_id,
+                                &rec.id,
+                                &json!("enabled"),
+                            );
+                        }
+                        ToolExecutionResult::ok_structured(
+                            serde_json::to_value(&rec).unwrap_or(json!({})),
+                            format!("Registered data source '{}'", rec.name),
+                        )
+                    }
                     Err(e) => ToolExecutionResult::err_structured("ds_error", e.to_string(), None),
                 }
             }
@@ -1263,20 +1301,25 @@ mod tests {
         assert_eq!(missing_id.payload.to_model_value()["error"], "missing_param");
 
 
+        // An unrelated conversation cannot access the source without an explicit binding.
+        let other_ctx = ctx.clone().with_session_id("other-session");
         assert!(
             reg.execute(
+                "data_source_manage",
+                &other_ctx,
+                json!({"action":"test","id":"ds-docs"})
+            )
+            .is_error
+        );
+        // The creating conversation can immediately test and index the source.
+        assert!(
+            !reg.execute(
                 "data_source_manage",
                 &ctx,
                 json!({"action":"test","id":"ds-docs"})
             )
             .is_error
         );
-        store
-            .set_kv(
-                &format!("ds_override:{}:ds-docs", ctx.session_id),
-                &json!(true),
-            )
-            .unwrap();
         let indexed = reg.execute(
             "data_source_manage",
             &ctx,
@@ -1535,5 +1578,125 @@ mod tests {
             .unwrap();
         let err = index_data_source(&store, "ds-soft-del").unwrap_err();
         assert!(err.contains("deleted"), "expected deleted error, got: {err}");
+    }
+
+    #[test]
+    fn data_source_create_list_index_and_search_succeed_in_same_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(
+            docs.join("architecture.md"),
+            "Nola uses NebulaShardRouter for deterministic local RAG indexing.",
+        )
+        .unwrap();
+
+        let store = Store::open_in_memory().unwrap();
+        let suite = Arc::new(ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None));
+        let mut reg = ToolRegistry::default();
+        register_tools(&suite, &mut reg);
+        let ctx = ToolContext::new(dir.path()).with_session_id("conv-e2e-s5");
+
+        // 1. Sensitive path creation is still rejected.
+        let sensitive = reg.execute(
+            "data_source_manage",
+            &ctx,
+            json!({
+                "action": "create",
+                "name": "SSH",
+                "kind": "local_directory",
+                "location": dir.path().join(".ssh").display().to_string()
+            }),
+        );
+        assert!(sensitive.is_error);
+        assert_eq!(
+            sensitive.payload.to_model_value()["error"],
+            "sensitive_path_denied"
+        );
+
+        // 2. Create a local_directory data source in this conversation.
+        let created = reg.execute(
+            "data_source_manage",
+            &ctx,
+            json!({
+                "action": "create",
+                "name": "Local docs directory",
+                "kind": "local_directory",
+                "location": docs.display().to_string()
+            }),
+        );
+        assert!(!created.is_error, "create failed: {:?}", created.payload);
+        let source_id = created.payload.to_model_value()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 3. List immediately returns the newly created source in this conversation,
+        //    but NOT in an unrelated conversation.
+        let listed = reg.execute("data_source_manage", &ctx, json!({"action": "list"}));
+        assert!(!listed.is_error);
+        assert_eq!(listed.payload.to_model_value()["count"], 1);
+        assert_eq!(
+            listed.payload.to_model_value()["data_sources"][0]["id"],
+            source_id
+        );
+
+        let other_ctx = ToolContext::new(dir.path()).with_session_id("conv-other");
+        let other_listed = reg.execute("data_source_manage", &other_ctx, json!({"action": "list"}));
+        assert!(!other_listed.is_error);
+        assert_eq!(other_listed.payload.to_model_value()["count"], 0);
+
+        // 4. Index immediately succeeds in the creating conversation.
+        let indexed = reg.execute(
+            "data_source_manage",
+            &ctx,
+            json!({"action": "index", "id": source_id}),
+        );
+        assert!(!indexed.is_error, "index failed: {:?}", indexed.payload);
+        assert_eq!(indexed.payload.to_model_value()["indexed"], true);
+        assert!(
+            indexed.payload.to_model_value()["chunk_count"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
+
+        // 5. document_search immediately finds the indexed content in this conversation.
+        let searched = reg.execute(
+            "document_search",
+            &ctx,
+            json!({"query": "NebulaShardRouter"}),
+        );
+        assert!(!searched.is_error);
+        assert_eq!(searched.payload.to_model_value()["count"], 1);
+        assert_eq!(
+            searched.payload.to_model_value()["hits"][0]["source_id"],
+            source_id
+        );
+
+        // 6. Explicit user disable revokes access immediately.
+        crate::source_access::set_conversation_override(
+            &store,
+            &ctx.session_id,
+            &source_id,
+            &json!("disabled"),
+        )
+        .unwrap();
+        let denied_index = reg.execute(
+            "data_source_manage",
+            &ctx,
+            json!({"action": "index", "id": source_id}),
+        );
+        assert!(denied_index.is_error);
+        assert_eq!(
+            denied_index.payload.to_model_value()["error"],
+            "source_access_denied"
+        );
+        let denied_search = reg.execute(
+            "document_search",
+            &ctx,
+            json!({"query": "NebulaShardRouter"}),
+        );
+        assert_eq!(denied_search.payload.to_model_value()["count"], 0);
     }
 }

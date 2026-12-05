@@ -28,34 +28,46 @@ extension ChatManager {
         guard isConversationExecution, let conversation = currentConversationId,
               selectedModelInfo?.isWebBackend != true,
               !messageInFlight, deviceAgentCoordinator == nil else { return }
-        do {
-            let runtime = container.applicationRuntime
-            let consumer = "ios-task-view:\(UUID().uuidString.lowercased())"
-            while try runtime.executeAgentCommand(.object([
-                "type": .string("apply_pending_task_notice"), "conversation_id": .string(conversation.uuidString),
-                "consumer_id": .string(consumer), "now_ms": .signedInteger(Int64(Date().timeIntervalSince1970 * 1000)),
-            ])) != .null {}
-        } catch {
-            logger.log(.warn, "ChatManager", "Task notice delivery remains pending; inspection is still read-only")
-        }
-        // Delivery can require an executable parent Host. Reading already
-        // committed task facts must remain available when that Host is unavailable.
-        do {
-            let runtime = container.applicationRuntime
-            // A newly-created conversation has no execution checkpoint yet.
-            guard let read = try? runtime.executeAgentCommand(.object([
-                "type": .string("load_conversation_task_projection_v1"), "conversation_id": .string(conversation.uuidString),
-            ])), let fields = read.objectFields, let core = fields["core_session_id"]?.stringScalar,
-                  let value = fields["task_projection"] else { return }
-            let tasks = try JSONDecoder().decode(AgentCoreTaskProjection.self, from: JSONEncoder().encode(value))
-            var reducer = AgentCoreTaskProjectionReducer()
-            guard reducer.restore(tasks, expectedSessionId: core) == .applied,
-                  taskProjectionHasSameOwners(tasks, previous: agentTaskProjection),
-                  tasks.revision >= agentTaskProjection.revision else { return }
-            agentTaskProjection = tasks
-        } catch {
-            logger.log(.warn, "ChatManager", "Local task result observation remains pending",
-                metadata: ["error": error.localizedDescription])
+        let runtime = container.applicationRuntime
+        let logger = self.logger
+        let conversationID = conversation
+        let conversationIDString = conversation.uuidString
+        Task.detached(priority: .utility) { [weak self] in
+            do {
+                let consumer = "ios-task-view:\(UUID().uuidString.lowercased())"
+                while try runtime.executeAgentCommand(.object([
+                    "type": .string("apply_pending_task_notice"), "conversation_id": .string(conversationIDString),
+                    "consumer_id": .string(consumer), "now_ms": .signedInteger(Int64(Date().timeIntervalSince1970 * 1000)),
+                ])) != .null {}
+            } catch {
+                logger.log(.warn, "ChatManager", "Task notice delivery remains pending; inspection is still read-only")
+            }
+            // Delivery can require an executable parent Host. Reading already
+            // committed task facts must remain available when that Host is unavailable.
+            do {
+                // A newly-created conversation has no execution checkpoint yet.
+                guard let read = try? runtime.executeAgentCommand(.object([
+                    "type": .string("load_conversation_task_projection_v1"), "conversation_id": .string(conversationIDString),
+                ])), let fields = read.objectFields, let core = fields["core_session_id"]?.stringScalar,
+                      let value = fields["task_projection"] else { return }
+                let tasks = try JSONDecoder().decode(AgentCoreTaskProjection.self, from: JSONEncoder().encode(value))
+                var reducer = AgentCoreTaskProjectionReducer()
+                guard reducer.restore(tasks, expectedSessionId: core) == .applied else { return }
+                await MainActor.run { [weak self] in
+                    guard let self,
+                          self.isConversationExecution,
+                          self.currentConversationId == conversationID,
+                          self.selectedModelInfo?.isWebBackend != true,
+                          !self.messageInFlight,
+                          self.deviceAgentCoordinator == nil,
+                          self.taskProjectionHasSameOwners(tasks, previous: self.agentTaskProjection),
+                          tasks.revision >= self.agentTaskProjection.revision else { return }
+                    self.agentTaskProjection = tasks
+                }
+            } catch {
+                logger.log(.warn, "ChatManager", "Local task result observation remains pending",
+                    metadata: ["error": error.localizedDescription])
+            }
         }
     }
 

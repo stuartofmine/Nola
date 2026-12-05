@@ -580,7 +580,6 @@ pub(super) fn handle_remote_submission_reconciliation(
     {
         return json!({"error":"invalid_submission_request"});
     }
-    let workers = active_cancels.lock().unwrap();
     if identity["source_host_id"] != host_id
         || identity["conversation_id"] != conv_id
         || [
@@ -641,7 +640,8 @@ pub(super) fn handle_remote_submission_reconciliation(
                 .and_then(Value::as_str)
                 == Some(sub_id)
         {
-            if let Some(flag) = workers.get(conv_id) {
+            let cancel_flag = active_cancels.lock().unwrap().get(conv_id).cloned();
+            if let Some(flag) = cancel_flag {
                 flag.store(true, Ordering::Release);
             }
         }
@@ -669,7 +669,6 @@ pub(super) fn paired_run_observation(
     workers: &Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     pending: &PendingInteractions,
 ) -> Result<Value, String> {
-    let workers = workers.lock().unwrap();
     let get = |key: String| store.get_kv(&key).map_err(|e| e.to_string());
     let latest = get(format!("paired_latest:{conv}:{client}"))?;
     let run = expected.or_else(|| latest.as_ref()?.as_str());
@@ -691,12 +690,14 @@ pub(super) fn paired_run_observation(
             Ok(envelope(Value::Null))
         };
     }
+    let worker_present = workers.lock().unwrap().contains_key(conv);
+    let paired_worker = if worker_present {
+        get(format!("paired_worker:{conv}"))?
+    } else {
+        None
+    };
     let seal = get(format!("run_terminal_seal:{conv}:{run}"))?.unwrap_or(Value::Null);
-    let active = workers.contains_key(conv)
-        && get(format!("paired_worker:{conv}"))?
-            .as_ref()
-            .and_then(Value::as_str)
-            == Some(run);
+    let active = worker_present && paired_worker.as_ref().and_then(Value::as_str) == Some(run);
     // Publish a terminal observation only after the worker has released the composer.
     let seal = if active { Value::Null } else { seal };
     let permissions = if active && seal.is_null() {
@@ -714,7 +715,7 @@ pub(super) fn paired_run_observation(
     Ok(envelope(json!({
         "protocol_version":1,"client_id":client,"conversation_id":conv,"run_id":run,
         "assistant_message_id":id["assistant_message_id"],"status":status,"worker":{"state":worker,"generation":null},
-        "recovery":recovery,"permissions":permissions,"can_submit":!seal.is_null() && !workers.contains_key(conv),
+        "recovery":recovery,"permissions":permissions,"can_submit":!seal.is_null() && !worker_present,
         "admission":saved["admission"],"terminal_seal":seal,"context_usage":null,"submission_receipt":saved
     })))
 }

@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex};
 
 use nola_types::{
@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use crate::binary_docs::try_read_binary_document;
 use crate::{ToolContext, ToolHandler};
 
-const MAX_READ_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_READ_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_READ_LINE_CHARS: usize = 2_000;
 const MAX_READ_RESPONSE_BYTES: usize = 32 * 1024;
 
@@ -339,6 +339,70 @@ pub fn path_within_workspace(workspace_root: &Path, target: &Path) -> bool {
     resolved.starts_with(&root)
 }
 
+#[derive(Debug)]
+pub(crate) enum BoundedReadError {
+    NotRegularFile(String),
+    TooLarge(String),
+    Io(String),
+}
+
+impl BoundedReadError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::NotRegularFile(m) | Self::TooLarge(m) | Self::Io(m) => m,
+        }
+    }
+}
+
+/// Safely open and read a regular file up to `max_bytes`, checking `stat`, `fstat`,
+/// and bounding the read with `Read::take(max_bytes + 1)` to prevent OOM or TOCTOU
+/// swaps to non-regular files (FIFOs, sockets, device nodes).
+pub(crate) fn read_regular_file_bounded(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<(fs::Metadata, Vec<u8>), BoundedReadError> {
+    let meta = ensure_regular_file(path).map_err(BoundedReadError::NotRegularFile)?;
+    if meta.len() > max_bytes {
+        return Err(BoundedReadError::TooLarge(format!(
+            "file '{}' is {} bytes (exceeds {} byte text limit)",
+            path.display(),
+            meta.len(),
+            max_bytes
+        )));
+    }
+    let file = fs::File::open(path)
+        .map_err(|e| BoundedReadError::Io(format!("failed to open '{}': {e}", path.display())))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| BoundedReadError::Io(format!("failed to fstat '{}': {e}", path.display())))?;
+    if !fmeta.file_type().is_file() {
+        return Err(BoundedReadError::NotRegularFile(format!(
+            "refusing to read/modify non-regular file '{}': only regular files are supported",
+            path.display()
+        )));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(BoundedReadError::TooLarge(format!(
+            "file '{}' is {} bytes (exceeds {} byte text limit)",
+            path.display(),
+            fmeta.len(),
+            max_bytes
+        )));
+    }
+    let mut buf = Vec::with_capacity((fmeta.len() as usize).min(64 * 1024));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| BoundedReadError::Io(format!("failed to read '{}': {e}", path.display())))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(BoundedReadError::TooLarge(format!(
+            "file '{}' exceeded {} byte text limit while reading",
+            path.display(),
+            max_bytes
+        )));
+    }
+    Ok((fmeta, buf))
+}
+
 struct ExistingFile {
     permissions: fs::Permissions,
     sha256: String,
@@ -348,8 +412,11 @@ fn write_target(path: &Path, create_only: bool) -> Result<Option<ExistingFile>, 
     match path.symlink_metadata() {
         Ok(_) if create_only => Err(("already_exists", io::Error::from(io::ErrorKind::AlreadyExists).to_string())),
         Ok(_) => {
-            let metadata = ensure_regular_file(path).map_err(|error| ("not_regular_file", error))?;
-            let bytes = fs::read(path).map_err(|error| ("write_error", error.to_string()))?;
+            let (metadata, bytes) = read_regular_file_bounded(path, MAX_READ_TEXT_BYTES).map_err(|err| match err {
+                BoundedReadError::NotRegularFile(m) => ("not_regular_file", m),
+                BoundedReadError::TooLarge(m) => ("file_too_large", m),
+                BoundedReadError::Io(m) => ("write_error", m),
+            })?;
             Ok(Some(ExistingFile { permissions: metadata.permissions(), sha256: sha256_hex(&bytes) }))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -457,8 +524,8 @@ impl FileMutationPipeline {
                 path.display()
             ));
         }
-        ensure_regular_file(path)?;
-        let before_bytes = fs::read(path).map_err(|e| format!("cannot read file before delete: {e}"))?;
+        let (_, before_bytes) = read_regular_file_bounded(path, MAX_READ_TEXT_BYTES)
+            .map_err(|e| format!("cannot read file before delete: {}", e.into_message()))?;
         let before = ContentVersion::Sha256(sha256_hex(&before_bytes));
         fs::remove_file(path).map_err(|e| format!("failed to delete file: {e}"))?;
         ctx.file_state.record(path, String::new());
@@ -518,10 +585,9 @@ impl ToolHandler for ReadFileTool {
                 None,
             );
         }
-        let meta = match ensure_regular_file(&path) {
-            Ok(m) => m,
-            Err(e) => return ToolExecutionResult::err_structured("not_regular_file", e, None),
-        };
+        if let Err(e) = ensure_regular_file(&path) {
+            return ToolExecutionResult::err_structured("not_regular_file", e, None);
+        }
         let page = args
             .get("page")
             .and_then(|v| v.as_u64())
@@ -530,26 +596,16 @@ impl ToolHandler for ReadFileTool {
         if let Some(binary_res) = try_read_binary_document(&path, page, 200) {
             return binary_res;
         }
-        if meta.len() > MAX_READ_TEXT_BYTES {
-            return ToolExecutionResult::err_structured(
-                "file_too_large",
-                format!(
-                    "file '{}' is {} bytes (exceeds {} byte text limit)",
-                    path.display(),
-                    meta.len(),
-                    MAX_READ_TEXT_BYTES
-                ),
-                None,
-            );
-        }
-        let bytes = match fs::read(&path) {
-            Ok(b) => b,
-            Err(e) => {
-                return ToolExecutionResult::err_structured(
-                    "io_error",
-                    format!("failed to read {}: {e}", path.display()),
-                    None,
-                )
+        let (_, bytes) = match read_regular_file_bounded(&path, MAX_READ_TEXT_BYTES) {
+            Ok(v) => v,
+            Err(BoundedReadError::NotRegularFile(e)) => {
+                return ToolExecutionResult::err_structured("not_regular_file", e, None)
+            }
+            Err(BoundedReadError::TooLarge(e)) => {
+                return ToolExecutionResult::err_structured("file_too_large", e, None)
+            }
+            Err(BoundedReadError::Io(e)) => {
+                return ToolExecutionResult::err_structured("io_error", e, None)
             }
         };
         let digest = sha256_hex(&bytes);
@@ -942,10 +998,19 @@ impl ToolHandler for EditFileTool {
         let path_lock = ctx.file_locks.lock_for(&path);
         let _guard = path_lock.lock().unwrap();
 
-        if let Err(e) = ensure_regular_file(&path) {
-            return ToolExecutionResult::err_structured("not_regular_file", e, None);
-        }
-        let original = match fs::read_to_string(&path) {
+        let (metadata, raw_bytes) = match read_regular_file_bounded(&path, MAX_READ_TEXT_BYTES) {
+            Ok(v) => v,
+            Err(BoundedReadError::NotRegularFile(e)) => {
+                return ToolExecutionResult::err_structured("not_regular_file", e, None)
+            }
+            Err(BoundedReadError::TooLarge(e)) => {
+                return ToolExecutionResult::err_structured("file_too_large", e, None)
+            }
+            Err(BoundedReadError::Io(e)) => {
+                return ToolExecutionResult::err_structured("read_error", e, None)
+            }
+        };
+        let original = match String::from_utf8(raw_bytes) {
             Ok(s) => s,
             Err(e) => {
                 return ToolExecutionResult::err_structured(
@@ -998,9 +1063,20 @@ impl ToolHandler for EditFileTool {
                 Err(err_res) => return err_res,
             };
 
-        match FileMutationPipeline::write_bytes(ctx, &path, updated.as_bytes(), ResourceOperation::Edit) {
+        let existing = ExistingFile {
+            permissions: metadata.permissions(),
+            sha256: current_sha,
+        };
+        let after_sha = sha256_hex(updated.as_bytes());
+        match FileMutationPipeline::write_observed(
+            ctx,
+            &path,
+            updated.as_bytes(),
+            ResourceOperation::Edit,
+            Some(existing),
+            after_sha.clone(),
+        ) {
             Ok(effect) => {
-                let after_sha = sha256_hex(updated.as_bytes());
                 let payload = json!({
                     "path": path.display().to_string(),
                     "replacements": replaced_count,
@@ -1015,7 +1091,11 @@ impl ToolHandler for EditFileTool {
                 )
                 .with_effects(vec![effect])
             }
-            Err(e) => ToolExecutionResult::err_structured("write_error", e, None),
+            Err(e) => ToolExecutionResult::err_structured(
+                "write_error",
+                format!("failed to commit file {}: {e}", path.display()),
+                None,
+            ),
         }
     }
 }

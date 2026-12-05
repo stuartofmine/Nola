@@ -75,21 +75,67 @@ impl Drop for CancelMapGuard {
     }
 }
 
+static IN_FLIGHT_MCP_DISCOVERY: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+fn mcp_discovery_in_flight() -> &'static Mutex<std::collections::HashSet<String>> {
+    IN_FLIGHT_MCP_DISCOVERY.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+struct McpDiscoveryInFlightGuard {
+    server_id: String,
+}
+
+impl Drop for McpDiscoveryInFlightGuard {
+    fn drop(&mut self) {
+        let mut in_flight = mcp_discovery_in_flight()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        in_flight.remove(&self.server_id);
+    }
+}
+
+pub(super) fn discover_mcp_tools_with_runner<T, F>(
+    server_id: &str,
+    timeout: std::time::Duration,
+    runner: F,
+) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Option<T> + Send + 'static,
+{
+    {
+        let mut in_flight = mcp_discovery_in_flight()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !in_flight.insert(server_id.to_string()) {
+            return None;
+        }
+    }
+    let guard = McpDiscoveryInFlightGuard {
+        server_id: server_id.to_string(),
+    };
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _guard = guard;
+        let _ = tx.send(runner());
+    });
+    rx.recv_timeout(timeout).ok().flatten()
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Discover MCP tools for one server without letting a slow/unreachable server stall the turn:
-/// discovery runs on a helper thread and is abandoned (its result discarded) after `timeout`.
+/// discovery runs on a deduplicated helper thread per server ID and is abandoned after `timeout`.
 fn discover_mcp_tools_bounded(
     manager: &Arc<McpManager>,
     srv: &nola_types::McpServerConfig,
     timeout: std::time::Duration,
 ) -> Option<Vec<Arc<dyn ToolHandler>>> {
-    let (tx, rx) = mpsc::channel();
     let manager = Arc::clone(manager);
-    let srv = srv.clone();
-    std::thread::spawn(move || {
-        let _ = tx.send(manager.discover_tools(&srv).ok());
-    });
-    rx.recv_timeout(timeout).ok().flatten()
+    let srv_owned = srv.clone();
+    discover_mcp_tools_with_runner(&srv.id, timeout, move || {
+        manager.discover_tools(&srv_owned).ok()
+    })
 }
 
 fn session_accepts_turn_result(
@@ -145,11 +191,6 @@ pub(super) fn handle_sse_chat_turn(
             let _ = respond_api_json(req,409,&json!({"error":"exact_run_resume_unavailable","message":"The host has no resumable worker for this request."}),crypto_tok.as_deref());
             return;
         }
-        if let Err(err) = store.delete_kv(&format!("paired_worker:{conversation_id}")) {
-            drop(map);
-            let _ = respond_api_json(req,500,&json!({"error":err.to_string()}),crypto_tok.as_deref());
-            return;
-        }
         map.insert(conversation_id.clone(), Arc::clone(&cancel));
     }
     let cancel_guard = CancelMapGuard::new(
@@ -157,6 +198,11 @@ pub(super) fn handle_sse_chat_turn(
         conversation_id.clone(),
         Arc::clone(&cancel),
     );
+    if let Err(err) = store.delete_kv(&format!("paired_worker:{conversation_id}")) {
+        drop(cancel_guard);
+        let _ = respond_api_json(req, 500, &json!({"error": err.to_string()}), crypto_tok.as_deref());
+        return;
+    }
 
     let mut raw_prompt = body
         .get("content")
@@ -393,14 +439,15 @@ pub(super) fn handle_sse_chat_turn(
             }
         }
     }
-    let mut paired_turn = {
+    let admit_result = {
         let _workers = cancels.lock().unwrap();
-        match PairedTurnJournal::admit(&store,&host_id,&conversation_id,&body,&raw_prompt) {
-            Ok(turn) => turn,
-            Err(error) => {
-                let _ = respond_api_json(req,409,&json!({"error":error}),crypto_tok.as_deref());
-                return;
-            }
+        PairedTurnJournal::admit(&store, &host_id, &conversation_id, &body, &raw_prompt)
+    };
+    let mut paired_turn = match admit_result {
+        Ok(turn) => turn,
+        Err(error) => {
+            let _ = respond_api_json(req, 409, &json!({"error": error}), crypto_tok.as_deref());
+            return;
         }
     };
 

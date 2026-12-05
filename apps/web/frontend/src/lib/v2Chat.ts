@@ -577,7 +577,7 @@ export function formatPermissionSummary(prompt: V2PermissionPrompt): {
     const previewPairs = Object.entries(args)
         .slice(0, 3)
         .map(([k, v]) => {
-            const rendered = typeof v === 'string' ? v : JSON.stringify(v);
+            const rendered = typeof v === 'string' ? v : (JSON.stringify(v) ?? 'undefined');
             const clipped = rendered.length > 80 ? `${rendered.slice(0, 77)}…` : rendered;
             return `${k}: ${clipped}`;
         });
@@ -2442,7 +2442,10 @@ export async function subscribeV2ConversationTasks(
     try {
         while (true) {
             const { value, done } = await reader.read();
-            if (done) break;
+            if (done) {
+                buffer += decoder.decode();
+                break;
+            }
             buffer += decoder.decode(value, { stream: true });
             const parts = buffer.split(/\r?\n\r?\n/);
             buffer = parts.pop() ?? '';
@@ -3039,4 +3042,35 @@ export function parseRuntimeSnapshot(
         last_error_detail: lastErrorDetail,
         updated_at_ms: Number(raw.updated_at_ms ?? 0),
     };
+}
+
+/**
+ * Deduplicates an incoming `/observe` text/reasoning delta against already-seeded
+ * `live_turn` content when `/observe` replays initial output without a preceding
+ * `stream_reset`.
+ */
+export function deduplicateSeededDelta(
+    seededRemaining: string,
+    delta: string,
+): { append: string; remainingSeeded: string } {
+    if (!delta) {
+        return { append: '', remainingSeeded: seededRemaining };
+    }
+    if (!seededRemaining) {
+        return { append: delta, remainingSeeded: '' };
+    }
+    if (seededRemaining.startsWith(delta)) {
+        return { append: '', remainingSeeded: seededRemaining.slice(delta.length) };
+    }
+    if (delta.startsWith(seededRemaining)) {
+        return { append: delta.slice(seededRemaining.length), remainingSeeded: '' };
+    }
+    const maxOverlap = Math.min(seededRemaining.length, delta.length) - 1;
+    const minOverlap = 3;
+    for (let len = maxOverlap; len >= minOverlap; len--) {
+        if (seededRemaining.endsWith(delta.slice(0, len))) {
+            return { append: delta.slice(len), remainingSeeded: '' };
+        }
+    }
+    return { append: delta, remainingSeeded: '' };
 }

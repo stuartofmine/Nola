@@ -291,14 +291,19 @@ pub fn parse_automation_value(raw: &Value, default_workspace: &Path) -> Option<A
     })
 }
 
+/// Maximum iterations allowed in `next_scheduled_at_ms_tz` to guarantee termination
+/// even under pathological timezones or expressions.
+const MAX_SEARCH_ITERATIONS: usize = 600_000;
+
 /// Compute the next timestamp (in ms) matching a 5-field cron expression after `after`
-/// evaluated in `after`'s timezone (scanning up to 366 days using day/hour stepping when
-/// month/day/hour do not match).
+/// evaluated in `after`'s timezone (scanning up to 366 days using calendar-date/hour stepping
+/// when month/day/hour do not match).
 pub fn next_scheduled_at_ms_tz<Tz: TimeZone>(cron_expr: &str, after: DateTime<Tz>) -> Option<i64> {
     let fields: Vec<&str> = cron_expr.split_whitespace().collect();
     if fields.len() != 5 {
         return None;
     }
+    let tz = after.timezone();
     let start = after
         .clone()
         .with_second(0)
@@ -307,7 +312,9 @@ pub fn next_scheduled_at_ms_tz<Tz: TimeZone>(cron_expr: &str, after: DateTime<Tz
         + ChronoDuration::minutes(1);
     let end = start.clone() + ChronoDuration::days(366);
     let mut candidate = start;
-    while candidate < end {
+    let mut iterations = 0usize;
+    while candidate < end && iterations < MAX_SEARCH_ITERATIONS {
+        iterations += 1;
         if !field_matches(fields[3], candidate.month(), 1, 12, false)
             || !field_matches(fields[2], candidate.day(), 1, 31, false)
             || !field_matches(
@@ -318,19 +325,44 @@ pub fn next_scheduled_at_ms_tz<Tz: TimeZone>(cron_expr: &str, after: DateTime<Tz
                 true,
             )
         {
-            let next_day = candidate.clone() + ChronoDuration::days(1);
-            candidate = next_day
-                .clone()
-                .with_hour(0)
-                .and_then(|d| d.with_minute(0))
-                .and_then(|d| d.with_second(0))
-                .and_then(|d| d.with_nanosecond(0))
-                .unwrap_or(next_day);
+            let Some(next_date) = candidate.date_naive().succ_opt() else {
+                break;
+            };
+            let next_midnight = next_date
+                .and_hms_opt(0, 0, 0)
+                .expect("00:00:00 is always valid");
+            let next_candidate = match tz.from_local_datetime(&next_midnight) {
+                chrono::LocalResult::Single(dt) => dt,
+                chrono::LocalResult::Ambiguous(earliest, _) => earliest,
+                chrono::LocalResult::None => {
+                    let next_hour_local = next_date
+                        .and_hms_opt(1, 0, 0)
+                        .expect("01:00:00 is always valid");
+                    tz.from_local_datetime(&next_hour_local)
+                        .earliest()
+                        .unwrap_or_else(|| candidate.clone() + ChronoDuration::hours(1))
+                }
+            };
+            candidate = if next_candidate > candidate {
+                next_candidate
+            } else {
+                candidate + ChronoDuration::hours(1)
+            };
             continue;
         }
         if !field_matches(fields[1], candidate.hour(), 0, 23, false) {
             let next_hour = candidate.clone() + ChronoDuration::hours(1);
-            candidate = next_hour.clone().with_minute(0).unwrap_or(next_hour);
+            let aligned = next_hour
+                .clone()
+                .with_minute(0)
+                .and_then(|d| d.with_second(0))
+                .and_then(|d| d.with_nanosecond(0))
+                .unwrap_or_else(|| next_hour.clone());
+            candidate = if aligned > candidate {
+                aligned
+            } else {
+                next_hour
+            };
             continue;
         }
         if field_matches(fields[0], candidate.minute(), 0, 59, false) {
@@ -1564,5 +1596,123 @@ mod tests {
         assert_eq!(after_results.len(), 1);
         assert!(after_results[0].1.is_ok());
         assert_eq!(slow_caller.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn next_scheduled_at_ms_tz_handles_dst_fallback_and_spring_forward() {
+        use chrono::{FixedOffset, LocalResult, NaiveDate, NaiveDateTime};
+
+        /// Deterministic `America/New_York` 2026 timezone:
+        /// - Spring forward: 2026-03-08 02:00 EST (-05:00) -> 03:00 EDT (-04:00) [07:00 UTC]
+        /// - Fall back:      2026-11-01 02:00 EDT (-04:00) -> 01:00 EST (-05:00) [06:00 UTC]
+        #[derive(Clone, Copy, Debug)]
+        struct AmericaNewYork2026;
+
+        impl AmericaNewYork2026 {
+            fn est() -> FixedOffset {
+                FixedOffset::west_opt(5 * 3600).unwrap()
+            }
+            fn edt() -> FixedOffset {
+                FixedOffset::west_opt(4 * 3600).unwrap()
+            }
+            fn spring_utc() -> NaiveDateTime {
+                NaiveDate::from_ymd_opt(2026, 3, 8)
+                    .unwrap()
+                    .and_hms_opt(7, 0, 0)
+                    .unwrap()
+            }
+            fn fallback_utc() -> NaiveDateTime {
+                NaiveDate::from_ymd_opt(2026, 11, 1)
+                    .unwrap()
+                    .and_hms_opt(6, 0, 0)
+                    .unwrap()
+            }
+        }
+
+        impl TimeZone for AmericaNewYork2026 {
+            type Offset = FixedOffset;
+
+            fn from_offset(_offset: &Self::Offset) -> Self {
+                Self
+            }
+
+            fn offset_from_local_date(&self, local: &NaiveDate) -> LocalResult<Self::Offset> {
+                self.offset_from_local_datetime(&local.and_hms_opt(0, 0, 0).unwrap())
+            }
+
+            fn offset_from_local_datetime(
+                &self,
+                local: &NaiveDateTime,
+            ) -> LocalResult<Self::Offset> {
+                let spring_start = NaiveDate::from_ymd_opt(2026, 3, 8)
+                    .unwrap()
+                    .and_hms_opt(2, 0, 0)
+                    .unwrap();
+                let spring_end = NaiveDate::from_ymd_opt(2026, 3, 8)
+                    .unwrap()
+                    .and_hms_opt(3, 0, 0)
+                    .unwrap();
+                let fall_start = NaiveDate::from_ymd_opt(2026, 11, 1)
+                    .unwrap()
+                    .and_hms_opt(1, 0, 0)
+                    .unwrap();
+                let fall_end = NaiveDate::from_ymd_opt(2026, 11, 1)
+                    .unwrap()
+                    .and_hms_opt(2, 0, 0)
+                    .unwrap();
+
+                if *local >= spring_start && *local < spring_end {
+                    LocalResult::None
+                } else if *local >= fall_start && *local < fall_end {
+                    LocalResult::Ambiguous(Self::edt(), Self::est())
+                } else if *local < spring_start || *local >= fall_end {
+                    LocalResult::Single(Self::est())
+                } else {
+                    LocalResult::Single(Self::edt())
+                }
+            }
+
+            fn offset_from_utc_date(&self, utc: &NaiveDate) -> Self::Offset {
+                self.offset_from_utc_datetime(&utc.and_hms_opt(0, 0, 0).unwrap())
+            }
+
+            fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> Self::Offset {
+                if *utc >= Self::spring_utc() && *utc < Self::fallback_utc() {
+                    Self::edt()
+                } else {
+                    Self::est()
+                }
+            }
+        }
+
+        // 1. 25-hour DST fall-back day (2026-11-01): previously infinite-looped when stepping
+        // from 00:30 EDT to the next day (2026-11-02) because +24h landed on 2026-11-01 23:30 EST.
+        let fallback_after = AmericaNewYork2026
+            .with_ymd_and_hms(2026, 11, 1, 0, 30, 0)
+            .single()
+            .unwrap();
+        let next_fallback = next_scheduled_at_ms_tz("0 9 2 11 *", fallback_after)
+            .expect("must terminate and find 2026-11-02 09:00 EST");
+        let expected_fallback = AmericaNewYork2026
+            .with_ymd_and_hms(2026, 11, 2, 9, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(next_fallback, expected_fallback);
+
+        // 2. 23-hour DST spring-forward day (2026-03-08): previously skipped 2026-03-08 when
+        // stepping from 2026-03-07 23:30 EST because +24h landed on 2026-03-09 00:30 EDT.
+        let spring_after = AmericaNewYork2026
+            .with_ymd_and_hms(2026, 3, 7, 23, 30, 0)
+            .single()
+            .unwrap();
+        let next_spring = next_scheduled_at_ms_tz("0 9 8 3 *", spring_after)
+            .expect("must not skip 2026-03-08");
+        let expected_spring = AmericaNewYork2026
+            .with_ymd_and_hms(2026, 3, 8, 9, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(next_spring, expected_spring);
     }
 }

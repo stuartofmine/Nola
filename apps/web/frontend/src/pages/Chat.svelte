@@ -55,6 +55,7 @@
         cancelV2Turn,
         compactV2Conversation,
         createV2Conversation,
+        deduplicateSeededDelta,
         emptyV2TokenUsage,
         mergeV2ToolCall,
         extractPendingInteractionsFromSnapshot,
@@ -386,11 +387,15 @@
         workspacePickerError = '';
         try {
             const updated = await updateV2ConversationWorkspace(targetConvId, targetPath);
-            conversationWorkspacePath = updated.workspaceRoot;
-            hostWorkspaceIsScratch = updated.isScratchWorkspace;
-            workspacePickerOpen = false;
+            if (active?.conversationId === targetConvId) {
+                conversationWorkspacePath = updated.workspaceRoot;
+                hostWorkspaceIsScratch = updated.isScratchWorkspace;
+                workspacePickerOpen = false;
+            }
         } catch (err) {
-            workspacePickerError = formatDisplayError(errorMessage(err));
+            if (active?.conversationId === targetConvId) {
+                workspacePickerError = formatDisplayError(errorMessage(err));
+            }
         } finally {
             workspaceSaving = false;
         }
@@ -697,6 +702,9 @@
 
     let cancelling = $state(false);
     let observeRetry: ReturnType<typeof setTimeout> | undefined;
+    let conversationLoadController: AbortController | null = null;
+    const RECONNECT_BACKOFF_MS = [2000, 4000, 8000, 15000] as const;
+    const MAX_RECONNECT_ATTEMPTS = 8;
 
     /** Explicit user Stop button: cancels the active Host run. Keep observing if cancellation fails. */
     async function cancelActiveRun() {
@@ -812,7 +820,7 @@
         }
     }
 
-    async function reconnectActiveTurn(convId: string, serial: number) {
+    async function reconnectActiveTurn(convId: string, serial: number, attempt = 0) {
         try {
             const obs = await observeV2ConversationProgress(convId);
             if (serial !== generation || active?.conversationId !== convId) return;
@@ -868,6 +876,9 @@
             const updateObserved = (fn: (m: V2Message) => V2Message) => {
                 messages = messages.map(m => (m.id === targetId ? fn(m) : m));
             };
+            const seededTarget = messages.find(m => m.id === targetId);
+            let seededLiveText = seededTarget?.content ?? '';
+            let seededLiveReasoning = seededTarget?.reasoning ?? '';
             let obsPendingText = '';
             let obsPendingReasoning = '';
             let obsFlushRaf = 0;
@@ -901,6 +912,8 @@
                         onSnapshot: snap => {
                             if (serial !== generation) return;
                             flushObservedDeltas();
+                            if (snap.text !== undefined) seededLiveText = snap.text;
+                            if (snap.reasoning !== undefined) seededLiveReasoning = snap.reasoning;
                             updateObserved(m => ({
                                 ...m,
                                 content: snap.text !== undefined ? snap.text : m.content,
@@ -923,7 +936,10 @@
                         },
                         onTextDelta: delta => {
                             if (serial !== generation || !delta) return;
-                            obsPendingText += delta;
+                            const deduped = deduplicateSeededDelta(seededLiveText, delta);
+                            seededLiveText = deduped.remainingSeeded;
+                            if (!deduped.append) return;
+                            obsPendingText += deduped.append;
                             scheduleObservedFlush();
                         },
                         onStreamReset: () => {
@@ -934,11 +950,16 @@
                             }
                             obsPendingText = '';
                             obsPendingReasoning = '';
+                            seededLiveText = '';
+                            seededLiveReasoning = '';
                             updateObserved(m => ({ ...m, content: '', reasoning: '' }));
                         },
                         onReasoningDelta: delta => {
                             if (serial !== generation || !delta) return;
-                            obsPendingReasoning += delta;
+                            const deduped = deduplicateSeededDelta(seededLiveReasoning, delta);
+                            seededLiveReasoning = deduped.remainingSeeded;
+                            if (!deduped.append) return;
+                            obsPendingReasoning += deduped.append;
                             scheduleObservedFlush();
                         },
                         onToolStarted: (callId, name, args) => {
@@ -1027,7 +1048,7 @@
                 pendingQuestions = pending.questions;
                 if (!pending.questions.length) questionAnswerDraft = '';
                 if (snapshot.phase === 'running' || snapshot.phase === 'waiting_interaction' || snapshot.phase === 'cancelling') {
-                    queueObservation(convId, serial);
+                    queueObservation(convId, serial, 0);
                 } else {
                     await reloadActiveConversation(convId, serial);
                     if (serial === generation) {
@@ -1040,21 +1061,40 @@
                 if (streamController === controller) streamController = null;
                 if (serial === generation) reconnecting = false;
             }
-        } catch {
+        } catch (cause) {
             if (serial !== generation || active?.conversationId !== convId) return;
             reconnecting = false;
-            queueObservation(convId, serial);
+            const terminalStatus =
+                cause instanceof ApiError &&
+                (cause.status === 401 || cause.status === 403 || cause.status === 404 || cause.status === 410);
+            if (terminalStatus) {
+                streaming = false;
+                setStatusNotice('');
+                const detail = errorMessage(cause);
+                error = detail ? formatDisplayError(detail) : t($locale, 'chatInspector.reconnectFailed');
+                return;
+            }
+            const nextAttempt = attempt + 1;
+            if (nextAttempt >= MAX_RECONNECT_ATTEMPTS) {
+                streaming = false;
+                setStatusNotice('');
+                const detail = errorMessage(cause);
+                error = detail ? formatDisplayError(detail) : t($locale, 'chatInspector.reconnectFailed');
+                return;
+            }
+            queueObservation(convId, serial, nextAttempt);
         }
     }
 
-    function queueObservation(id: string, serial: number) {
+    function queueObservation(id: string, serial: number, attempt = 0) {
         clearTimeout(observeRetry);
+        const delayMs = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
         setStatusNotice(t($locale, 'chatInspector.reconnecting'));
         observeRetry = setTimeout(() => {
             if (serial === generation && active?.conversationId === id && !streamController && !sending) {
-                void reconnectActiveTurn(id, serial);
+                void reconnectActiveTurn(id, serial, attempt);
             }
-        }, 2000);
+        }, delayMs);
     }
 
     function detectSlashCommandTrigger() {
@@ -1251,6 +1291,8 @@
     function leaveConversation() {
         ++generation;
         clearTimeout(observeRetry);
+        conversationLoadController?.abort();
+        conversationLoadController = null;
         detachStream();
         sending = false;
         cancelling = false;
@@ -1299,14 +1341,17 @@
         runtimeSnapshot = null;
         conversationPlan = { enabled: false, status: 'idle', steps: [] };
         attachedRoom = availableRooms.find(r => r.sessionId === conv.conversationId) ?? null;
+        const loadController = new AbortController();
+        conversationLoadController = loadController;
+        const loadSignal = loadController.signal;
         try {
             const [loaded, cfgResult, planResult, runtimeResult] = await Promise.allSettled([
-                loadV2MessagesWithUsage(conv.conversationId),
-                getV2ConversationConfiguration(conv.conversationId),
-                getV2ConversationPlan(conv.conversationId),
-                getV2ConversationRuntimeSnapshot(conv.conversationId),
+                loadV2MessagesWithUsage(conv.conversationId, loadSignal),
+                getV2ConversationConfiguration(conv.conversationId, loadSignal),
+                getV2ConversationPlan(conv.conversationId, loadSignal),
+                getV2ConversationRuntimeSnapshot(conv.conversationId, loadSignal),
             ]);
-            if (serial !== generation) return;
+            if (serial !== generation || loadSignal.aborted) return;
             if (loaded.status === 'fulfilled') {
                 messages = loaded.value.messages;
                 sessionUsage = loaded.value.usage;
@@ -1385,6 +1430,9 @@
             if (serial !== generation) return;
             error = errorMessage(cause);
         } finally {
+            if (conversationLoadController === loadController) {
+                conversationLoadController = null;
+            }
             if (serial === generation) loading = false;
         }
     }
@@ -2430,6 +2478,10 @@
         void ensureExpertsLoaded();
         void refreshHostIdentity();
 
+        let disposed = false;
+        const bootController = new AbortController();
+        const bootGeneration = generation;
+
         void (async () => {
             try {
                 const url = new URL(window.location.href);
@@ -2439,10 +2491,12 @@
                 }
                 const requestedId = url.searchParams.get('conversation');
                 if (requestedId) {
-                    const conv = await getV2Conversation(requestedId);
+                    const conv = await getV2Conversation(requestedId, bootController.signal);
+                    if (disposed || bootController.signal.aborted || generation !== bootGeneration) return;
                     await openConversation(conv, Boolean(initialContent));
                 } else {
-                    const existing = await listV2Conversations();
+                    const existing = await listV2Conversations(bootController.signal);
+                    if (disposed || bootController.signal.aborted || generation !== bootGeneration) return;
                     if (existing.length > 0) {
                         await openConversation(existing[0], Boolean(initialContent));
                     }
@@ -2453,6 +2507,8 @@
         })();
 
         return () => {
+            disposed = true;
+            bootController.abort();
             window.removeEventListener('pagehide', flushPageDrafts);
             window.removeEventListener(workspaceContentNavigationEvent, handleContentNav);
             window.removeEventListener('nola:models-updated', handleModelsUpdated);

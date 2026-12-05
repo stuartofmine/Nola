@@ -1150,13 +1150,15 @@ impl ConversationRuntime {
                 None
             }
         };
-        let unblocked = self.interactions.cancel_conversation(conversation_id, false);
+        // Set the cooperative cancel flag BEFORE unblocking waiting interactions so
+        // woken worker threads never observe `cancel_flag == false`.
         let flag_set = if let Some(f) = flag {
             f.store(true, Ordering::SeqCst);
             true
         } else {
             false
         };
+        let unblocked = self.interactions.cancel_conversation(conversation_id, false);
         flag_set || unblocked > 0
     }
 
@@ -1845,5 +1847,36 @@ mod tests {
         let c_cancel = CanonicalError::from(&cancel_err);
         assert_eq!(c_cancel.category, ErrorCategory::Cancelled);
         assert_eq!(c_cancel.recovery_action, RecoveryAction::None);
+    }
+
+    #[test]
+    fn request_cancel_sets_cancel_flag_before_unblocking_waiting_interactions() {
+        for iter in 0..32 {
+            let rt = Arc::new(ConversationRuntime::new());
+            let conv_id = format!("conv-cancel-order-{iter}");
+            let cancel = Arc::new(AtomicBool::new(false));
+            rt.begin_turn(&conv_id, format!("run-{iter}"), "gpt-5".into(), Arc::clone(&cancel));
+            let rx = rt.interactions.register_approval(
+                format!("req-{iter}"),
+                conv_id.clone(),
+                "bash".into(),
+                "cargo test".into(),
+                "needs approval".into(),
+                json!({"command": "cargo test"}),
+                now_ms() + 30_000,
+            );
+            let cancel_worker = Arc::clone(&cancel);
+            let handle = std::thread::spawn(move || {
+                let decision = rx.recv().expect("approval unblocked");
+                assert!(!decision, "cancel must deny pending approval");
+                cancel_worker.load(Ordering::SeqCst)
+            });
+            assert!(rt.request_cancel(&conv_id));
+            let observed_cancel = handle.join().expect("worker joined");
+            assert!(
+                observed_cancel,
+                "woken worker MUST observe cancel_flag == true immediately after unblock (iter {iter})"
+            );
+        }
     }
 }

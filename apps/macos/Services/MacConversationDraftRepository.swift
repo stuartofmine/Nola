@@ -195,6 +195,10 @@ nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
                     if FileManager.default.fileExists(atPath: marker.path) { try FileManager.default.removeItem(at: marker) }
                 }
                 revisions[id] = nil
+                _ = try? store.patchConversationControlState(
+                    conversationID: id,
+                    patch: AppleConversationControlPatch(draftText: "")
+                )
                 completion(true)
             }
             catch { completion(false) }

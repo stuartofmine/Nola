@@ -21,10 +21,73 @@ pub fn estimate_text_tokens(text: &str) -> usize {
     ascii.div_ceil(4).saturating_add(non_ascii)
 }
 
-/// Estimate tokens for a JSON value (including structural framing overhead).
+fn count_json_str_chars(text: &str, ascii: &mut usize, non_ascii: &mut usize) {
+    *ascii = ascii.saturating_add(2); // opening and closing quotes
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            let width = match ch {
+                '"' | '\\' | '\n' | '\r' | '\t' | '\x08' | '\x0c' => 2,
+                '\x00'..='\x1f' => 6,
+                _ => 1,
+            };
+            *ascii = ascii.saturating_add(width);
+        } else {
+            *non_ascii = non_ascii.saturating_add(1);
+        }
+    }
+}
+
+fn count_json_chars(value: &Value, ascii: &mut usize, non_ascii: &mut usize) {
+    use std::fmt::Write as _;
+
+    struct AsciiLen(usize);
+    impl std::fmt::Write for AsciiLen {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0 = self.0.saturating_add(s.len());
+            Ok(())
+        }
+    }
+
+    match value {
+        Value::Null => *ascii = ascii.saturating_add(4),
+        Value::Bool(true) => *ascii = ascii.saturating_add(4),
+        Value::Bool(false) => *ascii = ascii.saturating_add(5),
+        Value::Number(n) => {
+            let mut counter = AsciiLen(0);
+            let _ = write!(&mut counter, "{n}");
+            *ascii = ascii.saturating_add(counter.0);
+        }
+        Value::String(s) => count_json_str_chars(s, ascii, non_ascii),
+        Value::Array(arr) => {
+            *ascii = ascii.saturating_add(2); // []
+            if arr.len() > 1 {
+                *ascii = ascii.saturating_add(arr.len() - 1); // commas
+            }
+            for item in arr {
+                count_json_chars(item, ascii, non_ascii);
+            }
+        }
+        Value::Object(map) => {
+            *ascii = ascii.saturating_add(2); // {}
+            if map.len() > 1 {
+                *ascii = ascii.saturating_add(map.len() - 1); // commas
+            }
+            for (k, v) in map {
+                count_json_str_chars(k, ascii, non_ascii);
+                *ascii = ascii.saturating_add(1); // colon
+                count_json_chars(v, ascii, non_ascii);
+            }
+        }
+    }
+}
+
+/// Estimate tokens for a JSON value (including structural framing overhead)
+/// by walking `&Value` directly without allocating a serialized JSON string.
 pub fn estimate_json_tokens(value: &Value) -> usize {
-    let serialized = serde_json::to_string(value).unwrap_or_default();
-    estimate_text_tokens(&serialized).saturating_add(4)
+    let mut ascii = 0usize;
+    let mut non_ascii = 0usize;
+    count_json_chars(value, &mut ascii, &mut non_ascii);
+    ascii.div_ceil(4).saturating_add(non_ascii).saturating_add(4)
 }
 
 /// Estimate tokens for a single history message.
@@ -208,6 +271,42 @@ mod tests {
         assert_eq!(estimate_text_tokens("abcdefgh"), 2);
         // 6 CJK chars should estimate >= 6 tokens (not 2 like chars/4!)
         assert_eq!(estimate_text_tokens("你好世界测试"), 6);
+    }
+
+    #[test]
+    fn estimate_json_tokens_matches_serialized_walk_without_allocation() {
+        let samples = vec![
+            serde_json::json!(null),
+            serde_json::json!(true),
+            serde_json::json!(false),
+            serde_json::json!(0),
+            serde_json::json!(-42),
+            serde_json::json!(1234567890123456789i64),
+            serde_json::json!(3.14159265),
+            serde_json::json!(""),
+            serde_json::json!("hello \"world\"\n\t\\path\u{0007}"),
+            serde_json::json!("你好，世界！🚀"),
+            serde_json::json!([]),
+            serde_json::json!([1, "two", {"three": [true, false, null]}]),
+            serde_json::json!({
+                "tool": "edit_file",
+                "args": {
+                    "path": "src/main.rs",
+                    "old_text": "fn a() {\n    println!(\"hi\");\n}",
+                    "new_text": "fn a() {\n    println!(\"你好\");\n}",
+                    "expected_replacements": 1
+                }
+            }),
+        ];
+        for sample in samples {
+            let expected =
+                estimate_text_tokens(&serde_json::to_string(&sample).unwrap()).saturating_add(4);
+            assert_eq!(
+                estimate_json_tokens(&sample),
+                expected,
+                "mismatch for sample {sample}"
+            );
+        }
     }
 
     #[test]

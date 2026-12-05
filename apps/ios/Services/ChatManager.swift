@@ -332,11 +332,34 @@ public final class ChatManager: ObservableObject {
     var permissionHydration: [UUID: IOSPermissionHydrationState] = [:]
 
 
+    private func endTrackedBackgroundTask() {
+        let taskID = backgroundTaskLock.withLock { current -> UIBackgroundTaskIdentifier in
+            let previous = current
+            current = .invalid
+            return previous
+        }
+        if taskID != .invalid {
+            UIApplication.shared.endBackgroundTask(taskID)
+        }
+    }
+
     func beginBackgroundGraceWindow() {
         cancelBackgroundGraceWindow()
-        let taskID = UIApplication.shared.beginBackgroundTask(withName: "nola.chat.backgroundGrace") { [weak self] in
+        let generation = backgroundLifecycleGeneration
+        let lock = backgroundTaskLock
+        let taskID = UIApplication.shared.beginBackgroundTask(withName: "nola.chat.backgroundGrace") { [weak self, lock] in
+            let expiredTaskID = lock.withLock { current -> UIBackgroundTaskIdentifier in
+                let previous = current
+                current = .invalid
+                return previous
+            }
+            if expiredTaskID != .invalid {
+                MainActor.assumeIsolated {
+                    UIApplication.shared.endBackgroundTask(expiredTaskID)
+                }
+            }
             Task { @MainActor in
-                await self?.finishBackgroundGraceTeardown()
+                await self?.finishBackgroundGraceTeardown(expectedGeneration: generation)
             }
         }
         backgroundTaskLock.withLock { $0 = taskID }
@@ -347,40 +370,35 @@ public final class ChatManager: ObservableObject {
                 return
             }
             guard let self, !Task.isCancelled else { return }
-            await self.finishBackgroundGraceTeardown()
+            await self.finishBackgroundGraceTeardown(expectedGeneration: generation)
         }
     }
 
     func cancelBackgroundGraceWindow() {
+        backgroundLifecycleGeneration &+= 1
         backgroundGraceTask?.cancel()
         backgroundGraceTask = nil
-        let taskID = backgroundTaskLock.withLock { current -> UIBackgroundTaskIdentifier in
-            let previous = current
-            current = .invalid
-            return previous
-        }
-        if taskID != .invalid {
-            UIApplication.shared.endBackgroundTask(taskID)
-        }
+        endTrackedBackgroundTask()
     }
 
-    func finishBackgroundGraceTeardown() async {
+    func finishBackgroundGraceTeardown(expectedGeneration: UInt64? = nil) async {
+        let generation = expectedGeneration ?? backgroundLifecycleGeneration
+        guard generation == backgroundLifecycleGeneration else {
+            endTrackedBackgroundTask()
+            return
+        }
         backgroundGraceTask?.cancel()
         backgroundGraceTask = nil
         remoteObservationForeground = false
         await pauseLocalGoalForLifecycle()
+        guard generation == backgroundLifecycleGeneration else {
+            return
+        }
         remoteRunObserver.cancel()
         remoteTaskObservation.cancel()
         remoteResumeTask?.cancel()
         remoteRecoveryGeneration &+= 1
-        let taskID = backgroundTaskLock.withLock { current -> UIBackgroundTaskIdentifier in
-            let previous = current
-            current = .invalid
-            return previous
-        }
-        if taskID != .invalid {
-            UIApplication.shared.endBackgroundTask(taskID)
-        }
+        endTrackedBackgroundTask()
     }
 
     func retireObserversAndTasks() {
@@ -655,6 +673,7 @@ public final class ChatManager: ObservableObject {
     var remoteObservationForeground = true
     var remoteLifecycleSubscriptions = Set<AnyCancellable>()
     var backgroundGraceTask: Task<Void, Never>?
+    var backgroundLifecycleGeneration: UInt64 = 0
     let backgroundTaskLock = OSAllocatedUnfairLock<UIBackgroundTaskIdentifier>(initialState: .invalid)
 
     deinit {
@@ -1091,22 +1110,17 @@ public final class ChatManager: ObservableObject {
             applyModelToContainer(last)
         }
         // Try to restore the last active conversation if storage is available.
+        let startupConversations: [Conversation]
         if let store = container.conversationStore {
             do {
                 let convs = try store.getAllConversations()
-                // A durable local permission wait takes precedence over a newer
-                // idle conversation so cold launch can reattach its exact Run.
+                startupConversations = convs
+                // Fast cold-launch selection using lightweight metadata only; defer
+                // N+1 FFI projection-window inspection to the async startup Task.
                 let restored = Self.coldStartConversation(
                     from: convs,
                     fallbackModel: selectedModelInfo,
-                    activeRun: { conversationID in
-                        try? container.applicationRuntime.loadConversationProjectionWindowV1(
-                            id: conversationID.uuidString,
-                            beforeOrdinal: nil,
-                            limit: 1,
-                            contentByteLimit: 1_024
-                        ).projection.activeRun
-                    }
+                    activeRun: { _ in nil }
                 )
                 if let restored {
                     self.currentConversationId = restored.id
@@ -1122,15 +1136,58 @@ public final class ChatManager: ObservableObject {
                     ])
                 }
             } catch {
+                startupConversations = []
                 logger.log(.debug, "ChatManager", "No conversation restored", metadata: ["error": error.localizedDescription])
             }
+        } else {
+            startupConversations = []
         }
+
+        let initialConversationId = self.currentConversationId
+        let localCandidateIDs = startupConversations
+            .filter { $0.appearsInOrdinaryHistory && $0.selectedModelInfo?.isWebBackend != true }
+            .sorted { $0.lastActiveAt > $1.lastActiveAt }
+            .map(\.id)
 
         // Local-only mode: keep startup behavior deterministic.
         Task { [weak self] in
-            await self?.recoverEmbeddedChildTasks()
-            await self?.restoreActiveLocalRunIfNeeded()
-            await self?.syncConversationsFromBackend()
+            guard let self else { return }
+            if !localCandidateIDs.isEmpty {
+                let runtime = self.container.applicationRuntime
+                let waitingConversationID = await Task.detached(priority: .userInitiated) { () -> UUID? in
+                    for conversationID in localCandidateIDs {
+                        if let run = try? runtime.loadConversationProjectionWindowV1(
+                            id: conversationID.uuidString,
+                            beforeOrdinal: nil,
+                            limit: 1,
+                            contentByteLimit: 1_024
+                        ).projection.activeRun,
+                           run.state == .waitingForPermission,
+                           !run.runID.isEmpty {
+                            return conversationID
+                        }
+                    }
+                    return nil
+                }.value
+                if let waitingConversationID,
+                   self.currentConversationId == initialConversationId,
+                   waitingConversationID != self.currentConversationId,
+                   let waitingConversation = startupConversations.first(where: { $0.id == waitingConversationID }) {
+                    self.currentConversationId = waitingConversation.id
+                    self.currentExecutionBackend = waitingConversation.executionBackend
+                    self.selectedModelInfo = waitingConversation.selectedModelInfo
+                    self.modelFallbackNotice = waitingConversation.modelUnavailableReason
+                    if let conversationModel = waitingConversation.selectedModelInfo {
+                        applyModelToContainer(conversationModel)
+                    }
+                    self.logger.log(.info, "ChatManager", "Refined startup conversation to active permission wait", metadata: [
+                        "conversationId": waitingConversation.id.uuidString,
+                    ])
+                }
+            }
+            await self.recoverEmbeddedChildTasks()
+            await self.restoreActiveLocalRunIfNeeded()
+            await self.syncConversationsFromBackend()
         }
     }
 

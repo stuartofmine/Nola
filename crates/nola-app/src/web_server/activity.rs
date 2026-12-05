@@ -644,15 +644,17 @@ pub(super) fn stream_conversation_task_events(
                 return;
             }
 
-            let mut ticks_since_ping = 0u32;
-            let mut ticks_since_poll = 0u32;
-            let mut ticks_since_session_check = 0u32;
+            let mut last_ping = Instant::now();
+            let mut last_durable_poll = Instant::now();
+            let mut last_session_check = Instant::now();
+            let mut idle_poll_ms: u64 = 50;
             loop {
                 if cancel.load(Ordering::SeqCst) {
                     break;
                 }
-                if ticks_since_session_check >= 5 {
-                    ticks_since_session_check = 0;
+                let mut had_activity = false;
+                if last_session_check.elapsed() >= Duration::from_secs(2) {
+                    last_session_check = Instant::now();
                     if matches!(store.get_session(&conv_id), Ok(None)) {
                         let frame = json!({"type": "conversation_removed", "conversationId": conv_id, "cursor": cursor});
                         let _ = tx.send(encode_sse_frame(&frame, crypto_tok.as_deref()));
@@ -660,9 +662,9 @@ pub(super) fn stream_conversation_task_events(
                         break;
                     }
                 }
-                ticks_since_session_check += 1;
                 let page = store.events_after(&conv_id, cursor, 100);
                 if let Ok(EventPage::ResyncRequired { latest_seq, .. }) = &page {
+                    had_activity = true;
                     cursor = *latest_seq;
                     last_tasks = build_conversation_task_projection_items(&store, &conv_id);
                     projection_rev = projection_rev.saturating_add(1).max(cursor);
@@ -673,6 +675,9 @@ pub(super) fn stream_conversation_task_events(
                     }
                 }
                 if let Ok(EventPage::Events(events)) = page {
+                    if !events.is_empty() {
+                        had_activity = true;
+                    }
                     for ev in events {
                         cursor = ev.seq;
                         let is_task_event = ev.kind.starts_with("goal_")
@@ -715,13 +720,13 @@ pub(super) fn stream_conversation_task_events(
                     let _ = tx.send(b"data: [DONE]\n\n".to_vec());
                     break;
                 }
-                ticks_since_poll += 1;
-                // Poll durable subagent task state every ~1s (20 * 50ms) so background
+                // Poll durable subagent task state every ~2s so background
                 // subagent progress/status updates push even when the parent turn is idle.
-                if ticks_since_poll >= 20 {
-                    ticks_since_poll = 0;
+                if last_durable_poll.elapsed() >= Duration::from_secs(2) {
+                    last_durable_poll = Instant::now();
                     let fresh_tasks = build_conversation_task_projection_items(&store, &conv_id);
                     if fresh_tasks != last_tasks {
+                        had_activity = true;
                         last_tasks = fresh_tasks;
                         projection_rev = projection_rev.saturating_add(1);
                         let fresh_todos = load_session_todos(&store, &conv_id);
@@ -734,14 +739,32 @@ pub(super) fn stream_conversation_task_events(
                         }
                     }
                 }
-                ticks_since_ping += 1;
-                if ticks_since_ping >= 40 {
-                    ticks_since_ping = 0;
+                if last_ping.elapsed() >= Duration::from_secs(15) {
+                    last_ping = Instant::now();
                     if tx.send(b": keepalive\n\n".to_vec()).is_err() {
                         break;
                     }
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                if had_activity {
+                    idle_poll_ms = 50;
+                } else {
+                    idle_poll_ms = match idle_poll_ms {
+                        0..=50 => 100,
+                        51..=100 => 200,
+                        101..=200 => 350,
+                        _ => 500,
+                    };
+                }
+                let mut sleep_dur = Duration::from_millis(idle_poll_ms);
+                if let Some(d) = deadline {
+                    let rem = d.saturating_duration_since(Instant::now());
+                    if rem < sleep_dur {
+                        sleep_dur = rem;
+                    }
+                }
+                if !sleep_dur.is_zero() {
+                    std::thread::sleep(sleep_dur);
+                }
             }
         })
         .ok();

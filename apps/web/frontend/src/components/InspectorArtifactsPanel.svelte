@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onDestroy } from 'svelte';
+    import { onDestroy, untrack } from 'svelte';
     import { errorMessage } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, t } from '../lib/i18n';
@@ -34,11 +34,41 @@
     let loadToken = 0;
     let loadedConversationId = '';
 
+    // Structural key ignoring streaming content/reasoning deltas so allArtifacts
+    // does not rebuild Sets and artifact lists at 60fps during active streaming.
+    const transcriptArtifactKey = $derived.by(() => {
+        let attCount = 0;
+        let completedToolCount = 0;
+        let lastAttKey = '';
+        let lastToolKey = '';
+        for (let i = 0; i < messages.length; i++) {
+            const msg = messages[i];
+            const atts = msg.attachments;
+            if (atts && atts.length > 0) {
+                attCount += atts.length;
+                lastAttKey = `${msg.id}:${atts.length}:${atts[atts.length - 1].name}`;
+            }
+            const tcs = msg.toolCalls;
+            if (tcs) {
+                for (let j = 0; j < tcs.length; j++) {
+                    const tc = tcs[j];
+                    if (tc.status === 'completed' && tc.summary) {
+                        completedToolCount++;
+                        lastToolKey = `${msg.id}:${tc.callId}:${tc.summary.length}`;
+                    }
+                }
+            }
+        }
+        return `${conversationId}:${messages.length}:${attCount}:${lastAttKey}:${completedToolCount}:${lastToolKey}`;
+    });
+
     // Combine persisted server artifacts with attachment/tool outputs observed in the transcript
     const allArtifacts = $derived.by(() => {
+        transcriptArtifactKey;
+        const currentMessages = untrack(() => messages);
         const list: V2Artifact[] = [...serverArtifacts];
         const seen = new Set(list.map(a => `${a.title}:${a.path ?? a.id}`));
-        for (const msg of messages) {
+        for (const msg of currentMessages) {
             const msgAttachments = msg.attachments ?? [];
             for (let attIdx = 0; attIdx < msgAttachments.length; attIdx++) {
                 const att = msgAttachments[attIdx];

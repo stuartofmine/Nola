@@ -3,7 +3,7 @@
   "upstream_commit": "d0345eeb52c4c84871c82c4f9c0e43f078ac3ffc",
   "production_root": "apps/web/frontend/src/vendor/a2ui-svelte",
   "patch": "production-adaptation.patch",
-  "patch_sha256": "327ac5cd897833767029240cf2abbaa41592f653337687791dbe964a66541979",
+  "patch_sha256": "51cdff225efd3d155868b95a5cd51c90f0019d195fef47a84964e74a182cb8c1",
   "files": [
     {
       "path": "ADAPTATION.md",
@@ -145,7 +145,7 @@
     },
     {
       "path": "catalog/basic/markdown.ts",
-      "sha256": "fca42e0bde4836f42335dbb564f6bdd689b402d4d50f410cd89d048a8beac72a",
+      "sha256": "8c7cffd9814090a2795ea907fc12c2588b35013f7d55dcdde162ce1fd2ab0896",
       "source": "third_party/a2ui/svelte/src/lib/catalog/basic/markdown.ts",
       "source_sha256": "bb9e6e305a4a650867b16dd5639fa0929c2ec888ff73485bf4dc19b45f9a11bc"
     },
@@ -175,7 +175,7 @@
     },
     {
       "path": "render/Surface.svelte",
-      "sha256": "8ac715721e0e038b874584d06f336cd18a046c2dc17b510acbd3a8e256fda9cb",
+      "sha256": "032a518a30f258d8db58aa941fb91a1faed001c367ac818e1fdaa295158e09ba",
       "source": "third_party/a2ui/svelte/src/lib/render/Surface.svelte",
       "source_sha256": "550d3542ffd8adbbb6344825ac5534106850178034555149f66b9584a6c69610"
     },

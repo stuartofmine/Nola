@@ -2,7 +2,7 @@
 //! OpenAI Responses wire adapter (`responses`).
 //! Shared by `SiwcResponsesAdapter` with clean continuation replay and strict media limits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::BufRead;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -415,8 +415,9 @@ pub(crate) fn parse_responses_sse(
     let mut reasoning = String::new();
     let mut stop_reason = ModelStopReason::Stop;
     let mut usage = TokenUsage::default();
-    let mut calls: BTreeMap<String, (String, String)> = BTreeMap::new();
-    let mut item_id_to_call_id: BTreeMap<String, String> = BTreeMap::new();
+    let mut calls: Vec<(String, String, String)> = Vec::new();
+    let mut call_index: HashMap<String, usize> = HashMap::new();
+    let mut item_id_to_call_id: HashMap<String, String> = HashMap::new();
     let mut saw_terminal = false;
 
     while let Some(ev) = sse.next_event()? {
@@ -458,8 +459,9 @@ pub(crate) fn parse_responses_sse(
                             .get("call_id")
                             .or_else(|| item.get("id"))
                             .and_then(|v| v.as_str())
-                            .unwrap_or("call_0")
-                            .to_string();
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| format!("call_{}", calls.len()));
                         if let Some(item_id) = item.get("id").and_then(|v| v.as_str()) {
                             item_id_to_call_id.insert(item_id.to_string(), cid.clone());
                         }
@@ -468,7 +470,13 @@ pub(crate) fn parse_responses_sse(
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
                             .to_string();
-                        calls.insert(cid.clone(), (name.clone(), String::new()));
+                        if let Some(&idx) = call_index.get(&cid) {
+                            calls[idx].1 = name.clone();
+                        } else {
+                            let idx = calls.len();
+                            call_index.insert(cid.clone(), idx);
+                            calls.push((cid.clone(), name.clone(), String::new()));
+                        }
                         on_delta(ModelStreamDelta::ToolCallStart { call_id: cid, name });
                     }
                 }
@@ -478,17 +486,28 @@ pub(crate) fn parse_responses_sse(
                     .get("call_id")
                     .or_else(|| payload.get("item_id"))
                     .and_then(|v| v.as_str())
-                    .unwrap_or("call_0");
-                let cid = item_id_to_call_id
-                    .get(raw_id)
-                    .cloned()
-                    .unwrap_or_else(|| raw_id.to_string());
+                    .filter(|s| !s.is_empty());
+                let cid = match raw_id {
+                    Some(raw) => item_id_to_call_id
+                        .get(raw)
+                        .cloned()
+                        .unwrap_or_else(|| raw.to_string()),
+                    None => calls
+                        .last()
+                        .map(|(id, _, _)| id.clone())
+                        .unwrap_or_else(|| format!("call_{}", calls.len())),
+                };
                 if let Some(d) = payload.get("delta").and_then(|v| v.as_str()) {
-                    calls
-                        .entry(cid.clone())
-                        .or_insert_with(|| (String::new(), String::new()))
-                        .1
-                        .push_str(d);
+                    let idx = match call_index.get(&cid) {
+                        Some(&idx) => idx,
+                        None => {
+                            let idx = calls.len();
+                            call_index.insert(cid.clone(), idx);
+                            calls.push((cid.clone(), String::new(), String::new()));
+                            idx
+                        }
+                    };
+                    calls[idx].2.push_str(d);
                     on_delta(ModelStreamDelta::ToolCallArgsDelta {
                         call_id: cid,
                         delta: d.to_string(),
@@ -522,6 +541,9 @@ pub(crate) fn parse_responses_sse(
             .is_some_and(|a| !a.is_empty());
         if has_output || status == "failed" || status == "cancelled" {
             let mut decoded = decode_responses_body(protocol, route, &resp)?;
+            if decoded.content.is_empty() && !content.is_empty() {
+                decoded.content = content;
+            }
             if decoded.reasoning.as_deref().is_none_or(str::is_empty) && !reasoning.is_empty() {
                 decoded.reasoning = Some(reasoning);
             }
@@ -557,7 +579,7 @@ pub(crate) fn parse_responses_sse(
         stop_reason,
         ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
     ) {
-        for (call_id, (name, raw_args)) in calls {
+        for (call_id, name, raw_args) in calls {
             if !name.is_empty() {
                 tool_calls.push(ModelToolCall {
                     call_id,

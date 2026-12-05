@@ -377,13 +377,14 @@ fn redact_string_in_place(
     }
 
     for pattern in [&*PRIVATE_KEY, &*ACCESS_KEY] {
-        let hits = pattern.find_iter(text).count();
-        if hits > 0 {
-            count = count.saturating_add(hits);
-            if let Cow::Owned(result) = pattern.replace_all(text, "[CREDENTIAL]") {
-                *text = result;
-            }
+        let mut hits = 0usize;
+        if let Cow::Owned(result) = pattern.replace_all(text, |_: &Captures<'_>| {
+            hits = hits.saturating_add(1);
+            "[CREDENTIAL]"
+        }) {
+            *text = result;
         }
+        count = count.saturating_add(hits);
     }
 
     let mut userinfo_hits = 0usize;
@@ -399,15 +400,14 @@ fn redact_string_in_place(
     }
     count = count.saturating_add(userinfo_hits);
 
-    let bearer_hits = BEARER.find_iter(text).count();
-    if bearer_hits > 0 {
-        count = count.saturating_add(bearer_hits);
-        if let Cow::Owned(result) = BEARER.replace_all(text, |c: &Captures<'_>| {
-            format!("{}[CREDENTIAL]", &c[1])
-        }) {
-            *text = result;
-        }
+    let mut bearer_hits = 0usize;
+    if let Cow::Owned(result) = BEARER.replace_all(text, |c: &Captures<'_>| {
+        bearer_hits = bearer_hits.saturating_add(1);
+        format!("{}[CREDENTIAL]", &c[1])
+    }) {
+        *text = result;
     }
+    count = count.saturating_add(bearer_hits);
 
     if options.redact_pii {
         for (pattern, replacement) in [
@@ -415,13 +415,14 @@ fn redact_string_in_place(
             (&*ID, "[ID]"),
             (&*PHONE, "[PHONE]"),
         ] {
-            let hits = pattern.find_iter(text).count();
-            if hits > 0 {
-                count = count.saturating_add(hits);
-                if let Cow::Owned(result) = pattern.replace_all(text, replacement) {
-                    *text = result;
-                }
+            let mut hits = 0usize;
+            if let Cow::Owned(result) = pattern.replace_all(text, |_: &Captures<'_>| {
+                hits = hits.saturating_add(1);
+                replacement
+            }) {
+                *text = result;
             }
+            count = count.saturating_add(hits);
         }
     }
 
@@ -575,7 +576,21 @@ fn redact_value(
             redact_string_in_place(text, extra_secrets, options)
         }
         Value::Number(number) => {
+            let has_short_extra_secret = extra_secrets.iter().any(|s| {
+                let trimmed = s.trim();
+                !trimmed.is_empty() && trimmed.len() < 8
+            });
+            if !has_short_extra_secret
+                && number
+                    .as_i64()
+                    .is_some_and(|n| (-9_999_999..=9_999_999).contains(&n))
+            {
+                return 0;
+            }
             let original = number.to_string();
+            if !has_short_extra_secret && original.len() < 8 {
+                return 0;
+            }
             let mut text = original.clone();
             let hits = redact_string_in_place(&mut text, extra_secrets, options);
             if hits > 0 && text != original {
@@ -762,13 +777,24 @@ impl PrivacyRedactor {
                     if let Some(cont) = continuation {
                         let mut mutated = false;
                         for item in &mut cont.items {
-                            // Preserve opaque encrypted reasoning items untouched.
+                            // Preserve opaque `encrypted_content` untouched while still redacting
+                            // all sibling fields (`summary`, `content`, etc.) on reasoning items.
                             let is_encrypted_reasoning = item
                                 .get("type")
                                 .and_then(Value::as_str)
                                 == Some("reasoning")
                                 && item.get("encrypted_content").is_some();
                             if is_encrypted_reasoning {
+                                if let Some(map) = item.as_object_mut() {
+                                    for (key, value) in map.iter_mut() {
+                                        if key == "encrypted_content" {
+                                            continue;
+                                        }
+                                        if redact_tool_data(value, extra_secrets, options, 0) > 0 {
+                                            mutated = true;
+                                        }
+                                    }
+                                }
                                 continue;
                             }
                             if redact_tool_data(item, extra_secrets, options, 0) > 0 {

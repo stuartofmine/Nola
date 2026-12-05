@@ -623,6 +623,114 @@ fn resolve_channel_secret(store: &Store, vault: Option<&Arc<Vault>>, channel_id:
         .filter(|s| !s.trim().is_empty())
 }
 
+fn drain_outbound_queue_once<F>(
+    store: &Store,
+    vault: Option<&Arc<Vault>>,
+    mut deliver: F,
+) -> (u64, Option<String>)
+where
+    F: FnMut(&MessagingChannel, &str, Option<&str>, Option<&str>) -> Result<Value, String>,
+{
+    let Ok(Some(Value::Array(queue))) = store.get_kv(OUTBOUND_QUEUE_KV_KEY) else {
+        return (0, None);
+    };
+    if queue.is_empty() {
+        return (0, None);
+    }
+
+    let mut outbound_sent = 0u64;
+    let mut last_error: Option<String> = None;
+    let mut processed_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut retry_by_id: std::collections::HashMap<String, Value> =
+        std::collections::HashMap::new();
+    let mut unidentified_removed: Vec<Value> = Vec::new();
+    let mut unidentified_retries: Vec<(Value, Value)> = Vec::new();
+
+    for job in queue {
+        let job_id = job
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let ch_id = job
+            .get("channel_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let text = job.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        let chat_id = job.get("chat_id").and_then(|v| v.as_str());
+        let mut retry_job_opt: Option<Value> = None;
+        if let Ok(Some(ch)) = store.get_module_record::<MessagingChannel>(KIND_MESSAGING, ch_id) {
+            let secret = resolve_channel_secret(store, vault, &ch.id);
+            match deliver(&ch, text, chat_id, secret.as_deref()) {
+                Ok(_) => {
+                    outbound_sent = outbound_sent.saturating_add(1);
+                }
+                Err(e) => {
+                    last_error = Some(e);
+                    let attempts = job.get("attempts").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+                    if attempts < 3 {
+                        let mut retry_job = job.clone();
+                        if let Some(obj) = retry_job.as_object_mut() {
+                            obj.insert("attempts".into(), json!(attempts));
+                        }
+                        retry_job_opt = Some(retry_job);
+                    }
+                }
+            }
+        }
+        match (job_id, retry_job_opt) {
+            (Some(id), Some(retry_job)) => {
+                retry_by_id.insert(id, retry_job);
+            }
+            (Some(id), None) => {
+                processed_ids.insert(id);
+            }
+            (None, Some(retry_job)) => {
+                unidentified_retries.push((job, retry_job));
+            }
+            (None, None) => {
+                unidentified_removed.push(job);
+            }
+        }
+    }
+
+    let _ = store.with_write_tx(|tx| {
+        let current = match tx.get_kv(OUTBOUND_QUEUE_KV_KEY)? {
+            Some(Value::Array(arr)) => arr,
+            _ => Vec::new(),
+        };
+        let mut updated = Vec::with_capacity(current.len());
+        for item in current {
+            if let Some(id) = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(retry_job) = retry_by_id.remove(id) {
+                    updated.push(retry_job);
+                } else if processed_ids.contains(id) {
+                    // Delivered or permanently failed — remove from queue.
+                } else {
+                    // Concurrently enqueued during delivery — preserve!
+                    updated.push(item);
+                }
+            } else if let Some(pos) = unidentified_retries.iter().position(|(orig, _)| orig == &item)
+            {
+                let (_, retry_job) = unidentified_retries.remove(pos);
+                updated.push(retry_job);
+            } else if let Some(pos) = unidentified_removed.iter().position(|orig| orig == &item) {
+                unidentified_removed.remove(pos);
+            } else {
+                updated.push(item);
+            }
+        }
+        tx.set_kv(OUTBOUND_QUEUE_KV_KEY, &Value::Array(updated))?;
+        Ok(())
+    });
+
+    (outbound_sent, last_error)
+}
+
 /// Spawn a real background messaging channel worker that reads `kv["messaging_channel_worker"]`,
 /// polls configured Telegram `getUpdates` / queued outbound jobs, runs inbound turns via
 /// `handle_inbound_webhook_turn`, and updates worker heartbeat/stats in KV.
@@ -663,50 +771,16 @@ where
 
                 if enabled {
                     // 1. Drain any queued outbound jobs in kv["messaging_outbound_queue"]
-                    if let Ok(Some(Value::Array(queue))) = store.get_kv(OUTBOUND_QUEUE_KV_KEY) {
-                        if !queue.is_empty() {
-                            let mut remaining = Vec::new();
-                            for job in queue {
-                                let ch_id = job
-                                    .get("channel_id")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                let text = job.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                                let chat_id = job.get("chat_id").and_then(|v| v.as_str());
-                                if let Ok(Some(ch)) =
-                                    store.get_module_record::<MessagingChannel>(KIND_MESSAGING, ch_id)
-                                {
-                                    let secret =
-                                        resolve_channel_secret(&store, vault.as_ref(), &ch.id);
-                                    match send_channel_message(
-                                        &ch,
-                                        text,
-                                        chat_id,
-                                        secret.as_deref(),
-                                    ) {
-                                        Ok(_) => {
-                                            outbound_sent = outbound_sent.saturating_add(1);
-                                        }
-                                        Err(e) => {
-                                            last_error = Some(e);
-                                            let attempts = job
-                                                .get("attempts")
-                                                .and_then(|v| v.as_u64())
-                                                .unwrap_or(0)
-                                                + 1;
-                                            if attempts < 3 {
-                                                let mut retry_job = job.clone();
-                                                if let Some(obj) = retry_job.as_object_mut() {
-                                                    obj.insert("attempts".into(), json!(attempts));
-                                                }
-                                                remaining.push(retry_job);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            let _ = store.set_kv(OUTBOUND_QUEUE_KV_KEY, &Value::Array(remaining));
-                        }
+                    let (sent_now, err_now) = drain_outbound_queue_once(
+                        &store,
+                        vault.as_ref(),
+                        |ch, text, chat_id, secret| {
+                            send_channel_message(ch, text, chat_id, secret)
+                        },
+                    );
+                    outbound_sent = outbound_sent.saturating_add(sent_now);
+                    if let Some(e) = err_now {
+                        last_error = Some(e);
                     }
 
                     // 2. Poll Telegram `getUpdates` for enabled telegram channels with a bot token
@@ -1426,5 +1500,62 @@ mod tests {
         );
         assert!(!removed.is_error);
         assert_eq!(removed.payload.to_model_value()["deleted"], true);
+    }
+
+    #[test]
+    fn p1_57_outbound_queue_drain_preserves_concurrently_enqueued_items() {
+        let store = Store::open_in_memory().unwrap();
+        let ch = MessagingChannel {
+            id: "ch-1".into(),
+            name: "Test Webhook".into(),
+            kind: "webhook".into(),
+            endpoint: "http://127.0.0.1:9/hook".into(),
+            enabled: true,
+            updated_at_ms: now_ms(),
+        };
+        store.put_module_record(KIND_MESSAGING, &ch.id, &ch).unwrap();
+
+        let initial_queue = json!([
+            {"id": "job-1", "channel_id": "ch-1", "text": "hello-1"},
+            {"id": "job-2", "channel_id": "ch-1", "text": "hello-2"}
+        ]);
+        store.set_kv(OUTBOUND_QUEUE_KV_KEY, &initial_queue).unwrap();
+
+        let store_clone = store.clone();
+        let (sent, err) = drain_outbound_queue_once(&store, None, move |_ch, text, _, _| {
+            if text == "hello-1" {
+                // Simulate a concurrent producer enqueuing job-3 while HTTP delivery is in flight!
+                store_clone
+                    .with_write_tx(|tx| {
+                        let mut q = match tx.get_kv(OUTBOUND_QUEUE_KV_KEY)? {
+                            Some(Value::Array(arr)) => arr,
+                            _ => Vec::new(),
+                        };
+                        q.push(json!({"id": "job-3", "channel_id": "ch-1", "text": "concurrent"}));
+                        tx.set_kv(OUTBOUND_QUEUE_KV_KEY, &Value::Array(q))?;
+                        Ok(())
+                    })
+                    .unwrap();
+                Ok(json!({"delivered": true}))
+            } else {
+                Err("transient network error".into())
+            }
+        });
+
+        assert_eq!(sent, 1);
+        assert_eq!(err.as_deref(), Some("transient network error"));
+
+        let after = store
+            .get_kv(OUTBOUND_QUEUE_KV_KEY)
+            .unwrap()
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(after.len(), 2, "expected job-2 (retry) + job-3 (concurrent), got: {after:?}");
+        assert_eq!(after[0]["id"], "job-2");
+        assert_eq!(after[0]["attempts"], 1);
+        assert_eq!(after[1]["id"], "job-3");
+        assert_eq!(after[1]["text"], "concurrent");
     }
 }

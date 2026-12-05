@@ -5,9 +5,12 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
@@ -17,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct VaultFile {
     version: u32,
     entries: BTreeMap<String, EncryptedEntry>,
@@ -29,12 +32,54 @@ struct EncryptedEntry {
     ciphertext_b64: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl FileStamp {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                modified: meta.modified().ok(),
+                len: meta.len(),
+                ino: meta.ino(),
+                ctime: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                modified: meta.modified().ok(),
+                len: meta.len(),
+            }
+        }
+    }
+}
+
+struct CachedVaultFile {
+    stamp: FileStamp,
+    file: VaultFile,
+}
+
 /// Encrypted local secret store for API keys and OAuth tokens.
 pub struct Vault {
     vault_path: PathBuf,
     lock_path: PathBuf,
     master_key: [u8; 32],
-    mu: Mutex<()>,
+    mu: Mutex<Option<CachedVaultFile>>,
+    #[cfg(test)]
+    disk_reads: AtomicUsize,
 }
 
 impl Drop for Vault {
@@ -104,18 +149,26 @@ impl Vault {
             vault_path,
             lock_path,
             master_key,
-            mu: Mutex::new(()),
+            mu: Mutex::new(None),
+            #[cfg(test)]
+            disk_reads: AtomicUsize::new(0),
         })
     }
 
     pub fn set_secret(&self, name: &str, plaintext: &str) -> Result<(), StoreError> {
-        let _inproc = self
+        let mut cache = self
             .mu
             .lock()
             .map_err(|_| StoreError::Other("vault mutex poisoned".into()))?;
         let _flock = acquire_blocking_flock(&self.lock_path)?;
 
-        let mut file = self.load_file()?;
+        let mut file = self
+            .load_file_cached(&mut cache)?
+            .cloned()
+            .unwrap_or_else(|| VaultFile {
+                version: 2,
+                entries: BTreeMap::new(),
+            });
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.master_key));
         let mut nonce_bytes = [0u8; 12];
         getrandom::getrandom(&mut nonce_bytes)
@@ -139,16 +192,25 @@ impl Vault {
             },
         );
         let serialized = serde_json::to_vec_pretty(&file)?;
+        *cache = None;
         atomic_write_restricted(&self.vault_path, &serialized)?;
+        if let Ok(meta) = fs::metadata(&self.vault_path) {
+            *cache = Some(CachedVaultFile {
+                stamp: FileStamp::from_metadata(&meta),
+                file,
+            });
+        }
         Ok(())
     }
 
     pub fn get_secret(&self, name: &str) -> Result<Option<String>, StoreError> {
-        let _inproc = self
+        let mut cache = self
             .mu
             .lock()
             .map_err(|_| StoreError::Other("vault mutex poisoned".into()))?;
-        let file = self.load_file()?;
+        let Some(file) = self.load_file_cached(&mut cache)? else {
+            return Ok(None);
+        };
         let Some(entry) = file.entries.get(name) else {
             return Ok(None);
         };
@@ -177,39 +239,77 @@ impl Vault {
     }
 
     pub fn delete_secret(&self, name: &str) -> Result<bool, StoreError> {
-        let _inproc = self
+        let mut cache = self
             .mu
             .lock()
             .map_err(|_| StoreError::Other("vault mutex poisoned".into()))?;
         let _flock = acquire_blocking_flock(&self.lock_path)?;
 
-        let mut file = self.load_file()?;
+        let mut file = match self.load_file_cached(&mut cache)? {
+            Some(existing) => existing.clone(),
+            None => return Ok(false),
+        };
         let removed = file.entries.remove(name).is_some();
         if removed {
             let serialized = serde_json::to_vec_pretty(&file)?;
+            *cache = None;
             atomic_write_restricted(&self.vault_path, &serialized)?;
+            if let Ok(meta) = fs::metadata(&self.vault_path) {
+                *cache = Some(CachedVaultFile {
+                    stamp: FileStamp::from_metadata(&meta),
+                    file,
+                });
+            }
         }
         Ok(removed)
     }
 
     pub fn list_keys(&self) -> Result<Vec<String>, StoreError> {
-        let _inproc = self
+        let mut cache = self
             .mu
             .lock()
             .map_err(|_| StoreError::Other("vault mutex poisoned".into()))?;
-        let file = self.load_file()?;
+        let Some(file) = self.load_file_cached(&mut cache)? else {
+            return Ok(Vec::new());
+        };
         Ok(file.entries.keys().cloned().collect())
     }
 
-    fn load_file(&self) -> Result<VaultFile, StoreError> {
-        match fs::read(&self.vault_path) {
-            Ok(raw) => Ok(serde_json::from_slice(&raw)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(VaultFile {
-                version: 2,
-                entries: BTreeMap::new(),
-            }),
-            Err(e) => Err(StoreError::Io(e)),
+    fn load_file_cached<'a>(
+        &self,
+        cache: &'a mut Option<CachedVaultFile>,
+    ) -> Result<Option<&'a VaultFile>, StoreError> {
+        let meta = match fs::metadata(&self.vault_path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                *cache = None;
+                return Ok(None);
+            }
+            Err(e) => return Err(StoreError::Io(e)),
+        };
+        let stamp = FileStamp::from_metadata(&meta);
+        let cache_hit = cache.as_ref().is_some_and(|c| c.stamp == stamp);
+        if !cache_hit {
+            let mut f = match File::open(&self.vault_path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    *cache = None;
+                    return Ok(None);
+                }
+                Err(e) => return Err(StoreError::Io(e)),
+            };
+            let opened_stamp = FileStamp::from_metadata(&f.metadata()?);
+            let mut raw = Vec::new();
+            f.read_to_end(&mut raw)?;
+            #[cfg(test)]
+            self.disk_reads.fetch_add(1, Ordering::Relaxed);
+            let file: VaultFile = serde_json::from_slice(&raw)?;
+            *cache = Some(CachedVaultFile {
+                stamp: opened_stamp,
+                file,
+            });
         }
+        Ok(cache.as_ref().map(|c| &c.file))
     }
 }
 
@@ -488,5 +588,52 @@ mod tests {
             let key_meta = fs::metadata(format!("{}.key", path.display())).unwrap();
             assert_eq!(key_meta.permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn vault_caches_parsed_file_and_invalidates_on_mutations_or_external_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.json");
+        let writer = Vault::open(path.clone()).unwrap();
+        writer.set_secret("k1", "v1").unwrap();
+        writer.set_secret("k2", "v2").unwrap();
+        writer.set_secret("k3", "v3").unwrap();
+
+        // Fresh reader performs exactly 1 disk read + JSON parse across repeated get_secret/list_keys calls.
+        let reader = Vault::open(path.clone()).unwrap();
+        assert_eq!(reader.disk_reads.load(Ordering::Relaxed), 0);
+        for _ in 0..5 {
+            assert_eq!(reader.get_secret("k1").unwrap().as_deref(), Some("v1"));
+            assert_eq!(reader.get_secret("k2").unwrap().as_deref(), Some("v2"));
+            assert_eq!(reader.get_secret("k3").unwrap().as_deref(), Some("v3"));
+            assert_eq!(reader.get_secret("missing").unwrap(), None);
+            assert_eq!(reader.list_keys().unwrap(), vec!["k1", "k2", "k3"]);
+        }
+        assert_eq!(
+            reader.disk_reads.load(Ordering::Relaxed),
+            1,
+            "expected exactly one disk read across repeated lookups"
+        );
+
+        // External write via another Vault instance invalidates the reader's cache.
+        writer.set_secret("k2", "v2-updated").unwrap();
+        writer.set_secret("k4", "v4").unwrap();
+        assert_eq!(
+            reader.get_secret("k2").unwrap().as_deref(),
+            Some("v2-updated")
+        );
+        assert_eq!(reader.get_secret("k4").unwrap().as_deref(), Some("v4"));
+        assert_eq!(reader.disk_reads.load(Ordering::Relaxed), 2);
+
+        // In-process delete_secret updates cache immediately without extra reads.
+        assert!(reader.delete_secret("k1").unwrap());
+        assert_eq!(reader.get_secret("k1").unwrap(), None);
+        assert_eq!(reader.get_secret("k3").unwrap().as_deref(), Some("v3"));
+        assert_eq!(reader.disk_reads.load(Ordering::Relaxed), 2);
+
+        // External file removal invalidates cache cleanly.
+        fs::remove_file(&path).unwrap();
+        assert_eq!(reader.get_secret("k3").unwrap(), None);
+        assert!(reader.list_keys().unwrap().is_empty());
     }
 }

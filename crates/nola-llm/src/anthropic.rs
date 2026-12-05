@@ -571,16 +571,51 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                     let idx = payload.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                     if let Some(cb) = payload.get("content_block") {
                         let btype = cb.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let id = cb.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let mut id_or_sig = cb
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
                         let name = cb.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let init_data = cb.get("data").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        if btype == "tool_use" && !name.is_empty() {
-                            on_delta(ModelStreamDelta::ToolCallStart {
-                                call_id: id.clone(),
-                                name: name.clone(),
-                            });
+                        let mut init_buf = cb
+                            .get("data")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        match btype.as_str() {
+                            "text" => {
+                                if let Some(t) = cb.get("text").and_then(|v| v.as_str()) {
+                                    if !t.is_empty() {
+                                        init_buf.push_str(t);
+                                        content.push_str(t);
+                                        on_delta(ModelStreamDelta::Text(t.to_string()));
+                                    }
+                                }
+                            }
+                            "thinking" => {
+                                if let Some(s) = cb.get("signature").and_then(|v| v.as_str()) {
+                                    if !s.is_empty() {
+                                        id_or_sig.push_str(s);
+                                    }
+                                }
+                                if let Some(t) = cb.get("thinking").and_then(|v| v.as_str()) {
+                                    if !t.is_empty() {
+                                        reasoning_guard.observe_reasoning(t)?;
+                                        init_buf.push_str(t);
+                                        reasoning.push_str(t);
+                                        on_delta(ModelStreamDelta::Reasoning(t.to_string()));
+                                    }
+                                }
+                            }
+                            "tool_use" if !name.is_empty() => {
+                                on_delta(ModelStreamDelta::ToolCallStart {
+                                    call_id: id_or_sig.clone(),
+                                    name: name.clone(),
+                                });
+                            }
+                            _ => {}
                         }
-                        blocks.insert(idx, (btype, id, name, init_data));
+                        blocks.insert(idx, (btype, id_or_sig, name, init_buf));
                     }
                 }
                 "content_block_delta" => {
@@ -646,6 +681,15 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                     }
                     if let Some(u) = payload.get("usage") {
                         let parsed = parse_anthropic_usage(Some(u));
+                        if parsed.input_tokens > 0 {
+                            usage.input_tokens = parsed.input_tokens;
+                        }
+                        if parsed.cache_read_tokens > 0 {
+                            usage.cache_read_tokens = parsed.cache_read_tokens;
+                        }
+                        if parsed.cache_write_tokens > 0 {
+                            usage.cache_write_tokens = parsed.cache_write_tokens;
+                        }
                         if parsed.output_tokens > 0 {
                             usage.output_tokens = parsed.output_tokens;
                         }

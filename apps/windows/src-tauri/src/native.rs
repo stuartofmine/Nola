@@ -597,8 +597,11 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
                 super::restart_host(app);
             }
             "quit" => {
-                super::stop_host(app);
-                app.exit(0);
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    super::stop_host(&handle);
+                    handle.exit(0);
+                });
             }
             _ => {}
         })

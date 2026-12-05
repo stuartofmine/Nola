@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onDestroy, tick } from 'svelte';
+    import { onDestroy, tick, untrack } from 'svelte';
     import { locale, t, type Locale } from '../lib/i18n';
     import { errorMessage } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
@@ -375,9 +375,36 @@
         dataSourcesSaveController = null;
     });
 
+    // Structural key ignoring streaming content/reasoning deltas so fallbackTodos
+    // and message counts do not rebuild arrays at 60fps during active streaming.
+    const transcriptStructureKey = $derived.by(() => {
+        let userCount = 0;
+        let assistantCount = 0;
+        let completedTodoCalls = 0;
+        let lastTodoCallId = '';
+        for (let i = 0; i < messages.length; i++) {
+            const msg = messages[i];
+            if (msg.role === 'user') userCount++;
+            else if (msg.role === 'assistant') assistantCount++;
+            const tcs = msg.toolCalls;
+            if (tcs) {
+                for (let j = 0; j < tcs.length; j++) {
+                    const tc = tcs[j];
+                    if (tc.name === 'update_agent_todos' && tc.status === 'completed') {
+                        completedTodoCalls++;
+                        lastTodoCallId = tc.callId;
+                    }
+                }
+            }
+        }
+        return `${conversationId}:${messages.length}:${userCount}:${assistantCount}:${completedTodoCalls}:${lastTodoCallId}`;
+    });
+
     const fallbackTodos = $derived.by(() => {
+        transcriptStructureKey;
+        const currentMessages = untrack(() => messages);
         let items: V2SubagentTask[] = [];
-        for (const msg of messages) {
+        for (const msg of currentMessages) {
             for (const tc of msg.toolCalls ?? []) {
                 if (tc.name !== 'update_agent_todos' || tc.status !== 'completed') continue;
                 const args = tc.arguments && typeof tc.arguments === 'object' ? tc.arguments as Record<string, unknown> : null;
@@ -409,8 +436,19 @@
         return displayedTasks.filter(item => item.parentId === parentId);
     }
 
-    const userMsgCount = $derived(messages.filter(m => m.role === 'user').length);
-    const assistantMsgCount = $derived(messages.filter(m => m.role === 'assistant').length);
+    const messageRoleCounts = $derived.by(() => {
+        transcriptStructureKey;
+        const currentMessages = untrack(() => messages);
+        let user = 0;
+        let assistant = 0;
+        for (const m of currentMessages) {
+            if (m.role === 'user') user++;
+            else if (m.role === 'assistant') assistant++;
+        }
+        return { user, assistant };
+    });
+    const userMsgCount = $derived(messageRoleCounts.user);
+    const assistantMsgCount = $derived(messageRoleCounts.assistant);
     const knowledgeDirty = $derived(keyPointsDraft !== savedKeyPoints || wikiDraft !== savedWiki);
     const goalDirty = $derived(
         goalTitleDraft !== (goal?.title ?? '') || goalDescDraft !== (goal?.description ?? ''),
