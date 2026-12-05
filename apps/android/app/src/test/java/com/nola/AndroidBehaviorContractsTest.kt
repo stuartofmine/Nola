@@ -2152,10 +2152,19 @@ class AndroidBehaviorContractsTest {
                     put("needs_response", false)
                 },
             ).jsonObject.getValue("entries").jsonArray.map { it.jsonObject }
-            assertEquals(3, allEntries.size)
-            assertTrue(allEntries.any { it["id"] == JsonPrimitive("conv-jni-wait") && it["needs_response"]?.jsonPrimitive?.boolean == true })
-            assertTrue(allEntries.any { it["id"] == JsonPrimitive("conv-jni-done") && it["needs_response"]?.jsonPrimitive?.boolean == false })
-            assertTrue(allEntries.any { it["id"] == JsonPrimitive("auto-jni-1") && it["source"] == JsonPrimitive("automation") })
+            assertEquals(2, allEntries.size)
+            assertTrue(allEntries.any { it["id"] == JsonPrimitive("conv-jni-wait") && it["needs_response"]?.jsonPrimitive?.boolean == true && it["section"] == JsonPrimitive("attention") })
+            assertTrue(allEntries.none { it["id"] == JsonPrimitive("conv-jni-done") })
+            assertTrue(allEntries.any { it["id"] == JsonPrimitive("auto-jni-1") && it["source"] == JsonPrimitive("automation") && it["section"] == JsonPrimitive("outcome") })
+
+            val convExplicit = runtime.executeQuery(
+                buildJsonObject {
+                    put("type", "list_activity")
+                    put("source", "conversation")
+                    put("needs_response", false)
+                },
+            ).jsonObject.getValue("entries").jsonArray.map { it.jsonObject }
+            assertTrue(convExplicit.any { it["id"] == JsonPrimitive("conv-jni-done") && it["needs_response"]?.jsonPrimitive?.boolean == false })
 
             val waitingOnly = runtime.executeQuery(
                 buildJsonObject {

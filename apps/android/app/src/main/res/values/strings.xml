@@ -1654,4 +1654,18 @@
     <string name="skill_github_installed_success">Installed skill “%1$s”.</string>
     <string name="expert_host_expert_worker_unavailable">This host cannot run this expert. Continue in the main conversation or switch to a host that supports expert tasks.</string>
     <string name="expert_host_configuration_unavailable">Open the expert library and select an available model for this expert. Then add the expert to the conversation again.</string>
+    <string name="activity_tab_attention">Needs Attention</string>
+    <string name="activity_tab_background">Background &amp; Scheduled</string>
+    <string name="activity_section_attention">Needs Your Attention</string>
+    <string name="activity_section_running">Running Now</string>
+    <string name="activity_section_outcomes">Recent Outcomes</string>
+    <string name="activity_action_view_progress">View Progress</string>
+    <string name="activity_action_open">Open</string>
+    <string name="activity_section_personal">Upcoming · Schedule &amp; Birthdays</string>
+    <string name="activity_personal_birthday">Birthday</string>
+    <string name="activity_personal_calendar">Calendar</string>
+    <string name="activity_personal_reminder">Reminder</string>
+    <string name="activity_personal_today">Today</string>
+    <string name="activity_personal_tomorrow">Tomorrow</string>
+    <string name="activity_personal_in_days">In %d days</string>
 </resources>

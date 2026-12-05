@@ -1643,4 +1643,18 @@
     <string name="skill_github_installed_success">Навык «%1$s» установлен.</string>
     <string name="expert_host_expert_worker_unavailable">Этот хост не может запустить эксперта. Продолжите основной диалог или выберите хост с поддержкой экспертов.</string>
     <string name="expert_host_configuration_unavailable">Выберите доступную модель в библиотеке экспертов и снова добавьте эксперта в диалог.</string>
+    <string name="activity_tab_attention">Требуют внимания</string>
+    <string name="activity_tab_background">Фон и расписание</string>
+    <string name="activity_section_attention">Требует вашего участия</string>
+    <string name="activity_section_running">Выполняется</string>
+    <string name="activity_section_outcomes">Недавние результаты</string>
+    <string name="activity_action_view_progress">Ход работы</string>
+    <string name="activity_action_open">Открыть</string>
+    <string name="activity_section_personal">Ближайшие · События и дни рождения</string>
+    <string name="activity_personal_birthday">День рождения</string>
+    <string name="activity_personal_calendar">Событие</string>
+    <string name="activity_personal_reminder">Напоминание</string>
+    <string name="activity_personal_today">Сегодня</string>
+    <string name="activity_personal_tomorrow">Завтра</string>
+    <string name="activity_personal_in_days">Через %d дн.</string>
 </resources>

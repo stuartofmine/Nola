@@ -1643,4 +1643,18 @@
     <string name="skill_github_installed_success">Skill „%1$s“ installiert.</string>
     <string name="expert_host_expert_worker_unavailable">Dieser Host kann den Experten nicht ausführen. Setze die Hauptunterhaltung fort oder wechsle zu einem Host mit Expertenunterstützung.</string>
     <string name="expert_host_configuration_unavailable">Wähle in der Expertenbibliothek ein verfügbares Modell und füge den Experten erneut zur Unterhaltung hinzu.</string>
+    <string name="activity_tab_attention">Ausstehend</string>
+    <string name="activity_tab_background">Hintergrund &amp; Zeitplan</string>
+    <string name="activity_section_attention">Erfordert deine Aktion</string>
+    <string name="activity_section_running">Läuft gerade</string>
+    <string name="activity_section_outcomes">Aktuelle Ergebnisse</string>
+    <string name="activity_action_view_progress">Fortschritt</string>
+    <string name="activity_action_open">Öffnen</string>
+    <string name="activity_section_personal">Demnächst · Termine &amp; Geburtstage</string>
+    <string name="activity_personal_birthday">Geburtstag</string>
+    <string name="activity_personal_calendar">Termin</string>
+    <string name="activity_personal_reminder">Erinnerung</string>
+    <string name="activity_personal_today">Heute</string>
+    <string name="activity_personal_tomorrow">Morgen</string>
+    <string name="activity_personal_in_days">In %d Tagen</string>
 </resources>

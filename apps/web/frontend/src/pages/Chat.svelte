@@ -3572,8 +3572,8 @@
     }
     .workspace-topbar .icon-btn {
         background: var(--glass-bg);
-        backdrop-filter: blur(22px);
-        -webkit-backdrop-filter: blur(22px);
+        backdrop-filter: blur(22px) saturate(180%);
+        -webkit-backdrop-filter: blur(22px) saturate(180%);
         border: 1px solid var(--glass-rim);
         box-shadow: var(--shadow-float);
         color: var(--content);
@@ -3597,8 +3597,8 @@
         border: 1px solid var(--glass-rim);
         border-radius: 999px;
         background: var(--glass-bg);
-        backdrop-filter: blur(22px);
-        -webkit-backdrop-filter: blur(22px);
+        backdrop-filter: blur(22px) saturate(180%);
+        -webkit-backdrop-filter: blur(22px) saturate(180%);
         color: var(--content);
         font-size: 12.5px;
         font-weight: 500;
@@ -3821,8 +3821,8 @@
         font-size: 12px;
         font-weight: 550;
         background: var(--glass-bg);
-        backdrop-filter: blur(22px);
-        -webkit-backdrop-filter: blur(22px);
+        backdrop-filter: blur(22px) saturate(180%);
+        -webkit-backdrop-filter: blur(22px) saturate(180%);
         border: 1px solid var(--glass-rim);
         color: var(--content);
         box-shadow: var(--shadow-float);
@@ -3953,8 +3953,8 @@
         border: 1px solid var(--glass-rim);
         border-radius: 20px;
         background: var(--glass-bg);
-        backdrop-filter: blur(26px);
-        -webkit-backdrop-filter: blur(26px);
+        backdrop-filter: blur(26px) saturate(180%);
+        -webkit-backdrop-filter: blur(26px) saturate(180%);
         box-shadow: var(--shadow-float);
         transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease;
     }
@@ -4376,8 +4376,8 @@
         border-radius: 14px;
         border: 1px solid var(--glass-rim);
         background: var(--dialog-bg, var(--surface));
-        backdrop-filter: blur(22px);
-        -webkit-backdrop-filter: blur(22px);
+        backdrop-filter: blur(22px) saturate(180%);
+        -webkit-backdrop-filter: blur(22px) saturate(180%);
         box-shadow: var(--shadow-float);
     }
     .slash-option {

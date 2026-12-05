@@ -1645,4 +1645,18 @@
     <string name="skill_github_installed_success">スキル「%1$s」をインストールしました。</string>
     <string name="expert_host_expert_worker_unavailable">このホストでは専門家を実行できません。メインの会話で続けるか、専門家に対応したホストに切り替えてください。</string>
     <string name="expert_host_configuration_unavailable">専門家ライブラリで使用可能なモデルを選び、専門家を会話に追加し直してください。</string>
+    <string name="activity_tab_attention">要対応</string>
+    <string name="activity_tab_background">バックグラウンド・定時</string>
+    <string name="activity_section_attention">対応が必要</string>
+    <string name="activity_section_running">実行中</string>
+    <string name="activity_section_outcomes">最近の成果</string>
+    <string name="activity_action_view_progress">進捗を見る</string>
+    <string name="activity_action_open">開く</string>
+    <string name="activity_section_personal">近日の予定・誕生日</string>
+    <string name="activity_personal_birthday">誕生日</string>
+    <string name="activity_personal_calendar">予定</string>
+    <string name="activity_personal_reminder">リマインダー</string>
+    <string name="activity_personal_today">今日</string>
+    <string name="activity_personal_tomorrow">明日</string>
+    <string name="activity_personal_in_days">%d 日後</string>
 </resources>

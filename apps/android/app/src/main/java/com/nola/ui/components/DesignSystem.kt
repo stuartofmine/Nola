@@ -119,9 +119,9 @@ object NolaColors {
     val borderStrong: Color @Composable get() = MaterialTheme.colorScheme.outline
 
     val isDark: Boolean @Composable get() = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val glassFill: Color @Composable get() = if (isDark) Color(0xC71C1C1E) else Color(0xCCFFFFFF)
-    val glassStrongFill: Color @Composable get() = if (isDark) Color(0xE018181A) else Color(0xE6FFFFFF)
-    val glassBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.13f) else Color.Black.copy(alpha = 0.08f)
+    val glassFill: Color @Composable get() = if (isDark) Color(0xA81C1C20) else Color(0xB8FFFFFF)
+    val glassStrongFill: Color @Composable get() = if (isDark) Color(0xC418181C) else Color(0xD4FFFFFF)
+    val glassBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
     val hairlineBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
     val composerBorderUnfocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.13f) else Color.Black.copy(alpha = 0.08f)
     val composerBorderFocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.22f)

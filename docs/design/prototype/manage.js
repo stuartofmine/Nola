@@ -14,11 +14,14 @@
         {id: 'diagnostics', type: '扩展与诊断', host: '这台 Mac', name: '连接诊断', description: '检查模型、资料和扩展的模拟状态。', on: true, scope: '仅演示检查', status: '尚未检查'}
     ];
     const activities = [
-        {id: 'attention', kind: 'Agent', title: '整理设计草案', status: '待确认', time: '刚刚', source: '让 Nola 更像 Nola', chat: 'design', detail: '草案已整理，等待你确认是否保存到工作区。', result: '已将草案加入演示资料。'},
-        {id: 'input', kind: 'Agent', title: '补充阅读摘记的整理范围', status: '待补充', time: '10 分钟前', source: '阅读与整理', detail: '继续整理前，还需要你选择要保留的内容范围。', result: '已根据你补充的范围完成整理。'},
-        {id: 'failure', kind: '计划', title: '每周阅读整理', status: '未完成', time: '昨天 18:30', source: '整理这一周的阅读摘记', detail: '演示资料源暂时不可用。已有结果已保留，可仅重试未完成部分。', result: '资料源恢复，阅读摘记已整理。'},
-        {id: 'waiting', kind: 'Agent', title: '等资料更新后补充比较', status: '等事件', time: '刚刚', source: '本地模型，怎么选更合适', chat: 'compare', detail: '本次执行已结束，比较目标仍保留；没有需要你回答的问题。现有计划或来源事件到达执行 Host 后才可推进。', result: ''},
-        {id: 'complete', kind: 'Agent', title: '本地模型比较', status: '已完成', time: '昨天', source: '本地模型，怎么选更合适', chat: 'compare', detail: '从速度、内存与日常体验三个维度整理了比较方法。', result: '固定同一组任务，分别记录首字延迟、生成速度与峰值内存；不要用总分掩盖取舍。'}
+        {id: 'attention', section: 'attention', kind: 'approval', title: '允许写入项目配置文件', status: '待审批', time: '刚刚', source: '发布脚本重构', chat: 'design', summary: '正在编辑 deploy.yaml，来自「发布脚本重构」。', detail: '将更新后的部署配置写入工作区 deploy.yaml，不对外发送。', result: '已批准并保存 deploy.yaml 到当前工作区。'},
+        {id: 'bday-1', section: 'personal', kind: 'birthday', title: '林悦 · 联系人生日', status: '今天', time: '今天', source: '通讯录', summary: '今天是林悦的生日 · 可直接让 Nola 帮忙起草祝福或挑选礼物。', detail: '来自本机通讯录生日提醒，未上传云端。', result: ''},
+        {id: 'cal-1', section: 'personal', kind: 'calendar', title: '产品版本评审会', status: '今天 14:00', time: '14:00', source: '日历日程', summary: '今天 14:00 - 15:00 · 会议室 A · 需提前核对发布清单。', detail: '来自系统日历日程。', result: ''},
+        {id: 'rem-1', section: 'personal', kind: 'reminder', title: '提交季度报销单', status: '明天截止', time: '明天', source: '注意事项', summary: '提醒事项 · 附上差旅发票 PDF 并发送给财务。', detail: '来自系统提醒事项。', result: ''},
+        {id: 'failure', section: 'attention', kind: 'automation', title: '每日 GitHub 竞品动态汇总失败', status: '失败', time: '12 分钟前', source: '定时自动化', summary: '网络请求超时，未生成今日报告。已有历史简报保持不变，可一键重试。', detail: '拉取上游 Release API 超时（30s）。已有历史简报保持不变，可立即重试。', result: '重试成功，已生成今日竞品动态简报（共 6 条更新）。'},
+        {id: 'running-agent', section: 'running', kind: 'agent', title: '代码审查子代理 · 正在检查鉴权模块', status: '运行中', time: '运行中 42s', source: '后台子代理', chat: 'compare', progress: 67, summary: '已完成 4/6 个文件 · 正在检查 token 校验与会话隔离边界。', detail: '后台子代理正在并行审查 crates/nola-engine 与鉴权中间件，完成后将自动生成摘要。', result: '代码审查完成：未发现高危鉴权漏洞，提出 2 条边界防御建议。'},
+        {id: 'morning-brief', section: 'outcome', kind: 'automation', title: '早间科技与 AI 简报', status: '已完成', time: '今天 08:30', source: '定时自动化', chat: 'compare', summary: '已整理 8 条核心动态：Rust 1.100.1 正式发布、macOS 沙箱更新要点与安全修复汇总…', detail: '每日 08:30 自动抓取并提炼你关注的 12 个技术源，去除重复转载并保留原文链接。', result: '共整理 8 条高相关动态，其中 3 条涉及 Rust 工具链与本地模型推理优化。'},
+        {id: 'weekly-report', section: 'outcome', kind: 'goal', title: '季度周报草稿已生成', status: '已完成', time: '昨天 19:20', source: '长期目标', chat: 'design', summary: '已汇总本周 14 项提交与里程碑，导出至 workspace/q4-report.md。', detail: '自动汇总本周已完成任务、关键代码变更与待跟进风险，已保存为草稿文件。', result: '草稿已写入 workspace/q4-report.md，可直接打开审阅或继续润色。'}
     ];
     const note = '<div class="demo-banner">虚构演示数据 · 操作仅更新本页状态，不连接服务、不授予系统权限、不提交或推送代码。</div>';
     const action = (text, a, cls = 'text-action') => `<button class="${cls}" data-action="mg-${a}">${text}</button>`;
@@ -64,29 +67,73 @@
     function syncActivities() {
         const m = conversations.find(c => c.id === 'design')?.messages.find(item => item.permission);
         const a = activities.find(item => item.id === 'attention');
-        if (m && a) a.status = ({pending: '待确认', approved: '已完成', denied: '已拒绝'})[m.permission] || a.status;
+        if (m && a) {
+            if (m.permission === 'approved') { a.status = '已完成'; a.section = 'outcome'; }
+            else if (m.permission === 'denied') { a.status = '已拒绝'; a.section = 'outcome'; }
+            else if (m.permission === 'pending') { a.status = '待审批'; a.section = 'attention'; }
+        }
     }
 
     function filteredActivities() {
         syncActivities();
-        return activities.filter(a => (activityFilter === '全部' || (activityFilter === '需关注' ? ['待确认', '待补充', '未完成'].includes(a.status) : a.kind === activityFilter)) && (a.title + a.source + a.detail).includes(activityQuery));
+        const q = activityQuery.trim().toLowerCase();
+        return activities.filter(a => {
+            const tabOk = activityFilter === '全部'
+                || (activityFilter === '待处理' && a.section === 'attention')
+                || (activityFilter === '后台与定时' && (a.section === 'running' || a.kind === 'automation' || a.kind === 'agent' || a.kind === 'goal'));
+            const textOk = !q || (a.title + ' ' + a.source + ' ' + a.summary + ' ' + a.status).toLowerCase().includes(q);
+            return tabOk && textOk;
+        });
+    }
+
+    function activityCard(a) {
+        const dotCls = a.status === '失败' ? 'is-danger' : a.section === 'attention' ? 'is-warn' : a.section === 'running' ? 'is-info' : 'is-success';
+        const cardCls = a.status === '失败' ? 'act-card is-failed' : a.section === 'attention' ? 'act-card is-attention' : 'act-card';
+        const inlineActions = a.section === 'attention' && a.kind === 'approval'
+            ? `<button type="button" class="act-btn is-primary" data-action="mg-quick-approve:${a.id}">批准</button><button type="button" class="act-btn" data-action="mg-activity:${a.id}">查看</button>`
+            : a.status === '失败'
+                ? `<button type="button" class="act-btn" data-action="mg-quick-retry:${a.id}">重试</button>`
+                : a.section === 'running'
+                    ? `<button type="button" class="act-btn" data-action="mg-activity:${a.id}">查看进度</button>`
+                    : `<button type="button" class="act-btn" data-action="${a.chat ? 'mg-source:' + a.chat : 'mg-activity:' + a.id}">打开</button>`;
+        return `<article class="${cardCls}"><button type="button" class="act-card-main" data-action="mg-activity:${a.id}"><div class="act-card-title-row"><span class="act-dot ${dotCls}"></span><span class="act-card-title">${esc(a.title)}</span><span class="act-card-time">${esc(a.time)}</span></div><p class="act-card-summary">${esc(a.summary)}</p>${typeof a.progress === 'number' && a.section === 'running' ? `<div class="act-progress"><div class="act-progress-fill" style="width:${a.progress}%"></div></div>` : ''}</button><div class="act-card-actions">${inlineActions}</div></article>`;
     }
 
     function activityRows() {
         const found = filteredActivities();
-        return found.length ? found.map(a => `<button class="object-row" data-action="mg-activity:${a.id}"><div class="object-copy"><h3>${esc(a.title)}</h3><p>${esc(a.source)} · ${esc(a.kind)}</p><p class="meta">${esc(a.time)}</p></div><span class="object-meta">${esc(a.status)}</span>${svg('chevron', 'chevron')}</button>`).join('') : `<div class="empty-state"><h2>没有符合条件的记录</h2><p>试试其他关键词或查看全部记录。</p>${action('清除筛选', 'clear-activity')}</div>`;
+        if (!found.length) {
+            return `<div class="empty-state"><h2>一切就绪</h2><p>当前筛选下没有需要处理或正在运行的事项。</p>${action('查看全部', 'clear-activity')}</div>`;
+        }
+        const groups = [
+            ['attention', '待我处理', 'is-warn'],
+            ['personal', '近期关注 · 日程与生日', 'is-danger'],
+            ['running', '正在进行', 'is-info'],
+            ['outcome', '最近产出', 'is-success']
+        ];
+        return groups.map(([sec, label, dot]) => {
+            const items = found.filter(a => a.section === sec);
+            if (!items.length) return '';
+            return `<section class="act-section"><h2 class="act-section-head"><span class="act-dot ${dot}"></span>${label}</h2><div class="act-list">${items.map(activityCard).join('')}</div></section>`;
+        }).join('');
     }
 
     function activityView() {
-        return `<section class="page">${crumbs('活动与结果')}${pageHead('活动与结果', '看看完成了什么，还有什么需要你。')}<label class="search">${svg('search')}<input id="mg-search" aria-label="搜索活动" placeholder="搜索内容、来源或结果" value="${esc(activityQuery)}"></label><div class="tabs">${['全部', '需关注', 'Agent', '计划'].map(t => action(t, 'filter:' + t, t === activityFilter ? 'selected' : '')).join('')}</div><div class="objects" id="mg-results">${activityRows()}</div>${note}</section>`;
+        syncActivities();
+        const attentionCount = activities.filter(a => a.section === 'attention').length;
+        const tabs = [
+            ['全部', '全部'],
+            ['待处理', `待处理${attentionCount ? `<span class="act-count-pill">${attentionCount}</span>` : ''}`],
+            ['后台与定时', '后台与定时']
+        ];
+        return `<section class="page">${crumbs('活动')}${pageHead('活动', '只聚焦需要你处理、正在进行与后台刚为你产出的结果。')}<div class="act-toolbar"><div class="tabs">${tabs.map(([id, label]) => `<button type="button" class="${id === activityFilter ? 'selected' : ''}" data-action="mg-filter:${id}">${label}</button>`).join('')}</div><label class="search">${svg('search')}<input id="mg-search" aria-label="搜索活动" placeholder="搜索待办、后台任务或产出" value="${esc(activityQuery)}"></label></div><div id="mg-results">${activityRows()}</div>${note}</section>`;
     }
 
     function activityDetail(id) {
         syncActivities();
         const a = activities.find(x => x.id === id);
         if (!a) return;
-        const waiting = ['待确认', '待补充'].includes(a.status);
-        openDialog(a.title, `<div class="context">${esc(a.kind)} · ${esc(a.status)} · ${esc(a.time)}</div><div class="detail-section"><p>${esc(a.detail)}</p></div><dl class="execution-facts"><div><dt>工作归属</dt><dd>${esc(a.source)}${a.chat ? action('来源会话', 'source:' + a.chat) : ''}</dd></div><div><dt>本次执行</dt><dd>${waiting ? '等待你的决定，保留当前执行' : a.status === '等事件' ? '已结束 · 等待来源事件' : a.status === '已完成' ? '已结束 · 已交付结果' : '已结束 · 工作未完成'}</dd></div><div><dt>执行位置</dt><dd>本机 Mac · 虚构演示，不代表当前设备有执行器</dd></div><div><dt>上下文范围</dt><dd>任务说明、所选资料引用与独立工作记录。未复制来源会话的全部历史；摘要不增加读取权限。</dd></div></dl>${a.status === '已完成' ? `<div class="detail-section"><h3>结果</h3><p>${esc(a.result)}</p></div>` : ''}${a.answer ? `<p>你补充的范围：${esc(a.answer)}</p>` : ''}<div class="dialog-actions" style="flex-wrap:wrap">${a.chat ? action('回到来源对话', 'source:' + a.chat) : ''}${waiting && a.chat ? action('去来源处理', 'source:' + a.chat, 'primary') : ''}</div><p class="dialog-note">详情只查看记录；授权、补充输入与恢复回到来源处理，保留原工作归属。本页不模拟跨设备接管，不把一次执行结束当成目标完成。</p>`);
+        const waiting = a.section === 'attention' && a.kind === 'approval';
+        openDialog(a.title, `<div class="context">${esc(a.source)} · ${esc(a.status)} · ${esc(a.time)}</div><div class="detail-section"><p>${esc(a.status === '已完成' ? a.result : a.detail)}</p></div><div class="dialog-actions" style="flex-wrap:wrap">${waiting ? action('拒绝', 'deny:' + a.id) + action('批准', 'approve:' + a.id, 'primary') : ''}${a.status === '失败' ? action('重试', 'retry:' + a.id, 'primary') : ''}${a.chat ? action('打开原对话', 'source:' + a.chat, waiting || a.status === '失败' ? 'text-action' : 'primary') : ''}</div><details class="act-tech-details"><summary>技术详情</summary><dl class="execution-facts"><div><dt>来源类型</dt><dd>${esc(a.kind)}</dd></div><div><dt>记录编号</dt><dd>act-${esc(a.id)}</dd></div><div><dt>执行位置</dt><dd>本机 Mac（原型演示）</dd></div></dl></details>`);
     }
 
     function handle(a) {
@@ -165,19 +212,31 @@
         else if (key === 'clear-activity') {activityFilter = '全部'; activityQuery = ''; render();}
         else if (key === 'activity') activityDetail(id);
         else if (key === 'source') {closeDialog(); navigate('chat', id);}
-        else if (key === 'deny') {if (item.id === 'attention') window.handle('deny:1:design'); item.status = '已拒绝'; closeDialog(); render(); activityDetail(id);}
-        else if (key === 'request') {if (item.id === 'attention') window.handle('reapprove:1:design'); item.status = '待确认'; closeDialog(); render(); activityDetail(id);}
-        else if (key === 'approve') {
-            if (item.status === '待确认') {
+        else if (key === 'deny') {if (item.id === 'attention') window.handle('deny:1:design'); item.status = '已拒绝'; item.section = 'outcome'; closeDialog(); render(); toast('已拒绝该操作');}
+        else if (key === 'request') {if (item.id === 'attention') window.handle('reapprove:1:design'); item.status = '待审批'; item.section = 'attention'; closeDialog(); render(); activityDetail(id);}
+        else if (key === 'quick-approve' || key === 'approve') {
+            if (item && item.section === 'attention') {
                 if (item.id === 'attention') window.handle('approve:1:design');
                 item.status = '已完成';
-                if (item.id !== 'attention' && !documents.some(d => d.name === '设计草案 · 活动保存')) documents.unshift({name: '设计草案 · 活动保存', type: '文档', info: '刚刚 · 来自演示活动', size: '演示', content: '内容优先，操作在需要时靠近。'});
+                item.section = 'outcome';
+                item.summary = item.result;
+                item.time = '刚刚';
             }
             closeDialog();
             render();
-            activityDetail(id);
+            toast('已批准，操作已继续执行');
         }
-        else if (key === 'retry') {item.status = '已完成'; item.detail = '重试已完成；先前生成的结果仍保留。'; closeDialog(); render(); activityDetail(id);}
+        else if (key === 'quick-retry' || key === 'retry') {
+            if (item) {
+                item.status = '已完成';
+                item.section = 'outcome';
+                item.summary = item.result;
+                item.time = '刚刚';
+            }
+            closeDialog();
+            render();
+            toast('重试完成，已生成最新产出');
+        }
         else if (key === 'input') {
             openDialog('补充整理范围', `<form id="mg-input"><label for="mg-answer">想保留哪些内容？</label><textarea id="mg-answer" name="answer" required maxlength="600" placeholder="例如：保留关键观点和引用来源"></textarea><p class="dialog-note">提交后仅推进本地演示，不启动真实任务。</p><div class="dialog-actions"><button type="submit" class="primary">补充并继续演示</button></div></form>`);
             dialog.querySelector('form').onsubmit = e => {

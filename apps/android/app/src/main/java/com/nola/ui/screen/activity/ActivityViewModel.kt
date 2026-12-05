@@ -23,10 +23,34 @@ internal data class ActivityCursor(val created_at_ms: Long, val run_id: String)
 internal data class ActivityQuery(val source: String?, val needs_response: Boolean,
     val query: String, val cursor: ActivityCursor?, val limit: Int)
 @Serializable
-internal data class ActivityEntry(val run_id: String, val conversation_id: String,
-    val assistant_message_id: String? = null, val source: String, val title: String,
-    val created_at_ms: Long, val completed_at_ms: Long?, val status: String,
-    val needs_response: Boolean, val is_current: Boolean)
+internal data class ActivityEntry(
+    val run_id: String,
+    val conversation_id: String,
+    val assistant_message_id: String? = null,
+    val source: String,
+    val title: String,
+    val created_at_ms: Long,
+    val completed_at_ms: Long?,
+    val status: String,
+    val needs_response: Boolean,
+    val is_current: Boolean,
+    val summary: String? = null,
+    val section: String? = null,
+    val action_kind: String? = null,
+    val interaction_request_id: String? = null,
+    val progress_text: String? = null,
+) {
+    fun resolvedSection(): String {
+        if (!section.isNullOrBlank()) return section
+        if (needs_response || status == "failed" || status == "error" || status == "waiting" || status == "waiting_input" || status == "waiting_for_input") {
+            return "attention"
+        }
+        if (status == "running" || status == "in_progress") return "running"
+        return "outcome"
+    }
+
+    fun displaySummary(): String = (summary ?: progress_text ?: "").trim()
+}
 @Serializable
 internal data class ActivityPage(val entries: List<ActivityEntry>, val next_cursor: ActivityCursor?)
 @Serializable

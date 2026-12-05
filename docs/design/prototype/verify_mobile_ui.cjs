@@ -110,17 +110,17 @@ const out=process.env.PROTOTYPE_OUT||env.artifactPath('nola-mobile-ui-20261111')
             await click('im:back:settings');await click('im:nav:information');await shot('library');
             if (os === 'android') {
                 await click('im:nav:activity');await shot('activity');
-                await click('im:android:activity:智能体');
-                assert.equal(await page.locator('#android-activity-rows button').count(),1);
+                await click('im:android:activity:后台与定时');
+                assert.ok(await page.locator('#android-activity-rows article').count()>=2);
                 await page.locator('#android-activity-search').fill('没有这个活动');
-                assert.equal(await page.locator('#android-activity-rows button').count(),0);
+                assert.equal(await page.locator('#android-activity-rows article').count(),0);
             }
             if (os === 'ios') {
                 await click('im:nav:activity');await shot('activity');
-                await click('im:ios-activity:智能体');
-                assert.equal(await page.locator('#ios-activity-rows button').count(),1);
+                await click('im:ios-activity:后台与定时');
+                assert.ok(await page.locator('#ios-activity-rows article').count()>=2);
                 await page.locator('#ios-activity-search').fill('没有这个活动');
-                assert.equal(await page.locator('#ios-activity-rows button').count(),0);
+                assert.equal(await page.locator('#ios-activity-rows article').count(),0);
             }
             const colors=await page.evaluate(()=>{const s=getComputedStyle(document.documentElement);return {text:s.getPropertyValue('--im-text').trim(),muted:s.getPropertyValue('--im-muted').trim(),background:s.getPropertyValue('--im-bg').trim()}});
             function luminance(hex){let rgb=hex.slice(1);if(rgb.length===3)rgb=rgb.split('').map(x=>x+x).join('');return [.2126,.7152,.0722].reduce((n,w,i)=>{let c=parseInt(rgb.slice(i*2,i*2+2),16)/255;return n+w*(c<=.04045?c/12.92:((c+.055)/1.055)**2.4)},0)}

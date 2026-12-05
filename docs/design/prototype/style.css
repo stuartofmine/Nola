@@ -142,3 +142,46 @@ dialog:modal::backdrop{opacity:1}
 .access-choice:has(input:disabled) { cursor:default }
 .access-preview input:disabled { opacity:.55 }
 .im-access-action { display:inline-flex; align-items:center; justify-content:center; min-width:44px; min-height:44px; font:inherit; color:inherit; background:none; border:0 }
+
+/* Redesigned Activity Inbox: 3-section action & outcome feed (Porcelain Light & Liquid Obsidian Dark). */
+.act-toolbar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:20px }
+.act-toolbar .tabs { margin:0 }
+.act-toolbar .search { margin:0; flex:1; min-width:200px; max-width:300px; min-height:40px }
+.act-toolbar .search input { height:40px }
+.act-count-pill { display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:18px; padding:0 5px; margin-left:4px; border-radius:999px; font-size:11px; font-weight:600; background:color-mix(in srgb,var(--warning) 18%,transparent); color:var(--warning) }
+.act-section { margin-top:24px }
+.act-section:first-child { margin-top:0 }
+.act-section-head { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; color:var(--muted); margin:0 0 10px }
+.act-dot { width:8px; height:8px; border-radius:50%; flex:none; display:inline-block }
+.act-dot.is-warn { background:var(--warning) }
+.act-dot.is-danger { background:var(--danger) }
+.act-dot.is-info { background:var(--info); box-shadow:0 0 0 3px color-mix(in srgb,var(--info) 22%,transparent) }
+.act-dot.is-success { background:var(--success) }
+.act-list { display:grid; gap:10px }
+.act-card { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; padding:14px 16px; border-radius:16px; border:1px solid var(--glass-rim); background:var(--glass-bg); -webkit-backdrop-filter:blur(22px) saturate(180%); backdrop-filter:blur(22px) saturate(180%); box-shadow:0 6px 20px rgba(0,0,0,0.06), inset 0 1px 0 rgba(255,255,255,0.72); transition:border-color var(--motion-fast) ease,background-color var(--motion-fast) ease,box-shadow var(--motion-fast) ease }
+:root[data-theme=dark] .act-card { background:rgba(28,28,32,0.68); box-shadow:0 10px 28px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.14) }
+.act-card:hover { border-color:var(--edge); box-shadow:0 10px 26px rgba(0,0,0,0.09), inset 0 1px 0 rgba(255,255,255,0.85) }
+:root[data-theme=dark] .act-card:hover { box-shadow:0 12px 32px rgba(0,0,0,0.52), inset 0 1px 0 rgba(255,255,255,0.20) }
+.act-card.is-attention { border-color:color-mix(in srgb,var(--warning) 40%,var(--glass-rim)) }
+.act-card.is-failed { border-color:color-mix(in srgb,var(--danger) 40%,var(--glass-rim)) }
+.act-card-main { flex:1; min-width:0; text-align:left; padding:0; display:grid; gap:5px }
+.act-card-title-row { display:flex; align-items:center; gap:8px; min-width:0 }
+.act-card-title { font-size:15px; font-weight:600; line-height:1.4; color:var(--fg); overflow-wrap:anywhere }
+.act-card-time { font-size:12px; color:var(--muted); margin-left:auto; white-space:nowrap }
+.act-card-summary { font-size:13.5px; line-height:1.55; color:var(--muted); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+.act-card-meta { font-size:12px; color:var(--muted); display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.act-card-actions { display:flex; align-items:center; gap:8px; flex:none; align-self:center }
+.act-btn { min-height:34px; padding:0 13px; border-radius:9px; font-size:13px; font-weight:550; border:1px solid var(--line); background:var(--soft); color:var(--fg); white-space:nowrap }
+.act-btn:hover { background:var(--hover); border-color:var(--edge) }
+.act-btn.is-primary { background:var(--info); border-color:var(--info); color:#ffffff }
+.act-btn.is-primary:hover { opacity:.9 }
+.act-progress { height:4px; border-radius:999px; background:var(--line); overflow:hidden; margin-top:4px }
+.act-progress-fill { height:100%; background:var(--info); border-radius:999px; transition:width .25s ease }
+.act-tech-details { margin-top:16px; border-top:1px solid var(--line); padding-top:10px }
+.act-tech-details summary { cursor:pointer; font-size:12.5px; color:var(--muted); min-height:32px; display:flex; align-items:center }
+.act-tech-details dl { margin:10px 0 0 }
+@media(max-width:700px){
+    .act-card { flex-direction:column; gap:10px; padding:13px 14px }
+    .act-card-actions { width:100%; align-self:stretch }
+    .act-card-actions .act-btn { flex:1; min-height:38px }
+}
