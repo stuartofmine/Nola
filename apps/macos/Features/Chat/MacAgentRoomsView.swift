@@ -164,7 +164,9 @@ struct MacChatExpertPicker: View {
                         .buttonStyle(MacActionButtonStyle())
                         .accessibilityIdentifier("mac-experts-manage")
                 }
-                Button("Done") { dismiss() }.buttonStyle(MacActionButtonStyle())
+                Button("Done") { dismiss() }
+                    .buttonStyle(MacActionButtonStyle())
+                    .keyboardShortcut(.cancelAction)
             }
             Text("chat.experts.description")
                 .font(.callout).foregroundStyle(.secondary)

@@ -471,8 +471,16 @@ internal fun ThinkingBody(
 ) {
     val scrollState = rememberScrollState()
     val displayText = remember(thinking, finished) { formatLiveThinkingPreview(thinking, finished) }
+    var followBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(scrollState.isScrollInProgress, scrollState.value, scrollState.maxValue) {
+        if (scrollState.isScrollInProgress) {
+            followBottom = scrollState.maxValue == 0 || (scrollState.maxValue - scrollState.value) <= 24
+        } else if (scrollState.maxValue > 0 && (scrollState.maxValue - scrollState.value) <= 24) {
+            followBottom = true
+        }
+    }
     LaunchedEffect(displayText.length, finished) {
-        if (!finished && scrollState.maxValue > 0) {
+        if (!finished && followBottom && !scrollState.isScrollInProgress && scrollState.maxValue > 0) {
             scrollState.scrollTo(scrollState.maxValue)
         }
     }
@@ -1328,7 +1336,7 @@ fun NolaSwitch(
         modifier = modifier,
         enabled = enabled,
         colors = SwitchDefaults.colors(
-            checkedThumbColor = Color.White,
+            checkedThumbColor = if (isDark) Color(0xFF0A2E1A) else Color.White,
             checkedTrackColor = NolaColors.success,
             checkedBorderColor = Color.Transparent,
             uncheckedThumbColor = if (isDark) Color(0xFFD4D4DC) else Color.White,

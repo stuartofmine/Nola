@@ -2370,7 +2370,7 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
 
     let srv_handle = std::thread::spawn(move || {
         std::thread::scope(|scope| {
-            for _ in 0..24 {
+            for _ in 0..28 {
                 let req = server.recv().unwrap();
                 let state = Arc::clone(&state);
                 scope.spawn(move || handle_http_request(req, state));
@@ -2662,6 +2662,53 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
     assert_eq!(snapshot["control"]["permission_profile"], "cautious");
     assert_eq!(snapshot["control"]["model_override"], "chosen-model");
     assert_eq!(snapshot["control"]["projection_cursor"], 120);
+    // PATCH /runtime-state must keep sessions.model_id in sync for legacy readers.
+    assert_eq!(
+        store
+            .get_session(conv_id)
+            .unwrap()
+            .unwrap()
+            .model_id
+            .as_deref(),
+        Some("chosen-model")
+    );
+
+    // PATCH /configuration -> GET /runtime-snapshot must immediately reflect updated
+    // model_override, permission_profile, and reasoning_effort without stale session_draft shadowing.
+    let cfg_resp = client
+        .patch(format!("{base}{conversation}/configuration"))
+        .bearer_auth("test-access-token")
+        .header("Origin", &base)
+        .json(&json!({
+            "selectedModelId": "claude-opus-4-6",
+            "permissionProfile": "allow_all",
+            "reasoningEffort": "low"
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(cfg_resp.status(), 200);
+    let after_cfg = get_json(&format!("{conversation}/runtime-snapshot"));
+    assert_eq!(after_cfg["control"]["model_override"], "claude-opus-4-6");
+    assert_eq!(after_cfg["control"]["permission_profile"], "allow_all");
+    assert_eq!(after_cfg["control"]["reasoning_effort"], "low");
+    assert_eq!(after_cfg["control"]["draft_text"], "edited on phone");
+
+    // Clearing overrides via PATCH /configuration must also clear session_draft and session_meta.
+    let clear_resp = client
+        .patch(format!("{base}{conversation}/configuration"))
+        .bearer_auth("test-access-token")
+        .header("Origin", &base)
+        .json(&json!({
+            "selectedModelId": "",
+            "reasoningEffort": "automatic"
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(clear_resp.status(), 200);
+    let after_clear = get_json(&format!("{conversation}/runtime-snapshot"));
+    assert!(after_clear["control"]["model_override"].is_null());
+    assert!(after_clear["control"]["reasoning_effort"].is_null());
+
     let deleted = client.delete(format!("{base}{conversation}")).bearer_auth("test-access-token")
         .header("Origin", &base).send().unwrap();
     assert_eq!(deleted.status(), 200);
@@ -3294,6 +3341,17 @@ fn durable_task_stop_enforces_ownership_and_marks_stopped() {
 fn build_conversation_task_projection_items_preserves_durable_subagent_metadata_and_todos() {
     let store = Store::open_in_memory().unwrap();
     let conv_id = "conv-proj-meta";
+    store
+        .upsert_session(&nola_types::Session {
+            id: conv_id.to_string(),
+            title: "Task Projection".to_string(),
+            workspace_root: "/tmp".to_string(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+        })
+        .unwrap();
 
     store
         .put_module_record(

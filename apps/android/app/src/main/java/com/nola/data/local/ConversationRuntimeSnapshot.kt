@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.nola.data.local
 
+import com.nola.core.CanonicalError
+import com.nola.core.CanonicalErrorParser
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -44,15 +47,25 @@ data class ConversationControlPatch(
     val planMode: Boolean? = null,
     val projectionCursor: Long? = null,
     val modelOverride: String? = null,
+    val clearModelOverride: Boolean = false,
     val reasoningEffort: String? = null,
+    val clearReasoningEffort: Boolean = false,
 ) {
     fun toJsonObject(): JsonObject = buildJsonObject {
         draftText?.let { put("draft_text", it) }
         permissionProfile?.let { put("permission_profile", it) }
         planMode?.let { put("plan_mode", it) }
         projectionCursor?.let { put("projection_cursor", it) }
-        modelOverride?.let { put("model_override", it) }
-        reasoningEffort?.let { put("reasoning_effort", it) }
+        if (clearModelOverride) {
+            put("model_override", JsonNull)
+        } else {
+            modelOverride?.let { put("model_override", it) }
+        }
+        if (clearReasoningEffort) {
+            put("reasoning_effort", JsonNull)
+        } else {
+            reasoningEffort?.let { put("reasoning_effort", it) }
+        }
     }
 }
 
@@ -76,6 +89,22 @@ data class LiveTurnSnapshot(
     val updatedAtMs: Long,
 )
 
+data class BackgroundTaskSummary(
+    val id: String,
+    val title: String = "",
+    val role: String = "",
+    val status: String = "",
+    val kind: String = "",
+    val summary: String? = null,
+    val activeTool: String? = null,
+    val steps: Int = 0,
+    val parentTaskId: String? = null,
+    val childSessionId: String? = null,
+    val worktreePath: String? = null,
+    val branch: String? = null,
+    val updatedAtMs: Long = 0L,
+)
+
 data class ConversationRuntimeSnapshot(
     val schemaVersion: Int,
     val conversationId: String,
@@ -85,7 +114,9 @@ data class ConversationRuntimeSnapshot(
     val liveTurn: LiveTurnSnapshot?,
     val pendingInteractions: List<RuntimePendingInteraction>,
     val control: ConversationControlState,
+    val backgroundTasks: List<BackgroundTaskSummary> = emptyList(),
     val lastError: String?,
+    val lastErrorDetail: CanonicalError? = null,
     val updatedAtMs: Long,
 ) {
     /** FIFO-ordered pending permission approvals owned by this conversation. */
@@ -141,6 +172,29 @@ internal object ConversationRuntimeSnapshotDecoder {
                     expiresAtMs = p.long("expires_at_ms"),
                 )
             }
+        val backgroundTasks = (obj["background_tasks"] as? JsonArray)
+            .orEmpty()
+            .mapNotNull { item ->
+                val t = item as? JsonObject ?: return@mapNotNull null
+                val id = t.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                BackgroundTaskSummary(
+                    id = id,
+                    title = t.str("title").orEmpty(),
+                    role = t.str("role").orEmpty(),
+                    status = t.str("status").orEmpty(),
+                    kind = t.str("kind").orEmpty(),
+                    summary = t.str("summary"),
+                    activeTool = t.str("active_tool"),
+                    steps = t.int("steps") ?: 0,
+                    parentTaskId = t.str("parent_task_id"),
+                    childSessionId = t.str("child_session_id"),
+                    worktreePath = t.str("worktree_path"),
+                    branch = t.str("branch"),
+                    updatedAtMs = t.long("updated_at_ms") ?: 0L,
+                )
+            }
+        val lastErrorDetail = (obj["last_error_detail"] as? JsonObject)
+            ?.let { CanonicalErrorParser.parseFromJsonObject(it) }
         return ConversationRuntimeSnapshot(
             schemaVersion = obj.int("schema_version") ?: 1,
             conversationId = obj.str("conversation_id") ?: fallbackConversationId,
@@ -150,7 +204,9 @@ internal object ConversationRuntimeSnapshotDecoder {
             liveTurn = liveTurn,
             pendingInteractions = pending,
             control = control,
+            backgroundTasks = backgroundTasks,
             lastError = obj.str("last_error"),
+            lastErrorDetail = lastErrorDetail,
             updatedAtMs = obj.long("updated_at_ms") ?: 0L,
         )
     }

@@ -219,7 +219,9 @@ struct ExpertMentionText: View {
             Text(attributed(mentions)).tint(mentionTint)
                 .environment(\.openURL, OpenURLAction { url in
                     guard url.scheme == "nola-mention", let key = url.host, let index = Int(key),
-                          mentions.segments.indices.contains(index), mentions.segments[index].agentID != nil else { return .discarded }
+                          mentions.segments.indices.contains(index),
+                          let id = mentions.segments[index].agentID,
+                          mentions.selectedExperts?.contains(where: { $0.agentID == id }) == true else { return .discarded }
                     detail = index
                     return .handled
                 })
@@ -228,11 +230,19 @@ struct ExpertMentionText: View {
                        let expert = mentions.selectedExperts?.first(where: { $0.agentID == id }) {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(verbatim: mentions.segments[detail].text).font(.headline)
-                            if let description = profile.description(expert), !description.isEmpty { Text(verbatim: description).font(.callout).foregroundStyle(.secondary) }
+                            if let description = profile.description(expert), !description.isEmpty {
+                                Text(verbatim: description)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             if let open = profile.history, expert.contextConversationID != nil {
                                 Button(String(localized: "View expert history")) { self.detail = nil; open(expert) }
                             }
-                        }.padding().presentationCompactAdaptation(.popover)
+                        }
+                        .padding()
+                        .frame(maxWidth: 320, alignment: .leading)
+                        .presentationCompactAdaptation(.popover)
                     }
                 }
         } else { Text(verbatim: text) }
@@ -263,6 +273,7 @@ struct AppleExpertEditCandidate: Identifiable {
 struct AppleExpertResendEditor: View {
     @Binding var draft: AppleMessageEditDraft
     let candidates: [AppleExpertEditCandidate]
+    var onSubmit: () -> Void = {}
     #if os(iOS)
     @State private var focus = false
     #else
@@ -308,7 +319,7 @@ struct AppleExpertResendEditor: View {
             }
             #if os(macOS)
             MacComposerTextEditor(text: textBinding, conversationID: draft.sourceMessageID, focused: $focus,
-                onPasteAttachments: { false }, onDropAttachments: { _ in false }, onSubmit: {}, submitsReturn: false,
+                onPasteAttachments: { false }, onDropAttachments: { _ in false }, onSubmit: onSubmit, submitsReturn: false,
                 mentionCommand: handle, mentionEditor: hooks, editorAccessibilityIdentifier: "mac-message-edit-text")
             #elseif os(iOS)
             ChatPasteAwareEditor(text: textBinding, isEditable: true, focus: $focus,

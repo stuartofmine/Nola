@@ -1287,3 +1287,57 @@ fn ffi_panic_guards_catch_unwinds_and_return_clean_fallbacks() {
     assert_eq!(ffi_catch_usize(|| panic!("usize boom")), 0);
     ffi_catch_void(|| panic!("void boom"));
 }
+
+#[test]
+fn daemon_error_envelope_includes_top_level_error_detail_preserved_through_ffi() {
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), std::path::PathBuf::from("/tmp"), None);
+
+    // 1. Daemon handle_envelope rejected response includes top-level error_detail.
+    let req = json!({
+        "protocol_version": 1,
+        "client_id": "test-client",
+        "request_id": "req-err-detail-1",
+        "command": {
+            "type": "patch_conversation_configuration",
+            "input": { "conversation_id": "missing-conv-xyz" }
+        }
+    });
+    let daemon_resp = crate::daemon::handle_envelope(&store, &suite, &req);
+    assert_eq!(daemon_resp["status"], "rejected");
+    assert_eq!(daemon_resp["error_detail"]["schema_version"], 1);
+    assert_eq!(daemon_resp["error_detail"]["code"], "not_found");
+    assert_eq!(daemon_resp["error_detail"]["category"], "not_found");
+
+    // 2. Passing daemon response through FFI enrich preserves the existing error_detail untouched.
+    let enriched = enrich_ffi_error_value(daemon_resp.clone());
+    assert_eq!(enriched["error_detail"], daemon_resp["error_detail"]);
+
+    // 3. Legacy error object carrying schema_version is reused directly without re-deriving.
+    let legacy_err = json!({
+        "status": "rejected",
+        "error": {
+            "schema_version": 1,
+            "code": "conversation_busy",
+            "category": "conflict",
+            "retryable": false,
+            "recovery_action": "cancel_active_turn",
+            "user_message": "Turn already running",
+            "custom_marker": "preserved"
+        }
+    });
+    let reused = enrich_ffi_error_value(legacy_err);
+    assert_eq!(reused["error_detail"]["code"], "conversation_busy");
+    assert_eq!(reused["error_detail"]["custom_marker"], "preserved");
+
+    // 4. Conflict status envelopes are enriched with canonical revision_conflict error_detail.
+    let conflict = json!({
+        "status": "conflict",
+        "expected_revision": 1,
+        "actual_revision": 2
+    });
+    let enriched_conflict = enrich_ffi_error_value(conflict);
+    assert_eq!(enriched_conflict["error_detail"]["schema_version"], 1);
+    assert_eq!(enriched_conflict["error_detail"]["code"], "revision_conflict");
+    assert_eq!(enriched_conflict["error_detail"]["category"], "conflict");
+}

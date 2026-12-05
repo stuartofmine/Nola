@@ -108,7 +108,16 @@ pub fn load_conversation_control_state(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         })
-        .map(ToString::to_string);
+        .map(ToString::to_string)
+        .or_else(|| {
+            store
+                .get_session(conversation_id)
+                .ok()
+                .flatten()
+                .and_then(|s| s.model_id)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
     let reasoning_effort = normalize_reasoning_effort(
         draft_kv
             .get("reasoning_effort")
@@ -214,6 +223,8 @@ pub fn load_conversation_background_tasks(
             .or_else(|| rec.get("output_summary"))
             .or_else(|| rec.get("error"))
             .or_else(|| rec.get("output"))
+            .or_else(|| rec.get("prompt_summary"))
+            .or_else(|| rec.get("prompt"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -319,6 +330,12 @@ pub fn patch_conversation_control_state(
         .transpose()?;
     let model = field("model_override", "modelOverride");
     let reasoning = field("reasoning_effort", "reasoningEffort");
+    let patched_model_override: Option<Option<String>> = model.map(|raw| {
+        raw.as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    });
     let _guard = conversation_commit_guard();
     let exists = store
         .with_write_tx(|tx| {
@@ -364,6 +381,10 @@ pub fn patch_conversation_control_state(
                 })?;
                 if let Some(profile) = permission {
                     fields.insert("permissionProfile".into(), json!(profile.as_str()));
+                    let perm_key = format!("conv_perm:{conversation_id}");
+                    if tx.get_kv(&perm_key)?.is_some() {
+                        tx.set_kv(&perm_key, &json!(profile.as_str()))?;
+                    }
                 }
                 for (incoming, draft_key, meta_key, alias) in [
                     (
@@ -413,12 +434,123 @@ pub fn patch_conversation_control_state(
             "Conversation no longer exists".into(),
         ));
     }
+    if let Some(next_model_id) = patched_model_override {
+        if let Ok(Some(mut sess)) = store.get_session(conversation_id) {
+            if sess.model_id != next_model_id {
+                sess.model_id = next_model_id;
+                sess.updated_at_ms = now_ms();
+                let _ = store.upsert_session(&sess);
+            }
+        }
+    }
     let state = load_conversation_control_state(store, conversation_id);
     runtime.set_control_state(conversation_id, state.clone());
     let mut snapshot = runtime.snapshot_with_control(conversation_id, state);
     drop(_guard);
     snapshot.background_tasks = load_conversation_background_tasks(store, conversation_id);
     Ok(snapshot)
+}
+
+/// Synchronize `session_draft:<id>`, `session_meta:<id>`, `plan_mode:<id>`, and the in-memory
+/// `ConversationRuntime` after a legacy configuration/permission/plan writer mutates state,
+/// ensuring stale draft fields never shadow newer writes.
+pub(crate) fn sync_control_state_after_legacy_write(
+    store: &Store,
+    runtime: &ConversationRuntime,
+    conv_id: &str,
+    model_override: Option<Option<&str>>,
+    reasoning_effort: Option<Option<&str>>,
+    permission_profile: Option<&str>,
+    plan_mode: Option<bool>,
+) {
+    let _guard = conversation_commit_guard();
+    let committed = store
+        .with_write_tx(|tx| {
+            if tx
+                .get_kv(&format!("conversation_tombstone:{conv_id}"))?
+                .is_some()
+            {
+                return Ok(false);
+            }
+            let draft_key = session_draft_key(conv_id);
+            let mut draft = tx
+                .get_kv(&draft_key)?
+                .filter(|v| v.is_object())
+                .unwrap_or_else(|| json!({}));
+            let mut draft_dirty = false;
+            let mut meta_dirty = false;
+            let meta_key = session_meta_key(conv_id);
+            let mut meta = if model_override.is_some()
+                || reasoning_effort.is_some()
+                || permission_profile.is_some()
+            {
+                tx.get_kv(&meta_key)?
+                    .filter(|v| v.is_object())
+                    .unwrap_or_else(|| json!({}))
+            } else {
+                Value::Null
+            };
+
+            if let Some(model_opt) = model_override {
+                let normalized = model_opt
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                draft["model_override"] = json!(normalized);
+                draft_dirty = true;
+                if let Some(fields) = meta.as_object_mut() {
+                    fields.remove("selected_model_id");
+                    if let Some(val) = normalized {
+                        fields.insert("selectedModelId".into(), Value::String(val));
+                    } else {
+                        fields.remove("selectedModelId");
+                    }
+                    meta_dirty = true;
+                }
+            }
+
+            if let Some(effort_opt) = reasoning_effort {
+                let normalized = normalize_reasoning_effort(effort_opt);
+                draft["reasoning_effort"] = json!(normalized);
+                draft_dirty = true;
+                if let Some(fields) = meta.as_object_mut() {
+                    fields.remove("reasoning_effort");
+                    if let Some(val) = normalized {
+                        fields.insert("reasoningEffort".into(), Value::String(val));
+                    } else {
+                        fields.remove("reasoningEffort");
+                    }
+                    meta_dirty = true;
+                }
+            }
+
+            if let Some(raw_perm) = permission_profile {
+                if let Ok(parsed) = PermissionProfile::parse_strict(raw_perm) {
+                    if let Some(fields) = meta.as_object_mut() {
+                        fields.insert("permissionProfile".into(), json!(parsed.as_str()));
+                        fields.remove("permission_profile");
+                        meta_dirty = true;
+                    }
+                }
+            }
+
+            if meta_dirty {
+                tx.set_kv(&meta_key, &meta)?;
+            }
+            if draft_dirty {
+                draft["updated_at_ms"] = json!(now_ms());
+                tx.set_kv(&draft_key, &draft)?;
+            }
+            if let Some(enabled) = plan_mode {
+                tx.set_kv(&format!("plan_mode:{conv_id}"), &json!(enabled))?;
+            }
+            Ok(true)
+        })
+        .unwrap_or(false);
+    if committed {
+        let state = load_conversation_control_state(store, conv_id);
+        runtime.set_control_state(conv_id, state);
+    }
 }
 
 /// Delete all `durable_task` records whose `parent_session_id == conversation_id`
@@ -755,5 +887,91 @@ mod tests {
             remaining[0].get("parent_session_id").and_then(Value::as_str),
             Some(conv_b)
         );
+    }
+
+    #[test]
+    fn patch_runtime_state_syncs_session_model_id_and_conv_perm_and_falls_back_to_session_model() {
+        let store = Store::open_in_memory().unwrap();
+        let runtime = ConversationRuntime::new();
+        let conv_id = "conv-sync-1";
+
+        store
+            .upsert_session(&nola_types::Session {
+                id: conv_id.to_string(),
+                title: "Sync Test".to_string(),
+                workspace_root: "/tmp".to_string(),
+                model_connection: None,
+                model_id: Some("gpt-4o-initial".to_string()),
+                created_at_ms: 1_000,
+                updated_at_ms: 1_000,
+            })
+            .unwrap();
+        store
+            .set_kv(&format!("conv_perm:{conv_id}"), &json!("cautious"))
+            .unwrap();
+
+        // Fallback to sessions.model_id when session_draft and session_meta have no override.
+        let initial = load_conversation_control_state(&store, conv_id);
+        assert_eq!(initial.model_override.as_deref(), Some("gpt-4o-initial"));
+
+        // PATCH /runtime-state syncs sessions.model_id and conv_perm:<id>.
+        let patched = patch_conversation_control_state(
+            &store,
+            &runtime,
+            conv_id,
+            &json!({
+                "model_override": "claude-sonnet-4-5",
+                "permission_profile": "allow_all",
+                "reasoning_effort": "high"
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            patched.control.model_override.as_deref(),
+            Some("claude-sonnet-4-5")
+        );
+        assert_eq!(
+            store
+                .get_session(conv_id)
+                .unwrap()
+                .unwrap()
+                .model_id
+                .as_deref(),
+            Some("claude-sonnet-4-5")
+        );
+        assert_eq!(
+            store
+                .get_kv(&format!("conv_perm:{conv_id}"))
+                .unwrap()
+                .unwrap(),
+            json!("allow_all")
+        );
+
+        // Legacy write sync overwrites stale session_draft fields so runtime snapshot never lags.
+        sync_control_state_after_legacy_write(
+            &store,
+            &runtime,
+            conv_id,
+            Some(Some("gpt-5-mini")),
+            Some(Some("low")),
+            Some("cautious"),
+            Some(true),
+        );
+        let snap = hydrated_conversation_snapshot(&store, &runtime, conv_id);
+        assert_eq!(snap.control.model_override.as_deref(), Some("gpt-5-mini"));
+        assert_eq!(snap.control.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(snap.control.permission_profile, "cautious");
+        assert!(snap.control.plan_mode);
+
+        // Clearing model_override via PATCH /runtime-state clears sessions.model_id as well.
+        let cleared = patch_conversation_control_state(
+            &store,
+            &runtime,
+            conv_id,
+            &json!({ "model_override": "" }),
+        )
+        .unwrap();
+        assert!(cleared.control.model_override.is_none());
+        assert!(store.get_session(conv_id).unwrap().unwrap().model_id.is_none());
     }
 }

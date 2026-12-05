@@ -535,10 +535,13 @@ struct MacEmptyConversationView: View {
                                         title: suggestion.title,
                                         prompt: suggestion.prompt,
                                         symbol: suggestion.symbol,
+                                        minWidth: 180,
+                                        fillsHeight: true,
                                         action: { onSuggestion(suggestion.prompt) }
                                     )
                                 }
                             }
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                             VStack(alignment: .leading, spacing: 10) {
@@ -570,6 +573,8 @@ private struct MacEmptySuggestionCard: View {
     let title: String
     let prompt: String
     let symbol: String
+    var minWidth: CGFloat? = nil
+    var fillsHeight: Bool = false
     let action: () -> Void
     @State private var isHovering = false
     @Environment(\.colorScheme) private var colorScheme
@@ -617,7 +622,13 @@ private struct MacEmptySuggestionCard: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
-            .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
+            .frame(
+                minWidth: minWidth,
+                maxWidth: .infinity,
+                minHeight: 104,
+                maxHeight: fillsHeight ? .infinity : nil,
+                alignment: .topLeading
+            )
             .background(
                 isHovering
                     ? (colorScheme == .dark ? MacDesignColor.surfaceRaised : MacDesignColor.panel)

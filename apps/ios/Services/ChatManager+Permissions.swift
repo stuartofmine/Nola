@@ -249,28 +249,41 @@ extension ChatManager {
                 execution.permissionHydration[conversationID, default: .init()].confirm(identity)
                 observeRemotePermissionPolicy(conversationID: conversationID, execution: execution,
                     provider: provider, identity: identity, saved: saved, mode: mode)
+        } else if let provider = (execution.remoteSubmissionProviders[conversationID.uuidString]
+            ?? (execution.effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider) {
+            _ = try? await provider.patchConversationControlState(
+                conversationID: conversationID.uuidString,
+                patch: AppleConversationControlPatch(permissionProfile: mode.rawValue)
+            )
         }
         guard try readPermissionConfigurationOwner(conversationID: conversationID, execution: execution) == policyOwner else {
             throw IOSApplicationRuntimeError.rejected("The permission Run owner changed before the local mirror save")
         }
-        guard let expectedRevision = conversation.configurationRevision,
-              let permissionStore = store as? any ConversationPermissionStore else {
-            throw IOSApplicationRuntimeError.rejected("Permission configuration store is unavailable")
+        if let expectedRevision = conversation.configurationRevision,
+           let permissionStore = store as? any ConversationPermissionStore {
+            let sourceHostID: String?
+            if case .remote(let identity) = policyOwner { sourceHostID = identity.source_host_id }
+            else { sourceHostID = nil }
+            try permissionStore.setConversationPermission(.init(conversationID: conversationID.uuidString,
+                expectedRevision: expectedRevision, expectedRunID: policyOwner.runID, expectedSourceHostID: sourceHostID,
+                profile: mode.rawValue, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)))
+            guard let committed = try store.getConversation(conversationId: conversationID),
+                  committed.permissionMode == mode, let revision = committed.configurationRevision else {
+                throw IOSApplicationRuntimeError.rejected("Permission save was not confirmed; your selection is retained")
+            }
+            permissionConfigurationRevisions[conversationID] = revision
+            permissionCommittedModes[conversationID] = committed.permissionMode
+            execution.permissionCommittedModes[conversationID] = committed.permissionMode
+            permissionConfigurationRunIDs[conversationID] = policyOwner.runID
+        } else {
+            _ = try container.applicationRuntime.patchConversationControlState(
+                conversationID: conversationID.uuidString,
+                patch: AppleConversationControlPatch(permissionProfile: mode.rawValue)
+            )
+            permissionCommittedModes[conversationID] = mode
+            execution.permissionCommittedModes[conversationID] = mode
+            permissionConfigurationRunIDs[conversationID] = policyOwner.runID
         }
-        let sourceHostID: String?
-        if case .remote(let identity) = policyOwner { sourceHostID = identity.source_host_id }
-        else { sourceHostID = nil }
-        try permissionStore.setConversationPermission(.init(conversationID: conversationID.uuidString,
-            expectedRevision: expectedRevision, expectedRunID: policyOwner.runID, expectedSourceHostID: sourceHostID,
-            profile: mode.rawValue, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)))
-        guard let committed = try store.getConversation(conversationId: conversationID),
-              committed.permissionMode == mode, let revision = committed.configurationRevision else {
-            throw IOSApplicationRuntimeError.rejected("Permission save was not confirmed; your selection is retained")
-        }
-        permissionConfigurationRevisions[conversationID] = revision
-        permissionCommittedModes[conversationID] = committed.permissionMode
-        execution.permissionCommittedModes[conversationID] = committed.permissionMode
-        permissionConfigurationRunIDs[conversationID] = policyOwner.runID
         if let coordinator = executionForConversation(conversationID)?.deviceAgentCoordinator {
             do { try await coordinator.refreshPermissionPolicy() }
             catch {

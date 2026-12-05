@@ -2313,6 +2313,15 @@ final class MacWorkspaceModel {
                 }
                 return
             }
+            if executionHost == .remote {
+                let remoteHost = self.remoteHost
+                Task {
+                    _ = try? await remoteHost.patchConversationControlState(
+                        conversationID: owner,
+                        patch: AppleConversationControlPatch(permissionProfile: newValue.rawValue)
+                    )
+                }
+            }
             repository.enqueuePermissionConfiguration(conversationID: owner, expectedRevision: revision,
                 expectedRunID: policyRunID, expectedSourceHostID: nil, mode: newValue) { [weak self] result in
                 self?.finishPermissionConfiguration(result, conversationID: owner, runID: policyRunID)
@@ -2591,6 +2600,32 @@ final class MacWorkspaceModel {
         set {
             guard let owner = selectedConversationID else { return }
             planModeByConversation[owner] = newValue
+            persistPlanModeControlState(newValue, conversationID: owner)
+        }
+    }
+
+    private func persistPlanModeControlState(_ enabled: Bool, conversationID: String) {
+        guard !conversationID.isEmpty else { return }
+        let isRemote = conversations.first(where: { $0.id == conversationID })
+            .flatMap { $0.executionHostRawValue.flatMap(MacExecutionHost.init(rawValue:)) } == .remote
+            || (selectedConversationID == conversationID && executionHost == .remote)
+        let patch = AppleConversationControlPatch(planMode: enabled)
+        if isRemote {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = try? await self.remoteHost.patchConversationControlState(
+                    conversationID: conversationID,
+                    patch: patch
+                )
+            }
+        } else {
+            let port = modelApplication
+            Task.detached(priority: .utility) {
+                _ = try? port.patchConversationControlState(
+                    conversationID: conversationID,
+                    patch: patch
+                )
+            }
         }
     }
     private var permissionCommitRevisions: [String: Int64] = [:]
@@ -3146,6 +3181,7 @@ final class MacWorkspaceModel {
     func selectComposerPlanMode(_ enabled: Bool, conversationID: String) -> Bool {
         guard !conversationID.isEmpty, selectedConversationID == conversationID else { return false }
         planModeByConversation[conversationID] = enabled
+        persistPlanModeControlState(enabled, conversationID: conversationID)
         return true
     }
 
@@ -7499,15 +7535,44 @@ final class MacWorkspaceModel {
     func recheckRemoteRun() { if canRecheckRemoteRun { startRemoteRunObservation() } }
 
     func cancelPendingRemoteSubmission() async {
-        guard let pending = remotePendingSubmission, pending.identity.conversation_id == selectedConversationID,
-              let target = remoteConversationTargets[pending.identity.conversation_id] else { return }
+        guard let pending = remotePendingSubmission, pending.identity.conversation_id == selectedConversationID else {
+            remotePendingSubmission = nil
+            remoteObservationBlocksSubmission = false
+            return
+        }
+        guard let target = remoteConversationTargets[pending.identity.conversation_id] else {
+            if let abandoned = try? modelApplication.abandonPreparedRemoteSubmission(pending.identity) {
+                retireUnadmittedSubmission(abandoned)
+            } else {
+                remotePendingSubmission = nil
+                remoteObservationBlocksSubmission = false
+            }
+            remoteRecoveryError = nil
+            return
+        }
         do {
             let result = try await remoteHost.refreshSubmission(conversationID: pending.identity.conversation_id, target: target, cancel: true, expectedIdentity: pending.identity)
             if let result, result.phase == .cancelled || result.phase == .rejected {
                 retireUnadmittedSubmission(result)
+                remoteRecoveryError = nil
+            } else if result == nil {
+                remotePendingSubmission = nil
+                remoteObservationBlocksSubmission = false
+                remoteRecoveryError = nil
+            } else if result?.phase == .admitted {
+                remotePendingSubmission = nil
+                remoteRecoveryError = nil
             }
             startRemoteRunObservation()
-        } catch { remoteRecoveryError = error.localizedDescription }
+        } catch {
+            if (try? canonicalRepository?.activeCanonicalRunID(conversationID: pending.identity.conversation_id)) == nil,
+               let abandoned = try? modelApplication.abandonPreparedRemoteSubmission(pending.identity) {
+                retireUnadmittedSubmission(abandoned)
+                remoteRecoveryError = nil
+            } else {
+                remoteRecoveryError = error.localizedDescription
+            }
+        }
     }
 
     private func retireUnadmittedSubmission(_ intent: MacRemoteSubmissionIntent) {

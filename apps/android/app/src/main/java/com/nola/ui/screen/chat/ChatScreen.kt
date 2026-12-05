@@ -842,6 +842,7 @@ internal fun ChatScreen(
             containerColor = NolaDialogTokens.containerColor,
             tonalElevation = 0.dp,
             shape = NolaDialogTokens.sheetShape,
+            contentWindowInsets = { WindowInsets(0) },
             sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             if (showExpertManagement) {
                 ExpertManagementPanel(viewModel, onBack = {
@@ -927,6 +928,7 @@ internal fun ChatScreen(
             containerColor = NolaDialogTokens.containerColor,
             tonalElevation = 0.dp,
             shape = NolaDialogTokens.sheetShape,
+            contentWindowInsets = { WindowInsets(0) },
             sheetState = inspectorSheetState,
         ) {
         Box(Modifier.fillMaxWidth().fillMaxHeight(0.92f).imePadding().navigationBarsPadding()) {
@@ -1119,6 +1121,7 @@ internal fun ChatScreen(
             containerColor = NolaDialogTokens.containerColor,
             tonalElevation = 0.dp,
             shape = NolaDialogTokens.sheetShape,
+            contentWindowInsets = { WindowInsets(0) },
             sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.92f).imePadding().navigationBarsPadding().padding(16.dp)) {
                 val query = imSearch.trim()
@@ -1720,30 +1723,48 @@ internal fun ChatScreen(
             commandError?.let { ChatErrorInlineRow(message = it, onDismiss = { commandError = null }) }
             val permissionStatus = state.permissionApplicationStatus
             if (permissionStatus in setOf("saving", "pending", "failed")) {
-                TextButton(
-                    onClick = {
-                        viewModel.beginParameterEditing()
-                        inspector = ConversationInspector.Settings
-                    },
+                Row(
                     modifier = Modifier
-                        .padding(horizontal = NolaSpacing.lg)
-                        .heightIn(min = 48.dp)
-                        .testTag("chat.controls.permission")
+                        .fillMaxWidth()
+                        .padding(horizontal = NolaSpacing.lg),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column {
-                        Text(stringResource(R.string.chat_permission_mode) + ": " + stringResource(
-                            when (state.permissionMode) {
-                                com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
-                                com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
-                            }
-                        ))
-                        Text(stringResource(when (permissionStatus) {
-                            "saving" -> R.string.chat_permission_state_saving
-                            "failed" -> R.string.chat_permission_state_failed
-                            else -> R.string.chat_permission_state_pending
-                        }), style = MaterialTheme.typography.bodySmall,
-                            color = if (permissionStatus == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("chat.controls.permission.status"))
+                    TextButton(
+                        onClick = {
+                            viewModel.beginParameterEditing()
+                            inspector = ConversationInspector.Settings
+                        },
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .heightIn(min = 48.dp)
+                            .testTag("chat.controls.permission")
+                    ) {
+                        Column {
+                            Text(stringResource(R.string.chat_permission_mode) + ": " + stringResource(
+                                when (state.permissionMode) {
+                                    com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
+                                    com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
+                                }
+                            ))
+                            Text(stringResource(when (permissionStatus) {
+                                "saving" -> R.string.chat_permission_state_saving
+                                "failed" -> R.string.chat_permission_state_failed
+                                else -> R.string.chat_permission_state_pending
+                            }), style = MaterialTheme.typography.bodySmall,
+                                color = if (permissionStatus == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("chat.controls.permission.status"))
+                        }
+                    }
+                    if (permissionStatus == "failed") {
+                        TextButton(
+                            onClick = { scope.launch { viewModel.savePermissionMode(state.permissionMode) } },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("chat.controls.permission.retry")
+                        ) {
+                            Text(stringResource(R.string.common_retry))
+                        }
                     }
                 }
             }
@@ -2014,7 +2035,8 @@ internal fun ChatScreen(
                             }
                         DropdownMenu(
                             expanded = showModelMenu,
-                            onDismissRequest = { showModelMenu = false }
+                            onDismissRequest = { showModelMenu = false },
+                            modifier = Modifier.heightIn(max = 320.dp)
                         ) {
                             Text(stringResource(if (isWebHostModel) R.string.execution_scope_host else R.string.execution_scope_local), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
                             Text(stringResource(R.string.execution_scope_child), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
@@ -2968,24 +2990,30 @@ internal fun ChatErrorInlineRow(
             text = message,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
-            maxLines = 1,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         if (onRetry != null) {
-            Text(
-                text = stringResource(R.string.common_retry),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
+            Box(
                 modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onRetry)
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-            )
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.common_retry),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+            }
         }
         IconButton(
             onClick = onDismiss,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
@@ -5814,6 +5842,7 @@ private fun V2WorkspaceReviewSheet(
         containerColor = NolaDialogTokens.containerColor,
         tonalElevation = 0.dp,
         shape = NolaDialogTokens.sheetShape,
+        contentWindowInsets = { WindowInsets(0) },
     ) {
         Column(
             modifier = Modifier

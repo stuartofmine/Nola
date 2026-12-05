@@ -44,6 +44,7 @@ const {
     updateV2AgentRoom,
 } = (await server.ssrLoadModule('/src/lib/v2Chat.ts')) as typeof import('./v2Chat.ts');
 const { ApiError } = (await server.ssrLoadModule('/src/lib/api.ts')) as typeof import('./api.ts');
+const { localizedToolName } = (await server.ssrLoadModule('/src/lib/i18n.ts')) as typeof import('./i18n.ts');
 const {
     bytesToBase64,
     formatDisplayError,
@@ -729,7 +730,13 @@ test('formatPermissionReason localizes known cautious-profile reasons', () => {
         { requestId: 'r1', tool: 'write_file', arguments: {}, reason: 'cautious profile requires approval to overwrite existing file via write_file' },
         'en',
     );
-    assert.ok(overwrite.includes('write_file'));
+    assert.ok(overwrite.includes(localizedToolName('en', 'write_file')));
+    const overwriteZh = formatPermissionReason(
+        { requestId: 'r1b', tool: 'write_file', arguments: {}, reason: 'cautious profile requires approval to overwrite existing file via write_file' },
+        'zh-Hans',
+    );
+    assert.ok(overwriteZh.includes(localizedToolName('zh-Hans', 'write_file')));
+    assert.ok(!overwriteZh.includes('write_file'));
     const fallback = formatPermissionReason(
         { requestId: 'r2', tool: 'bash', arguments: {}, reason: 'Custom policy reason' },
         'en',

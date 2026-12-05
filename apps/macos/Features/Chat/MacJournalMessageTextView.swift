@@ -2046,6 +2046,8 @@ struct MacJournalProcessView<Content: View>: View {
     @State private var localChoices: [String: Bool] = [:]
     @State private var hovering = false
     @State private var liveContentHeight: CGFloat = 0
+    @State private var completedContentHeight: CGFloat = 0
+    @State private var isLivePinnedToBottom = true
     private var expanded: Bool {
         AppleMessagePartFlow.isExpanded(choices: partIDs.compactMap { (owner?.processChoices ?? localChoices)[$0] },
             defaultExpanded: hasTasks || requiresAttention || hasLiveReasoning)
@@ -2158,12 +2160,24 @@ struct MacJournalProcessView<Content: View>: View {
                             .padding(.horizontal, 12)
                             .padding(.top, 4)
                             .padding(.bottom, 10)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                if height > 0, abs(liveContentHeight - height) > 0.5 {
+                            .onGeometryChange(for: CGRect.self) { geometry in
+                                geometry.frame(in: .named("mac-journal-process-live-scroll"))
+                            } action: { frame in
+                                let height = frame.height
+                                let viewportHeight = min(height, 168)
+                                let nearBottom = (frame.maxY - viewportHeight) <= 28
+                                let heightChanged = height > 0 && abs(liveContentHeight - height) > 0.5
+                                if heightChanged {
                                     liveContentHeight = height
+                                    if nearBottom {
+                                        isLivePinnedToBottom = true
+                                    }
+                                } else {
+                                    isLivePinnedToBottom = nearBottom
                                 }
                             }
                         }
+                        .coordinateSpace(name: "mac-journal-process-live-scroll")
                         .frame(height: liveContentHeight > 0 ? min(liveContentHeight, 168) : nil)
                         .frame(maxHeight: 168, alignment: .topLeading)
                         .mask {
@@ -2182,24 +2196,42 @@ struct MacJournalProcessView<Content: View>: View {
                             }
                         }
                         .onAppear {
+                            isLivePinnedToBottom = true
                             proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
                         }
                         .onChange(of: liveContentHeight) { _, _ in
-                            proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
+                            if isLivePinnedToBottom {
+                                proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
+                            }
                         }
                         .onChange(of: partIDs) { _, _ in
-                            proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
+                            if isLivePinnedToBottom {
+                                proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
+                            }
                         }
                         .onChange(of: currentActivityTitle) { _, _ in
-                            proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
+                            if isLivePinnedToBottom {
+                                proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
+                            }
                         }
                     }
                     .macDisclosureTransition(reduceMotion: reduceMotion)
                 } else {
-                    VStack(alignment: .leading, spacing: 6) { content() }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 10)
-                        .macDisclosureTransition(reduceMotion: reduceMotion)
+                    ScrollView(.vertical, showsIndicators: completedContentHeight > 320) {
+                        VStack(alignment: .leading, spacing: 6) { content() }
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 4)
+                            .padding(.bottom, 10)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                if height > 0, abs(completedContentHeight - height) > 0.5 {
+                                    completedContentHeight = height
+                                }
+                            }
+                    }
+                    .frame(height: completedContentHeight > 0 ? min(completedContentHeight, 320) : nil)
+                    .frame(maxHeight: 320, alignment: .topLeading)
+                    .macDisclosureTransition(reduceMotion: reduceMotion)
                 }
             }
         }

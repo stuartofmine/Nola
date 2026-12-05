@@ -433,8 +433,14 @@ struct MacChatWorkspaceView: View {
     @State private var localExecutionBackendDiscoveryError: String?
     @State private var remoteExecutionBackends: [MacRemoteExecutionBackend] = []
     @State private var remoteHostVerificationRevision = 0
+    private struct RemoteWorkspaceBrowserSession: Identifiable {
+        let id = UUID()
+        let configuration: MacRemoteHostConfiguration
+    }
+
     @State private var showsRemoteHostWorkspacePopover = false
-    @State private var showsRemoteWorkspaceBrowserSheet = false
+    @State private var showsHeaderRemoteHostWorkspacePopover = false
+    @State private var remoteWorkspaceBrowserSession: RemoteWorkspaceBrowserSession?
     @State private var activeRemoteWorkspaceRoot: String?
     @State private var activeRemoteWorkspaceIsScratch = false
     @State private var isSwitchingRemoteWorkspace = false
@@ -729,24 +735,22 @@ struct MacChatWorkspaceView: View {
                 }
             }
         })
-        .sheet(isPresented: $showsRemoteWorkspaceBrowserSheet) {
-            if let activeConfig = MacRemoteHostConfigurationStore.shared.load() {
-                MacRemoteWorkspaceBrowserSheet(
-                    configuration: activeConfig,
-                    initialWorkspaceRoot: effectiveRemoteWorkspacePath,
-                    initialConversationID: model.selectedConversationID
-                ) { updatedPath, isScratch in
-                    activeRemoteWorkspaceRoot = updatedPath
-                    activeRemoteWorkspaceIsScratch = isScratch
-                    if let activeID = MacRemoteHostConfigurationStore.shared.activeHostID() {
-                        MacRemoteHostConfigurationStore.shared.updateHostMetadata(
-                            id: activeID,
-                            workspaceRoot: updatedPath,
-                            modelCount: nil
-                        )
-                    }
-                    Task { await refreshRemoteHostConnection() }
+        .sheet(item: $remoteWorkspaceBrowserSession) { session in
+            MacRemoteWorkspaceBrowserSheet(
+                configuration: session.configuration,
+                initialWorkspaceRoot: effectiveRemoteWorkspacePath,
+                initialConversationID: model.selectedConversationID
+            ) { updatedPath, isScratch in
+                activeRemoteWorkspaceRoot = updatedPath
+                activeRemoteWorkspaceIsScratch = isScratch
+                if let activeID = MacRemoteHostConfigurationStore.shared.activeHostID() {
+                    MacRemoteHostConfigurationStore.shared.updateHostMetadata(
+                        id: activeID,
+                        workspaceRoot: updatedPath,
+                        modelCount: nil
+                    )
                 }
+                Task { await refreshRemoteHostConnection() }
             }
         }
         .sheet(item: $messageEditSession) { session in
@@ -1460,7 +1464,9 @@ struct MacChatWorkspaceView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if selectedSection == .chat {
-                let showsInspectorLabels = availableWidth >= 1_080
+                let showsInspectorLabels = inspectorColumnOpen
+                    ? inspectorWidth(availableWidth: availableWidth) >= 380
+                    : availableWidth >= 1_080
                 if inspectorColumnOpen {
                     HStack(spacing: 6) {
                         inspectorButtons(showsLabels: showsInspectorLabels)
@@ -1730,7 +1736,7 @@ struct MacChatWorkspaceView: View {
         }()
         Button {
             if remoteHostConnectionState.isConfigured {
-                showsRemoteHostWorkspacePopover = true
+                showsHeaderRemoteHostWorkspacePopover.toggle()
             } else {
                 openSettings.openHostConnections()
             }
@@ -1754,6 +1760,9 @@ struct MacChatWorkspaceView: View {
         .buttonStyle(.plain)
         .help(hostConnectionStatusTitle)
         .accessibilityIdentifier("workspace.remoteHostStatusPill")
+        .popover(isPresented: $showsHeaderRemoteHostWorkspacePopover, arrowEdge: .bottom) {
+            remoteHostWorkspacePopoverContent
+        }
     }
 
     private var effectiveRemoteWorkspacePath: String? {
@@ -1830,7 +1839,6 @@ struct MacChatWorkspaceView: View {
                 )
             }
             .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
             .help(effectiveRemoteWorkspacePath ?? String(localized: "Switch Host or Host Workspace Directory"))
             .accessibilityLabel("\(hostSelectorTitle) · \(shortRemoteWorkspaceLabel)")
             .accessibilityIdentifier("chat.remoteHostWorkspaceSelector")
@@ -1909,7 +1917,6 @@ struct MacChatWorkspaceView: View {
                 .foregroundStyle(.secondary)
             }
             .menuStyle(MacPillMenuStyle(height: 28))
-            .fixedSize(horizontal: true, vertical: false)
             .help(model.effectiveWorkspaceURL.path)
             .accessibilityLabel(
                 "\(String(localized: "Workspace")): \(model.workspaceDisplayName)"
@@ -1971,6 +1978,7 @@ struct MacChatWorkspaceView: View {
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(1)
         .disabled(model.selectedConversationID == nil)
         .accessibilityIdentifier("chat.experts")
     }
@@ -2244,6 +2252,8 @@ struct MacChatWorkspaceView: View {
             .foregroundStyle(model.executionHost == .remote ? hostSelectorColor : .primary)
         }
         .menuStyle(MacPillMenuStyle(height: 28))
+        .frame(minWidth: 96)
+        .layoutPriority(1)
         .help({
             if usesNolaModelBackend,
                let status = model.selectedModelCapabilityStatus,
@@ -2356,6 +2366,16 @@ struct MacChatWorkspaceView: View {
         }
     }
 
+    private func dismissRemoteHostWorkspacePopovers() {
+        showsRemoteHostWorkspacePopover = false
+        showsHeaderRemoteHostWorkspacePopover = false
+    }
+
+    private func presentRemoteWorkspaceBrowser() {
+        guard let activeConfig = MacRemoteHostConfigurationStore.shared.load() else { return }
+        remoteWorkspaceBrowserSession = RemoteWorkspaceBrowserSession(configuration: activeConfig)
+    }
+
     private var remoteHostWorkspacePopoverContent: some View {
         let savedHosts = MacRemoteHostConfigurationStore.shared.listSavedHosts()
         let activeHostID = MacRemoteHostConfigurationStore.shared.activeHostID()
@@ -2388,7 +2408,7 @@ struct MacChatWorkspaceView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Button {
                     model.selectExecutionHost(.local)
-                    showsRemoteHostWorkspacePopover = false
+                    dismissRemoteHostWorkspacePopovers()
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: model.executionHost == .local ? "checkmark" : "desktopcomputer")
@@ -2414,7 +2434,7 @@ struct MacChatWorkspaceView: View {
                         model.selectExecutionHost(.remote)
                         activeRemoteWorkspaceRoot = host.lastWorkspaceRoot
                         activeRemoteWorkspaceIsScratch = false
-                        showsRemoteHostWorkspacePopover = false
+                        dismissRemoteHostWorkspacePopovers()
                         Task { await refreshRemoteHostConnection() }
                     } label: {
                         HStack(spacing: 8) {
@@ -2517,8 +2537,8 @@ struct MacChatWorkspaceView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    showsRemoteHostWorkspacePopover = false
-                    showsRemoteWorkspaceBrowserSheet = true
+                    dismissRemoteHostWorkspacePopovers()
+                    presentRemoteWorkspaceBrowser()
                 } label: {
                     Label(String(localized: "Browse…"), systemImage: "folder.badge.gearshape")
                 }
@@ -2529,7 +2549,7 @@ struct MacChatWorkspaceView: View {
                 Spacer()
 
                 Button {
-                    showsRemoteHostWorkspacePopover = false
+                    dismissRemoteHostWorkspacePopovers()
                     openSettings.openHostConnections()
                 } label: {
                     Label(String(localized: "Hosts…"), systemImage: "gearshape")
@@ -2545,8 +2565,8 @@ struct MacChatWorkspaceView: View {
 
     private func switchRemoteConversationWorkspace(to path: String) async {
         guard let conversationID = model.selectedConversationID, !conversationID.isEmpty else {
-            showsRemoteHostWorkspacePopover = false
-            showsRemoteWorkspaceBrowserSheet = true
+            dismissRemoteHostWorkspacePopovers()
+            presentRemoteWorkspaceBrowser()
             return
         }
         isSwitchingRemoteWorkspace = true
@@ -2566,7 +2586,7 @@ struct MacChatWorkspaceView: View {
                     modelCount: nil
                 )
             }
-            showsRemoteHostWorkspacePopover = false
+            dismissRemoteHostWorkspacePopovers()
         } catch {
             remoteWorkspaceSwitchError = macRemoteHostUserFacingError(error)
         }

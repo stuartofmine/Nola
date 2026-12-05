@@ -173,8 +173,7 @@ fn classify_request_pool(method: &Method, url: &str, accept_header: Option<&str>
         .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
     if accepts_sse
         || (*method == Method::Get
-            && (path == "/api/activity/stream"
-                || path == "/api/native-browser/host/poll"
+            && (path == "/api/native-browser/host/poll"
                 || (path.starts_with("/api/chat/conversations/")
                     && path.ends_with("/tasks/events"))))
     {
@@ -2542,6 +2541,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     if let Some(pinned) = body.get("isPinned").and_then(|v| v.as_bool()) {
                         meta["isPinned"] = json!(pinned);
                     }
+                    let model_override = body
+                        .get("selectedModelId")
+                        .and_then(|v| v.as_str())
+                        .map(|mid| (!mid.is_empty()).then_some(mid));
+                    let reasoning_effort = body
+                        .get("reasoningEffort")
+                        .and_then(|v| v.as_str())
+                        .map(|effort| (!effort.is_empty()).then_some(effort));
                     if let Some(src) = body.get("selectedModelSource").and_then(|v| v.as_str()) {
                         sess.model_connection = (!src.is_empty()).then(|| src.to_string());
                     }
@@ -2599,6 +2606,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     sess.updated_at_ms = now_ms();
                     let _ = store.set_kv(&meta_key, &meta);
                     let _ = store.upsert_session(&sess);
+                    crate::runtime_state::sync_control_state_after_legacy_write(
+                        &store,
+                        &pending_interactions.runtime,
+                        &id,
+                        model_override,
+                        reasoning_effort,
+                        perm_opt.map(str::trim),
+                        None,
+                    );
                     let snapshot = conversation_configuration_json(&store, &sess);
                     let resp_val = if paired {
                         let perm = snapshot
@@ -4398,6 +4414,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         meta["revision"] = json!(next_rev);
                     }
                     let mut cfg_changed = false;
+                    let model_override = body
+                        .get("selectedModelId")
+                        .and_then(|v| v.as_str())
+                        .map(|mid| (!mid.is_empty()).then_some(mid));
                     if let Some(src) = body.get("selectedModelSource").and_then(|v| v.as_str()) {
                         sess.model_connection = (!src.is_empty()).then(|| src.to_string());
                         cfg_changed = true;
@@ -4422,6 +4442,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let _ = store.set_kv(&meta_key, &meta);
                     match store.upsert_session(&sess) {
                         Ok(()) => {
+                            if model_override.is_some() {
+                                crate::runtime_state::sync_control_state_after_legacy_write(
+                                    &store,
+                                    &pending_interactions.runtime,
+                                    &id,
+                                    model_override,
+                                    None,
+                                    None,
+                                    None,
+                                );
+                            }
                             let conv = session_to_conversation_json(&store, &sess);
                             let payload = if method == Method::Post {
                                 wrap_paired_result(&store, host_id, &body, conv)
