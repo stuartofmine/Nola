@@ -2484,7 +2484,7 @@ private struct MacGitHubSkillInstallSheet: View {
                             Text(macExtensionsText("mac.extensions.github_skill.install_action", "Install"))
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.nolaProminent)
                     .disabled(installingTarget != nil || directSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("mac.extensions.github_skill.direct_install_button")
                 }

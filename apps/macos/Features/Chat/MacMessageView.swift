@@ -1039,7 +1039,7 @@ private struct MacMessageTextSelectionView: View {
             HStack {
                 Button("Copy") { if let text { onCopy(text) } }.disabled(text == nil)
                 Spacer()
-                Button("Done", action: onDone).keyboardShortcut(.defaultAction)
+                Button("Done", action: onDone).keyboardShortcut(.cancelAction)
             }
         }
         .padding(20)

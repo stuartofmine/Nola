@@ -1828,9 +1828,23 @@ protocol MacRemoteAgentRunning: MacRemoteHostManaging {
         conversationID: String,
         afterCursor: Int64
     ) async -> AsyncThrowingStream<MacRemoteTaskProjectionEvent, Error>
+    func fetchConversationRuntimeSnapshot(conversationID: String) async throws -> AppleConversationRuntimeSnapshot
+    func patchConversationControlState(
+        conversationID: String,
+        patch: AppleConversationControlPatch
+    ) async throws -> AppleConversationRuntimeSnapshot
 }
 
 extension MacRemoteAgentRunning {
+    func fetchConversationRuntimeSnapshot(conversationID: String) async throws -> AppleConversationRuntimeSnapshot {
+        throw MacRemoteHostError.invalidResponse
+    }
+    func patchConversationControlState(
+        conversationID: String,
+        patch: AppleConversationControlPatch
+    ) async throws -> AppleConversationRuntimeSnapshot {
+        throw MacRemoteHostError.invalidResponse
+    }
     func expertJournalMarkdown(at cursor: MacAssistantJournalCursor, target: MacRemoteSubmissionTarget) async throws -> String? { throw MacRemoteHostError.invalidResponse }
     func expertRooms(command: MacCanonicalJSONValue, target: MacRemoteSubmissionTarget) async throws -> AppleExpertRoomHostResponse<MacCanonicalJSONValue> { throw MacRemoteHostError.invalidResponse }
 
@@ -2343,23 +2357,72 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         return (workspaceRoot: resolvedWorkspace, isScratch: isScratch)
     }
 
-    func updateRemoteConversationModelOverride(
-        conversationId: String,
-        modelOverride: String?,
-        configuration: MacRemoteHostConfiguration? = nil
-    ) async throws {
+    func fetchConversationRuntimeSnapshot(
+        conversationID: String
+    ) async throws -> AppleConversationRuntimeSnapshot {
+        try await fetchConversationRuntimeSnapshot(conversationID: conversationID, configuration: nil)
+    }
+
+    func fetchConversationRuntimeSnapshot(
+        conversationID: String,
+        configuration: MacRemoteHostConfiguration?
+    ) async throws -> AppleConversationRuntimeSnapshot {
         guard let activeConfiguration = configuration ?? configurationStore.load() else {
             throw MacRemoteHostError.notConfigured
         }
-        let trimmedID = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedID = conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedID.isEmpty else {
             throw MacRemoteHostError.invalidResponse
         }
-        let trimmedModel = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let payload: [String: Any] = [
-            "model_override": (trimmedModel?.isEmpty == false) ? trimmedModel! : NSNull(),
-        ]
-        let envelope = try encrypt(payload, token: activeConfiguration.token)
+        let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+        guard let encodedID = trimmedID.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        var requestURL = apiURL(baseURL: activeConfiguration.baseURL, path: "chat/conversations")
+        if var components = URLComponents(url: requestURL, resolvingAgainstBaseURL: false) {
+            components.percentEncodedPath += "/\(encodedID)/runtime-snapshot"
+            if let composed = components.url {
+                requestURL = composed
+            }
+        }
+        var request = URLRequest(url: requestURL)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
+        applyAuthentication(to: &request, token: activeConfiguration.token)
+        let (data, response) = try await NolaTailcatTransport.session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw MacRemoteHostError.http(http.statusCode, Self.extractErrorMessage(from: data))
+        }
+        let decodedData = try unwrapMobileResponseData(data, token: activeConfiguration.token)
+        return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: decodedData)
+    }
+
+    func patchConversationControlState(
+        conversationID: String,
+        patch: AppleConversationControlPatch
+    ) async throws -> AppleConversationRuntimeSnapshot {
+        try await patchConversationControlState(conversationID: conversationID, patch: patch, configuration: nil)
+    }
+
+    func patchConversationControlState(
+        conversationID: String,
+        patch: AppleConversationControlPatch,
+        configuration: MacRemoteHostConfiguration?
+    ) async throws -> AppleConversationRuntimeSnapshot {
+        guard let activeConfiguration = configuration ?? configurationStore.load() else {
+            throw MacRemoteHostError.notConfigured
+        }
+        let trimmedID = conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        let patchData = try JSONEncoder().encode(patch)
+        let envelope = try encryptData(patchData, token: activeConfiguration.token)
         let body = try JSONSerialization.data(withJSONObject: envelope)
         let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
         guard let encodedID = trimmedID.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) else {
@@ -2387,6 +2450,35 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         guard (200...299).contains(http.statusCode) else {
             throw MacRemoteHostError.http(http.statusCode, Self.extractErrorMessage(from: data))
         }
+        let decodedData = try unwrapMobileResponseData(data, token: activeConfiguration.token)
+        return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: decodedData)
+    }
+
+    func updateRemoteConversationModelOverride(
+        conversationId: String,
+        modelOverride: String?,
+        configuration: MacRemoteHostConfiguration? = nil
+    ) async throws {
+        let trimmedModel = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let patch = (trimmedModel?.isEmpty == false)
+            ? AppleConversationControlPatch(modelOverride: trimmedModel)
+            : AppleConversationControlPatch(clearModelOverride: true)
+        _ = try await patchConversationControlState(
+            conversationID: conversationId,
+            patch: patch,
+            configuration: configuration
+        )
+    }
+
+    private func unwrapMobileResponseData(_ data: Data, token: String) throws -> Data {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        if root["type"] as? String == "encrypted" {
+            let decrypted = try decrypt(root, token: token)
+            return try JSONSerialization.data(withJSONObject: decrypted)
+        }
+        return data
     }
 
     func fetchLocalHostWorkspaceSettings(
@@ -2927,7 +3019,9 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             ["operation":cancel ? "cancel" : "observe", "identity":identity, "request_digest":digest],
             path: "chat/conversations/\(conversationID)", configuration: target.configuration)
         try Task.checkCancellation()
-        guard let receipt else { return intent }
+        guard let receipt else {
+            return cancel ? try application.abandonPreparedRemoteSubmission(intent.identity) : intent
+        }
         guard receipt.identity == intent.identity, receipt.request_digest == digest else { throw MacRemoteHostError.invalidResponse }
         let accepted = try application.acceptRemoteSubmissionReceipt(receipt)
         if accepted.phase == .cancelled || accepted.phase == .rejected { _ = submissionEvent(accepted) }

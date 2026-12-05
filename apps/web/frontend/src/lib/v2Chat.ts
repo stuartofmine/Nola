@@ -726,6 +726,23 @@ function extractUsageFromEvents(events: unknown[]): V2TokenUsage {
     return total;
 }
 
+export function parseV2ExpertReplies(raw: unknown): V2ExpertReply[] {
+    if (!Array.isArray(raw)) return [];
+    return raw
+        .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
+        .map(r => ({
+            expertId: typeof r.expertId === 'string' ? r.expertId : typeof r.expert_id === 'string' ? r.expert_id : undefined,
+            expertName: String(r.expertName ?? r.expert_name ?? r.name ?? r.speaker ?? 'Expert'),
+            role: typeof r.role === 'string' ? r.role : undefined,
+            content: String(r.content ?? r.text ?? r.reply ?? ''),
+            error: typeof r.error === 'string' ? r.error : undefined,
+            status: typeof r.status === 'string' ? r.status : undefined,
+            color: typeof r.color === 'string' ? r.color : undefined,
+            createdAtMs: typeof r.createdAtMs === 'number' ? r.createdAtMs : typeof r.created_at_ms === 'number' ? r.created_at_ms : undefined,
+        }))
+        .filter(r => r.content || r.expertName);
+}
+
 export async function loadV2MessagesWithUsage(
     id: string,
     signal?: AbortSignal,
@@ -751,19 +768,7 @@ export async function loadV2MessagesWithUsage(
                       : Array.isArray(m.room_replies)
                         ? m.room_replies
                         : [];
-              const expertReplies: V2ExpertReply[] = rawExpertReplies
-                  .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
-                  .map(r => ({
-                      expertId: typeof r.expertId === 'string' ? r.expertId : typeof r.expert_id === 'string' ? r.expert_id : undefined,
-                      expertName: String(r.expertName ?? r.expert_name ?? r.name ?? r.speaker ?? 'Expert'),
-                      role: typeof r.role === 'string' ? r.role : undefined,
-                      content: String(r.content ?? r.text ?? r.reply ?? ''),
-                      error: typeof r.error === 'string' ? r.error : undefined,
-                      status: typeof r.status === 'string' ? r.status : undefined,
-                      color: typeof r.color === 'string' ? r.color : undefined,
-                      createdAtMs: typeof r.createdAtMs === 'number' ? r.createdAtMs : typeof r.created_at_ms === 'number' ? r.created_at_ms : undefined,
-                  }))
-                  .filter(r => r.content || r.expertName);
+              const expertReplies = parseV2ExpertReplies(rawExpertReplies);
               const expertId = typeof m.expertId === 'string' ? m.expertId : typeof m.expert_id === 'string' ? m.expert_id : undefined;
               const expertName = typeof m.expertName === 'string' ? m.expertName : typeof m.expert_name === 'string' ? m.expert_name : undefined;
               const expertColor = typeof m.expertColor === 'string' ? m.expertColor : typeof m.expert_color === 'string' ? m.expert_color : undefined;
@@ -2968,50 +2973,23 @@ export function parseRuntimeSnapshot(
           ? raw.backgroundTasks
           : [];
     const background_tasks: BackgroundTaskSummary[] = [];
-    for (const item of bgRaw) {
-        if (!item || typeof item !== 'object') continue;
-        const o = item as Record<string, unknown>;
-        const id = String(o.id ?? o.task_id ?? o.taskId ?? '').trim();
-        const title = String(o.title ?? o.label ?? o.name ?? '').trim();
-        if (!id || !title) continue;
-        const rawSteps = Number(o.steps ?? 0);
-        const rawUpdatedMs = Number(o.updated_at_ms ?? o.updatedAtMs ?? 0);
+    for (const [idx, item] of bgRaw.entries()) {
+        const parsed = parseSubagentTask(item, idx);
+        if (!parsed) continue;
         background_tasks.push({
-            id,
-            title,
-            role: typeof o.role === 'string' ? o.role : typeof o.agent === 'string' ? o.agent : '',
-            status: normalizeSubagentTaskStatus(o.status ?? o.state, 'queued'),
-            kind: typeof o.kind === 'string' ? o.kind : 'subagent',
-            summary: typeof o.summary === 'string' ? o.summary : typeof o.detail === 'string' ? o.detail : undefined,
-            active_tool:
-                typeof o.active_tool === 'string'
-                    ? o.active_tool
-                    : typeof o.activeTool === 'string'
-                      ? o.activeTool
-                      : undefined,
-            steps: Number.isFinite(rawSteps) ? Math.max(0, Math.round(rawSteps)) : 0,
-            parent_task_id:
-                typeof o.parent_task_id === 'string'
-                    ? o.parent_task_id
-                    : typeof o.parentTaskId === 'string'
-                      ? o.parentTaskId
-                      : typeof o.parent_id === 'string'
-                        ? o.parent_id
-                        : undefined,
-            child_session_id:
-                typeof o.child_session_id === 'string'
-                    ? o.child_session_id
-                    : typeof o.childSessionId === 'string'
-                      ? o.childSessionId
-                      : undefined,
-            worktree_path:
-                typeof o.worktree_path === 'string'
-                    ? o.worktree_path
-                    : typeof o.worktreePath === 'string'
-                      ? o.worktreePath
-                      : undefined,
-            branch: typeof o.branch === 'string' ? o.branch : undefined,
-            updated_at_ms: Number.isFinite(rawUpdatedMs) ? rawUpdatedMs : 0,
+            id: parsed.id,
+            title: parsed.title,
+            role: parsed.agent ?? '',
+            status: parsed.status,
+            kind: parsed.kind ?? 'subagent',
+            summary: parsed.detail,
+            active_tool: parsed.activeTool,
+            steps: parsed.steps !== undefined ? Math.max(0, Math.round(parsed.steps)) : 0,
+            parent_task_id: parsed.parentId,
+            child_session_id: parsed.childSessionId,
+            worktree_path: parsed.worktreePath,
+            branch: parsed.branch,
+            updated_at_ms: parsed.updatedAtMs ?? 0,
         });
     }
     const lastErrorDetail = parseCanonicalError(raw.last_error_detail) ?? null;

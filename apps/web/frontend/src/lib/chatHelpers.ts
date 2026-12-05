@@ -1,4 +1,4 @@
-import { t, type Locale } from './i18n';
+import { localizedToolName, t, type Locale } from './i18n';
 import {
     parseV2Attachment,
     type V2Attachment,
@@ -21,9 +21,49 @@ export function stickReasoningToBottom(node: HTMLElement, value: string) {
     let rafId = 0;
     let pinned = true;
     let lastValue = '';
-    const onScroll = () => {
-        pinned = node.scrollHeight - node.scrollTop - node.clientHeight <= 40;
+    let lastScrollTop = node.scrollTop;
+    let lastTouchY: number | null = null;
+    const unpin = () => {
+        pinned = false;
+        if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+        }
     };
+    const onWheel = (event: WheelEvent) => {
+        if (event.deltaY < 0) {
+            unpin();
+        }
+    };
+    const onTouchStart = (event: TouchEvent) => {
+        lastTouchY = event.touches[0]?.clientY ?? null;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+        const currentY = event.touches[0]?.clientY;
+        if (typeof currentY === 'number') {
+            if (lastTouchY !== null && currentY > lastTouchY) {
+                unpin();
+            }
+            lastTouchY = currentY;
+        }
+    };
+    const onTouchEnd = () => {
+        lastTouchY = null;
+    };
+    const onScroll = () => {
+        const currentScrollTop = node.scrollTop;
+        if (currentScrollTop < lastScrollTop) {
+            unpin();
+        } else {
+            pinned = node.scrollHeight - currentScrollTop - node.clientHeight <= 40;
+        }
+        lastScrollTop = currentScrollTop;
+    };
+    node.addEventListener('wheel', onWheel, { passive: true });
+    node.addEventListener('touchstart', onTouchStart, { passive: true });
+    node.addEventListener('touchmove', onTouchMove, { passive: true });
+    node.addEventListener('touchend', onTouchEnd, { passive: true });
+    node.addEventListener('touchcancel', onTouchEnd, { passive: true });
     node.addEventListener('scroll', onScroll, { passive: true });
     const scroll = (v: string) => {
         if (!v || v === lastValue) {
@@ -36,6 +76,7 @@ export function stickReasoningToBottom(node: HTMLElement, value: string) {
             rafId = 0;
             if (pinned) {
                 node.scrollTop = node.scrollHeight;
+                lastScrollTop = node.scrollTop;
             }
         });
     };
@@ -45,6 +86,11 @@ export function stickReasoningToBottom(node: HTMLElement, value: string) {
             scroll(next);
         },
         destroy() {
+            node.removeEventListener('wheel', onWheel);
+            node.removeEventListener('touchstart', onTouchStart);
+            node.removeEventListener('touchmove', onTouchMove);
+            node.removeEventListener('touchend', onTouchEnd);
+            node.removeEventListener('touchcancel', onTouchEnd);
             node.removeEventListener('scroll', onScroll);
             if (rafId) {
                 cancelAnimationFrame(rafId);
@@ -116,11 +162,15 @@ export function formatPermissionReason(prompt: V2PermissionPrompt, currentLocale
     const raw = (prompt.reason ?? '').trim();
     if (!raw) return t(currentLocale, 'chatPermission.ready');
     const overwriteMatch = raw.match(/^cautious profile requires approval to overwrite existing file via (\S+)$/i);
-    if (overwriteMatch) return t(currentLocale, 'chatPermission.overwriteRequiresApproval', { tool: overwriteMatch[1] });
+    if (overwriteMatch) {
+        return t(currentLocale, 'chatPermission.overwriteRequiresApproval', {
+            tool: localizedToolName(currentLocale, overwriteMatch[1]),
+        });
+    }
     const cautiousMatch = raw.match(/^(?:cautious profile requires approval for|approval required for)\s+(.+)$/i);
     if (cautiousMatch) {
         return t(currentLocale, 'chatPermission.cautiousRequiresApproval', {
-            tool: cautiousMatch[1].trim(),
+            tool: localizedToolName(currentLocale, cautiousMatch[1].trim()),
         });
     }
     return raw;

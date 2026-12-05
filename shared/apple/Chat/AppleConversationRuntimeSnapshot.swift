@@ -68,7 +68,9 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
     var planMode: Bool?
     var projectionCursor: UInt64?
     var modelOverride: String?
+    var clearModelOverride: Bool
     var reasoningEffort: String?
+    var clearReasoningEffort: Bool
 
     enum CodingKeys: String, CodingKey {
         case draftText = "draft_text"
@@ -85,14 +87,36 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
         planMode: Bool? = nil,
         projectionCursor: UInt64? = nil,
         modelOverride: String? = nil,
-        reasoningEffort: String? = nil
+        clearModelOverride: Bool = false,
+        reasoningEffort: String? = nil,
+        clearReasoningEffort: Bool = false
     ) {
         self.draftText = draftText
         self.permissionProfile = permissionProfile
         self.planMode = planMode
         self.projectionCursor = projectionCursor
         self.modelOverride = modelOverride
+        self.clearModelOverride = clearModelOverride
         self.reasoningEffort = reasoningEffort
+        self.clearReasoningEffort = clearReasoningEffort
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(draftText, forKey: .draftText)
+        try container.encodeIfPresent(permissionProfile, forKey: .permissionProfile)
+        try container.encodeIfPresent(planMode, forKey: .planMode)
+        try container.encodeIfPresent(projectionCursor, forKey: .projectionCursor)
+        if clearModelOverride {
+            try container.encodeNil(forKey: .modelOverride)
+        } else {
+            try container.encodeIfPresent(modelOverride, forKey: .modelOverride)
+        }
+        if clearReasoningEffort {
+            try container.encodeNil(forKey: .reasoningEffort)
+        } else {
+            try container.encodeIfPresent(reasoningEffort, forKey: .reasoningEffort)
+        }
     }
 }
 

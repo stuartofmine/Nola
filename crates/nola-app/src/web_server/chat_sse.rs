@@ -148,7 +148,15 @@ fn session_accepts_turn_result(
         Ok(Some(_)) => true,
         Ok(None) => false,
         Err(error) => {
-            let frame = json!({"type":"error","session_id":id,"code":"storage_error","message":error.to_string()});
+            let msg = error.to_string();
+            let ce = nola_types::CanonicalError::from_code("storage_error", msg.clone());
+            let frame = json!({
+                "type": "error",
+                "session_id": id,
+                "code": "storage_error",
+                "message": msg,
+                "error_detail": ce
+            });
             let _ = sender.send(encode_sse_frame(&frame, crypto));
             false
         }
@@ -714,10 +722,12 @@ pub(super) fn handle_sse_chat_turn(
                         return;
                     }
                     PairedTurnJournal::finish(paired_turn, &store_room, "failed", "", "");
+                    let ce = nola_types::CanonicalError::from_code("room_turn_failed", e.clone());
                     let err_frame = json!({
                         "type": "error",
                         "session_id": conv_id_room,
-                        "message": e
+                        "message": e,
+                        "error_detail": ce
                     });
                     let _ = tx_room.send(encode_sse_frame(&err_frame, crypto_for_room.as_deref()));
                 }

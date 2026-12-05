@@ -323,7 +323,7 @@ struct ChatMarkdownView: View {
                 ChatMarkdownInlineText(text)
                     .font(.callout)
                     .foregroundColor(.secondary)
-                    .lineSpacing(3)
+                    .lineSpacing(4.5)
             }
             .padding(.vertical, 2)
         case .code(let language, let text):
@@ -509,8 +509,8 @@ private struct ChatMarkdownCodeBlock: View {
                 } label: {
                     Label(
                         showCopiedHint
-                            ? NSLocalizedString("chat.markdown.code.copied", value: "已复制", comment: "Code copied")
-                            : NSLocalizedString("chat.markdown.code.copy", value: "复制", comment: "Copy code"),
+                            ? NSLocalizedString("chat.markdown.code.copied", value: "Copied", comment: "Code copied")
+                            : NSLocalizedString("chat.markdown.code.copy", value: "Copy", comment: "Copy code"),
                         systemImage: showCopiedHint ? "checkmark" : "doc.on.doc"
                     )
                     .font(.caption2.weight(.semibold))
@@ -530,13 +530,14 @@ private struct ChatMarkdownCodeBlock: View {
                                 lineWidth: 0.5
                             )
                     }
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(text.isEmpty)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .padding(.vertical, 2)
             .background(Color.primary.opacity(0.035))
 
             Rectangle()
@@ -546,7 +547,7 @@ private struct ChatMarkdownCodeBlock: View {
             ScrollView(.horizontal, showsIndicators: true) {
                 AppleStreamingAttributedText(value: AttributedString(text))
                     .font(.system(size: 13.5, design: .monospaced))
-                    .lineSpacing(3.5)
+                    .lineSpacing(4.5)
                     .foregroundColor(.primary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: true, vertical: false)
@@ -593,7 +594,7 @@ private struct ChatMarkdownCodeBlock: View {
     private var codeLabel: String {
         let normalized = language?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let normalized, !normalized.isEmpty else {
-            return NSLocalizedString("chat.markdown.code", value: "代码", comment: "Code block label")
+            return NSLocalizedString("chat.markdown.code", value: "Code", comment: "Code block label")
         }
         return normalized.lowercased()
     }
@@ -638,7 +639,7 @@ private struct ChatMarkdownTableBlock: View {
         ScrollView(.horizontal, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(allRows.indices, id: \.self) { rowIndex in
-                    HStack(spacing: 0) {
+                    HStack(alignment: .top, spacing: 0) {
                         let row = allRows[rowIndex]
                         ForEach(row.indices, id: \.self) { columnIndex in
                             let alignment = table.alignments.indices.contains(columnIndex)
@@ -647,11 +648,12 @@ private struct ChatMarkdownTableBlock: View {
                             ChatMarkdownInlineText(row[columnIndex])
                                 .font(rowIndex == 0 ? .subheadline.weight(.semibold) : .subheadline)
                                 .foregroundColor(.primary)
-                                .lineSpacing(2)
+                                .lineSpacing(3.5)
                                 .multilineTextAlignment(alignment.textAlignment)
                                 .frame(minWidth: 120, maxWidth: 220, alignment: alignment.frameAlignment)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 8)
+                                .frame(maxHeight: .infinity, alignment: .top)
                                 .background(
                                     rowIndex == 0
                                         ? Color.primary.opacity(0.07)
@@ -665,6 +667,7 @@ private struct ChatMarkdownTableBlock: View {
                                 }
                         }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                     .overlay(alignment: .top) {
                         Rectangle()
                             .fill(DesignTokens.borderColor)
@@ -692,14 +695,14 @@ private struct ChatMarkdownMermaidBlock: View {
     var body: some View {
         Group {
             if parseError == nil {
-                ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                ScrollView(.horizontal, showsIndicators: true) {
                     MermaidDiagramView(
                         source: source,
                         theme: mermaidTheme,
                         parseError: $parseError,
                         diagramBounds: $diagramBounds
                     )
-                    .frame(width: diagramSize.width, height: diagramSize.height)
+                    .frame(width: renderedDiagramSize.width, height: renderedDiagramSize.height)
                     .padding(12)
                 }
                 .frame(height: containerHeight)
@@ -740,8 +743,19 @@ private struct ChatMarkdownMermaidBlock: View {
         )
     }
 
+    private var renderedDiagramSize: CGSize {
+        let maxContentHeight: CGFloat = 336
+        let base = diagramSize
+        guard base.height > maxContentHeight else { return base }
+        let scale = maxContentHeight / base.height
+        return CGSize(
+            width: max(300, ceil(base.width * scale)),
+            height: maxContentHeight
+        )
+    }
+
     private var containerHeight: CGFloat {
-        min(640, max(180, diagramSize.height + 24))
+        min(360, max(180, diagramSize.height + 24))
     }
 }
 

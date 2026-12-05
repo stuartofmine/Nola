@@ -1056,7 +1056,7 @@ private struct IOSActivityFeedView: View {
                                 if attention {
                                     Text("activity.emptyResponse")
                                 } else if source != "all" {
-                                    Text("Adjust the filters or search query.")
+                                    Text("activity.emptyFiltered")
                                 } else {
                                     Text("information.activity.empty")
                                 }
@@ -1067,7 +1067,7 @@ private struct IOSActivityFeedView: View {
                         }
 
                         if source != "all" || attention || !query.isEmpty {
-                            Button("Reset Filters") { source = "all"; attention = false; query = "" }
+                            Button("activity.resetFilters") { source = "all"; attention = false; query = "" }
                                 .buttonStyle(NolaSecondaryButtonStyle())
                                 .frame(minHeight: actionSize)
                                 .accessibilityIdentifier("activity.resetFilters")

@@ -84,6 +84,7 @@ struct MacWorkspaceReviewView: View {
                             worktreeMenu(snapshot)
                             Spacer(minLength: 4)
                             checkpointControls
+                                .layoutPriority(1)
                         }
                         HStack(spacing: 7) {
                             Text(snapshot.repositoryURL.lastPathComponent)
@@ -411,6 +412,8 @@ struct MacWorkspaceReviewView: View {
                 Text(snapshot.branch)
                     .fontWeight(.medium)
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 160, alignment: .leading)
                 if worktrees.count > 1 {
                     Text(verbatim: "· \(worktrees.count)")
                         .font(.system(size: 10, weight: .medium))
@@ -426,7 +429,6 @@ struct MacWorkspaceReviewView: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .fixedSize(horizontal: true, vertical: false)
         .help("Switch Git worktree or create a new isolated worktree")
         .accessibilityLabel("Git Worktrees")
         .accessibilityIdentifier("mac-git-worktrees-menu")
@@ -461,6 +463,7 @@ struct MacWorkspaceReviewView: View {
                 Button(macWorkspaceReviewText("mac.workspace.cancel", "Cancel"), role: .cancel) {
                     showsNewWorktreeSheet = false
                 }
+                .keyboardShortcut(.cancelAction)
                 .disabled(operation == .createWorktree)
                 Button {
                     Task { await createWorktree() }
@@ -478,6 +481,7 @@ struct MacWorkspaceReviewView: View {
         }
         .padding(20)
         .frame(width: 380)
+        .background(MacDesignColor.canvas)
     }
 
     private var canCreateWorktree: Bool {

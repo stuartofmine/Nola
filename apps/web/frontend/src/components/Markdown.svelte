@@ -221,6 +221,10 @@
     .markdown :global(.tok-del) { display: inline-block; min-width: 100%; background: color-mix(in srgb, var(--tok-del) 14%, transparent); color: var(--tok-del); }
     .markdown :global(.tok-hunk) { display: inline-block; min-width: 100%; background: color-mix(in srgb, var(--tok-hunk) 12%, transparent); color: var(--tok-hunk); font-weight: 600; }
     .markdown :global(.math-inline) {
+        display: inline-block;
+        max-width: 100%;
+        overflow-x: auto;
+        vertical-align: middle;
         font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', Georgia, 'Times New Roman', serif;
         font-size: 1.03em;
         padding: 0 .14em;
@@ -303,5 +307,10 @@
     hr { border: 0; border-top: 1px solid var(--border); margin: 1.3em 0; }
     .copy-notice { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }
     @media (pointer: coarse) { .code-header button { min-height: 44px; } }
-    @media (max-width: 760px) { .markdown { line-height: 1.6470588235; } }
+    @media (max-width: 760px) {
+        .markdown { line-height: 1.8; }
+        .markdown :global(p) { margin: 0.75em 0; }
+        .markdown :global(li) { margin-block: 0.3em; }
+        pre { line-height: 1.6; }
+    }
 </style>

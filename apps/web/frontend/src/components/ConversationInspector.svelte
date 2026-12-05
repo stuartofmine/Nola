@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onDestroy, tick, untrack } from 'svelte';
-    import { locale, t, type Locale } from '../lib/i18n';
+    import { locale, localizedToolName, t, type Locale } from '../lib/i18n';
     import { errorMessage } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { pushToast } from '../lib/toast';
@@ -1118,7 +1118,7 @@
                             <span class="focus-agent-pill">@{focusedTask.agent}</span>
                         {/if}
                         {#if focusedTask.activeTool}
-                            <span class="task-meta-badge task-tool-badge">{focusedTask.activeTool}</span>
+                            <span class="task-meta-badge task-tool-badge" title={focusedTask.activeTool}>{localizedToolName($locale, focusedTask.activeTool)}</span>
                         {/if}
                         {#if typeof focusedTask.steps === 'number' && focusedTask.steps > 0}
                             <span class="task-meta-badge task-steps-badge">#{focusedTask.steps}</span>
@@ -1242,7 +1242,7 @@
                                                     <span class="focus-agent-pill">@{item.agent}</span>
                                                 {/if}
                                                 {#if item.activeTool}
-                                                    <span class="task-meta-badge task-tool-badge">{item.activeTool}</span>
+                                                    <span class="task-meta-badge task-tool-badge" title={item.activeTool}>{localizedToolName($locale, item.activeTool)}</span>
                                                 {/if}
                                                 {#if typeof item.steps === 'number' && item.steps > 0}
                                                     <span class="task-meta-badge task-steps-badge">#{item.steps}</span>
@@ -1299,7 +1299,7 @@
                                                             {#if child.activeTool || child.branch || (typeof child.steps === 'number' && child.steps > 0)}
                                                                 <div class="node-meta-row">
                                                                     {#if child.activeTool}
-                                                                        <span class="task-meta-badge task-tool-badge">{child.activeTool}</span>
+                                                                        <span class="task-meta-badge task-tool-badge" title={child.activeTool}>{localizedToolName($locale, child.activeTool)}</span>
                                                                     {/if}
                                                                     {#if typeof child.steps === 'number' && child.steps > 0}
                                                                         <span class="task-meta-badge task-steps-badge">#{child.steps}</span>

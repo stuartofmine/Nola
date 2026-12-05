@@ -1012,6 +1012,8 @@ private struct MacMarkdownDocumentView: View {
         case .heading(let level, let text):
             inlineText(text)
                 .font(.system(size: MacMarkdownTypography.headingSize(level), weight: .semibold))
+                .frame(maxWidth: MacDesignTokens.Layout.chatProseMaxWidth, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, level <= 2 ? 3 : 1)
                 .padding(.bottom, level <= 2 ? 1 : 0)
 

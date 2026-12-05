@@ -3763,3 +3763,6 @@
 "host.permission.review_missing" = "宿主机未提供操作详情。你可以拒绝此次请求。";
 "expert.host.expert_worker_unavailable" = "当前宿主无法执行此专家任务。你可以在主会话中继续，或切换到支持专家任务的宿主。";
 "expert.host.configuration_unavailable" = "请在专家库中为此专家选择可用模型，再将专家重新加入会话。";
+"activity.emptyFiltered" = "请调整筛选条件或搜索词。";
+"activity.resetFilters" = "重置筛选";
+"chat.history.loadEarlier" = "加载更早的消息";

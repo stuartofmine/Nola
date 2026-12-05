@@ -317,7 +317,12 @@
         justify-content: space-between;
         gap: 6px;
     }
+    .doc-hit-head strong {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
     .doc-badge {
+        flex: none;
         padding: 2px 8px;
         border-radius: 999px;
         border: 1px solid var(--glass-rim);

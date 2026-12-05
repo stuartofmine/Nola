@@ -4,6 +4,9 @@ import com.nola.core.AndroidAgentPermissionMode
 import com.nola.core.CanonicalError
 import com.nola.core.CanonicalErrorParser
 
+import com.nola.data.local.ConversationControlPatch
+import com.nola.data.local.ConversationRuntimeSnapshot
+import com.nola.data.local.ConversationRuntimeSnapshotDecoder
 import com.nola.data.remote.dto.AgentSettingsResponse
 import com.nola.data.remote.mobile_crypto.EncryptedEnvelope
 import com.nola.data.remote.mobile_crypto.MobileCrypto
@@ -547,29 +550,64 @@ class WebHostApiServiceImpl @Inject constructor(
         return resolvedRoot to isScratch
     }
 
+    override suspend fun getConversationRuntimeSnapshot(
+        hostBaseUrl: String,
+        token: String,
+        conversationId: String,
+        pinnedCertificateSha256: String,
+    ): ConversationRuntimeSnapshot {
+        val encodedId = java.net.URLEncoder.encode(conversationId, Charsets.UTF_8.name())
+            .replace("+", "%20")
+            .replace("*", "%2A")
+            .replace("%7E", "~")
+        val body = getV2Json(
+            hostBaseUrl = hostBaseUrl,
+            token = token,
+            path = "chat/conversations/$encodedId/runtime-snapshot",
+            pinnedCertificateSha256 = pinnedCertificateSha256,
+        )
+        return ConversationRuntimeSnapshotDecoder.decode(conversationId, body)
+    }
+
+    override suspend fun patchConversationRuntimeState(
+        hostBaseUrl: String,
+        token: String,
+        conversationId: String,
+        patch: ConversationControlPatch,
+        pinnedCertificateSha256: String,
+    ): ConversationRuntimeSnapshot {
+        val encodedId = java.net.URLEncoder.encode(conversationId, Charsets.UTF_8.name())
+            .replace("+", "%20")
+            .replace("*", "%2A")
+            .replace("%7E", "~")
+        val body = patchV2Json(
+            hostBaseUrl = hostBaseUrl,
+            token = token,
+            path = "chat/conversations/$encodedId/runtime-state",
+            body = patch.toJsonObject(),
+            pinnedCertificateSha256 = pinnedCertificateSha256,
+        )
+        return ConversationRuntimeSnapshotDecoder.decode(conversationId, body)
+    }
+
     override suspend fun updateConversationModelOverride(
         hostBaseUrl: String,
         token: String,
         conversationId: String,
         modelOverride: String?,
         pinnedCertificateSha256: String,
-    ): JsonObject {
-        val encodedId = java.net.URLEncoder.encode(conversationId, Charsets.UTF_8.name())
-            .replace("+", "%20")
-            .replace("*", "%2A")
-            .replace("%7E", "~")
+    ): ConversationRuntimeSnapshot {
         val normalizedOverride = modelOverride?.trim()?.takeIf { it.isNotEmpty() }
-        return patchV2Json(
+        val patch = if (normalizedOverride != null) {
+            ConversationControlPatch(modelOverride = normalizedOverride)
+        } else {
+            ConversationControlPatch(clearModelOverride = true)
+        }
+        return patchConversationRuntimeState(
             hostBaseUrl = hostBaseUrl,
             token = token,
-            path = "chat/conversations/$encodedId/runtime-state",
-            body = buildJsonObject {
-                if (normalizedOverride != null) {
-                    put("model_override", normalizedOverride)
-                } else {
-                    put("model_override", JsonNull)
-                }
-            },
+            conversationId = conversationId,
+            patch = patch,
             pinnedCertificateSha256 = pinnedCertificateSha256,
         )
     }

@@ -3599,3 +3599,6 @@
 "host.permission.review_missing" = "Der Host hat keine Details zur Prüfung bereitgestellt. Du kannst die Anfrage ablehnen.";
 "expert.host.expert_worker_unavailable" = "Dieser Host kann den Experten nicht ausführen. Setze die Hauptunterhaltung fort oder wechsle zu einem Host mit Expertenunterstützung.";
 "expert.host.configuration_unavailable" = "Wähle in der Expertenbibliothek ein verfügbares Modell und füge den Experten erneut zur Unterhaltung hinzu.";
+"activity.emptyFiltered" = "Filter oder Suchbegriff anpassen.";
+"activity.resetFilters" = "Filter zurücksetzen";
+"chat.history.loadEarlier" = "Ältere Nachrichten laden";

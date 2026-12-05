@@ -3183,6 +3183,14 @@ class ChatViewModel @Inject constructor(
                         checkNotNull(baseline["configuration_revision"]?.jsonPrimitive?.content?.toLongOrNull()), mode)
                 observeRemotePermissionPolicy(identity, remoteConfiguration, remoteSaved, mode)
                 session.permissionHydration.confirm(identity)
+            } else if (conversationId != null && remoteConfiguration != null && _uiState.value.currentModel?.source == ModelInfo.ModelSource.WebHost) {
+                runCatching {
+                    webAgentProvider.patchConversationRuntimeState(
+                        conversationId = conversationId,
+                        patch = com.nola.data.local.ConversationControlPatch(permissionProfile = mode.wireValue),
+                        configuration = remoteConfiguration,
+                    )
+                }
             }
             check(!session.retired && refreshPermissionOwnerProjection() == policyOwner) { "The permission Run owner changed before the local mirror save" }
             if (conversationId != null) {
@@ -3205,7 +3213,7 @@ class ChatViewModel @Inject constructor(
             _uiState.update {
                 if (it.conversationId == conversationId) {
                     it.copy(
-                        permissionMode = com.nola.core.AndroidAgentPermissionMode.Cautious,
+                        permissionMode = mode,
                         permissionSaving = false,
                         permissionSaveFailed = true,
                     )
@@ -6546,25 +6554,61 @@ class ChatViewModel @Inject constructor(
                             if (visible) displayedState.value = base
                         }
                     } else {
-                        val configuration = checkNotNull(capturedConfiguration)
+                        val configuration = capturedConfiguration
                         val digest = checkNotNull(durable.requestDigest)
-                        val query = com.nola.data.remote.api.remoteSubmissionReconciliationRequest(durable.identity, digest, cancel = true)
-                        val result = webAgentProvider.submissionTransport(configuration)(query).getValue("result")
-                        val receipt = (result as? JsonObject)?.let {
-                            com.nola.data.remote.api.decodeRemoteSubmissionReceipt(it, durable.identity, digest)
+                        if (configuration == null) {
+                            val abandoned = withContext(Dispatchers.IO) { conversationRepo.abandonPreparedRemoteSubmission(pending.identity) }
+                            if (current()) {
+                                remoteSubmissionIntent = abandoned
+                                remoteConversationObserver.reset()
+                                val base = executionSession.preparationBase
+                                val visible = displayedState.value.activeResponseId == responseId
+                                _uiState.value = base
+                                if (visible) displayedState.value = base
+                            }
+                        } else {
+                            val query = com.nola.data.remote.api.remoteSubmissionReconciliationRequest(durable.identity, digest, cancel = true)
+                            val result = webAgentProvider.submissionTransport(configuration)(query).getValue("result")
+                            val receipt = (result as? JsonObject)?.let {
+                                com.nola.data.remote.api.decodeRemoteSubmissionReceipt(it, durable.identity, digest)
+                            }
+                            if (result is JsonObject) {
+                                acceptRemoteSubmissionReceipt(result, configuration, durable)
+                                // If admission won the cancel race, cancel that exact
+                                // live Run normally; a pending receipt never means idle.
+                                if (receipt?.phase == com.nola.data.remote.api.RemoteSubmissionPhase.Admitted)
+                                    webAgentProvider.cancelAdmittedSubmission(durable.identity, configuration)
+                            } else {
+                                // Host has no record of this prepared submission; abandon locally so UI never wedges.
+                                val abandoned = withContext(Dispatchers.IO) { conversationRepo.abandonPreparedRemoteSubmission(pending.identity) }
+                                if (current()) {
+                                    remoteSubmissionIntent = abandoned
+                                    remoteConversationObserver.reset()
+                                    val base = executionSession.preparationBase
+                                    val visible = displayedState.value.activeResponseId == responseId
+                                    _uiState.value = base
+                                    if (visible) displayedState.value = base
+                                }
+                            }
                         }
-                        if (result is JsonObject) acceptRemoteSubmissionReceipt(result, configuration, durable)
-                        // If admission won the cancel race, cancel that exact
-                        // live Run normally; a pending receipt never means idle.
-                        if (receipt?.phase == com.nola.data.remote.api.RemoteSubmissionPhase.Admitted)
-                            webAgentProvider.cancelAdmittedSubmission(durable.identity, configuration)
-                        else if (result !is JsonObject && current())
-                            _uiState.update { it.copy(processingState = ProcessingState.BuildingContext) }
                     }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (failure: Exception) {
-                    if (_uiState.value.conversationId == pending.identity.conversationId && remoteSubmissionIntent?.identity == pending.identity)
-                        _uiState.update { it.copy(processingState = ProcessingState.BuildingContext, error = failure.message) }
+                    if (_uiState.value.conversationId == pending.identity.conversationId && remoteSubmissionIntent?.identity == pending.identity) {
+                        val abandoned = runCatching {
+                            withContext(Dispatchers.IO) { conversationRepo.abandonPreparedRemoteSubmission(pending.identity) }
+                        }.getOrNull()
+                        if (abandoned != null) {
+                            remoteSubmissionIntent = abandoned
+                            remoteConversationObserver.reset()
+                            val base = executionSession.preparationBase
+                            val visible = displayedState.value.activeResponseId == responseId
+                            _uiState.value = base
+                            if (visible) displayedState.value = base
+                        } else {
+                            _uiState.update { it.copy(processingState = ProcessingState.Idle, error = failure.message) }
+                        }
+                    }
                 }
             }
             return

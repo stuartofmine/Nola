@@ -76,6 +76,7 @@
         normalizeV2PermissionProfile,
         normalizeV2ReasoningEffort,
         observeV2ConversationProgress,
+        parseV2ExpertReplies,
         patchV2ConversationConfiguration,
         patchV2ConversationRuntimeState,
         reconcileCanonicalMessages,
@@ -98,6 +99,7 @@
         type V2PermissionPrompt,
         type V2PermissionScope,
         type V2ReasoningEffort,
+        type V2StreamCallbacks,
         type V2TokenUsage,
         type V2UiActionPayload,
         type V2UserQuestion,
@@ -510,7 +512,10 @@
         const push = (keepalive = false) => {
             const save = async () => {
                 try {
-                    await patchV2ConversationRuntimeState(key, { draft_text: text, draft_attachments, draft_experts }, undefined, keepalive);
+                    const snap = await patchV2ConversationRuntimeState(key, { draft_text: text, draft_attachments, draft_experts }, undefined, keepalive);
+                    if (active?.conversationId === key) {
+                        runtimeSnapshot = snap;
+                    }
                     if (pendingDraft(key) === serialized && draftWrites.get(key) === write) stageDraft(key, null);
                 } catch (cause) {
                     if (currentDraftKey() === key) error = errorMessage(cause);
@@ -820,6 +825,213 @@
         }
     }
 
+    function upsertUiSurface(list: UiSnapshot[] | undefined, surface: UiSnapshot): UiSnapshot[] {
+        const existing = list ?? [];
+        const idx = existing.findIndex(s => s.identity.surface_id === surface.identity.surface_id);
+        return idx >= 0
+            ? existing.map((s, i) => (i === idx ? surface : s))
+            : [...existing, surface];
+    }
+
+    function createLiveTurnStreamCallbacks(options: {
+        convId: string;
+        messageId: string;
+        serial: number;
+        dedupeSeeded?: boolean;
+        breakTextAfterTool?: boolean;
+        scrollOnToolAndInteraction?: boolean;
+    }) {
+        const {
+            convId,
+            messageId,
+            serial,
+            dedupeSeeded = false,
+            breakTextAfterTool = false,
+            scrollOnToolAndInteraction = false,
+        } = options;
+        const updateMessage = (fn: (m: V2Message) => V2Message) => {
+            messages = messages.map(m => (m.id === messageId ? fn(m) : m));
+        };
+        const seededTarget = dedupeSeeded ? messages.find(m => m.id === messageId) : undefined;
+        let seededLiveText = seededTarget?.content ?? '';
+        let seededLiveReasoning = seededTarget?.reasoning ?? '';
+        let needsTextBreakAfterTool = false;
+        let pendingTextDelta = '';
+        let pendingReasoningDelta = '';
+        let flushRaf = 0;
+
+        const flushDeltas = () => {
+            if (flushRaf) {
+                cancelAnimationFrame(flushRaf);
+                flushRaf = 0;
+            }
+            if (!pendingTextDelta && !pendingReasoningDelta) return;
+            const textChunk = pendingTextDelta;
+            const reasoningChunk = pendingReasoningDelta;
+            pendingTextDelta = '';
+            pendingReasoningDelta = '';
+            if (serial !== generation) return;
+            const target = messages.find(m => m.id === messageId);
+            if (!target) return;
+            if (textChunk) {
+                let prefix = '';
+                if (breakTextAfterTool && needsTextBreakAfterTool) {
+                    needsTextBreakAfterTool = false;
+                    if (target.content.trim().length > 0 && !target.content.endsWith('\n\n') && !textChunk.startsWith('\n')) {
+                        prefix = target.content.endsWith('\n') ? '\n' : '\n\n';
+                    }
+                }
+                target.content += prefix + textChunk;
+            }
+            if (reasoningChunk) {
+                target.reasoning = (target.reasoning ?? '') + reasoningChunk;
+            }
+            void scrollToBottom(false);
+        };
+        const scheduleFlush = () => {
+            if (!flushRaf) {
+                flushRaf = requestAnimationFrame(flushDeltas);
+            }
+        };
+
+        const callbacks: Pick<
+            V2StreamCallbacks,
+            | 'onStreamReset'
+            | 'onTextDelta'
+            | 'onReasoningDelta'
+            | 'onToolStarted'
+            | 'onToolFinished'
+            | 'onUiSurface'
+            | 'onPermissionRequested'
+            | 'onUserQuestion'
+            | 'onCompacted'
+            | 'onExpertReply'
+        > = {
+            onStreamReset: () => {
+                if (serial !== generation) return;
+                if (flushRaf) {
+                    cancelAnimationFrame(flushRaf);
+                    flushRaf = 0;
+                }
+                pendingTextDelta = '';
+                pendingReasoningDelta = '';
+                seededLiveText = '';
+                seededLiveReasoning = '';
+                needsTextBreakAfterTool = false;
+                updateMessage(m => ({ ...m, content: '', reasoning: '' }));
+            },
+            onTextDelta: delta => {
+                if (serial !== generation || !delta) return;
+                if (dedupeSeeded) {
+                    const deduped = deduplicateSeededDelta(seededLiveText, delta);
+                    seededLiveText = deduped.remainingSeeded;
+                    if (!deduped.append) return;
+                    pendingTextDelta += deduped.append;
+                } else {
+                    pendingTextDelta += delta;
+                }
+                scheduleFlush();
+            },
+            onReasoningDelta: delta => {
+                if (serial !== generation || !delta) return;
+                if (dedupeSeeded) {
+                    const deduped = deduplicateSeededDelta(seededLiveReasoning, delta);
+                    seededLiveReasoning = deduped.remainingSeeded;
+                    if (!deduped.append) return;
+                    pendingReasoningDelta += deduped.append;
+                } else {
+                    pendingReasoningDelta += delta;
+                }
+                scheduleFlush();
+            },
+            onToolStarted: (callId, name, args) => {
+                if (serial !== generation) return;
+                flushDeltas();
+                if (breakTextAfterTool) needsTextBreakAfterTool = true;
+                updateMessage(m => ({
+                    ...m,
+                    toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
+                        callId,
+                        name,
+                        arguments: args,
+                        status: 'running',
+                    }),
+                }));
+                if (scrollOnToolAndInteraction) void scrollToBottom(false);
+            },
+            onToolFinished: (callId, name, ok, summary) => {
+                if (serial !== generation) return;
+                flushDeltas();
+                updateMessage(m => ({
+                    ...m,
+                    toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
+                        callId,
+                        name,
+                        status: ok ? 'completed' : 'failed',
+                        summary,
+                    }),
+                }));
+                if (ok && name === 'propose_agent_plan') {
+                    void getV2ConversationPlan(convId)
+                        .then(plan => {
+                            if (serial === generation && active?.conversationId === convId) {
+                                conversationPlan = plan;
+                            }
+                        })
+                        .catch(() => {});
+                }
+            },
+            onUiSurface: snapshot => {
+                if (serial !== generation) return;
+                flushDeltas();
+                updateMessage(m => ({ ...m, uiSurfaces: upsertUiSurface(m.uiSurfaces, snapshot) }));
+                void scrollToBottom(false);
+            },
+            onPermissionRequested: prompt => {
+                if (serial !== generation) return;
+                flushDeltas();
+                pendingPermissions = enqueueByRequestId(pendingPermissions, prompt);
+                if (scrollOnToolAndInteraction) void scrollToBottom(false);
+            },
+            onUserQuestion: question => {
+                if (serial !== generation) return;
+                flushDeltas();
+                const wasEmpty = pendingQuestions.length === 0;
+                pendingQuestions = enqueueByRequestId(pendingQuestions, question);
+                if (wasEmpty) questionAnswerDraft = '';
+                if (scrollOnToolAndInteraction) void scrollToBottom(false);
+            },
+            onCompacted: summary => {
+                if (serial !== generation) return;
+                if (summary) setStatusNotice(summary);
+            },
+            onExpertReply: reply => {
+                if (serial !== generation) return;
+                flushDeltas();
+                updateMessage(m => ({
+                    ...m,
+                    expertReplies: [...(m.expertReplies ?? []), reply],
+                }));
+                void scrollToBottom(false);
+            },
+        };
+
+        return {
+            callbacks,
+            updateMessage,
+            flushDeltas,
+            resetSeeded(text?: string, reasoning?: string) {
+                if (text !== undefined) seededLiveText = text;
+                if (reasoning !== undefined) seededLiveReasoning = reasoning;
+            },
+            consumeTextBreakAfterTool() {
+                if (!needsTextBreakAfterTool) return false;
+                needsTextBreakAfterTool = false;
+                return true;
+            },
+        };
+    }
+
     async function reconnectActiveTurn(convId: string, serial: number, attempt = 0) {
         try {
             const obs = await observeV2ConversationProgress(convId);
@@ -873,37 +1085,12 @@
 
             const controller = new AbortController();
             streamController = controller;
-            const updateObserved = (fn: (m: V2Message) => V2Message) => {
-                messages = messages.map(m => (m.id === targetId ? fn(m) : m));
-            };
-            const seededTarget = messages.find(m => m.id === targetId);
-            let seededLiveText = seededTarget?.content ?? '';
-            let seededLiveReasoning = seededTarget?.reasoning ?? '';
-            let obsPendingText = '';
-            let obsPendingReasoning = '';
-            let obsFlushRaf = 0;
-            const flushObservedDeltas = () => {
-                if (obsFlushRaf) {
-                    cancelAnimationFrame(obsFlushRaf);
-                    obsFlushRaf = 0;
-                }
-                if (!obsPendingText && !obsPendingReasoning) return;
-                const textChunk = obsPendingText;
-                const reasoningChunk = obsPendingReasoning;
-                obsPendingText = '';
-                obsPendingReasoning = '';
-                if (serial !== generation) return;
-                const target = messages.find(m => m.id === targetId);
-                if (!target) return;
-                if (textChunk) target.content += textChunk;
-                if (reasoningChunk) target.reasoning = (target.reasoning ?? '') + reasoningChunk;
-                void scrollToBottom(false);
-            };
-            const scheduleObservedFlush = () => {
-                if (!obsFlushRaf) {
-                    obsFlushRaf = requestAnimationFrame(flushObservedDeltas);
-                }
-            };
+            const liveStream = createLiveTurnStreamCallbacks({
+                convId,
+                messageId: targetId,
+                serial,
+                dedupeSeeded: true,
+            });
 
             try {
                 await streamV2ConversationObserve(
@@ -911,10 +1098,9 @@
                     {
                         onSnapshot: snap => {
                             if (serial !== generation) return;
-                            flushObservedDeltas();
-                            if (snap.text !== undefined) seededLiveText = snap.text;
-                            if (snap.reasoning !== undefined) seededLiveReasoning = snap.reasoning;
-                            updateObserved(m => ({
+                            liveStream.flushDeltas();
+                            liveStream.resetSeeded(snap.text, snap.reasoning);
+                            liveStream.updateMessage(m => ({
                                 ...m,
                                 content: snap.text !== undefined ? snap.text : m.content,
                                 reasoning: snap.reasoning !== undefined ? snap.reasoning : m.reasoning,
@@ -934,106 +1120,18 @@
                             }
                             void scrollToBottom(false);
                         },
-                        onTextDelta: delta => {
-                            if (serial !== generation || !delta) return;
-                            const deduped = deduplicateSeededDelta(seededLiveText, delta);
-                            seededLiveText = deduped.remainingSeeded;
-                            if (!deduped.append) return;
-                            obsPendingText += deduped.append;
-                            scheduleObservedFlush();
-                        },
-                        onStreamReset: () => {
-                            if (serial !== generation) return;
-                            if (obsFlushRaf) {
-                                cancelAnimationFrame(obsFlushRaf);
-                                obsFlushRaf = 0;
-                            }
-                            obsPendingText = '';
-                            obsPendingReasoning = '';
-                            seededLiveText = '';
-                            seededLiveReasoning = '';
-                            updateObserved(m => ({ ...m, content: '', reasoning: '' }));
-                        },
-                        onReasoningDelta: delta => {
-                            if (serial !== generation || !delta) return;
-                            const deduped = deduplicateSeededDelta(seededLiveReasoning, delta);
-                            seededLiveReasoning = deduped.remainingSeeded;
-                            if (!deduped.append) return;
-                            obsPendingReasoning += deduped.append;
-                            scheduleObservedFlush();
-                        },
-                        onToolStarted: (callId, name, args) => {
-                            if (serial !== generation) return;
-                            flushObservedDeltas();
-                            updateObserved(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
-                                callId, name, arguments: args, status: 'running',
-                            }) }));
-                        },
-                        onToolFinished: (callId, name, ok, summary) => {
-                            if (serial !== generation) return;
-                            flushObservedDeltas();
-                            updateObserved(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
-                                callId, name, status: ok ? 'completed' : 'failed', summary,
-                            }) }));
-                            if (ok && name === 'propose_agent_plan') {
-                                void getV2ConversationPlan(convId)
-                                    .then(plan => {
-                                        if (serial === generation && active?.conversationId === convId) {
-                                            conversationPlan = plan;
-                                        }
-                                    })
-                                    .catch(() => {});
-                            }
-                        },
-                        onUiSurface: snapshot => {
-                            if (serial !== generation) return;
-                            flushObservedDeltas();
-                            updateObserved(m => {
-                                const existing = m.uiSurfaces ?? [];
-                                const idx = existing.findIndex(
-                                    s => s.identity.surface_id === snapshot.identity.surface_id,
-                                );
-                                const next = idx >= 0
-                                    ? existing.map((s, i) => (i === idx ? snapshot : s))
-                                    : [...existing, snapshot];
-                                return { ...m, uiSurfaces: next };
-                            });
-                            void scrollToBottom(false);
-                        },
-                        onPermissionRequested: prompt => {
-                            if (serial !== generation) return;
-                            pendingPermissions = enqueueByRequestId(pendingPermissions, prompt);
-                        },
-                        onUserQuestion: question => {
-                            if (serial !== generation) return;
-                            const wasEmpty = pendingQuestions.length === 0;
-                            pendingQuestions = enqueueByRequestId(pendingQuestions, question);
-                            if (wasEmpty) questionAnswerDraft = '';
-                        },
-                        onCompacted: summary => {
-                            if (serial !== generation) return;
-                            if (summary) setStatusNotice(summary);
-                        },
-                        onExpertReply: reply => {
-                            if (serial !== generation) return;
-                            flushObservedDeltas();
-                            updateObserved(m => ({
-                                ...m,
-                                expertReplies: [...(m.expertReplies ?? []), reply],
-                            }));
-                            void scrollToBottom(false);
-                        },
+                        ...liveStream.callbacks,
                         onTurnCompleted: (_finalText, turnUsage, outcome) => {
                             if (serial !== generation) return;
-                            flushObservedDeltas();
-                            if (outcome) updateObserved(m => ({ ...m, outcome }));
+                            liveStream.flushDeltas();
+                            if (outcome) liveStream.updateMessage(m => ({ ...m, outcome }));
                             if (turnUsage) sessionUsage = mergeV2TokenUsage(sessionUsage, turnUsage);
                             streaming = false;
                         },
                         onError: msg => {
                             if (serial !== generation) return;
-                            flushObservedDeltas();
-                            updateObserved(markRunningToolCallsFailed);
+                            liveStream.flushDeltas();
+                            liveStream.updateMessage(markRunningToolCallsFailed);
                             error = msg;
                         },
                     },
@@ -1057,7 +1155,7 @@
                     }
                 }
             } finally {
-                flushObservedDeltas();
+                liveStream.flushDeltas();
                 if (streamController === controller) streamController = null;
                 if (serial === generation) reconnecting = false;
             }
@@ -1104,7 +1202,8 @@
             const matches = filterSlashCommands(query);
             if (matches.length > 0) {
                 slashQuery = query;
-                slashHighlightIdx = 0;
+                const firstEnabled = matches.findIndex(cmd => !(cmd.requiresActiveConversation && !active));
+                slashHighlightIdx = firstEnabled >= 0 ? firstEnabled : 0;
                 slashPickerOpen = true;
                 return;
             }
@@ -1217,8 +1316,13 @@
         const targetId = active.conversationId;
         permissionSaving = true;
         try {
-            await patchV2ConversationConfiguration(targetId, { permissionProfile: normalized });
+            const snap = await patchV2ConversationRuntimeState(targetId, { permission_profile: normalized });
             if (active?.conversationId === targetId) {
+                runtimeSnapshot = snap;
+                permissionProfile = normalizeV2PermissionProfile(snap.control.permission_profile);
+                if (snap.control.reasoning_effort !== undefined) {
+                    reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
+                }
                 pushToast(
                     streaming
                         ? t($locale, 'chatPermissionMode.active')
@@ -1279,7 +1383,12 @@
         if (!active) return;
         const targetId = active.conversationId;
         try {
-            await patchV2ConversationConfiguration(targetId, { reasoningEffort: normalized });
+            const snap = await patchV2ConversationRuntimeState(targetId, { reasoning_effort: normalized });
+            if (active?.conversationId === targetId) {
+                runtimeSnapshot = snap;
+                permissionProfile = normalizeV2PermissionProfile(snap.control.permission_profile);
+                reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
+            }
         } catch (cause) {
             if (active?.conversationId === targetId) {
                 reasoningEffort = prevEffort;
@@ -1345,10 +1454,9 @@
         conversationLoadController = loadController;
         const loadSignal = loadController.signal;
         try {
-            const [loaded, cfgResult, planResult, runtimeResult] = await Promise.allSettled([
+            const [loaded, cfgResult, runtimeResult] = await Promise.allSettled([
                 loadV2MessagesWithUsage(conv.conversationId, loadSignal),
                 getV2ConversationConfiguration(conv.conversationId, loadSignal),
-                getV2ConversationPlan(conv.conversationId, loadSignal),
                 getV2ConversationRuntimeSnapshot(conv.conversationId, loadSignal),
             ]);
             if (serial !== generation || loadSignal.aborted) return;
@@ -1366,9 +1474,7 @@
             if (cfgResult.status === 'rejected' && runtimeResult.status === 'rejected' && !error) {
                 error = errorMessage(cfgResult.reason);
             }
-            if (planResult.status === 'fulfilled') {
-                conversationPlan = planResult.value;
-            }
+            let shouldReconnect = false;
             if (runtimeResult.status === 'fulfilled') {
                 const snap = runtimeResult.value;
                 runtimeSnapshot = snap;
@@ -1384,27 +1490,47 @@
                 for (const q of extracted.questions) {
                     pendingQuestions = enqueueByRequestId(pendingQuestions, q);
                 }
-                if (!conversationDrafts.has(conv.conversationId)) {
-                    const pending = readPendingDraft(conv.conversationId);
-                    draft = pending?.text ?? snap.control.draft_text;
-                    attachments = pending?.attachments ?? snap.control.draft_attachments;
-                    selectedExperts = pending?.experts ?? snap.control.draft_experts ?? [];
+                const pending = readPendingDraft(conv.conversationId);
+                if (pending !== null) {
+                    draft = pending.text;
+                    attachments = [...pending.attachments];
+                    selectedExperts = [...pending.experts];
                     conversationDrafts.set(conv.conversationId, { text: draft, attachments, experts: selectedExperts });
-                    if (pending !== null) persistDraftToRuntime(conv.conversationId, pending.text, true);
+                    persistDraftToRuntime(conv.conversationId, pending.text, true);
+                } else {
+                    draft = snap.control.draft_text;
+                    attachments = [...snap.control.draft_attachments];
+                    selectedExperts = [...(snap.control.draft_experts ?? [])];
+                    conversationDrafts.set(conv.conversationId, { text: draft, attachments, experts: selectedExperts });
                 }
-                if (planResult.status !== 'fulfilled' && snap.control.plan_mode) {
+                if (snap.control.plan_mode) {
                     conversationPlan = { ...conversationPlan, enabled: true };
+                    void getV2ConversationPlan(conv.conversationId, loadSignal)
+                        .then(plan => {
+                            if (serial === generation && !loadSignal.aborted && active?.conversationId === conv.conversationId) {
+                                conversationPlan = plan;
+                            }
+                        })
+                        .catch(() => {});
                 }
                 if (snap.phase === 'failed' && snap.last_error) {
                     error = snap.last_error;
                 }
+                shouldReconnect =
+                    snap.phase === 'running' ||
+                    snap.phase === 'waiting_interaction' ||
+                    snap.phase === 'cancelling';
                 if (
-                    (snap.phase === 'running' || snap.phase === 'waiting_interaction' || snap.phase === 'cancelling') &&
+                    shouldReconnect &&
                     snap.live_turn &&
                     !messages.some(m => m.streaming)
                 ) {
                     const live = snap.live_turn;
                     const liveId = `live-${live.run_id || Date.now()}`;
+                    const liveUiSurfaces = Array.isArray(live.ui_surfaces)
+                        ? live.ui_surfaces.filter((s): s is UiSnapshot => !!s && typeof s === 'object')
+                        : [];
+                    const liveExpertReplies = parseV2ExpertReplies(live.expert_replies);
                     const liveMsg: V2Message = {
                         id: liveId,
                         renderKey: liveId,
@@ -1418,6 +1544,8 @@
                             status: tc.status,
                             summary: tc.summary,
                         })),
+                        uiSurfaces: liveUiSurfaces.length ? liveUiSurfaces : undefined,
+                        expertReplies: liveExpertReplies.length ? liveExpertReplies : undefined,
                         streaming: true,
                     };
                     messages = [...messages, liveMsg];
@@ -1425,7 +1553,9 @@
                 }
             }
             await scrollToBottom(true);
-            void reconnectActiveTurn(conv.conversationId, serial);
+            if (shouldReconnect) {
+                void reconnectActiveTurn(conv.conversationId, serial);
+            }
         } catch (cause) {
             if (serial !== generation) return;
             error = errorMessage(cause);
@@ -1776,48 +1906,15 @@
             const controller = new AbortController();
             streamController = controller;
 
-            const updateAssistant = (fn: (m: V2Message) => V2Message) => {
-                messages = messages.map(m => (m.id === assistantId ? fn(m) : m));
-            };
-
-            let needsTextBreakAfterTool = false;
-            let pendingTextDelta = '';
-            let pendingReasoningDelta = '';
-            let deltaFlushRaf = 0;
-
-            const flushStreamDeltas = () => {
-                if (deltaFlushRaf) {
-                    cancelAnimationFrame(deltaFlushRaf);
-                    deltaFlushRaf = 0;
-                }
-                if (!pendingTextDelta && !pendingReasoningDelta) return;
-                const textChunk = pendingTextDelta;
-                const reasoningChunk = pendingReasoningDelta;
-                pendingTextDelta = '';
-                pendingReasoningDelta = '';
-                if (serial !== generation) return;
-                const target = messages.find(m => m.id === assistantId);
-                if (!target) return;
-                if (textChunk) {
-                    let prefix = '';
-                    if (needsTextBreakAfterTool) {
-                        needsTextBreakAfterTool = false;
-                        if (target.content.trim().length > 0 && !target.content.endsWith('\n\n') && !textChunk.startsWith('\n')) {
-                            prefix = target.content.endsWith('\n') ? '\n' : '\n\n';
-                        }
-                    }
-                    target.content += prefix + textChunk;
-                }
-                if (reasoningChunk) {
-                    target.reasoning = (target.reasoning ?? '') + reasoningChunk;
-                }
-                void scrollToBottom(false);
-            };
-            const scheduleDeltaFlush = () => {
-                if (!deltaFlushRaf) {
-                    deltaFlushRaf = requestAnimationFrame(flushStreamDeltas);
-                }
-            };
+            const liveStream = createLiveTurnStreamCallbacks({
+                convId: conv.conversationId,
+                messageId: assistantId,
+                serial,
+                breakTextAfterTool: true,
+                scrollOnToolAndInteraction: true,
+            });
+            const updateAssistant = liveStream.updateMessage;
+            const flushStreamDeltas = liveStream.flushDeltas;
 
             try {
                 const streamResult = await streamV2ChatMessage(
@@ -1831,94 +1928,7 @@
                                 messages = messages.filter(m => (m.seq !== undefined && m.seq < options.replacement!.fromSeq) || m.id === userId || m.id === assistantId);
                             }
                         },
-                        onStreamReset: () => {
-                            if (serial !== generation) return;
-                            if (deltaFlushRaf) {
-                                cancelAnimationFrame(deltaFlushRaf);
-                                deltaFlushRaf = 0;
-                            }
-                            pendingTextDelta = '';
-                            pendingReasoningDelta = '';
-                            needsTextBreakAfterTool = false;
-                            updateAssistant(m => ({ ...m, content: '', reasoning: '' }));
-                        },
-                        onTextDelta: delta => {
-                            if (serial !== generation || !delta) return;
-                            pendingTextDelta += delta;
-                            scheduleDeltaFlush();
-                        },
-                        onReasoningDelta: delta => {
-                            if (serial !== generation || !delta) return;
-                            pendingReasoningDelta += delta;
-                            scheduleDeltaFlush();
-                        },
-                        onToolStarted: (callId, name, args) => {
-                            if (serial !== generation) return;
-                            flushStreamDeltas();
-                            needsTextBreakAfterTool = true;
-                            updateAssistant(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
-                                callId, name, arguments: args, status: 'running',
-                            }) }));
-                            void scrollToBottom(false);
-                        },
-                        onToolFinished: (callId, name, ok, summary) => {
-                            if (serial !== generation) return;
-                            flushStreamDeltas();
-                            updateAssistant(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
-                                callId, name, status: ok ? 'completed' : 'failed', summary,
-                            }) }));
-                            if (ok && name === 'propose_agent_plan') {
-                                void getV2ConversationPlan(conv.conversationId)
-                                    .then(plan => {
-                                        if (serial === generation && active?.conversationId === conv.conversationId) {
-                                            conversationPlan = plan;
-                                        }
-                                    })
-                                    .catch(() => {});
-                            }
-                        },
-                        onUiSurface: snapshot => {
-                            if (serial !== generation) return;
-                            flushStreamDeltas();
-                            updateAssistant(m => {
-                                const existing = m.uiSurfaces ?? [];
-                                const idx = existing.findIndex(
-                                    s => s.identity.surface_id === snapshot.identity.surface_id,
-                                );
-                                const next = idx >= 0
-                                    ? existing.map((s, i) => (i === idx ? snapshot : s))
-                                    : [...existing, snapshot];
-                                return { ...m, uiSurfaces: next };
-                            });
-                            void scrollToBottom(false);
-                        },
-                        onPermissionRequested: prompt => {
-                            if (serial !== generation) return;
-                            flushStreamDeltas();
-                            pendingPermissions = enqueueByRequestId(pendingPermissions, prompt);
-                            void scrollToBottom(false);
-                        },
-                        onUserQuestion: question => {
-                            if (serial !== generation) return;
-                            flushStreamDeltas();
-                            const wasEmpty = pendingQuestions.length === 0;
-                            pendingQuestions = enqueueByRequestId(pendingQuestions, question);
-                            if (wasEmpty) questionAnswerDraft = '';
-                            void scrollToBottom(false);
-                        },
-                        onCompacted: summary => {
-                            if (serial !== generation) return;
-                            if (summary) setStatusNotice(summary);
-                        },
-                        onExpertReply: reply => {
-                            if (serial !== generation) return;
-                            flushStreamDeltas();
-                            updateAssistant(m => ({
-                                ...m,
-                                expertReplies: [...(m.expertReplies ?? []), reply],
-                            }));
-                            void scrollToBottom(false);
-                        },
+                        ...liveStream.callbacks,
                         onTurnCompleted: (finalText, turnUsage, outcome) => {
                             if (serial !== generation) return;
                             sawTerminalEvent = true;
@@ -1928,8 +1938,7 @@
                             if (finalText) {
                                 updateAssistant(m => {
                                     if (!m.content) return { ...m, content: finalText };
-                                    if (needsTextBreakAfterTool && finalText.trim() && !m.content.includes(finalText.trim())) {
-                                        needsTextBreakAfterTool = false;
+                                    if (finalText.trim() && !m.content.includes(finalText.trim()) && liveStream.consumeTextBreakAfterTool()) {
                                         const sep = m.content.endsWith('\n\n') ? '' : m.content.endsWith('\n') ? '\n' : '\n\n';
                                         return { ...m, content: m.content + sep + finalText };
                                     }
@@ -2226,16 +2235,10 @@
 
     function replaceSurfaceSnapshot(nextSnap: UiSnapshot) {
         messages = messages.map(m => {
-            if (!m.uiSurfaces?.length) return m;
-            const hasMatch = m.uiSurfaces.some(
-                s => s.identity.surface_id === nextSnap.identity.surface_id,
-            );
-            if (!hasMatch) return m;
+            if (!m.uiSurfaces?.some(s => s.identity.surface_id === nextSnap.identity.surface_id)) return m;
             return {
                 ...m,
-                uiSurfaces: m.uiSurfaces.map(s =>
-                    s.identity.surface_id === nextSnap.identity.surface_id ? nextSnap : s,
-                ),
+                uiSurfaces: upsertUiSurface(m.uiSurfaces, nextSnap),
             };
         });
     }
@@ -2373,6 +2376,17 @@
 
     function onComposerKeydown(event: KeyboardEvent) {
         if (slashPickerOpen && filteredSlashCommands.length > 0) {
+            const isSlashDisabled = (cmd: SlashCommandItem) => Boolean(cmd.requiresActiveConversation && !active);
+            const stepSlashHighlight = (delta: 1 | -1) => {
+                const len = filteredSlashCommands.length;
+                for (let i = 1; i <= len; i++) {
+                    const nextIdx = (slashHighlightIdx + delta * i + len) % len;
+                    if (!isSlashDisabled(filteredSlashCommands[nextIdx])) {
+                        slashHighlightIdx = nextIdx;
+                        return;
+                    }
+                }
+            };
             if (event.key === 'Escape') {
                 event.preventDefault();
                 closeSlashPicker();
@@ -2380,12 +2394,12 @@
             }
             if (event.key === 'ArrowDown') {
                 event.preventDefault();
-                slashHighlightIdx = (slashHighlightIdx + 1) % filteredSlashCommands.length;
+                stepSlashHighlight(1);
                 return;
             }
             if (event.key === 'ArrowUp') {
                 event.preventDefault();
-                slashHighlightIdx = (slashHighlightIdx - 1 + filteredSlashCommands.length) % filteredSlashCommands.length;
+                stepSlashHighlight(-1);
                 return;
             }
             if (
@@ -2393,12 +2407,16 @@
                 !event.shiftKey &&
                 !isImeComposingKeyEvent(event, lastCompositionEndMs)
             ) {
-                const target = filteredSlashCommands[slashHighlightIdx] ?? filteredSlashCommands[0];
+                const candidate = filteredSlashCommands[slashHighlightIdx];
+                const target =
+                    candidate && !isSlashDisabled(candidate)
+                        ? candidate
+                        : filteredSlashCommands.find(cmd => !isSlashDisabled(cmd));
                 if (target) {
                     event.preventDefault();
                     selectSlashCommand(target);
+                    return;
                 }
-                return;
             }
         }
         if (expertPickerOpen) {
@@ -3566,6 +3584,8 @@
         display: flex;
         align-items: center;
         gap: 8px;
+        padding-block: 4px;
+        margin-block: -4px;
     }
     .topbar-pill {
         width: auto;
@@ -3627,6 +3647,13 @@
         align-items: center;
         gap: 6px;
         min-width: 0;
+    }
+    .picker-row-label span,
+    .workspace-picker-row > .muted {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
     .composer-plus-btn {
         width: 30px;
@@ -4047,7 +4074,8 @@
             padding: 4px 8px;
             gap: 4px;
             flex-wrap: nowrap;
-            min-height: 48px;
+            height: auto;
+            min-height: 52px;
         }
         .topbar-actions {
             gap: 4px;
@@ -4092,6 +4120,10 @@
         }
     }
     @media (pointer: coarse) {
+        .workspace-topbar {
+            height: auto;
+            min-height: 52px;
+        }
         .workspace-topbar .icon-btn,
         .workspace-topbar .topbar-pill,
         .composer-toolbar .toolbar-btn,
@@ -4104,6 +4136,12 @@
         .composer-toolbar .toolbar-btn,
         .composer-toolbar .toolbar-select {
             height: 44px;
+        }
+        .composer-plus-btn {
+            width: 44px;
+            min-width: 44px;
+            height: 44px;
+            min-height: 44px;
         }
         .composer-toolbar {
             height: 44px;
@@ -4124,8 +4162,9 @@
         padding: 1px 6px;
         border-radius: 999px;
         font-size: 0.72rem;
-        background: rgba(245, 158, 11, 0.18);
-        color: #f59e0b;
+        color: var(--warning);
+        background: color-mix(in srgb, var(--warning) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--warning) 28%, transparent);
     }
     .modal-backdrop {
         position: fixed;
@@ -4145,8 +4184,10 @@
         gap: 12px;
         padding: 18px;
         border-radius: 14px;
-        background: var(--panel-bg, #181a1f);
-        border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+        background: var(--dialog-bg, var(--surface));
+        color: var(--content);
+        border: 1px solid var(--dialog-border, var(--glass-rim));
+        box-shadow: var(--dialog-shadow);
     }
     .workspace-picker-header {
         display: flex;
@@ -4164,7 +4205,7 @@
         gap: 8px;
         padding: 8px 10px;
         border-radius: 8px;
-        background: rgba(255, 255, 255, 0.04);
+        background: var(--panel);
         overflow-x: auto;
         font-size: 0.82rem;
     }
@@ -4201,14 +4242,14 @@
         gap: 10px;
         padding: 8px 10px;
         border-radius: 8px;
-        border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+        border: 1px solid var(--border, var(--glass-rim));
         background: transparent;
         color: inherit;
         text-align: left;
         cursor: pointer;
     }
     .workspace-picker-row:hover {
-        background: rgba(255, 255, 255, 0.05);
+        background: var(--hover);
     }
     .workspace-picker-hint {
         margin: 0;
@@ -4329,6 +4370,8 @@
         display: flex;
         flex-direction: column;
         gap: 2px;
+        max-height: min(260px, 40dvh);
+        overflow-y: auto;
         padding: 6px;
         border-radius: 14px;
         border: 1px solid var(--glass-rim);

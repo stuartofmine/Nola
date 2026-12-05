@@ -79,6 +79,9 @@
         'code-review': 'capability.builtinDesc.code-review',
         'debugging': 'capability.builtinDesc.debugging',
         'tdd': 'capability.builtinDesc.tdd',
+        'deep-research': 'capability.builtinDesc.deep-research',
+        'meeting-summary': 'capability.builtinDesc.meeting-summary',
+        'writing-polish': 'capability.builtinDesc.writing-polish',
     };
     function displayDescription(item: Capability): string {
         if (mode === 'skills' && isBuiltIn(item)) {

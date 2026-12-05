@@ -229,7 +229,11 @@ private struct ChatRemoteRunRecoveryBannerView: View {
         if let message = remoteRunObservationError, !message.isEmpty {
             return message
         }
-        return NSLocalizedString("chat.host.cancel_submission", value: "Cancel pending submission", comment: "Cancel without sending a new request")
+        return NSLocalizedString(
+            "chat.host.waiting_submission_confirmation",
+            value: "Waiting for the Host to confirm the original submission. You may cancel it without resending.",
+            comment: "Pending remote submission status explanation"
+        )
     }
 
     var body: some View {
@@ -250,31 +254,35 @@ private struct ChatRemoteRunRecoveryBannerView: View {
             }
             HStack(spacing: 12) {
                 if remoteSubmissionPending {
-                    Button(
-                        NSLocalizedString("chat.host.cancel_submission", value: "Cancel pending submission", comment: "Cancel without sending a new request"),
-                        action: onCancelPendingSubmission
-                    )
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DesignTokens.primaryColor)
+                    Button(action: onCancelPendingSubmission) {
+                        Text(NSLocalizedString("chat.host.cancel_submission", value: "Cancel pending submission", comment: "Cancel without sending a new request"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DesignTokens.primaryColor)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.host.cancel_submission")
                 }
                 if remoteRunNeedsResume {
-                    Button(
-                        NSLocalizedString("chat.host.resume_existing_run", value: "Resume existing task", comment: "Resume the exact interrupted Host Run"),
-                        action: onResumeObservedRun
-                    )
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DesignTokens.primaryColor)
+                    Button(action: onResumeObservedRun) {
+                        Text(NSLocalizedString("chat.host.resume_existing_run", value: "Resume existing task", comment: "Resume the exact interrupted Host Run"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DesignTokens.primaryColor)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("chat.host.resume_existing_run")
                 } else if remoteRunObservationError != nil {
                     if canCancelRejectedUIQueue {
-                        Button(
-                            NSLocalizedString("a2ui.queue.cancel_rejected", value: "Remove unexecuted form action", comment: "Cancel rejected UI queue action"),
-                            action: onCancelRejectedUIQueue
-                        )
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(DesignTokens.primaryColor)
+                        Button(action: onCancelRejectedUIQueue) {
+                            Text(NSLocalizedString("a2ui.queue.cancel_rejected", value: "Remove unexecuted form action", comment: "Cancel rejected UI queue action"))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DesignTokens.primaryColor)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("chat.ui.cancelRejectedQueue")
                     }
@@ -1075,28 +1083,7 @@ struct ChatView: View {
                 permissionMode: Binding(
                     get: { permissionMode },
                     set: { mode in
-                        guard permissionChangeID == nil else { return }
-                        let owner = container.chatManager.currentConversationId
-                        let changeID = UUID()
-                        permissionChangeID = changeID
-                        permissionMode = mode
-                        permissionApplicationStatus = "saving"
-                        Task { @MainActor in
-                            defer { if permissionChangeID == changeID { permissionChangeID = nil } }
-                            do {
-                                guard IOSPermissionChangeFence.matches(owner: owner, changeID: changeID,
-                                    selectedOwner: container.chatManager.currentConversationId, currentChangeID: permissionChangeID) else { return }
-                                try await container.chatManager.setPermissionModeForCurrentConversation(mode)
-                                guard IOSPermissionChangeFence.matches(owner: owner, changeID: changeID,
-                                    selectedOwner: container.chatManager.currentConversationId, currentChangeID: permissionChangeID) else { return }
-                                permissionApplicationStatus = container.chatManager.permissionConfigurationStatus(conversationID: owner)
-                            } catch {
-                                guard IOSPermissionChangeFence.matches(owner: owner, changeID: changeID,
-                                    selectedOwner: container.chatManager.currentConversationId, currentChangeID: permissionChangeID) else { return }
-                                permissionApplicationStatus = "failed"
-                                attachmentImportMessage = error.localizedDescription
-                            }
-                        }
+                        applyPermissionMode(mode)
                     }
                 ),
                 autoCompactTriggerPercent: Binding(
@@ -2583,26 +2570,95 @@ struct ChatView: View {
         activeSheet = .moreSettings
     }
 
+    private func applyPermissionMode(_ mode: IOSPermissionMode) {
+        guard permissionChangeID == nil else { return }
+        let owner = container.chatManager.currentConversationId
+        let changeID = UUID()
+        permissionChangeID = changeID
+        permissionMode = mode
+        permissionApplicationStatus = "saving"
+        Task { @MainActor in
+            defer { if permissionChangeID == changeID { permissionChangeID = nil } }
+            do {
+                guard IOSPermissionChangeFence.matches(owner: owner, changeID: changeID,
+                    selectedOwner: container.chatManager.currentConversationId, currentChangeID: permissionChangeID) else { return }
+                try await container.chatManager.setPermissionModeForCurrentConversation(mode)
+                guard IOSPermissionChangeFence.matches(owner: owner, changeID: changeID,
+                    selectedOwner: container.chatManager.currentConversationId, currentChangeID: permissionChangeID) else { return }
+                permissionApplicationStatus = container.chatManager.permissionConfigurationStatus(conversationID: owner)
+            } catch {
+                guard IOSPermissionChangeFence.matches(owner: owner, changeID: changeID,
+                    selectedOwner: container.chatManager.currentConversationId, currentChangeID: permissionChangeID) else { return }
+                permissionApplicationStatus = "failed"
+                attachmentImportMessage = error.localizedDescription
+            }
+        }
+    }
+
     private var chatInputControlBar: some View {
-        HStack {
-            Button {
-                openConversationSettings()
+        HStack(spacing: 10) {
+            Menu {
+                ForEach(IOSPermissionMode.allCases, id: \.self) { mode in
+                    Button {
+                        applyPermissionMode(mode)
+                    } label: {
+                        if mode == permissionMode {
+                            Label(mode.title, systemImage: "checkmark")
+                        } else {
+                            Text(mode.title)
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    openConversationSettings()
+                } label: {
+                    Label(tr("chat.more_settings.title", "More Settings", comment: "More settings sheet title"), systemImage: "slider.horizontal.3")
+                }
             } label: {
-                Label(permissionMode.title, systemImage: "checkmark.shield")
-                    .font(.footnote)
-                    .multilineTextAlignment(.leading)
-                    .frame(minHeight: 44)
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.shield")
+                        .font(.footnote.weight(.medium))
+                    Text(permissionMode.title)
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .foregroundStyle(permissionApplicationStatus == "failed" ? DesignTokens.dangerColor : Color.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(tr("chat.more_settings.permission_mode", "Permission mode", comment: "Permission mode picker title"))
             .accessibilityValue(permissionMode.title)
             .accessibilityIdentifier("chat.controls.permission")
+
             Text(permissionApplicationStatusText)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(permissionApplicationStatus == "failed" ? DesignTokens.dangerColor : .secondary)
+                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("chat.controls.permission.status")
-            Spacer(minLength: 0)
+
+            Spacer(minLength: 4)
+
+            if permissionApplicationStatus == "failed" {
+                Button {
+                    applyPermissionMode(permissionMode)
+                } label: {
+                    Text(NSLocalizedString("common.retry", value: "Retry", comment: "Retry saving permission mode"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DesignTokens.primaryColor)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat.controls.permission.retry")
+            }
         }
         .padding(.horizontal, DesignTokens.spacing_lg)
     }
@@ -2681,6 +2737,8 @@ struct ChatView: View {
                         Text(tr("chat.error.edit_retry", "Edit and try again", comment: "Edit failed prompt action"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(DesignTokens.primaryColor)
+                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     Spacer(minLength: 0)

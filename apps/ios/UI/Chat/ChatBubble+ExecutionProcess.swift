@@ -546,6 +546,8 @@ private struct ChatActiveReasoningScrollView: View {
     let summary: String
     let isStreamingActive: Bool
     @State private var contentHeight: CGFloat? = nil
+    @State private var followsBottom = true
+    @State private var isUserScrolling = false
 
     var body: some View {
         let cap: CGFloat = isStreamingActive ? 168 : 220
@@ -554,14 +556,27 @@ private struct ChatActiveReasoningScrollView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: isStreamingActive ? ChatCanonicalExecutionProcess.liveReasoningTail(summary) : summary)
                         .font(.callout)
-                        .lineSpacing(isStreamingActive ? 3 : 2)
+                        .lineSpacing(isStreamingActive ? 4.5 : 3.5)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, isStreamingActive ? 10 : 4)
                         .padding(.bottom, isStreamingActive ? 6 : 2)
                         .accessibilityIdentifier("chat.assistant.thinking")
-                    Color.clear.frame(height: 1).id("ios-live-thinking-bottom")
+                    Color.clear
+                        .frame(height: 1)
+                        .id("ios-live-thinking-bottom")
+                        .onGeometryChange(for: CGFloat.self) { geometry in
+                            geometry.frame(in: .named("ios-live-thinking-scroll")).maxY
+                        } action: { bottomY in
+                            let viewportHeight = min(contentHeight ?? cap, cap)
+                            let distanceFromBottom = max(0, bottomY - viewportHeight)
+                            if isUserScrolling {
+                                followsBottom = distanceFromBottom <= 24
+                            } else if distanceFromBottom <= 24 {
+                                followsBottom = true
+                            }
+                        }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { geometry in
@@ -570,6 +585,17 @@ private struct ChatActiveReasoningScrollView: View {
                     contentHeight = height
                 }
             }
+            .coordinateSpace(name: "ios-live-thinking-scroll")
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { _ in
+                        isUserScrolling = true
+                        followsBottom = false
+                    }
+                    .onEnded { _ in
+                        isUserScrolling = false
+                    }
+            )
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxHeight: min(contentHeight ?? cap, cap))
             .mask {
@@ -600,11 +626,12 @@ private struct ChatActiveReasoningScrollView: View {
             }
             .onAppear {
                 if isStreamingActive {
+                    followsBottom = true
                     proxy.scrollTo("ios-live-thinking-bottom", anchor: .bottom)
                 }
             }
             .onChange(of: summary.count) { _, _ in
-                if isStreamingActive {
+                if isStreamingActive && followsBottom && !isUserScrolling {
                     proxy.scrollTo("ios-live-thinking-bottom", anchor: .bottom)
                 }
             }

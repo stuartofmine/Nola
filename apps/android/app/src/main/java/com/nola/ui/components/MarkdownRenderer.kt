@@ -78,12 +78,15 @@ import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -282,7 +285,6 @@ private fun MermaidDiagramView(
     source: String,
     modifier: Modifier = Modifier
 ) {
-    val density = LocalDensity.current
     val isDarkMode = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val mermaidTheme = if (isDarkMode) "dark" else "default"
     val textColor = "#%06X".format(MaterialTheme.colorScheme.onSurface.toArgb() and 0xFFFFFF)
@@ -290,7 +292,7 @@ private fun MermaidDiagramView(
 
     key(loadKey) {
         var diagramHeight by remember { mutableStateOf(220.dp) }
-        var lastHeightPx by remember { mutableStateOf(0) }
+        var lastHeightDp by remember { mutableStateOf(0) }
         val shape = RoundedCornerShape(NolaRadius.md)
 
         Box(
@@ -330,13 +332,11 @@ private fun MermaidDiagramView(
                         settings.allowUniversalAccessFromFileURLs = false
                         settings.loadWithOverviewMode = true
                         settings.useWideViewPort = true
-                        addJavascriptInterface(MermaidHeightBridge { heightPx ->
-                            val minHeightPx = with(density) { 220.dp.roundToPx() }
-                            val maxHeightPx = with(density) { 640.dp.roundToPx() }
-                            val boundedPx = heightPx.coerceIn(minHeightPx, maxHeightPx)
-                            if (lastHeightPx == 0 || abs(boundedPx - lastHeightPx) >= 12) {
-                                lastHeightPx = boundedPx
-                                diagramHeight = with(density) { boundedPx.toDp() }.coerceIn(220.dp, 640.dp)
+                        addJavascriptInterface(MermaidHeightBridge { heightDp ->
+                            val boundedDp = heightDp.coerceIn(220, 640)
+                            if (lastHeightDp == 0 || abs(boundedDp - lastHeightDp) >= 4) {
+                                lastHeightDp = boundedDp
+                                diagramHeight = boundedDp.dp.coerceIn(220.dp, 640.dp)
                             }
                         }, "NolaMermaid")
                     }
@@ -1753,7 +1753,7 @@ fun MarkdownList(block: MarkdownBlock.UnorderedList) {
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-            if (i < block.items.size - 1) Spacer(Modifier.height(2.dp))
+            if (i < block.items.size - 1) Spacer(Modifier.height(5.dp))
         }
     }
 }
@@ -1770,7 +1770,7 @@ fun MarkdownOrderedList(block: MarkdownBlock.OrderedList) {
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-            if (i < block.items.size - 1) Spacer(Modifier.height(2.dp))
+            if (i < block.items.size - 1) Spacer(Modifier.height(5.dp))
         }
     }
 }
@@ -1890,14 +1890,27 @@ fun buildInlineAnnotatedString(inlines: List<MarkdownInline>): AnnotatedString =
                 background = MaterialTheme.colorScheme.surfaceContainerHighest
             )) { append(inline.content) }
             is MarkdownInline.Link -> {
-                pushStringAnnotation(tag = "URL", annotation = inline.url)
-                withStyle(SpanStyle(
+                val linkStyle = SpanStyle(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = MaterialTheme.typography.labelSmall.fontSize,
                     fontWeight = FontWeight.Normal,
                     textDecoration = TextDecoration.Underline
-                )) { append(inline.text) }
-                pop()
+                )
+                val trimmedUrl = inline.url.trim()
+                val isSafeWebUrl = trimmedUrl.startsWith("http://", ignoreCase = true) ||
+                    trimmedUrl.startsWith("https://", ignoreCase = true)
+                if (isSafeWebUrl) {
+                    withLink(
+                        LinkAnnotation.Url(
+                            url = trimmedUrl,
+                            styles = TextLinkStyles(style = linkStyle)
+                        )
+                    ) {
+                        append(inline.text)
+                    }
+                } else {
+                    withStyle(linkStyle) { append(inline.text) }
+                }
             }
             is MarkdownInline.SoftBreak -> append("\n")
         }

@@ -691,8 +691,11 @@ struct MacActivityDetail: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Copy").font(.headline)
                 ScrollView { Text(entry.outputPreview).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                HStack { Spacer(); Button("Done") { manuallyCopyOutput = false }.keyboardShortcut(.defaultAction) }
-            }.padding(24).frame(width: 560, height: 420)
+                HStack { Spacer(); Button("Done") { manuallyCopyOutput = false }.keyboardShortcut(.cancelAction) }
+            }
+            .padding(24)
+            .frame(width: 560, height: 420)
+            .background(MacDesignColor.canvas)
         }
     }
 

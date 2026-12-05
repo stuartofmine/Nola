@@ -1547,7 +1547,7 @@ private struct NolaProminentButtonBody<Label: View>: View {
             .contentShape(shape)
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
-            .opacity(isEnabled ? 1 : 0.45)
+            .opacity(isEnabled || (colorScheme == .dark && !isDestructive) ? 1 : 0.45)
             .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
             .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
     }

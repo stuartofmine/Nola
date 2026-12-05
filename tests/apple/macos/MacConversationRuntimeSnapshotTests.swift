@@ -72,6 +72,36 @@ final class MacConversationRuntimeSnapshotTests: XCTestCase {
         XCTAssertEqual(snap.pendingQuestions.map(\.requestID), ["q-1"])
     }
 
+    func testControlPatchTriStateNullClearingEncoding() throws {
+        let clearPatch = AppleConversationControlPatch(
+            planMode: true,
+            clearModelOverride: true,
+            clearReasoningEffort: true
+        )
+        let clearData = try JSONEncoder().encode(clearPatch)
+        let clearObj = try XCTUnwrap(JSONSerialization.jsonObject(with: clearData) as? [String: Any])
+        XCTAssertEqual(clearObj["plan_mode"] as? Bool, true)
+        XCTAssertTrue(clearObj["model_override"] is NSNull)
+        XCTAssertTrue(clearObj["reasoning_effort"] is NSNull)
+        XCTAssertNil(clearObj["draft_text"])
+
+        let omitPatch = AppleConversationControlPatch(planMode: false)
+        let omitData = try JSONEncoder().encode(omitPatch)
+        let omitObj = try XCTUnwrap(JSONSerialization.jsonObject(with: omitData) as? [String: Any])
+        XCTAssertEqual(omitObj["plan_mode"] as? Bool, false)
+        XCTAssertFalse(omitObj.keys.contains("model_override"))
+        XCTAssertFalse(omitObj.keys.contains("reasoning_effort"))
+
+        let setPatch = AppleConversationControlPatch(
+            modelOverride: "gpt-5",
+            reasoningEffort: "high"
+        )
+        let setData = try JSONEncoder().encode(setPatch)
+        let setObj = try XCTUnwrap(JSONSerialization.jsonObject(with: setData) as? [String: Any])
+        XCTAssertEqual(setObj["model_override"] as? String, "gpt-5")
+        XCTAssertEqual(setObj["reasoning_effort"] as? String, "high")
+    }
+
     func testMultiHostRosterAddSwitchRenameRemoveAndMetadata() throws {
         let suiteName = "nola.test.mac.host-roster.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
@@ -202,5 +232,15 @@ final class MacConversationRuntimeSnapshotTests: XCTestCase {
         XCTAssertEqual(listing.defaultWorkspaceDir, "/Users/dev/.nola/scratch")
         XCTAssertTrue(listing.isScratchWorkspace)
         XCTAssertEqual(listing.recentWorkspaces, ["/Users/dev/Projects/Nola"])
+    }
+
+    func testControlPatchEncodesPermissionProfileAndPlanModeForIdleRemoteSync() throws {
+        let patch = AppleConversationControlPatch(permissionProfile: "allow_all", planMode: true)
+        let encoded = try JSONEncoder().encode(patch)
+        let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(obj["permission_profile"] as? String, "allow_all")
+        XCTAssertEqual(obj["plan_mode"] as? Bool, true)
+        XCTAssertNil(obj["model_override"])
+        XCTAssertNil(obj["reasoning_effort"])
     }
 }

@@ -78,6 +78,7 @@
 <article
     class="message"
     class:user={msg.role === 'user'}
+    class:editing={confirmingEdit}
     class:assistant={msg.role === 'assistant'}
     class:expert-styled={Boolean(msgExpertPalette)}
     style:--expert-accent={msgExpertPalette?.accent}
@@ -139,7 +140,7 @@
 
     {#if confirmingEdit && msg.role === 'user'}
         <div class="inline-confirm" role="alertdialog" aria-label={t($locale, 'chatInspector.editTruncateConfirm')}>
-            <label>{t($locale, 'chatInspector.editTruncateConfirm')}<textarea bind:value={editText} disabled={sending}></textarea></label>
+            <label>{t($locale, 'chatInspector.editTruncateConfirm')}<textarea bind:value={editText} disabled={sending} onkeydown={e => { if (e.key === 'Escape') { e.preventDefault(); oncancelEdit(); } }}></textarea></label>
             <div class="inline-confirm-actions">
                 <button
                     type="button"
@@ -311,6 +312,9 @@
         background: var(--user-bubble);
         color: var(--user-bubble-ink, var(--content));
     }
+    .message.user.editing {
+        width: min(84%, 640px);
+    }
     .message.user .attachment-chip {
         color: var(--content);
     }
@@ -468,6 +472,12 @@
         font-size: 12.5px;
         box-shadow: var(--shadow-float);
     }
+    .inline-confirm label {
+        flex: 1 1 100%;
+        width: 100%;
+        display: grid;
+        gap: 6px;
+    }
     .inline-confirm-actions {
         display: flex;
         align-items: center;
@@ -591,6 +601,14 @@
         white-space: pre-wrap;
         overflow-wrap: anywhere;
         line-height: 1.55;
+    }
+    @media (max-width: 760px) {
+        .user-text {
+            line-height: 1.72;
+        }
+        .reasoning-box pre.reasoning-scroll {
+            line-height: 1.65;
+        }
     }
     .turn-outcome {
         margin: 0.5rem 0 0;

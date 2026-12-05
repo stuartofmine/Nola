@@ -45,4 +45,16 @@ class ConversationListAndCommandTest {
         assertEquals(listOf("c2", "c5"), partitioned.active.map { it.id })
         assertEquals(listOf("c3", "c4"), partitioned.archived.map { it.id })
     }
+
+    @Test
+    fun failedPermissionSaveRetainsAttemptedModeForOneTapRetry() {
+        val failed = ChatUiState(
+            conversationId = "conv-perm-retry",
+            permissionMode = com.nola.core.AndroidAgentPermissionMode.AllowAll,
+            permissionSaving = false,
+            permissionSaveFailed = true,
+        )
+        assertEquals("failed", failed.permissionApplicationStatus)
+        assertEquals(com.nola.core.AndroidAgentPermissionMode.AllowAll, failed.permissionMode)
+    }
 }

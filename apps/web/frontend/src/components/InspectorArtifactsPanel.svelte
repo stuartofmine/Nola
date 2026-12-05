@@ -2,7 +2,7 @@
     import { onDestroy, untrack } from 'svelte';
     import { errorMessage } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
-    import { locale, t } from '../lib/i18n';
+    import { locale, localizedToolName, t } from '../lib/i18n';
     import { localizedKindLabel } from '../lib/inspectorLabels';
     import { pushToast } from '../lib/toast';
     import {
@@ -97,7 +97,7 @@
                 if (write && args?.dry_run === true) continue;
                 const content = write ? (typeof args?.content === 'string' ? args.content : undefined) : tc.summary;
                 if (filePath || tc.summary.length > 240) {
-                    const title = filePath || tc.name;
+                    const title = filePath || localizedToolName($locale, tc.name);
                     const key = `${title}:${tc.callId}`;
                     if (seen.has(key)) continue;
                     seen.add(key);

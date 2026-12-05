@@ -55,14 +55,29 @@ struct MacMessageEditSheet: View {
     let cancel: () -> Void
     @State private var submitting = false
     @State private var error: String?
+
+    private var canSubmit: Bool {
+        !submitting && draft.hasSourceWitness && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func performSubmit() {
+        guard canSubmit else { return }
+        submitting = true
+        error = nil
+        Task { @MainActor in
+            do { try await submit(draft) }
+            catch { self.error = error.localizedDescription; submitting = false }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Edit and resend").font(.headline)
             Text("This message and everything after it will be replaced. Resend continues in this conversation.")
                 .font(.callout).foregroundStyle(.secondary)
-            AppleExpertResendEditor(draft: $draft, candidates: candidates)
+            AppleExpertResendEditor(draft: $draft, candidates: candidates, onSubmit: performSubmit)
                 .environment(\.macComposerEditorPlaceholder, String(localized: "Edit message"))
-                .environment(\.macComposerEditorMaxHeight, 320)
+                .environment(\.macComposerEditorMaxHeight, .infinity)
                 .font(.system(size: MacMarkdownTypography.bodySize))
                 .lineSpacing(MacMarkdownTypography.lineSpacing)
                 .scrollContentBackground(.hidden)
@@ -78,14 +93,10 @@ struct MacMessageEditSheet: View {
                     .accessibilityIdentifier("mac-message-edit-cancel")
                 Spacer()
                 if submitting { ProgressView().controlSize(.small) }
-                Button("Save and resend") {
-                    submitting = true; error = nil
-                    Task { @MainActor in
-                        do { try await submit(draft) }
-                        catch { self.error = error.localizedDescription; submitting = false }
-                    }
-                }.buttonStyle(.nolaProminent).keyboardShortcut(.return, modifiers: .command)
-                    .disabled(submitting || !draft.hasSourceWitness || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Save and resend", action: performSubmit)
+                    .buttonStyle(.nolaProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!canSubmit)
                     .accessibilityIdentifier("mac-message-edit-submit")
             }
         }.padding(24).frame(minWidth: 620, idealWidth: 640, minHeight: 460, idealHeight: 520)

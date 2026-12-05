@@ -424,6 +424,12 @@ struct MacComposerTextEditor: NSViewRepresentable {
     ) -> CGSize? {
         guard let textView = scrollView.documentView as? NSTextView else { return nil }
         let width = max(120, proposal.width ?? scrollView.bounds.width)
+        if !resolvedMaxHeight.isFinite {
+            if let proposedHeight = proposal.height, proposedHeight.isFinite {
+                return CGSize(width: width, height: max(30, proposedHeight))
+            }
+            return MacComposerTextMeasurement.size(for: textView, width: width, maxHeight: 10_000)
+        }
         let effectiveMaxHeight = proposal.height.map { min(resolvedMaxHeight, max(30, $0)) } ?? resolvedMaxHeight
         return MacComposerTextMeasurement.size(for: textView, width: width, maxHeight: effectiveMaxHeight)
     }
@@ -963,6 +969,7 @@ struct MacComposerView: View {
             // Right: Execution (Model picker, Reasoning effort, Permission mode, Send/Stop)
             HStack(alignment: .center, spacing: 4) {
                 trailingControls
+                    .layoutPriority(1)
                 reasoningMenu
                 permissionModeMenu
                 sendOrStopButton
@@ -1047,12 +1054,17 @@ struct MacComposerView: View {
                 .help(mode.detail)
             }
         } label: {
-            Label(state.permissionMode.title, systemImage: "shield.lefthalf.filled")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(state.permissionMode == .allowAll ? MacDesignColor.warning : Color.secondary)
+            Label {
+                Text(state.permissionMode.title)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } icon: {
+                Image(systemName: "shield.lefthalf.filled")
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(state.permissionMode == .allowAll ? MacDesignColor.warning : Color.secondary)
         }
         .menuStyle(MacPillMenuStyle(height: 28))
-        .fixedSize(horizontal: true, vertical: false)
         .help(state.activePermissionMode.map { "\(state.permissionMode.detail) (\(String(localized: "Permissions active", table: "Permissions")): \($0.title))" }
             ?? state.permissionMode.detail)
         .accessibilityLabel(String(localized: "Permission Mode"))
@@ -1077,7 +1089,7 @@ struct MacComposerView: View {
                 Label {
                     Text(verbatim: reasoningPillTitle(state.reasoningPreference))
                         .lineLimit(1)
-                        .frame(minWidth: 32, alignment: .leading)
+                        .truncationMode(.tail)
                 } icon: {
                     Image(systemName: "brain")
                 }
@@ -1085,7 +1097,6 @@ struct MacComposerView: View {
                 .foregroundStyle(state.reasoningPreference == "automatic" ? Color.secondary : MacDesignColor.brand)
             }
             .menuStyle(MacPillMenuStyle(height: 28))
-            .fixedSize(horizontal: true, vertical: false)
             .help(reasoningTitle(state.reasoningPreference))
             .accessibilityLabel(String(localized: "Reasoning", table: "ModelCenter"))
             .accessibilityIdentifier("mac-composer-reasoning")

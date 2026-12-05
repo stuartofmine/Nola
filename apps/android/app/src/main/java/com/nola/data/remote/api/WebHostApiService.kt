@@ -1,5 +1,7 @@
 package com.nola.data.remote.api
 
+import com.nola.data.local.ConversationControlPatch
+import com.nola.data.local.ConversationRuntimeSnapshot
 import com.nola.data.remote.dto.AgentSettingsResponse
 import com.nola.data.remote.sse.SseEvent
 import com.nola.core.AgentCoreTaskProjection
@@ -347,13 +349,28 @@ interface WebHostApiService {
         pinnedCertificateSha256: String = "",
     ): Pair<String, Boolean> = error("Host conversation workspace update is unavailable")
 
+    suspend fun getConversationRuntimeSnapshot(
+        hostBaseUrl: String,
+        token: String,
+        conversationId: String,
+        pinnedCertificateSha256: String = "",
+    ): ConversationRuntimeSnapshot = error("Host conversation runtime-snapshot is unavailable")
+
+    suspend fun patchConversationRuntimeState(
+        hostBaseUrl: String,
+        token: String,
+        conversationId: String,
+        patch: ConversationControlPatch,
+        pinnedCertificateSha256: String = "",
+    ): ConversationRuntimeSnapshot = error("Host conversation runtime-state update is unavailable")
+
     suspend fun updateConversationModelOverride(
         hostBaseUrl: String,
         token: String,
         conversationId: String,
         modelOverride: String?,
         pinnedCertificateSha256: String = "",
-    ): JsonObject = error("Host conversation runtime-state update is unavailable")
+    ): ConversationRuntimeSnapshot = error("Host conversation runtime-state update is unavailable")
 
     suspend fun searchGitHubSkills(
         hostBaseUrl: String,

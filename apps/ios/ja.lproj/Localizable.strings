@@ -3584,3 +3584,6 @@
 "host.permission.review_missing" = "ホストから操作の詳細が提供されませんでした。この要求は拒否できます。";
 "expert.host.expert_worker_unavailable" = "このホストでは専門家を実行できません。メインの会話で続けるか、専門家に対応したホストに切り替えてください。";
 "expert.host.configuration_unavailable" = "専門家ライブラリで使用可能なモデルを選び、専門家を会話に追加し直してください。";
+"activity.emptyFiltered" = "フィルターまたは検索語を調整してください。";
+"activity.resetFilters" = "フィルターをリセット";
+"chat.history.loadEarlier" = "以前のメッセージを読み込む";
